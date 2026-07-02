@@ -63,6 +63,11 @@ import {
   formatOutputInactivityMonitorErrorMessage,
   resolveCodexInactivityTimeout,
 } from "./output-inactivity-monitor.js";
+import {
+  createCodexOutputKeepaliveTelemetry,
+  formatCodexOutputKeepaliveLine,
+  resolveCodexOutputKeepaliveInterval,
+} from "./output-keepalive-telemetry.js";
 
 const __moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const CODEX_ROLLOUT_NOISE_RE =
@@ -628,15 +633,26 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     });
 
     const monitorResolution = resolveCodexInactivityTimeout(config.outputInactivityTimeoutMs);
+    const keepaliveResolution = resolveCodexOutputKeepaliveInterval(config.outputKeepaliveIntervalMs);
     if (monitorResolution.mode === "disabled") {
+      const keepaliveNote =
+        keepaliveResolution.mode === "disabled"
+          ? "Output keepalive telemetry is also disabled via adapterConfig.outputKeepaliveIntervalMs."
+          : `Output keepalive telemetry still emits on stdout every ${Math.round(keepaliveResolution.intervalMs / 1000)}s when the child is silent.`;
       await onLog(
         "stdout",
-        `[paperclip] Codex output inactivity monitor is DISABLED via adapterConfig.outputInactivityTimeoutMs=null. Hung codex runs will only be detected by the platform-level silent-run safety net.\n`,
+        `[paperclip] Codex output inactivity monitor is DISABLED via adapterConfig.outputInactivityTimeoutMs=null. ${keepaliveNote} Hung codex runs will only be terminated by the platform-level silent-run safety net.\n`,
       );
     } else if (monitorResolution.mode === "default" && "reason" in monitorResolution) {
       await onLog(
         "stdout",
         `[paperclip] Ignoring non-positive adapterConfig.outputInactivityTimeoutMs; falling back to default ${monitorResolution.timeoutMs}ms.\n`,
+      );
+    }
+    if (keepaliveResolution.mode === "disabled") {
+      await onLog(
+        "stdout",
+        `[paperclip] Codex output keepalive telemetry is DISABLED via non-positive adapterConfig.outputKeepaliveIntervalMs.\n`,
       );
     }
     const runtimeSessionParams = parseObject(runtime.sessionParams);
@@ -827,6 +843,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       let killTarget: { pid: number | null; processGroupId: number | null } | null = null;
       let sigkillTimer: ReturnType<typeof setTimeout> | null = null;
       let monitorLogPromise: Promise<unknown> | null = null;
+      let keepaliveLogPromise: Promise<unknown> | null = null;
+      let keepalive: ReturnType<typeof createCodexOutputKeepaliveTelemetry> | null = null;
 
       const monitor =
         monitorResolution.mode === "disabled"
@@ -849,7 +867,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
                 // the promise so the surrounding try/finally can await flush before
                 // the run resolves. Without this the diagnostic that explains the
                 // kill could be dropped if the child exits faster than onLog flushes.
-                monitorLogPromise = Promise.resolve(onLog("stderr", logLine)).catch(() => {});
+                monitorLogPromise = Promise.resolve(onLog("stdout", logLine)).catch(() => {});
                 const target = killTarget;
                 if (!target || (target.pid == null && target.processGroupId == null)) {
                   return;
@@ -867,8 +885,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
               },
             });
 
+      if (keepaliveResolution.mode !== "disabled") {
+        keepalive = createCodexOutputKeepaliveTelemetry({
+          intervalMs: keepaliveResolution.intervalMs,
+          onKeepalive: (state) => {
+            keepaliveLogPromise = Promise.resolve(
+              onLog("stdout", formatCodexOutputKeepaliveLine(state, Date.now())),
+            ).catch(() => {});
+          },
+        });
+      }
+
       const wrappedOnSpawn = async (meta: { pid: number; processGroupId: number | null; startedAt: string }) => {
         killTarget = { pid: meta.pid ?? null, processGroupId: meta.processGroupId };
+        keepalive?.start();
         if (onSpawn) {
           await onSpawn(meta);
         }
@@ -886,6 +916,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           onLog: async (stream, chunk) => {
             if (stream === "stdout") {
               monitor?.noteStdoutChunk(chunk);
+              keepalive?.noteStdoutChunk(chunk);
               await onLog(stream, chunk);
               return;
             }
@@ -913,6 +944,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         };
       } finally {
         monitor?.stop();
+        keepalive?.stop();
         if (sigkillTimer) {
           clearTimeout(sigkillTimer);
           sigkillTimer = null;
@@ -920,6 +952,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         if (monitorLogPromise) {
           await monitorLogPromise;
           monitorLogPromise = null;
+        }
+        if (keepaliveLogPromise) {
+          await keepaliveLogPromise;
+          keepaliveLogPromise = null;
         }
       }
     };

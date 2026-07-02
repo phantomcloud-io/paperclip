@@ -86,7 +86,12 @@ Core fields:
 Operational fields:
 - timeoutSec (number, optional): run timeout in seconds
 - graceSec (number, optional): SIGTERM grace period in seconds
-- outputInactivityTimeoutMs (number | null, optional): inactivity monitor around the codex child. Resets on every parsed JSONL event from stdout. Defaults to 7 * 60_000 ms when unset or non-positive. Set to \`null\` to disable the monitor entirely (only do this for known-slow tasks; the platform-level 1h silent-run safety net still applies). On fire, the adapter sends SIGTERM to the process group, waits 5s, then SIGKILL, and surfaces the run as failed with errorMessage "monitor: no codex output for {N}m {S}s".
+- outputInactivityTimeoutMs (number | null, optional): inactivity monitor around the codex child. Resets on every parsed JSONL event from stdout. Defaults to 7 * 60_000 ms when unset or non-positive. Set to \`null\` to disable the monitor entirely (only do this for known-slow tasks; the platform-level 1h silent-run safety net still applies). On fire, the adapter sends SIGTERM to the process group, waits 5s, then SIGKILL, and surfaces the run as failed with errorMessage "monitor: no codex output for {N}m {S}s". Termination diagnostics are written to stdout.
+- outputKeepaliveIntervalMs (number | null, optional): periodic stdout keepalive telemetry while the codex child is alive but silent. Resets on every parsed JSONL event from stdout. Defaults to 60_000 ms when unset or null. Set to a non-positive number to disable. Keepalive runs independently of outputInactivityTimeoutMs — it still fires when the inactivity monitor is disabled (\`outputInactivityTimeoutMs=null\`). Each keepalive line looks like \`[paperclip] keepalive: codex child alive, no JSONL output for {N}s ...\`.
+
+Replay / validation references (PHA-575 silent-run investigation):
+- Archived run metadata: \`pha575_silent_run_metadata.json\` in the PHA-575 execution workspace.
+- Review report: [PHA-575 review report](/PHA/issues/PHA-575#document-plan).
 
 Notes:
 - Prompts are piped via stdin (Codex receives "-" prompt argument).
