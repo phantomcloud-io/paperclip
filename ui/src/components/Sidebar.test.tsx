@@ -314,6 +314,7 @@ describe("Sidebar", () => {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({
       enableIsolatedWorkspaces: false,
       enableConferenceRoomChat: true,
+      enableConferenceRoomMultiplayer: false,
     });
     const root = await renderSidebar();
 
@@ -331,6 +332,7 @@ describe("Sidebar", () => {
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({
       enableIsolatedWorkspaces: false,
       enableConferenceRoomChat: false,
+      enableConferenceRoomMultiplayer: false,
     });
     const root = await renderSidebar();
 

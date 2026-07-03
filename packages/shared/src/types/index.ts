@@ -603,3 +603,16 @@ export type {
   PluginDatabaseNamespaceMode,
   PluginDatabaseNamespaceStatus,
 } from "./plugin.js";
+export type {
+  Room,
+  RoomMember,
+  RoomMessage,
+  Proposal,
+  ProposalApproval,
+  Decision,
+  DecisionTimelineEvent,
+  DecisionAssignment,
+  RoomDetail,
+  DecisionDetail,
+  RoomLiveEvent,
+} from "./conference-room.js";

@@ -1,0 +1,807 @@
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import {
+  agents,
+  companyMemberships,
+  decisionAssignments,
+  decisions,
+  decisionTimelineEvents,
+  proposalApprovals,
+  proposals,
+  roomMembers,
+  roomMessages,
+  rooms,
+} from "@paperclipai/db";
+import type {
+  AssignDecision,
+  CreateProposal,
+  CreateRoomMessage,
+  InviteRoomMember,
+  RecordDecision,
+  SubmitProposalApproval,
+  UpdateProposal,
+} from "@paperclipai/shared";
+import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
+import { logActivity } from "./activity-log.js";
+import { issueService } from "./issues.js";
+import { publishRoomLiveEvent } from "./room-live-events.js";
+
+const DEFAULT_ROOM_TITLE = "Conference Room";
+const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
+
+type ActorContext = {
+  actorType: "user" | "agent" | "system";
+  actorId: string;
+  userId: string | null;
+  membershipRole: string | null;
+  isLocalImplicit: boolean;
+};
+
+function isOwnerOrAdmin(actor: ActorContext): boolean {
+  if (actor.isLocalImplicit) return true;
+  return actor.membershipRole != null && OWNER_ADMIN_ROLES.has(actor.membershipRole);
+}
+
+export function conferenceRoomService(db: Db) {
+  const issues = issueService(db);
+
+  async function requireActiveCompanyMember(companyId: string, userId: string) {
+    const membership = await db
+      .select()
+      .from(companyMemberships)
+      .where(
+        and(
+          eq(companyMemberships.companyId, companyId),
+          eq(companyMemberships.principalType, "user"),
+          eq(companyMemberships.principalId, userId),
+          eq(companyMemberships.status, "active"),
+        ),
+      )
+      .then((rows) => rows[0] ?? null);
+    if (!membership) {
+      throw unprocessable("User must be an active company member");
+    }
+    return membership;
+  }
+
+  async function getRoomOrThrow(roomId: string) {
+    const room = await db
+      .select()
+      .from(rooms)
+      .where(eq(rooms.id, roomId))
+      .then((rows) => rows[0] ?? null);
+    if (!room) throw notFound("Room not found");
+    return room;
+  }
+
+  async function getActiveRoomMember(roomId: string, userId: string) {
+    return db
+      .select()
+      .from(roomMembers)
+      .where(
+        and(
+          eq(roomMembers.roomId, roomId),
+          eq(roomMembers.userId, userId),
+          isNull(roomMembers.leftAt),
+        ),
+      )
+      .then((rows) => rows[0] ?? null);
+  }
+
+  async function assertRoomAccess(roomId: string, actor: ActorContext) {
+    const room = await getRoomOrThrow(roomId);
+    if (actor.isLocalImplicit) return room;
+    if (!actor.userId) throw forbidden("Board user required");
+    const member = await getActiveRoomMember(roomId, actor.userId);
+    if (!member) {
+      if (isOwnerOrAdmin(actor)) {
+        await ensureMember(room, actor.userId, "host", actor);
+        return room;
+      }
+      throw forbidden("Room membership required");
+    }
+    return room;
+  }
+
+  async function listActiveMembers(roomId: string) {
+    return db
+      .select()
+      .from(roomMembers)
+      .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
+      .orderBy(asc(roomMembers.joinedAt));
+  }
+
+  async function ensureMember(
+    room: typeof rooms.$inferSelect,
+    userId: string,
+    role: "host" | "member",
+    actor: ActorContext,
+  ) {
+    const existing = await getActiveRoomMember(room.id, userId);
+    if (existing) return existing;
+
+    const left = await db
+      .select()
+      .from(roomMembers)
+      .where(and(eq(roomMembers.roomId, room.id), eq(roomMembers.userId, userId)))
+      .then((rows) => rows[0] ?? null);
+
+    if (left) {
+      const [reactivated] = await db
+        .update(roomMembers)
+        .set({ leftAt: null, role, joinedAt: new Date() })
+        .where(eq(roomMembers.id, left.id))
+        .returning();
+      publishRoomLiveEvent({
+        roomId: room.id,
+        companyId: room.companyId,
+        type: "member.joined",
+        payload: { member: reactivated },
+      });
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_member.invited",
+        entityType: "room",
+        entityId: room.id,
+        details: { userId, role, reactivated: true },
+      });
+      return reactivated;
+    }
+
+    const [member] = await db
+      .insert(roomMembers)
+      .values({
+        roomId: room.id,
+        companyId: room.companyId,
+        userId,
+        role,
+      })
+      .returning();
+    publishRoomLiveEvent({
+      roomId: room.id,
+      companyId: room.companyId,
+      type: "member.joined",
+      payload: { member },
+    });
+    await logActivity(db, {
+      companyId: room.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room_member.invited",
+      entityType: "room",
+      entityId: room.id,
+      details: { userId, role },
+    });
+    return member;
+  }
+
+  async function appendTimeline(input: {
+    companyId: string;
+    proposalId: string;
+    decisionId?: string | null;
+    eventType: string;
+    actor: ActorContext;
+    payload?: Record<string, unknown>;
+  }) {
+    const [event] = await db
+      .insert(decisionTimelineEvents)
+      .values({
+        companyId: input.companyId,
+        proposalId: input.proposalId,
+        decisionId: input.decisionId ?? null,
+        eventType: input.eventType,
+        actorType: input.actor.actorType,
+        actorId: input.actor.actorId,
+        payload: input.payload ?? null,
+      })
+      .returning();
+
+    if (input.decisionId) {
+      const decision = await db
+        .select()
+        .from(decisions)
+        .where(eq(decisions.id, input.decisionId))
+        .then((rows) => rows[0] ?? null);
+      if (decision?.roomId) {
+        publishRoomLiveEvent({
+          roomId: decision.roomId,
+          companyId: input.companyId,
+          type: "timeline.appended",
+          payload: { event },
+        });
+      }
+    }
+
+    return event;
+  }
+
+  async function getProposalOrThrow(proposalId: string) {
+    const proposal = await db
+      .select()
+      .from(proposals)
+      .where(eq(proposals.id, proposalId))
+      .then((rows) => rows[0] ?? null);
+    if (!proposal) throw notFound("Proposal not found");
+    return proposal;
+  }
+
+  async function getDecisionOrThrow(decisionId: string) {
+    const decision = await db
+      .select()
+      .from(decisions)
+      .where(eq(decisions.id, decisionId))
+      .then((rows) => rows[0] ?? null);
+    if (!decision) throw notFound("Decision not found");
+    return decision;
+  }
+
+  async function findCeoAgent(companyId: string) {
+    const ceo = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, companyId), eq(agents.role, "ceo")))
+      .then((rows) => rows[0] ?? null);
+    if (!ceo) throw unprocessable("Company has no CEO agent to assign");
+    return ceo;
+  }
+
+  return {
+    listRooms: async (companyId: string, actor: ActorContext) => {
+      let existing = await db
+        .select()
+        .from(rooms)
+        .where(and(eq(rooms.companyId, companyId), eq(rooms.status, "active")))
+        .orderBy(asc(rooms.createdAt));
+
+      if (existing.length === 0) {
+        const room = await thisCreateDefaultRoom(companyId, actor);
+        existing = [room];
+      } else if (actor.userId && (actor.isLocalImplicit || isOwnerOrAdmin(actor))) {
+        const defaultRoom = existing[0]!;
+        await ensureMember(defaultRoom, actor.userId, "host", actor);
+      }
+
+      return existing;
+    },
+
+    getRoom: async (roomId: string, actor: ActorContext) => {
+      const room = await assertRoomAccess(roomId, actor);
+      const members = await listActiveMembers(roomId);
+      return { ...room, members };
+    },
+
+    inviteMember: async (roomId: string, data: InviteRoomMember, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can invite room members");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      await requireActiveCompanyMember(room.companyId, data.userId);
+      return ensureMember(room, data.userId, data.role === "host" ? "host" : "member", actor);
+    },
+
+    removeMember: async (roomId: string, userId: string, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can remove room members");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const member = await getActiveRoomMember(roomId, userId);
+      if (!member) throw notFound("Room member not found");
+
+      const [updated] = await db
+        .update(roomMembers)
+        .set({ leftAt: new Date() })
+        .where(eq(roomMembers.id, member.id))
+        .returning();
+
+      publishRoomLiveEvent({
+        roomId,
+        companyId: room.companyId,
+        type: "member.left",
+        payload: { member: updated },
+      });
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_member.removed",
+        entityType: "room",
+        entityId: roomId,
+        details: { userId },
+      });
+      return updated;
+    },
+
+    listMessages: async (roomId: string, actor: ActorContext, limit = 100) => {
+      await assertRoomAccess(roomId, actor);
+      const rows = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, roomId))
+        .orderBy(desc(roomMessages.createdAt))
+        .limit(Math.min(Math.max(limit, 1), 500));
+      return rows.reverse();
+    },
+
+    postMessage: async (roomId: string, data: CreateRoomMessage, actor: ActorContext) => {
+      if (!actor.userId && !actor.isLocalImplicit) {
+        throw forbidden("Board user required");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const authorUserId = actor.userId ?? "board";
+      const [message] = await db
+        .insert(roomMessages)
+        .values({
+          roomId,
+          companyId: room.companyId,
+          authorType: "user",
+          authorUserId,
+          body: data.body,
+        })
+        .returning();
+
+      publishRoomLiveEvent({
+        roomId,
+        companyId: room.companyId,
+        type: "message.created",
+        payload: { message },
+      });
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_message.created",
+        entityType: "room_message",
+        entityId: message.id,
+        details: { roomId },
+      });
+      return message;
+    },
+
+    createProposal: async (roomId: string, data: CreateProposal, actor: ActorContext) => {
+      const room = await assertRoomAccess(roomId, actor);
+      const [proposal] = await db
+        .insert(proposals)
+        .values({
+          companyId: room.companyId,
+          roomId: room.id,
+          source: "conference_room",
+          title: data.title,
+          body: data.body ?? "",
+          status: "open",
+          createdByUserId: actor.userId,
+        })
+        .returning();
+
+      const event = await appendTimeline({
+        companyId: room.companyId,
+        proposalId: proposal.id,
+        eventType: "proposal_created",
+        actor,
+        payload: { title: proposal.title },
+      });
+
+      publishRoomLiveEvent({
+        roomId: room.id,
+        companyId: room.companyId,
+        type: "proposal.updated",
+        payload: { proposal, event },
+      });
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "proposal.created",
+        entityType: "proposal",
+        entityId: proposal.id,
+        details: { roomId: room.id },
+      });
+      return proposal;
+    },
+
+    updateProposal: async (proposalId: string, data: UpdateProposal, actor: ActorContext) => {
+      const proposal = await getProposalOrThrow(proposalId);
+      if (proposal.roomId) await assertRoomAccess(proposal.roomId, actor);
+      if (!["draft", "open"].includes(proposal.status)) {
+        throw unprocessable("Only draft or open proposals can be updated");
+      }
+
+      const [updated] = await db
+        .update(proposals)
+        .set({
+          ...(data.title !== undefined ? { title: data.title } : {}),
+          ...(data.body !== undefined ? { body: data.body } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(proposals.id, proposalId))
+        .returning();
+
+      if (updated.roomId) {
+        publishRoomLiveEvent({
+          roomId: updated.roomId,
+          companyId: updated.companyId,
+          type: "proposal.updated",
+          payload: { proposal: updated },
+        });
+      }
+      await logActivity(db, {
+        companyId: updated.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "proposal.updated",
+        entityType: "proposal",
+        entityId: updated.id,
+      });
+      return updated;
+    },
+
+    submitApproval: async (proposalId: string, data: SubmitProposalApproval, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can approve proposals");
+      }
+      const proposal = await getProposalOrThrow(proposalId);
+      if (proposal.roomId) await assertRoomAccess(proposal.roomId, actor);
+      if (!["open", "in_approval"].includes(proposal.status)) {
+        throw unprocessable("Proposal is not open for approval");
+      }
+      if (data.value === "rejected") {
+        return rejectProposal(proposalId, actor, data.note ?? null);
+      }
+
+      const [approval] = await db
+        .insert(proposalApprovals)
+        .values({
+          proposalId,
+          companyId: proposal.companyId,
+          principalType: "user",
+          principalId: actor.userId ?? actor.actorId,
+          value: "approved",
+          note: data.note ?? null,
+        })
+        .returning();
+
+      const [updated] = await db
+        .update(proposals)
+        .set({ status: "in_approval", updatedAt: new Date() })
+        .where(eq(proposals.id, proposalId))
+        .returning();
+
+      await appendTimeline({
+        companyId: proposal.companyId,
+        proposalId,
+        eventType: "approved",
+        actor,
+        payload: { approvalId: approval.id },
+      });
+
+      // R1 single-approver: approval immediately records an immutable decision.
+      const decision = await recordDecisionInternal(proposalId, {
+        summary: updated.title,
+      }, actor);
+
+      if (updated.roomId) {
+        publishRoomLiveEvent({
+          roomId: updated.roomId,
+          companyId: updated.companyId,
+          type: "proposal.updated",
+          payload: { proposal: { ...updated, status: "approved" }, decision },
+        });
+      }
+
+      await logActivity(db, {
+        companyId: proposal.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "proposal.approved",
+        entityType: "proposal",
+        entityId: proposalId,
+        details: { decisionId: decision.id },
+      });
+
+      return { approval, proposal: { ...updated, status: "approved" }, decision };
+    },
+
+    rejectProposal: async (proposalId: string, actor: ActorContext, note?: string | null) => {
+      return rejectProposal(proposalId, actor, note ?? null);
+    },
+
+    recordDecision: async (proposalId: string, data: RecordDecision, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can record decisions");
+      }
+      const proposal = await getProposalOrThrow(proposalId);
+      if (proposal.roomId) await assertRoomAccess(proposal.roomId, actor);
+      return recordDecisionInternal(proposalId, data, actor);
+    },
+
+    getDecision: async (decisionId: string, actor: ActorContext) => {
+      const decision = await getDecisionOrThrow(decisionId);
+      if (decision.roomId) await assertRoomAccess(decision.roomId, actor);
+      const proposal = await getProposalOrThrow(decision.proposalId);
+      const timeline = await db
+        .select()
+        .from(decisionTimelineEvents)
+        .where(eq(decisionTimelineEvents.proposalId, decision.proposalId))
+        .orderBy(asc(decisionTimelineEvents.createdAt));
+      const assignments = await db
+        .select()
+        .from(decisionAssignments)
+        .where(eq(decisionAssignments.decisionId, decisionId))
+        .orderBy(asc(decisionAssignments.createdAt));
+      return { ...decision, proposal, timeline, assignments };
+    },
+
+    assignToCeo: async (decisionId: string, data: AssignDecision, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can assign decisions to the CEO");
+      }
+      const decision = await getDecisionOrThrow(decisionId);
+      if (decision.roomId) await assertRoomAccess(decision.roomId, actor);
+      if (decision.outcome !== "approved") {
+        throw unprocessable("Only approved decisions can be assigned");
+      }
+
+      const existing = await db
+        .select()
+        .from(decisionAssignments)
+        .where(eq(decisionAssignments.decisionId, decisionId))
+        .then((rows) => rows[0] ?? null);
+      if (existing) {
+        throw conflict("Decision already assigned", { issueId: existing.issueId });
+      }
+
+      const proposal = await getProposalOrThrow(decision.proposalId);
+      const ceo = await findCeoAgent(decision.companyId);
+
+      const recentMessages = decision.roomId
+        ? await db
+            .select()
+            .from(roomMessages)
+            .where(eq(roomMessages.roomId, decision.roomId))
+            .orderBy(desc(roomMessages.createdAt))
+            .limit(10)
+        : [];
+
+      const excerpt = recentMessages
+        .reverse()
+        .map((message) => `- ${message.authorUserId ?? message.authorType}: ${message.body}`)
+        .join("\n");
+
+      const title = data.title?.trim() || proposal.title;
+      const description = [
+        data.description?.trim() || proposal.body || decision.summary,
+        "",
+        `## Decision`,
+        `- Decision ID: ${decision.id}`,
+        `- Proposal ID: ${proposal.id}`,
+        `- Outcome: ${decision.outcome}`,
+        `- Summary: ${decision.summary}`,
+        excerpt ? `\n## Discussion excerpt\n${excerpt}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const issue = await issues.create(decision.companyId, {
+        title,
+        description,
+        status: "todo",
+        priority: "high",
+        assigneeAgentId: ceo.id,
+        createdByUserId: actor.userId,
+        originKind: "conference_room_decision",
+        originId: decision.id,
+      });
+
+      const [assignment] = await db
+        .insert(decisionAssignments)
+        .values({
+          decisionId,
+          companyId: decision.companyId,
+          issueId: issue.id,
+          assigneeAgentId: ceo.id,
+          assignedByUserId: actor.userId,
+        })
+        .returning();
+
+      await appendTimeline({
+        companyId: decision.companyId,
+        proposalId: decision.proposalId,
+        decisionId,
+        eventType: "assigned",
+        actor,
+        payload: { issueId: issue.id, assigneeAgentId: ceo.id },
+      });
+
+      await logActivity(db, {
+        companyId: decision.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "decision.assigned",
+        entityType: "decision",
+        entityId: decisionId,
+        details: { issueId: issue.id, assigneeAgentId: ceo.id },
+      });
+
+      return { assignment, issue, decision };
+    },
+
+    listRoomProposals: async (roomId: string, actor: ActorContext) => {
+      await assertRoomAccess(roomId, actor);
+      const rows = await db
+        .select({
+          proposal: proposals,
+          decisionId: decisions.id,
+        })
+        .from(proposals)
+        .leftJoin(decisions, eq(decisions.proposalId, proposals.id))
+        .where(eq(proposals.roomId, roomId))
+        .orderBy(desc(proposals.createdAt));
+      return rows.map((row) => ({
+        ...row.proposal,
+        decisionId: row.decisionId ?? null,
+      }));
+    },
+  };
+
+  async function thisCreateDefaultRoom(companyId: string, actor: ActorContext) {
+    const [room] = await db
+      .insert(rooms)
+      .values({
+        companyId,
+        title: DEFAULT_ROOM_TITLE,
+        kind: "conference",
+        status: "active",
+        createdByUserId: actor.userId,
+      })
+      .returning();
+
+    if (actor.userId) {
+      await ensureMember(room, actor.userId, "host", actor);
+    }
+
+    await logActivity(db, {
+      companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room.created",
+      entityType: "room",
+      entityId: room.id,
+      details: { title: room.title, default: true },
+    });
+    return room;
+  }
+
+  async function rejectProposal(proposalId: string, actor: ActorContext, note: string | null) {
+    if (!isOwnerOrAdmin(actor)) {
+      throw forbidden("Only Owner/Admin can reject proposals");
+    }
+    const proposal = await getProposalOrThrow(proposalId);
+    if (proposal.roomId) await assertRoomAccess(proposal.roomId, actor);
+    if (!["open", "in_approval"].includes(proposal.status)) {
+      throw unprocessable("Proposal is not open for rejection");
+    }
+
+    const existingDecision = await db
+      .select()
+      .from(decisions)
+      .where(eq(decisions.proposalId, proposalId))
+      .then((rows) => rows[0] ?? null);
+    if (existingDecision) {
+      throw conflict("Decision already recorded for this proposal");
+    }
+
+    const [approval] = await db
+      .insert(proposalApprovals)
+      .values({
+        proposalId,
+        companyId: proposal.companyId,
+        principalType: "user",
+        principalId: actor.userId ?? actor.actorId,
+        value: "rejected",
+        note,
+      })
+      .returning();
+
+    const [updated] = await db
+      .update(proposals)
+      .set({ status: "rejected", updatedAt: new Date() })
+      .where(eq(proposals.id, proposalId))
+      .returning();
+
+    await appendTimeline({
+      companyId: proposal.companyId,
+      proposalId,
+      eventType: "rejected",
+      actor,
+      payload: { approvalId: approval.id, note },
+    });
+
+    if (updated.roomId) {
+      publishRoomLiveEvent({
+        roomId: updated.roomId,
+        companyId: updated.companyId,
+        type: "proposal.updated",
+        payload: { proposal: updated },
+      });
+    }
+
+    await logActivity(db, {
+      companyId: proposal.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "proposal.rejected",
+      entityType: "proposal",
+      entityId: proposalId,
+    });
+
+    return { approval, proposal: updated };
+  }
+
+  async function recordDecisionInternal(
+    proposalId: string,
+    data: RecordDecision,
+    actor: ActorContext,
+  ) {
+    const proposal = await getProposalOrThrow(proposalId);
+    const existing = await db
+      .select()
+      .from(decisions)
+      .where(eq(decisions.proposalId, proposalId))
+      .then((rows) => rows[0] ?? null);
+    if (existing) {
+      throw conflict("Decision is immutable and already recorded", { decisionId: existing.id });
+    }
+
+    if (!["open", "in_approval", "approved"].includes(proposal.status)) {
+      throw unprocessable("Proposal cannot be decided in its current status");
+    }
+
+    const [decision] = await db
+      .insert(decisions)
+      .values({
+        companyId: proposal.companyId,
+        proposalId,
+        roomId: proposal.roomId,
+        summary: data.summary?.trim() || proposal.title,
+        outcome: "approved",
+      })
+      .returning();
+
+    const [updatedProposal] = await db
+      .update(proposals)
+      .set({ status: "approved", updatedAt: new Date() })
+      .where(eq(proposals.id, proposalId))
+      .returning();
+
+    await appendTimeline({
+      companyId: proposal.companyId,
+      proposalId,
+      decisionId: decision.id,
+      eventType: "decision_recorded",
+      actor,
+      payload: { outcome: decision.outcome, summary: decision.summary },
+    });
+
+    if (decision.roomId) {
+      publishRoomLiveEvent({
+        roomId: decision.roomId,
+        companyId: decision.companyId,
+        type: "decision.recorded",
+        payload: { decision, proposal: updatedProposal },
+      });
+    }
+
+    await logActivity(db, {
+      companyId: proposal.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "decision.recorded",
+      entityType: "decision",
+      entityId: decision.id,
+      details: { proposalId },
+    });
+
+    return decision;
+  }
+}

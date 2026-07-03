@@ -2679,6 +2679,134 @@ registry.registerPath({
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
 });
 
+// ─── Conference Room multiplayer (experimental, enableConferenceRoomMultiplayer) ─
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/conference-rooms",
+  tags: ["conference-rooms"],
+  summary: "List conference rooms (creates default room when none exist)",
+  request: { params: z.object({ companyId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/conference-rooms/{roomId}",
+  tags: ["conference-rooms"],
+  summary: "Get conference room detail with active members",
+  request: { params: z.object({ roomId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/conference-rooms/{roomId}/members",
+  tags: ["conference-rooms"],
+  summary: "Invite an existing company member into the room (Owner/Admin)",
+  request: {
+    params: z.object({ roomId: z.string().uuid() }),
+    body: jsonBody(z.object({ userId: z.string(), role: z.enum(["host", "member", "guest"]).optional() })),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
+});
+
+registry.registerPath({
+  method: "delete",
+  path: "/api/conference-rooms/{roomId}/members/{userId}",
+  tags: ["conference-rooms"],
+  summary: "Remove a room member (Owner/Admin)",
+  request: { params: z.object({ roomId: z.string().uuid(), userId: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/conference-rooms/{roomId}/messages",
+  tags: ["conference-rooms"],
+  summary: "List room messages",
+  request: { params: z.object({ roomId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/conference-rooms/{roomId}/messages",
+  tags: ["conference-rooms"],
+  summary: "Post a room message",
+  request: {
+    params: z.object({ roomId: z.string().uuid() }),
+    body: jsonBody(z.object({ body: z.string().min(1) })),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/conference-rooms/{roomId}/live",
+  tags: ["conference-rooms"],
+  summary: "SSE live fan-out for room events",
+  request: { params: z.object({ roomId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/conference-rooms/{roomId}/proposals",
+  tags: ["conference-rooms"],
+  summary: "Create a proposal in a room",
+  request: {
+    params: z.object({ roomId: z.string().uuid() }),
+    body: jsonBody(z.object({ title: z.string().min(1), body: z.string().optional() })),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/proposals/{proposalId}/approvals",
+  tags: ["conference-rooms"],
+  summary: "Submit single-approver approval (Owner/Admin); approved proposals record an immutable decision",
+  request: {
+    params: z.object({ proposalId: z.string().uuid() }),
+    body: jsonBody(z.object({ value: z.enum(["approved", "rejected"]), note: z.string().nullable().optional() })),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/proposals/{proposalId}/decide",
+  tags: ["conference-rooms"],
+  summary: "Record an immutable decision for a proposal (Owner/Admin)",
+  request: {
+    params: z.object({ proposalId: z.string().uuid() }),
+    body: jsonBody(z.object({ summary: z.string().optional() })),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/decisions/{decisionId}",
+  tags: ["conference-rooms"],
+  summary: "Get decision detail with timeline and assignments",
+  request: { params: z.object({ decisionId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/decisions/{decisionId}/assign",
+  tags: ["conference-rooms"],
+  summary: "Assign an approved decision to the company CEO as a normal issue (Owner/Admin)",
+  request: {
+    params: z.object({ decisionId: z.string().uuid() }),
+    body: jsonBody(z.object({ title: z.string().optional(), description: z.string().optional() })),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
+});
+
 // ─── Access / invites / members ───────────────────────────────────────────────
 
 registry.registerPath({

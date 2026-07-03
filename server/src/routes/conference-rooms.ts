@@ -1,0 +1,256 @@
+import { Router } from "express";
+import { eq } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import { decisions, proposals, rooms } from "@paperclipai/db";
+import {
+  assignDecisionSchema,
+  createProposalSchema,
+  createRoomMessageSchema,
+  inviteRoomMemberSchema,
+  recordDecisionSchema,
+  submitProposalApprovalSchema,
+  updateProposalSchema,
+} from "@paperclipai/shared";
+import { conferenceRoomService } from "../services/conference-rooms.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
+import { subscribeRoomLiveEvents } from "../services/room-live-events.js";
+import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+import { notFound } from "../errors.js";
+import type { Response } from "express";
+
+type MembershipLike = {
+  companyId: string;
+  membershipRole?: string | null;
+  status?: string;
+};
+
+function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string) {
+  assertBoard(req);
+  assertCompanyAccess(req, companyId);
+  const info = getActorInfo(req);
+  const memberships = (req.actor.type === "board" ? req.actor.memberships : null) as
+    | MembershipLike[]
+    | null
+    | undefined;
+  const membership = memberships?.find((item) => item.companyId === companyId) ?? null;
+  const isLocalImplicit = req.actor.type === "board" && req.actor.source === "local_implicit";
+
+  return {
+    actorType: info.actorType === "agent" ? ("agent" as const) : ("user" as const),
+    actorId: info.actorId,
+    userId: info.actorType === "user" ? info.actorId : null,
+    membershipRole: membership?.membershipRole ?? null,
+    isLocalImplicit,
+  };
+}
+
+async function assertMultiplayerEnabled(db: Db, res: Response): Promise<boolean> {
+  const experimental = await instanceSettingsService(db).getExperimental();
+  if (experimental.enableConferenceRoomMultiplayer !== true) {
+    res.status(403).json({
+      error: "Conference Room multiplayer is not enabled",
+      code: "FEATURE_DISABLED",
+    });
+    return false;
+  }
+  return true;
+}
+
+async function loadRoom(db: Db, roomId: string) {
+  const room = await db
+    .select()
+    .from(rooms)
+    .where(eq(rooms.id, roomId))
+    .then((rows) => rows[0] ?? null);
+  if (!room) throw notFound("Room not found");
+  return room;
+}
+
+async function loadProposal(db: Db, proposalId: string) {
+  const proposal = await db
+    .select()
+    .from(proposals)
+    .where(eq(proposals.id, proposalId))
+    .then((rows) => rows[0] ?? null);
+  if (!proposal) throw notFound("Proposal not found");
+  return proposal;
+}
+
+async function loadDecision(db: Db, decisionId: string) {
+  const decision = await db
+    .select()
+    .from(decisions)
+    .where(eq(decisions.id, decisionId))
+    .then((rows) => rows[0] ?? null);
+  if (!decision) throw notFound("Decision not found");
+  return decision;
+}
+
+export function conferenceRoomRoutes(db: Db) {
+  const router = Router();
+  const service = conferenceRoomService(db);
+
+  router.get("/companies/:companyId/conference-rooms", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const companyId = req.params.companyId as string;
+    const actor = resolveActor(req, companyId);
+    const result = await service.listRooms(companyId, actor);
+    res.json(result);
+  });
+
+  router.get("/conference-rooms/:roomId", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const detail = await service.getRoom(roomId, actor);
+    res.json(detail);
+  });
+
+  router.post("/conference-rooms/:roomId/members", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = inviteRoomMemberSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const member = await service.inviteMember(roomId, body, actor);
+    res.status(201).json(member);
+  });
+
+  router.delete("/conference-rooms/:roomId/members/:userId", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const userId = req.params.userId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const member = await service.removeMember(roomId, userId, actor);
+    res.json(member);
+  });
+
+  router.get("/conference-rooms/:roomId/messages", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    const messages = await service.listMessages(roomId, actor, Number.isFinite(limit) ? limit : 100);
+    res.json(messages);
+  });
+
+  router.post("/conference-rooms/:roomId/messages", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = createRoomMessageSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const message = await service.postMessage(roomId, body, actor);
+    res.status(201).json(message);
+  });
+
+  router.get("/conference-rooms/:roomId/live", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    await service.getRoom(roomId, actor);
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    res.write(`event: ready\ndata: ${JSON.stringify({ roomId })}\n\n`);
+
+    const unsubscribe = subscribeRoomLiveEvents(roomId, (event) => {
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+
+    const heartbeat = setInterval(() => {
+      res.write(`: ping\n\n`);
+    }, 15_000);
+
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  });
+
+  router.get("/conference-rooms/:roomId/proposals", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const result = await service.listRoomProposals(roomId, actor);
+    res.json(result);
+  });
+
+  router.post("/conference-rooms/:roomId/proposals", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = createProposalSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const proposal = await service.createProposal(roomId, body, actor);
+    res.status(201).json(proposal);
+  });
+
+  router.patch("/proposals/:proposalId", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const proposalId = req.params.proposalId as string;
+    const body = updateProposalSchema.parse(req.body);
+    const proposal = await loadProposal(db, proposalId);
+    const actor = resolveActor(req, proposal.companyId);
+    const updated = await service.updateProposal(proposalId, body, actor);
+    res.json(updated);
+  });
+
+  router.post("/proposals/:proposalId/approvals", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const proposalId = req.params.proposalId as string;
+    const body = submitProposalApprovalSchema.parse(req.body);
+    const proposal = await loadProposal(db, proposalId);
+    const actor = resolveActor(req, proposal.companyId);
+    const result = await service.submitApproval(proposalId, body, actor);
+    res.status(201).json(result);
+  });
+
+  router.post("/proposals/:proposalId/reject", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const proposalId = req.params.proposalId as string;
+    const note = typeof req.body?.note === "string" ? req.body.note : null;
+    const proposal = await loadProposal(db, proposalId);
+    const actor = resolveActor(req, proposal.companyId);
+    const result = await service.rejectProposal(proposalId, actor, note);
+    res.json(result);
+  });
+
+  router.post("/proposals/:proposalId/decide", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const proposalId = req.params.proposalId as string;
+    const body = recordDecisionSchema.parse(req.body ?? {});
+    const proposal = await loadProposal(db, proposalId);
+    const actor = resolveActor(req, proposal.companyId);
+    const decision = await service.recordDecision(proposalId, body, actor);
+    res.status(201).json(decision);
+  });
+
+  router.get("/decisions/:decisionId", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const decisionId = req.params.decisionId as string;
+    const decision = await loadDecision(db, decisionId);
+    const actor = resolveActor(req, decision.companyId);
+    const detail = await service.getDecision(decisionId, actor);
+    res.json(detail);
+  });
+
+  router.post("/decisions/:decisionId/assign", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const decisionId = req.params.decisionId as string;
+    const body = assignDecisionSchema.parse(req.body ?? {});
+    const decision = await loadDecision(db, decisionId);
+    const actor = resolveActor(req, decision.companyId);
+    const result = await service.assignToCeo(decisionId, body, actor);
+    res.status(201).json(result);
+  });
+
+  return router;
+}

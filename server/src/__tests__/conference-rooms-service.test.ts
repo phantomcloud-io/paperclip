@@ -1,0 +1,456 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mockLogActivity = vi.hoisted(() => vi.fn());
+const mockPublishRoomLiveEvent = vi.hoisted(() => vi.fn());
+const mockIssueCreate = vi.hoisted(() => vi.fn());
+
+vi.mock("../services/activity-log.js", () => ({
+  logActivity: mockLogActivity,
+}));
+
+vi.mock("../services/room-live-events.js", () => ({
+  publishRoomLiveEvent: mockPublishRoomLiveEvent,
+}));
+
+vi.mock("../services/issues.js", () => ({
+  issueService: () => ({
+    create: mockIssueCreate,
+  }),
+}));
+
+type Row = Record<string, unknown>;
+
+function createMemoryDb() {
+  const tables = {
+    rooms: [] as Row[],
+    roomMembers: [] as Row[],
+    roomMessages: [] as Row[],
+    proposals: [] as Row[],
+    proposalApprovals: [] as Row[],
+    decisions: [] as Row[],
+    decisionTimelineEvents: [] as Row[],
+    decisionAssignments: [] as Row[],
+    companyMemberships: [] as Row[],
+    agents: [] as Row[],
+  };
+
+  function matches(row: Row, where: Row) {
+    return Object.entries(where).every(([key, value]) => row[key] === value);
+  }
+
+  const db = {
+    _tables: tables,
+    select: () => {
+      let source: Row[] = [];
+      let whereClause: Row | null = null;
+      let orderDesc = false;
+      let limitCount: number | null = null;
+      let joinDecision = false;
+
+      const builder: any = {
+        from: (table: { __name: string }) => {
+          source = tables[table.__name as keyof typeof tables] ?? [];
+          return builder;
+        },
+        leftJoin: () => {
+          joinDecision = true;
+          return builder;
+        },
+        where: (clause: Row) => {
+          whereClause = clause;
+          return builder;
+        },
+        orderBy: (...args: unknown[]) => {
+          orderDesc = Boolean(args[0] && (args[0] as { desc?: boolean }).desc);
+          return builder;
+        },
+        limit: (n: number) => {
+          limitCount = n;
+          return builder;
+        },
+        then: (resolve: (rows: Row[]) => unknown) => {
+          let rows = [...source];
+          if (whereClause) {
+            rows = rows.filter((row) => matches(row, whereClause!));
+          }
+          if (joinDecision) {
+            rows = rows.map((proposal) => ({
+              proposal,
+              decisionId:
+                tables.decisions.find((decision) => decision.proposalId === proposal.id)?.id ?? null,
+            }));
+          }
+          if (orderDesc) rows.reverse();
+          if (limitCount != null) rows = rows.slice(0, limitCount);
+          return Promise.resolve(resolve(rows));
+        },
+      };
+      return builder;
+    },
+    insert: (table: { __name: string }) => ({
+      values: (values: Row) => ({
+        returning: async () => {
+          const row = {
+            id: values.id ?? `${table.__name}-${tables[table.__name as keyof typeof tables].length + 1}`,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+            ...values,
+          };
+          tables[table.__name as keyof typeof tables].push(row);
+          return [row];
+        },
+      }),
+    }),
+    update: (table: { __name: string }) => ({
+      set: (values: Row) => ({
+        where: (clause: Row) => ({
+          returning: async () => {
+            const rows = tables[table.__name as keyof typeof tables];
+            const idx = rows.findIndex((row) => matches(row, clause));
+            if (idx < 0) return [];
+            rows[idx] = { ...rows[idx], ...values };
+            return [rows[idx]];
+          },
+        }),
+      }),
+    }),
+  };
+
+  return db;
+}
+
+function col(field: string) {
+  return { field };
+}
+
+function table(name: string, fields: string[]) {
+  const obj: Record<string, unknown> = { __name: name };
+  for (const field of fields) obj[field] = col(field);
+  return obj;
+}
+
+vi.mock("@paperclipai/db", () => ({
+  rooms: table("rooms", [
+    "id",
+    "companyId",
+    "title",
+    "kind",
+    "status",
+    "standingIssueId",
+    "createdByUserId",
+  ]),
+  roomMembers: table("roomMembers", [
+    "id",
+    "roomId",
+    "companyId",
+    "userId",
+    "role",
+    "joinedAt",
+    "leftAt",
+  ]),
+  roomMessages: table("roomMessages", [
+    "id",
+    "roomId",
+    "companyId",
+    "authorType",
+    "authorUserId",
+    "body",
+    "createdAt",
+  ]),
+  proposals: table("proposals", [
+    "id",
+    "companyId",
+    "roomId",
+    "source",
+    "title",
+    "body",
+    "status",
+    "createdByUserId",
+    "createdAt",
+    "updatedAt",
+  ]),
+  proposalApprovals: table("proposalApprovals", [
+    "id",
+    "proposalId",
+    "companyId",
+    "principalType",
+    "principalId",
+    "value",
+    "note",
+  ]),
+  decisions: table("decisions", [
+    "id",
+    "companyId",
+    "proposalId",
+    "roomId",
+    "summary",
+    "outcome",
+    "createdAt",
+  ]),
+  decisionTimelineEvents: table("decisionTimelineEvents", [
+    "id",
+    "companyId",
+    "decisionId",
+    "proposalId",
+    "eventType",
+    "actorType",
+    "actorId",
+    "payload",
+    "createdAt",
+  ]),
+  decisionAssignments: table("decisionAssignments", [
+    "id",
+    "decisionId",
+    "companyId",
+    "issueId",
+    "assigneeAgentId",
+    "assignedByUserId",
+  ]),
+  companyMemberships: table("companyMemberships", [
+    "id",
+    "companyId",
+    "principalType",
+    "principalId",
+    "status",
+    "membershipRole",
+  ]),
+  agents: table("agents", ["id", "companyId", "role", "name"]),
+}));
+
+vi.mock("drizzle-orm", () => ({
+  and: (...args: Row[]) => Object.assign({}, ...args),
+  eq: (column: { field: string }, value: unknown) => ({ [column.field]: value }),
+  isNull: (column: { field: string }) => ({ [column.field]: null }),
+  asc: (column: { field: string }) => ({ field: column.field, desc: false }),
+  desc: (column: { field: string }) => ({ field: column.field, desc: true }),
+}));
+
+describe("conferenceRoomService", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIssueCreate.mockResolvedValue({
+      id: "issue-1",
+      identifier: "PHA-900",
+      title: "Ship v2",
+    });
+  });
+
+  it("forbids operator from assigning to CEO", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: null,
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomMembers.push({
+      id: "rm-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      userId: "operator-1",
+      role: "member",
+      leftAt: null,
+    });
+    db._tables.decisions.push({
+      id: "decision-1",
+      companyId: "company-1",
+      proposalId: "proposal-1",
+      roomId: "room-1",
+      summary: "Ship v2",
+      outcome: "approved",
+    });
+    db._tables.proposals.push({
+      id: "proposal-1",
+      companyId: "company-1",
+      roomId: "room-1",
+      title: "Ship v2",
+      body: "Do it",
+      status: "approved",
+      source: "conference_room",
+      createdByUserId: "operator-1",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+
+    await expect(
+      service.assignToCeo(
+        "decision-1",
+        {},
+        {
+          actorType: "user",
+          actorId: "operator-1",
+          userId: "operator-1",
+          membershipRole: "operator",
+          isLocalImplicit: false,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(mockIssueCreate).not.toHaveBeenCalled();
+  });
+
+  it("records an immutable decision and rejects a second decide", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: null,
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomMembers.push({
+      id: "rm-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      userId: "owner-1",
+      role: "host",
+      leftAt: null,
+    });
+    db._tables.proposals.push({
+      id: "proposal-1",
+      companyId: "company-1",
+      roomId: "room-1",
+      title: "Ship v2",
+      body: "Do it",
+      status: "open",
+      source: "conference_room",
+      createdByUserId: "owner-1",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+    const owner = {
+      actorType: "user" as const,
+      actorId: "owner-1",
+      userId: "owner-1",
+      membershipRole: "owner",
+      isLocalImplicit: false,
+    };
+
+    const decision = await service.recordDecision("proposal-1", { summary: "Approved ship" }, owner);
+    expect(decision.summary).toBe("Approved ship");
+    expect(db._tables.decisions).toHaveLength(1);
+
+    await expect(
+      service.recordDecision("proposal-1", { summary: "Try again" }, owner),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(db._tables.decisions).toHaveLength(1);
+  });
+
+  it("owner assign-to-CEO creates a normal issue linked to the decision", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: null,
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomMembers.push({
+      id: "rm-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      userId: "owner-1",
+      role: "host",
+      leftAt: null,
+    });
+    db._tables.proposals.push({
+      id: "proposal-1",
+      companyId: "company-1",
+      roomId: "room-1",
+      title: "Ship v2",
+      body: "Do it",
+      status: "approved",
+      source: "conference_room",
+      createdByUserId: "owner-1",
+    });
+    db._tables.decisions.push({
+      id: "decision-1",
+      companyId: "company-1",
+      proposalId: "proposal-1",
+      roomId: "room-1",
+      summary: "Ship v2",
+      outcome: "approved",
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+
+    const result = await service.assignToCeo(
+      "decision-1",
+      {},
+      {
+        actorType: "user",
+        actorId: "owner-1",
+        userId: "owner-1",
+        membershipRole: "owner",
+        isLocalImplicit: false,
+      },
+    );
+
+    expect(mockIssueCreate).toHaveBeenCalledWith(
+      "company-1",
+      expect.objectContaining({
+        title: "Ship v2",
+        assigneeAgentId: "ceo-1",
+        originKind: "conference_room_decision",
+        originId: "decision-1",
+        status: "todo",
+      }),
+    );
+    expect(result.assignment.issueId).toBe("issue-1");
+    expect(result.assignment.assigneeAgentId).toBe("ceo-1");
+    expect(db._tables.decisionAssignments).toHaveLength(1);
+  });
+
+  it("rejects room invite for non-company members", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: null,
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomMembers.push({
+      id: "rm-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      userId: "owner-1",
+      role: "host",
+      leftAt: null,
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+
+    await expect(
+      service.inviteMember(
+        "room-1",
+        { userId: "stranger-1", role: "member" },
+        {
+          actorType: "user",
+          actorId: "owner-1",
+          userId: "owner-1",
+          membershipRole: "owner",
+          isLocalImplicit: false,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+});

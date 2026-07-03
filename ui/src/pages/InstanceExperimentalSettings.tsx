@@ -33,6 +33,7 @@ function formatRecoveryState(state: string) {
 
 // PAP-11233: keep Conference Room code intact, but hide the user-facing opt-in for now.
 const SHOW_CONFERENCE_ROOM_EXPERIMENTAL_SETTING = false;
+const SHOW_CONFERENCE_ROOM_MULTIPLAYER_SETTING = true;
 
 function RecoveryPreviewDialog({
   preview,
@@ -237,6 +238,8 @@ export function InstanceExperimentalSettings() {
   const enableStreamlinedLeftNavigation =
     experimentalQuery.data?.enableStreamlinedLeftNavigation !== false;
   const enableConferenceRoomChat = experimentalQuery.data?.enableConferenceRoomChat === true;
+  const enableConferenceRoomMultiplayer =
+    experimentalQuery.data?.enableConferenceRoomMultiplayer === true;
   const enableIssuePlanDecompositions =
     experimentalQuery.data?.enableIssuePlanDecompositions === true;
   const enableExperimentalFileViewer =
@@ -435,6 +438,31 @@ export function InstanceExperimentalSettings() {
               }
               disabled={toggleMutation.isPending}
               aria-label="Toggle conference room chat experimental setting"
+            />
+          </div>
+        </section>
+      ) : null}
+
+      {SHOW_CONFERENCE_ROOM_MULTIPLAYER_SETTING ? (
+        <section className="rounded-xl border border-border bg-card p-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <h2 className="text-sm font-semibold">Conference Room Multiplayer</h2>
+              <p className="max-w-2xl text-sm text-muted-foreground">
+                Shared company Conference Room with live transcript, invite for existing company members, proposals,
+                single-approver decisions, and Assign to CEO. Does not invite agents (R2) or call Phantom (R3). When
+                off, the solo concierge remains available behind Conference Room Chat on local_trusted instances.
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={enableConferenceRoomMultiplayer}
+              onCheckedChange={() =>
+                toggleMutation.mutate({
+                  enableConferenceRoomMultiplayer: !enableConferenceRoomMultiplayer,
+                })
+              }
+              disabled={toggleMutation.isPending}
+              aria-label="Toggle conference room multiplayer experimental setting"
             />
           </div>
         </section>

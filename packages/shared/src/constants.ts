@@ -267,6 +267,7 @@ export const ISSUE_ORIGIN_KINDS = [
   "stranded_issue_recovery",
   "task_watchdog",
   TASK_WATCHDOG_PRODUCT_BUG_ORIGIN_KIND,
+  "conference_room_decision",
 ] as const;
 export type BuiltInIssueOriginKind = (typeof ISSUE_ORIGIN_KINDS)[number];
 export type PluginIssueOriginKind = `plugin:${string}`;
@@ -804,6 +805,56 @@ export const HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS: Record<HumanCompanyMembership
   operator: "Operator",
   viewer: "Viewer",
 };
+
+export const ROOM_KINDS = ["conference", "executive", "engineering", "marketing", "sales", "rnd"] as const;
+export type RoomKind = (typeof ROOM_KINDS)[number];
+
+export const ROOM_STATUSES = ["active", "archived"] as const;
+export type RoomStatus = (typeof ROOM_STATUSES)[number];
+
+export const ROOM_MEMBER_ROLES = ["host", "member", "guest"] as const;
+export type RoomMemberRole = (typeof ROOM_MEMBER_ROLES)[number];
+
+export const ROOM_MESSAGE_AUTHOR_TYPES = ["user", "agent", "system"] as const;
+export type RoomMessageAuthorType = (typeof ROOM_MESSAGE_AUTHOR_TYPES)[number];
+
+export const PROPOSAL_STATUSES = [
+  "draft",
+  "open",
+  "in_approval",
+  "approved",
+  "rejected",
+  "withdrawn",
+] as const;
+export type ProposalStatus = (typeof PROPOSAL_STATUSES)[number];
+
+export const PROPOSAL_SOURCES = ["conference_room", "manual", "api"] as const;
+export type ProposalSource = (typeof PROPOSAL_SOURCES)[number];
+
+export const PROPOSAL_APPROVAL_VALUES = ["approved", "rejected"] as const;
+export type ProposalApprovalValue = (typeof PROPOSAL_APPROVAL_VALUES)[number];
+
+export const DECISION_OUTCOMES = ["approved", "rejected"] as const;
+export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
+
+export const DECISION_TIMELINE_EVENT_TYPES = [
+  "proposal_created",
+  "approved",
+  "rejected",
+  "decision_recorded",
+  "assigned",
+] as const;
+export type DecisionTimelineEventType = (typeof DECISION_TIMELINE_EVENT_TYPES)[number];
+
+export const ROOM_LIVE_EVENT_TYPES = [
+  "message.created",
+  "member.joined",
+  "member.left",
+  "proposal.updated",
+  "decision.recorded",
+  "timeline.appended",
+] as const;
+export type RoomLiveEventType = (typeof ROOM_LIVE_EVENT_TYPES)[number];
 
 export const INSTANCE_USER_ROLES = ["instance_admin"] as const;
 export type InstanceUserRole = (typeof INSTANCE_USER_ROLES)[number];

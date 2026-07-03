@@ -1,0 +1,67 @@
+import type {
+  AssignDecision,
+  CreateProposal,
+  CreateRoomMessage,
+  DecisionAssignment,
+  DecisionDetail,
+  InviteRoomMember,
+  Proposal,
+  Room,
+  RoomDetail,
+  RoomMember,
+  RoomMessage,
+  SubmitProposalApproval,
+} from "@paperclipai/shared";
+import { api } from "./client";
+
+export type AssignToCeoResult = {
+  assignment: DecisionAssignment;
+  issue: { id: string; identifier: string | null; title: string };
+  decision: { id: string; summary: string; outcome: string };
+};
+
+export type ApprovalResult = {
+  approval: { id: string; value: string };
+  proposal: Proposal;
+  decision?: { id: string; summary: string; outcome: string };
+};
+
+export const conferenceRoomsApi = {
+  list: (companyId: string) =>
+    api.get<Room[]>(`/companies/${companyId}/conference-rooms`),
+
+  get: (roomId: string) =>
+    api.get<RoomDetail>(`/conference-rooms/${roomId}`),
+
+  inviteMember: (roomId: string, body: InviteRoomMember) =>
+    api.post<RoomMember>(`/conference-rooms/${roomId}/members`, body),
+
+  removeMember: (roomId: string, userId: string) =>
+    api.delete<RoomMember>(`/conference-rooms/${roomId}/members/${userId}`),
+
+  listMessages: (roomId: string) =>
+    api.get<RoomMessage[]>(`/conference-rooms/${roomId}/messages`),
+
+  postMessage: (roomId: string, body: CreateRoomMessage) =>
+    api.post<RoomMessage>(`/conference-rooms/${roomId}/messages`, body),
+
+  listProposals: (roomId: string) =>
+    api.get<Proposal[]>(`/conference-rooms/${roomId}/proposals`),
+
+  createProposal: (roomId: string, body: CreateProposal) =>
+    api.post<Proposal>(`/conference-rooms/${roomId}/proposals`, body),
+
+  submitApproval: (proposalId: string, body: SubmitProposalApproval) =>
+    api.post<ApprovalResult>(`/proposals/${proposalId}/approvals`, body),
+
+  rejectProposal: (proposalId: string, note?: string) =>
+    api.post<{ proposal: Proposal }>(`/proposals/${proposalId}/reject`, { note }),
+
+  getDecision: (decisionId: string) =>
+    api.get<DecisionDetail>(`/decisions/${decisionId}`),
+
+  assignToCeo: (decisionId: string, body: AssignDecision = {}) =>
+    api.post<AssignToCeoResult>(`/decisions/${decisionId}/assign`, body),
+
+  liveUrl: (roomId: string) => `/api/conference-rooms/${roomId}/live`,
+};

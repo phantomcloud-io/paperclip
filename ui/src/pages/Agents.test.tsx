@@ -203,6 +203,7 @@ function makeInstanceSettings({
       enableIsolatedWorkspaces: true,
       enableStreamlinedLeftNavigation: false,
       enableConferenceRoomChat: false,
+      enableConferenceRoomMultiplayer: false,
       enableTaskWatchdogs: true,
       enableIssuePlanDecompositions: true,
       enableExperimentalFileViewer: false,

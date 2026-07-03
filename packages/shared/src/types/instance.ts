@@ -50,6 +50,7 @@ export interface InstanceExperimentalSettings {
   enableStreamlinedLeftNavigation: boolean;
   enablePipelines: boolean;
   enableConferenceRoomChat: boolean;
+  enableConferenceRoomMultiplayer: boolean;
   enableTaskWatchdogs: boolean;
   enableIssuePlanDecompositions: boolean;
   enableExperimentalFileViewer: boolean;

@@ -62,8 +62,11 @@ describe("ConferenceRoomChatGate (PAP-137)", () => {
     vi.clearAllMocks();
   });
 
-  it("redirects to the company home when the flag is off", async () => {
-    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableConferenceRoomChat: false });
+  it("redirects to the company home when both flags are off", async () => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({
+      enableConferenceRoomChat: false,
+      enableConferenceRoomMultiplayer: false,
+    });
     await renderGate();
 
     const navigate = container.querySelector('[data-testid="navigate"]');
@@ -72,8 +75,22 @@ describe("ConferenceRoomChatGate (PAP-137)", () => {
     expect(container.querySelector('[data-testid="outlet"]')).toBeNull();
   });
 
-  it("renders the gated routes when the flag is on", async () => {
-    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableConferenceRoomChat: true });
+  it("renders the gated routes when the chat flag is on", async () => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({
+      enableConferenceRoomChat: true,
+      enableConferenceRoomMultiplayer: false,
+    });
+    await renderGate();
+
+    expect(container.querySelector('[data-testid="outlet"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="navigate"]')).toBeNull();
+  });
+
+  it("renders the gated routes when the multiplayer flag is on", async () => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({
+      enableConferenceRoomChat: false,
+      enableConferenceRoomMultiplayer: true,
+    });
     await renderGate();
 
     expect(container.querySelector('[data-testid="outlet"]')).not.toBeNull();

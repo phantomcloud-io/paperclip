@@ -6,6 +6,8 @@ import {
   useCallback,
   useMemo,
 } from "react";
+import { useConferenceRoomMultiplayerEnabled } from "../hooks/useConferenceRoomMultiplayerEnabled";
+import { ConferenceRoomMultiplayer } from "./ConferenceRoomMultiplayer";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
@@ -101,6 +103,14 @@ function TypingBubble() {
 }
 
 export function BoardChat() {
+  const multiplayer = useConferenceRoomMultiplayerEnabled();
+  if (multiplayer.loaded && multiplayer.enabled) {
+    return <ConferenceRoomMultiplayer />;
+  }
+  return <BoardChatSolo />;
+}
+
+function BoardChatSolo() {
   const { selectedCompanyId, selectedCompany } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const queryClient = useQueryClient();

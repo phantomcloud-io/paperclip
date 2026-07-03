@@ -20,6 +20,7 @@ describe("instance settings service", () => {
       enableIsolatedWorkspaces: true,
       enableStreamlinedLeftNavigation: true,
       enableConferenceRoomChat: false,
+      enableConferenceRoomMultiplayer: false,
       enableExternalObjects: false,
       enablePipelines: false,
       enableIssuePlanDecompositions: true,
@@ -39,6 +40,14 @@ describe("instance settings service", () => {
     // Rows persisted before the flag existed (PAP-137) must normalize to off.
     expect(
       normalizeExperimentalSettings({ enableStreamlinedLeftNavigation: true }).enableConferenceRoomChat,
+    ).toBe(false);
+  });
+
+  it("defaults enableConferenceRoomMultiplayer to false for empty and legacy stored settings", () => {
+    expect(normalizeExperimentalSettings(undefined).enableConferenceRoomMultiplayer).toBe(false);
+    expect(normalizeExperimentalSettings({}).enableConferenceRoomMultiplayer).toBe(false);
+    expect(
+      normalizeExperimentalSettings({ enableConferenceRoomChat: true }).enableConferenceRoomMultiplayer,
     ).toBe(false);
   });
 

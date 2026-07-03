@@ -29,6 +29,9 @@ const mockDialogState = vi.hoisted(() => ({ onboardingOpen: false }));
 vi.mock("../api/agents", () => ({ agentsApi: mockAgentsApi }));
 vi.mock("../api/goals", () => ({ goalsApi: mockGoalsApi }));
 vi.mock("../api/issues", () => ({ issuesApi: mockIssuesApi }));
+vi.mock("../hooks/useConferenceRoomMultiplayerEnabled", () => ({
+  useConferenceRoomMultiplayerEnabled: () => ({ enabled: false, loaded: true }),
+}));
 
 vi.mock("../context/CompanyContext", () => ({
   useCompany: () => ({

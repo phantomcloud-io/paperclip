@@ -67,7 +67,9 @@ export function Sidebar() {
   // Conference Room Chat flag (PAP-136/PAP-137): the Conference Room nav item
   // is a new surface, hidden entirely while the flag is off (same no-flash
   // pattern as showWorkspacesLink above).
-  const conferenceRoomChatEnabled = experimentalSettings?.enableConferenceRoomChat === true;
+  const conferenceRoomChatEnabled =
+    experimentalSettings?.enableConferenceRoomChat === true ||
+    experimentalSettings?.enableConferenceRoomMultiplayer === true;
 
   const pluginContext = {
     companyId: selectedCompanyId,

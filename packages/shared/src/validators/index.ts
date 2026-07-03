@@ -637,3 +637,20 @@ export {
   type SetPluginState,
   type ListPluginState,
 } from "./plugin.js";
+
+export {
+  createRoomMessageSchema,
+  inviteRoomMemberSchema,
+  createProposalSchema,
+  updateProposalSchema,
+  submitProposalApprovalSchema,
+  recordDecisionSchema,
+  assignDecisionSchema,
+  type CreateRoomMessage,
+  type InviteRoomMember,
+  type CreateProposal,
+  type UpdateProposal,
+  type SubmitProposalApproval,
+  type RecordDecision,
+  type AssignDecision,
+} from "./conference-room.js";
