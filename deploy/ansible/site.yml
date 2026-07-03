@@ -1,0 +1,21 @@
+---
+- name: Provision Paperclip EC2
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - group_vars/paperclip/vars.yml
+    - group_vars/paperclip/vault.yml
+  roles:
+    - role: aws_ec2
+      when: paperclip_state == 'present' or paperclip_state == 'absent'
+
+- name: Configure Paperclip host
+  hosts: paperclip
+  gather_facts: true
+  vars_files:
+    - group_vars/paperclip/vars.yml
+    - group_vars/paperclip/vault.yml
+  roles:
+    - role: paperclip_host
+      when: paperclip_state == 'present'

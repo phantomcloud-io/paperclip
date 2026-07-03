@@ -1,0 +1,35 @@
+---
+aws_region: us-east-1
+paperclip_state: present
+
+ec2_instance_name: paperclip-control-plane
+ec2_instance_type: t4g.small
+ec2_ami_owner: "099720109477"
+ec2_ami_name: "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*"
+ec2_key_name: distributed-service-key
+ec2_volume_size_gb: 30
+ec2_iam_instance_profile: paperclip-ec2-ssm-role
+
+vpc_id: vpc-9b840ce1
+ec2_subnet_id: subnet-d4a5d9b3
+
+ec2_security_group_ids:
+  - sg-0474b72e073dd2299   # common-ports
+  - sg-05dcf4d5760081ab4   # developer access
+
+allocate_elastic_ip: true
+
+paperclip_domain: paperclip.phantomcloud.io
+paperclip_public_url: "https://{{ paperclip_domain }}"
+paperclip_repo_url: https://github.com/PhantomOrganization/paperclip.git
+paperclip_repo_version: main
+paperclip_install_dir: /opt/paperclip/src
+paperclip_data_dir: /opt/paperclip/data/docker-paperclip
+
+paperclip_deployment_mode: authenticated
+paperclip_deployment_exposure: public
+paperclip_google_hd: phantomcloud.io
+paperclip_auth_disable_sign_up: false
+
+paperclip_port: 3100
+caddy_email: admin@phantomcloud.io

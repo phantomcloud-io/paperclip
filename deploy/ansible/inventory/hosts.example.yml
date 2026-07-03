@@ -1,0 +1,9 @@
+all:
+  children:
+    paperclip:
+      hosts:
+        paperclip-prod:
+          ansible_host: "{{ paperclip_public_ip | default('SET_AFTER_PROVISION') }}"
+      vars:
+        ansible_user: ubuntu
+        ansible_ssh_private_key_file: ~/.ssh/distributed-service-key.pem

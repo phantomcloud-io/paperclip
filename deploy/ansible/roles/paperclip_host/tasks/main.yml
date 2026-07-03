@@ -1,0 +1,72 @@
+---
+- name: Install packages
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-compose-v2
+      - git
+      - caddy
+      - amazon-ssm-agent
+    state: present
+    update_cache: true
+
+- name: Enable Docker and SSM agent
+  ansible.builtin.service:
+    name: "{{ item }}"
+    state: started
+    enabled: true
+  loop:
+    - docker
+    - amazon-ssm-agent
+
+- name: Create data directory
+  ansible.builtin.file:
+    path: "{{ paperclip_data_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: Clone Paperclip
+  ansible.builtin.git:
+    repo: "{{ paperclip_repo_url }}"
+    dest: "{{ paperclip_install_dir }}"
+    version: "{{ paperclip_repo_version }}"
+    force: true
+
+- name: Deploy env file
+  ansible.builtin.template:
+    src: paperclip.env.j2
+    dest: /opt/paperclip/paperclip.env
+    mode: "0600"
+
+- name: Deploy Caddyfile
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: /etc/caddy/Caddyfile
+    mode: "0644"
+  notify: Reload caddy
+
+- name: Start Paperclip via Docker Compose
+  ansible.builtin.shell: |
+    set -euo pipefail
+    set -a
+    source /opt/paperclip/paperclip.env
+    set +a
+    export BETTER_AUTH_SECRET
+    docker compose -f docker/docker-compose.quickstart.yml up -d --build
+  args:
+    chdir: "{{ paperclip_install_dir }}"
+    executable: /bin/bash
+  register: compose_up
+  changed_when: compose_up.rc == 0
+
+- name: Enable Caddy
+  ansible.builtin.service:
+    name: caddy
+    state: started
+    enabled: true
+
+handlers:
+  - name: Reload caddy
+    ansible.builtin.service:
+      name: caddy
+      state: reloaded

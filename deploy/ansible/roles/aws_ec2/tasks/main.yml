@@ -1,0 +1,112 @@
+---
+- name: Ensure SSM IAM role and instance profile
+  amazon.aws.iam_role:
+    name: "{{ ec2_iam_instance_profile }}"
+    assume_role_policy_document: |
+      {
+        "Version": "2012-10-17",
+        "Statement": [{
+          "Effect": "Allow",
+          "Principal": { "Service": "ec2.amazonaws.com" },
+          "Action": "sts:AssumeRole"
+        }]
+      }
+    managed_policy:
+      - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+    create_instance_profile: true
+    state: present
+  when: paperclip_state == 'present'
+
+- name: Resolve Ubuntu 24.04 ARM64 AMI
+  amazon.aws.ec2_ami_info:
+    region: "{{ aws_region }}"
+    owners: ["{{ ec2_ami_owner }}"]
+    filters:
+      name: "{{ ec2_ami_name }}"
+      architecture: arm64
+      state: available
+  register: ami_info
+  when: paperclip_state == 'present'
+
+- name: Set AMI id
+  ansible.builtin.set_fact:
+    ec2_ami_id: "{{ (ami_info.images | sort(attribute='creation_date') | last).image_id }}"
+  when: paperclip_state == 'present'
+
+- name: Launch EC2 instance
+  amazon.aws.ec2_instance:
+    region: "{{ aws_region }}"
+    name: "{{ ec2_instance_name }}"
+    key_name: "{{ ec2_key_name }}"
+    instance_type: "{{ ec2_instance_type }}"
+    image_id: "{{ ec2_ami_id }}"
+    vpc_subnet_id: "{{ ec2_subnet_id }}"
+    security_group_ids: "{{ ec2_security_group_ids }}"
+    iam_instance_profile: "{{ ec2_iam_instance_profile }}"
+    network:
+      assign_public_ip: true
+    volumes:
+      - device_name: /dev/sda1
+        ebs:
+          volume_size: "{{ ec2_volume_size_gb }}"
+          volume_type: gp3
+          delete_on_termination: true
+    tags:
+      Name: "{{ ec2_instance_name }}"
+      Role: paperclip-control-plane
+    wait: true
+    state: running
+  register: ec2
+  when: paperclip_state == 'present'
+
+- name: Allocate Elastic IP
+  amazon.aws.ec2_eip:
+    region: "{{ aws_region }}"
+    state: present
+    in_vpc: true
+  register: eip
+  when:
+    - paperclip_state == 'present'
+    - allocate_elastic_ip | bool
+
+- name: Associate Elastic IP
+  amazon.aws.ec2_eip:
+    region: "{{ aws_region }}"
+    device_id: "{{ ec2.instances[0].instance_id }}"
+    public_ip: "{{ eip.public_ip }}"
+    state: present
+  when:
+    - paperclip_state == 'present'
+    - allocate_elastic_ip | bool
+
+- name: Set public IP
+  ansible.builtin.set_fact:
+    paperclip_public_ip: "{{ eip.public_ip if (allocate_elastic_ip | bool) else ec2.instances[0].public_ip_address }}"
+  when: paperclip_state == 'present'
+
+- name: Register instance id for SSM
+  ansible.builtin.set_fact:
+    paperclip_instance_id: "{{ ec2.instances[0].instance_id }}"
+  when: paperclip_state == 'present'
+
+- name: Add dynamic host
+  ansible.builtin.add_host:
+    name: paperclip-prod
+    groups: paperclip
+    ansible_host: "{{ paperclip_public_ip }}"
+  when: paperclip_state == 'present'
+
+- name: Wait for SSH
+  ansible.builtin.wait_for:
+    host: "{{ paperclip_public_ip }}"
+    port: 22
+    delay: 15
+    timeout: 300
+  when: paperclip_state == 'present'
+
+- name: Show SSM connect hint
+  ansible.builtin.debug:
+    msg: >-
+      EC2 ready. SSM: aws ssm start-session --target {{ paperclip_instance_id }}.
+      DNS: point {{ paperclip_domain }} to {{ paperclip_public_ip }}.
+  when: paperclip_state == 'present'

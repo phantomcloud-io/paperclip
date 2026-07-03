@@ -1,0 +1,10 @@
+---
+# Copy to vault.yml, fill in, then encrypt:
+#   cp vault.example.yml vault.yml
+#   ansible-vault encrypt group_vars/paperclip/vault.yml
+#
+# Generate auth secret: openssl rand -hex 32
+
+vault_better_auth_secret: "REPLACE_ME"
+vault_google_client_id: ""
+vault_google_client_secret: ""
