@@ -3,7 +3,7 @@ aws_region: us-east-1
 paperclip_state: present
 
 ec2_instance_name: paperclip-control-plane
-ec2_instance_type: t4g.small
+ec2_instance_type: t4g.medium
 ec2_ami_owner: "099720109477"
 ec2_ami_name: "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*"
 # Optional launch keypair (instance still gets access via SSM-injected pubkey below).
