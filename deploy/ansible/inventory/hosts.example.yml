@@ -1,9 +1,10 @@
+---
+# Hosts are added dynamically by the aws_ec2 role after EC2 is provisioned.
+# Keep this group defined so the configure play can target `paperclip`.
 all:
   children:
     paperclip:
-      hosts:
-        paperclip-prod:
-          ansible_host: "{{ paperclip_public_ip | default('SET_AFTER_PROVISION') }}"
+      hosts: {}
       vars:
         ansible_user: ubuntu
         ansible_ssh_private_key_file: ~/.ssh/distributed-service-key.pem

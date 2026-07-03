@@ -6,31 +6,78 @@
       - docker-compose-v2
       - git
       - caddy
-      - amazon-ssm-agent
     state: present
     update_cache: true
 
-- name: Enable Docker and SSM agent
+# SSM Agent is preinstalled on Ubuntu AWS AMIs (snap). Do not apt-install it.
+
+- name: Enable Docker
   ansible.builtin.service:
-    name: "{{ item }}"
+    name: docker
     state: started
     enabled: true
-  loop:
-    - docker
-    - amazon-ssm-agent
 
-- name: Create data directory
+- name: Create install and data directories
   ansible.builtin.file:
-    path: "{{ paperclip_data_dir }}"
+    path: "{{ item }}"
     state: directory
-    mode: "0750"
+    owner: "{{ paperclip_ssh_user }}"
+    group: "{{ paperclip_ssh_user }}"
+    mode: "0755"
+  loop:
+    - /opt/paperclip
+    - "{{ paperclip_install_dir }}"
+    - "{{ paperclip_data_dir }}"
 
-- name: Clone Paperclip
+# rsync: copy local checkout from the control node (no GitHub access on EC2).
+- name: Sync Paperclip source from control node
+  ansible.posix.synchronize:
+    src: "{{ paperclip_local_src }}/"
+    dest: "{{ paperclip_install_dir }}/"
+    delete: true
+    rsync_opts:
+      - "--exclude=.git"
+      - "--exclude=node_modules"
+      - "--exclude=**/node_modules"
+      - "--exclude=data"
+      - "--exclude=.env"
+      - "--exclude=deploy/ansible/group_vars/paperclip/vault.yml"
+  when: paperclip_deploy_mode | default('git') == 'rsync'
+
+# git: clone on EC2 with the phantom private key (public key must be a GitHub
+# deploy key or user SSH key). Key is only used for this install path — not
+# injected into Paperclip agent runtime.
+- name: Install GitHub SSH key on host
+  ansible.builtin.copy:
+    src: "{{ paperclip_ssh_private_key_file }}"
+    dest: "{{ paperclip_github_key_path }}"
+    owner: "{{ paperclip_ssh_user }}"
+    group: "{{ paperclip_ssh_user }}"
+    mode: "0600"
+  when: paperclip_deploy_mode | default('git') == 'git'
+
+# Prior failed runs may have left a root-owned partial tree that ubuntu cannot replace.
+- name: Ensure /opt/paperclip tree owned by deploy user
+  ansible.builtin.file:
+    path: /opt/paperclip
+    state: directory
+    owner: "{{ paperclip_ssh_user }}"
+    group: "{{ paperclip_ssh_user }}"
+    mode: "0755"
+    recurse: true
+  when: paperclip_deploy_mode | default('git') == 'git'
+
+- name: Clone Paperclip from GitHub
   ansible.builtin.git:
     repo: "{{ paperclip_repo_url }}"
     dest: "{{ paperclip_install_dir }}"
     version: "{{ paperclip_repo_version }}"
     force: true
+    key_file: "{{ paperclip_github_key_path }}"
+    accept_hostkey: true
+  become: true
+  become_user: "{{ paperclip_ssh_user }}"
+  when: paperclip_deploy_mode | default('git') == 'git'
 
 - name: Deploy env file
   ansible.builtin.template:
@@ -64,9 +111,3 @@
     name: caddy
     state: started
     enabled: true
-
-handlers:
-  - name: Reload caddy
-    ansible.builtin.service:
-      name: caddy
-      state: reloaded

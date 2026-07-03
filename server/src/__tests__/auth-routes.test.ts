@@ -39,14 +39,18 @@ function createDb(row: Record<string, unknown>) {
   } as any;
 }
 
-function createApp(actor: Express.Request["actor"], row: Record<string, unknown>) {
+function createApp(
+  actor: Express.Request["actor"],
+  row: Record<string, unknown>,
+  opts: { deploymentMode?: "local_trusted" | "authenticated" } = {},
+) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
     req.actor = actor;
     next();
   });
-  app.use("/api/auth", authRoutes(createDb(row)));
+  app.use("/api/auth", authRoutes(createDb(row), opts));
   app.use(errorHandler);
   return app;
 }
@@ -58,6 +62,46 @@ describe.sequential("auth routes", () => {
     email: "jane@example.com",
     image: "https://example.com/jane.png",
   };
+
+  it("reports google as disabled when credentials are not configured", async () => {
+    const app = createApp(
+      { type: "none", source: "none" },
+      baseUser,
+      { deploymentMode: "authenticated" },
+    );
+
+    const res = await request(app).get("/api/auth/providers");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ google: false });
+  });
+
+  it("reports google as enabled when credentials are configured", async () => {
+    const previous = {
+      GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+      GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    };
+    process.env.GOOGLE_CLIENT_ID = "client-id";
+    process.env.GOOGLE_CLIENT_SECRET = "client-secret";
+
+    try {
+      const app = createApp(
+        { type: "none", source: "none" },
+        baseUser,
+        { deploymentMode: "authenticated" },
+      );
+
+      const res = await request(app).get("/api/auth/providers");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ google: true });
+    } finally {
+      if (previous.GOOGLE_CLIENT_ID === undefined) delete process.env.GOOGLE_CLIENT_ID;
+      else process.env.GOOGLE_CLIENT_ID = previous.GOOGLE_CLIENT_ID;
+      if (previous.GOOGLE_CLIENT_SECRET === undefined) delete process.env.GOOGLE_CLIENT_SECRET;
+      else process.env.GOOGLE_CLIENT_SECRET = previous.GOOGLE_CLIENT_SECRET;
+    }
+  });
 
   it("returns the persisted user profile in the session payload", async () => {
     const app = await createApp(

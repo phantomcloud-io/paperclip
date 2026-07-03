@@ -41,7 +41,7 @@
     instance_type: "{{ ec2_instance_type }}"
     image_id: "{{ ec2_ami_id }}"
     vpc_subnet_id: "{{ ec2_subnet_id }}"
-    security_group_ids: "{{ ec2_security_group_ids }}"
+    security_groups: "{{ ec2_security_group_ids }}"
     iam_instance_profile: "{{ ec2_iam_instance_profile }}"
     network:
       assign_public_ip: true
@@ -59,22 +59,16 @@
   register: ec2
   when: paperclip_state == 'present'
 
-- name: Allocate Elastic IP
-  amazon.aws.ec2_eip:
-    region: "{{ aws_region }}"
-    state: present
-    in_vpc: true
-  register: eip
-  when:
-    - paperclip_state == 'present'
-    - allocate_elastic_ip | bool
-
-- name: Associate Elastic IP
+- name: Ensure Elastic IP associated with instance
   amazon.aws.ec2_eip:
     region: "{{ aws_region }}"
     device_id: "{{ ec2.instances[0].instance_id }}"
-    public_ip: "{{ eip.public_ip }}"
+    in_vpc: true
     state: present
+    tags:
+      Name: "{{ ec2_instance_name }}"
+      Role: paperclip-control-plane
+  register: eip
   when:
     - paperclip_state == 'present'
     - allocate_elastic_ip | bool
@@ -89,19 +83,33 @@
     paperclip_instance_id: "{{ ec2.instances[0].instance_id }}"
   when: paperclip_state == 'present'
 
+- name: Install operator public key via SSM
+  ansible.builtin.command:
+    argv:
+      - "{{ playbook_dir }}/scripts/install-operator-ssh-key.sh"
+      - "{{ paperclip_instance_id }}"
+      - "{{ paperclip_ssh_public_key_file }}"
+  environment:
+    AWS_REGION: "{{ aws_region }}"
+  changed_when: true
+  when: paperclip_state == 'present'
+
 - name: Add dynamic host
   ansible.builtin.add_host:
     name: paperclip-prod
     groups: paperclip
     ansible_host: "{{ paperclip_public_ip }}"
+    ansible_user: "{{ paperclip_ssh_user }}"
+    ansible_ssh_private_key_file: "{{ paperclip_ssh_private_key_file }}"
   when: paperclip_state == 'present'
+
 
 - name: Wait for SSH
   ansible.builtin.wait_for:
     host: "{{ paperclip_public_ip }}"
     port: 22
-    delay: 15
-    timeout: 300
+    delay: 5
+    timeout: 120
   when: paperclip_state == 'present'
 
 - name: Show SSM connect hint

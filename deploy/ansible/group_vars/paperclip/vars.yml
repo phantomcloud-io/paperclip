@@ -6,9 +6,15 @@ ec2_instance_name: paperclip-control-plane
 ec2_instance_type: t4g.small
 ec2_ami_owner: "099720109477"
 ec2_ami_name: "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*"
+# Optional launch keypair (instance still gets access via SSM-injected pubkey below).
 ec2_key_name: distributed-service-key
 ec2_volume_size_gb: 30
 ec2_iam_instance_profile: paperclip-ec2-ssm-role
+
+# Operator SSH access: public key is installed over SSM; private key is used by Ansible.
+paperclip_ssh_user: ubuntu
+paperclip_ssh_private_key_file: "{{ lookup('env', 'HOME') }}/.ssh/phantom"
+paperclip_ssh_public_key_file: "{{ lookup('env', 'HOME') }}/.ssh/phantom.pub"
 
 vpc_id: vpc-9b840ce1
 ec2_subnet_id: subnet-d4a5d9b3
@@ -19,17 +25,28 @@ ec2_security_group_ids:
 
 allocate_elastic_ip: true
 
-paperclip_domain: paperclip.phantomcloud.io
+paperclip_domain: paperclip.phantomagent.io
 paperclip_public_url: "https://{{ paperclip_domain }}"
-paperclip_repo_url: https://github.com/PhantomOrganization/paperclip.git
-paperclip_repo_version: main
+# git: clone on EC2 via SSH using the phantom key (deployed to the host).
+# rsync: copy local checkout from this machine (no GitHub access needed on EC2).
+paperclip_deploy_mode: git
+paperclip_repo_url: git@github.com:PhantomOrganization/paperclip.git
+paperclip_repo_version: production
+# Private key copied to the host for git@github.com (same phantom key used for SSH login).
+paperclip_github_key_path: /home/{{ paperclip_ssh_user }}/.ssh/github_phantom
+# Local checkout path when paperclip_deploy_mode=rsync.
+paperclip_local_src: "{{ playbook_dir }}/../.."
 paperclip_install_dir: /opt/paperclip/src
 paperclip_data_dir: /opt/paperclip/data/docker-paperclip
 
 paperclip_deployment_mode: authenticated
 paperclip_deployment_exposure: public
-paperclip_google_hd: phantomcloud.io
+
+# Google Workspace SSO (@phantomagent.io). Credentials live in vault.yml.
+paperclip_google_sso_enabled: true
+paperclip_google_hd: phantomagent.io
+# Keep false until first admin exists, then set true and re-run playbook.
 paperclip_auth_disable_sign_up: false
 
 paperclip_port: 3100
-caddy_email: admin@phantomcloud.io
+caddy_email: admin@phantomagent.io

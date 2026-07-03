@@ -26,9 +26,15 @@ export function AuthPage() {
     () => searchParams.get("next") || getRememberedInvitePath() || "/",
     [searchParams],
   );
+  const oauthError = searchParams.get("error");
   const { data: session, isLoading: isSessionLoading } = useQuery({
     queryKey: queryKeys.auth.session,
     queryFn: () => authApi.getSession(),
+    retry: false,
+  });
+  const { data: providers } = useQuery({
+    queryKey: queryKeys.auth.providers,
+    queryFn: () => authApi.getProviders(),
     retry: false,
   });
 
@@ -37,6 +43,13 @@ export function AuthPage() {
       navigate(nextPath, { replace: true });
     }
   }, [session, navigate, nextPath]);
+
+  useEffect(() => {
+    if (!oauthError) return;
+    setError(oauthError === "access_denied"
+      ? "Google sign-in was cancelled or denied."
+      : `Google sign-in failed: ${oauthError}`);
+  }, [oauthError]);
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -58,6 +71,23 @@ export function AuthPage() {
     },
     onError: (err) => {
       setError(err instanceof Error ? err.message : "Authentication failed");
+    },
+  });
+
+  const googleMutation = useMutation({
+    mutationFn: async () => {
+      const callbackURL = nextPath.startsWith("/") ? nextPath : `/${nextPath}`;
+      return authApi.signInSocial({
+        provider: "google",
+        callbackURL,
+        errorCallbackURL: `/auth?error=google_sign_in_failed&next=${encodeURIComponent(callbackURL)}`,
+      });
+    },
+    onSuccess: ({ url }) => {
+      window.location.assign(url);
+    },
+    onError: (err) => {
+      setError(err instanceof Error ? err.message : "Google sign-in failed");
     },
   });
 
@@ -92,9 +122,33 @@ export function AuthPage() {
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
             {mode === "sign_in"
-              ? "Use your email and password to access this instance."
+              ? providers?.google
+                ? "Sign in with Google Workspace or use email and password."
+                : "Use your email and password to access this instance."
               : "Create an account for this instance. Email confirmation is not required in v1."}
           </p>
+
+          {providers?.google && (
+            <div className="mt-6 space-y-3">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full"
+                disabled={googleMutation.isPending || mutation.isPending}
+                onClick={() => {
+                  setError(null);
+                  googleMutation.mutate();
+                }}
+              >
+                {googleMutation.isPending ? "Redirecting to Google…" : "Continue with Google"}
+              </Button>
+              <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                <div className="h-px flex-1 bg-border" />
+                <span>or continue with email</span>
+                <div className="h-px flex-1 bg-border" />
+              </div>
+            </div>
+          )}
 
           <form
             className="mt-6 space-y-4"
@@ -102,7 +156,7 @@ export function AuthPage() {
             action={mode === "sign_up" ? "/api/auth/sign-up/email" : "/api/auth/sign-in/email"}
             onSubmit={(event) => {
               event.preventDefault();
-              if (mutation.isPending) return;
+              if (mutation.isPending || googleMutation.isPending) return;
               if (!canSubmit) {
                 setError("Please fill in all required fields.");
                 return;

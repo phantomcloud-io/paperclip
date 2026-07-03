@@ -12,6 +12,7 @@ import {
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
+import { resolveGoogleOAuthProviderConfig } from "./google-oauth.js";
 
 export type BetterAuthSessionUser = {
   id: string;
@@ -140,6 +141,11 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     publicUrl,
   });
 
+  const google = resolveGoogleOAuthProviderConfig({
+    deploymentMode: config.deploymentMode,
+    authDisableSignUp: config.authDisableSignUp,
+  });
+
   const authConfig = {
     baseURL: baseUrl,
     secret,
@@ -158,6 +164,19 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
       requireEmailVerification: false,
       disableSignUp: config.authDisableSignUp,
     },
+    ...(google
+      ? {
+          socialProviders: {
+            google: {
+              clientId: google.clientId,
+              clientSecret: google.clientSecret,
+              prompt: google.prompt,
+              ...(google.hd ? { hd: google.hd } : {}),
+              ...(google.disableSignUp ? { disableSignUp: true } : {}),
+            },
+          },
+        }
+      : {}),
     advanced: buildBetterAuthAdvancedOptions({ disableSecureCookies }),
   };
 

@@ -222,6 +222,7 @@ export const queryKeys = {
   },
   auth: {
     session: ["auth", "session"] as const,
+    providers: ["auth", "providers"] as const,
   },
   sidebarPreferences: {
     companyOrder: (userId: string) => ["sidebar-preferences", "company-order", userId] as const,

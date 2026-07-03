@@ -13,6 +13,7 @@
 - name: Configure Paperclip host
   hosts: paperclip
   gather_facts: true
+  become: true
   vars_files:
     - group_vars/paperclip/vars.yml
     - group_vars/paperclip/vault.yml

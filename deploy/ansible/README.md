@@ -26,10 +26,26 @@ cp inventory/hosts.example.yml inventory/hosts.yml
 cp group_vars/paperclip/vault.example.yml group_vars/paperclip/vault.yml
 
 # Edit vars.yml if subnet/SG/domain differ
-# Edit vault.yml: BETTER_AUTH_SECRET (openssl rand -hex 32), Google OAuth optional
+# Edit vault.yml: BETTER_AUTH_SECRET (openssl rand -hex 32) + Google OAuth client (required for SSO)
 
 ansible-vault encrypt group_vars/paperclip/vault.yml
 ```
+
+### GitHub access (git deploy mode)
+
+Default `paperclip_deploy_mode: git` clones `git@github.com:PhantomOrganization/paperclip.git`
+on the EC2 host using `~/.ssh/phantom`.
+
+1. Add `~/.ssh/phantom.pub` to GitHub (pick one):
+   - **Deploy key** (recommended): repo → Settings → Deploy keys → add key (read-only)
+   - **User SSH key**: GitHub → Settings → SSH and GPG keys → New SSH key
+2. Push the deploy branch so EC2 can fetch it:
+   `git push -u origin HEAD`
+3. Confirm: `ssh -i ~/.ssh/phantom -o IdentitiesOnly=yes -T git@github.com`
+
+This key is only used to clone Paperclip source for install. It is not passed to AI agents.
+
+Fallback without GitHub on EC2: set `paperclip_deploy_mode: rsync` in `vars.yml`.
 
 `vault.yml` is gitignored. Never commit unencrypted secrets.
 
@@ -59,12 +75,14 @@ Uses key pair `distributed-service-key` and your existing security groups.
 
 ## After deploy
 
-1. DNS: `paperclip.phantomcloud.io` → Elastic IP (from playbook output)
-2. Google OAuth redirect: `https://paperclip.phantomcloud.io/api/auth/callback/google`
-3. First admin (public mode):
+1. DNS: `paperclip.phantomagent.io` → Elastic IP (from playbook output)
+2. Google OAuth (before or right after deploy):
+   - Redirect URI: `https://paperclip.phantomagent.io/api/auth/callback/google`
+   - Client ID + secret in `vault.yml` (`paperclip_google_sso_enabled: true` in vars.yml)
+3. First admin (if email/password bootstrap is still needed before SSO is wired in app code):
 
    ```bash
-   pnpm paperclipai auth bootstrap-ceo --base-url https://paperclip.phantomcloud.io
+   pnpm paperclipai auth bootstrap-ceo --base-url https://paperclip.phantomagent.io
    ```
 
 4. Lock sign-up: set `paperclip_auth_disable_sign_up: true` in `vars.yml` and re-run playbook

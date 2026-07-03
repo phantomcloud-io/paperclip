@@ -6,9 +6,11 @@ import {
   authSessionSchema,
   currentUserProfileSchema,
   updateCurrentUserProfileSchema,
+  type DeploymentMode,
 } from "@paperclipai/shared";
 import { unauthorized } from "../errors.js";
 import { validate } from "../middleware/validate.js";
+import { isGoogleOAuthConfigured } from "../auth/google-oauth.js";
 
 async function loadCurrentUserProfile(db: Db, userId: string) {
   const user = await db
@@ -34,8 +36,23 @@ async function loadCurrentUserProfile(db: Db, userId: string) {
   });
 }
 
-export function authRoutes(db: Db) {
+export function authRoutes(
+  db: Db,
+  opts: {
+    deploymentMode?: DeploymentMode;
+    authDisableSignUp?: boolean;
+  } = {},
+) {
   const router = Router();
+
+  router.get("/providers", (_req, res) => {
+    res.json({
+      google: isGoogleOAuthConfigured({
+        deploymentMode: opts.deploymentMode ?? "local_trusted",
+        authDisableSignUp: opts.authDisableSignUp ?? false,
+      }),
+    });
+  });
 
   router.get("/get-session", async (req, res) => {
     if (req.actor.type !== "board" || !req.actor.userId) {

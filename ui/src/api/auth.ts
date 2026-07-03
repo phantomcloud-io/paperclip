@@ -88,7 +88,44 @@ async function authPatch<T>(path: string, body: Record<string, unknown>, parse: 
   return parse(payload);
 }
 
+export type AuthProviders = {
+  google: boolean;
+};
+
 export const authApi = {
+  getProviders: async (): Promise<AuthProviders> => {
+    const res = await fetch("/api/auth/providers", {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+    });
+    const payload = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(`Failed to load auth providers (${res.status})`);
+    }
+    return {
+      google: Boolean((payload as { google?: unknown } | null)?.google),
+    };
+  },
+
+  signInSocial: async (input: {
+    provider: "google";
+    callbackURL: string;
+    errorCallbackURL?: string;
+  }): Promise<{ url: string }> => {
+    const payload = await authPost("/sign-in/social", {
+      ...input,
+      disableRedirect: true,
+    });
+    const url =
+      payload && typeof payload === "object" && typeof (payload as { url?: unknown }).url === "string"
+        ? (payload as { url: string }).url
+        : null;
+    if (!url) {
+      throw new Error("Google sign-in did not return a redirect URL");
+    }
+    return { url };
+  },
+
   getSession: async (): Promise<AuthSession | null> => {
     const res = await fetch("/api/auth/get-session", {
       credentials: "include",

@@ -4,7 +4,13 @@
 #   ansible-vault encrypt group_vars/paperclip/vault.yml
 #
 # Generate auth secret: openssl rand -hex 32
+#
+# Google OAuth (required when paperclip_google_sso_enabled: true in vars.yml):
+#   1. Google Cloud Console → APIs & Services → Credentials → OAuth 2.0 Client
+#   2. Authorized redirect URI:
+#        https://paperclip.phantomagent.io/api/auth/callback/google
+#   3. Paste client ID and secret below.
 
 vault_better_auth_secret: "REPLACE_ME"
-vault_google_client_id: ""
-vault_google_client_secret: ""
+vault_google_client_id: "REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID"
+vault_google_client_secret: "REPLACE_WITH_GOOGLE_OAUTH_CLIENT_SECRET"
