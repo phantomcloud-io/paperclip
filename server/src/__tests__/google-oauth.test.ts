@@ -22,7 +22,6 @@ describe("resolveGoogleOAuthProviderConfig", () => {
 
     expect(resolveGoogleOAuthProviderConfig({
       deploymentMode: "local_trusted",
-      authDisableSignUp: false,
     })).toBeNull();
   });
 
@@ -32,7 +31,6 @@ describe("resolveGoogleOAuthProviderConfig", () => {
 
     expect(resolveGoogleOAuthProviderConfig({
       deploymentMode: "authenticated",
-      authDisableSignUp: false,
     })).toBeNull();
   });
 
@@ -42,7 +40,6 @@ describe("resolveGoogleOAuthProviderConfig", () => {
 
     expect(resolveGoogleOAuthProviderConfig({
       deploymentMode: "authenticated",
-      authDisableSignUp: false,
       googleHd: "example.com",
     })).toEqual({
       clientId: "client-id",
@@ -59,19 +56,15 @@ describe("resolveGoogleOAuthProviderConfig", () => {
 
     expect(resolveGoogleOAuthProviderConfig({
       deploymentMode: "authenticated",
-      authDisableSignUp: false,
     })).toBeNull();
   });
 
-  it("passes disableSignUp through to the provider config", () => {
+  it("does not attach disableSignUp (email signup is controlled separately)", () => {
     process.env.GOOGLE_CLIENT_ID = "client-id";
     process.env.GOOGLE_CLIENT_SECRET = "client-secret";
 
     expect(resolveGoogleOAuthProviderConfig({
       deploymentMode: "authenticated",
-      authDisableSignUp: true,
-    })).toMatchObject({
-      disableSignUp: true,
-    });
+    })).not.toHaveProperty("disableSignUp");
   });
 });

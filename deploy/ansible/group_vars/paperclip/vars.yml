@@ -45,8 +45,8 @@ paperclip_deployment_exposure: public
 # Google Workspace SSO (@phantomagent.io). Credentials live in vault.yml.
 paperclip_google_sso_enabled: true
 paperclip_google_hd: phantomagent.io
-# Keep false until first admin exists, then set true and re-run playbook.
-paperclip_auth_disable_sign_up: false
+# Invite-only email registration; Google SSO still allows first-time @hd users.
+paperclip_auth_disable_sign_up: true
 
 paperclip_port: 3100
 caddy_email: admin@phantomagent.io

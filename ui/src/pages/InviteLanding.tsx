@@ -241,6 +241,11 @@ export function InviteLandingPage() {
     queryFn: () => authApi.getSession(),
     retry: false,
   });
+  const providersQuery = useQuery({
+    queryKey: queryKeys.auth.providers,
+    queryFn: () => authApi.getProviders(),
+    retry: false,
+  });
   const inviteQuery = useQuery({
     queryKey: queryKeys.access.invite(token),
     queryFn: () => accessApi.getInvite(token),
@@ -309,6 +314,14 @@ export function InviteLandingPage() {
     sessionQuery.data?.user.email?.trim() ||
     "this account";
 
+  const emailSignUpEnabled = providersQuery.data?.emailSignUp !== false;
+
+  useEffect(() => {
+    if (!emailSignUpEnabled && authMode === "sign_up") {
+      setAuthMode("sign_in");
+    }
+  }, [authMode, emailSignUpEnabled]);
+
   const authCanSubmit =
     email.trim().length > 0 &&
     password.trim().length > 0 &&
@@ -357,6 +370,27 @@ export function InviteLandingPage() {
     setError(null);
     acceptMutation.mutate();
   }, [acceptMutation, autoAcceptStarted, shouldAutoAcceptHumanInvite]);
+
+  const googleMutation = useMutation({
+    mutationFn: async () => {
+      const callbackURL = `/invite/${token}`;
+      rememberPendingInviteToken(token);
+      return authApi.signInSocial({
+        provider: "google",
+        callbackURL,
+        errorCallbackURL: `/invite/${token}`,
+      });
+    },
+    onSuccess: ({ url }) => {
+      window.location.assign(url);
+    },
+    onError: (err) => {
+      setAuthFeedback({
+        tone: "error",
+        message: err instanceof Error ? err.message : "Google sign-in failed",
+      });
+    },
+  });
 
   const authMutation = useMutation({
     mutationFn: async () => {
@@ -656,40 +690,68 @@ export function InviteLandingPage() {
                   <p className="mt-1 text-sm text-zinc-400">
                     {authMode === "sign_up"
                       ? `Start with a Paperclip account. After that, you'll come right back here to accept the invite for ${companyDisplayName}.`
-                      : "Use the Paperclip account that already matches this invite. If you do not have one yet, switch back to create account."}
+                      : emailSignUpEnabled
+                        ? "Use the Paperclip account that already matches this invite. If you do not have one yet, switch back to create account."
+                        : providersQuery.data?.google
+                          ? "Sign in with Google Workspace or an existing email account, then accept this invite."
+                          : "Sign in with an existing account, then accept this invite."}
                   </p>
                 </div>
 
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className={`${modeButtonBaseClassName} ${
-                      authMode === "sign_up"
-                        ? "border-zinc-100 bg-zinc-100 text-zinc-950"
-                        : "border-zinc-800 text-zinc-300 hover:border-zinc-600"
-                    }`}
-                    onClick={() => {
-                      setAuthFeedback(null);
-                      setAuthMode("sign_up");
-                    }}
-                  >
-                    Create account
-                  </button>
-                  <button
-                    type="button"
-                    className={`${modeButtonBaseClassName} ${
-                      authMode === "sign_in"
-                        ? "border-zinc-100 bg-zinc-100 text-zinc-950"
-                        : "border-zinc-800 text-zinc-300 hover:border-zinc-600"
-                    }`}
-                    onClick={() => {
-                      setAuthFeedback(null);
-                      setAuthMode("sign_in");
-                    }}
-                  >
-                    I already have an account
-                  </button>
-                </div>
+                {providersQuery.data?.google ? (
+                  <div className="space-y-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-full rounded-none border-zinc-700 bg-transparent text-zinc-100 hover:bg-zinc-900"
+                      disabled={googleMutation.isPending || authMutation.isPending}
+                      onClick={() => {
+                        setAuthFeedback(null);
+                        googleMutation.mutate();
+                      }}
+                    >
+                      {googleMutation.isPending ? "Redirecting to Google…" : "Continue with Google"}
+                    </Button>
+                    <div className="flex items-center gap-3 text-xs text-zinc-500">
+                      <div className="h-px flex-1 bg-zinc-800" />
+                      <span>or continue with email</span>
+                      <div className="h-px flex-1 bg-zinc-800" />
+                    </div>
+                  </div>
+                ) : null}
+
+                {emailSignUpEnabled ? (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className={`${modeButtonBaseClassName} ${
+                        authMode === "sign_up"
+                          ? "border-zinc-100 bg-zinc-100 text-zinc-950"
+                          : "border-zinc-800 text-zinc-300 hover:border-zinc-600"
+                      }`}
+                      onClick={() => {
+                        setAuthFeedback(null);
+                        setAuthMode("sign_up");
+                      }}
+                    >
+                      Create account
+                    </button>
+                    <button
+                      type="button"
+                      className={`${modeButtonBaseClassName} ${
+                        authMode === "sign_in"
+                          ? "border-zinc-100 bg-zinc-100 text-zinc-950"
+                          : "border-zinc-800 text-zinc-300 hover:border-zinc-600"
+                      }`}
+                      onClick={() => {
+                        setAuthFeedback(null);
+                        setAuthMode("sign_in");
+                      }}
+                    >
+                      I already have an account
+                    </button>
+                  </div>
+                ) : null}
 
                 <form
                   className="space-y-4"
@@ -697,7 +759,7 @@ export function InviteLandingPage() {
                   action={authMode === "sign_up" ? "/api/auth/sign-up/email" : "/api/auth/sign-in/email"}
                   onSubmit={(event) => {
                     event.preventDefault();
-                    if (authMutation.isPending) return;
+                    if (authMutation.isPending || googleMutation.isPending) return;
                     if (!authCanSubmit) {
                       setAuthFeedback({ tone: "error", message: "Please fill in all required fields." });
                       return;
@@ -794,7 +856,9 @@ export function InviteLandingPage() {
                 <p className="text-xs leading-5 text-zinc-500">
                   {authMode === "sign_up"
                     ? "Already signed up before? Use the existing-account option instead so the invite lands on the right Paperclip user."
-                    : "No account yet? Switch back to create account so you can accept the invite with a new login."}
+                    : emailSignUpEnabled
+                      ? "No account yet? Switch back to create account so you can accept the invite with a new login."
+                      : "Open registration is disabled. Phantom team: use Google. Others: sign in with an account an admin already set up."}
                 </p>
               </div>
             ) : (

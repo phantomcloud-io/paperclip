@@ -5,12 +5,10 @@ export type GoogleOAuthProviderConfig = {
   clientSecret: string;
   prompt: "select_account";
   hd?: string;
-  disableSignUp?: boolean;
 };
 
 export type ResolveGoogleOAuthConfigInput = {
   deploymentMode: DeploymentMode;
-  authDisableSignUp: boolean;
   googleHd?: string;
 };
 
@@ -46,12 +44,14 @@ export function resolveGoogleOAuthProviderConfig(
     input.googleHd?.trim() ||
     undefined;
 
+  // Do not pass disableSignUp here: email/password open signup is controlled
+  // separately. Team Google SSO (with optional hd) should still allow first-time
+  // Workspace users when public email signup is disabled.
   return {
     clientId,
     clientSecret,
     prompt: "select_account",
     ...(hd ? { hd } : {}),
-    ...(input.authDisableSignUp ? { disableSignUp: true } : {}),
   };
 }
 

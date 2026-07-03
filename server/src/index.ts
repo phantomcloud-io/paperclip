@@ -658,6 +658,7 @@ export async function startServer(): Promise<StartedServer> {
     },
     deploymentMode: config.deploymentMode,
     deploymentExposure: config.deploymentExposure,
+    authDisableSignUp: config.authDisableSignUp,
     allowedHostnames: config.allowedHostnames,
     bindHost: config.host,
     authReady,

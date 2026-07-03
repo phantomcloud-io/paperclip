@@ -143,7 +143,6 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
 
   const google = resolveGoogleOAuthProviderConfig({
     deploymentMode: config.deploymentMode,
-    authDisableSignUp: config.authDisableSignUp,
   });
 
   const authConfig = {
@@ -162,6 +161,8 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
     emailAndPassword: {
       enabled: true,
       requireEmailVerification: false,
+      // Blocks open email/password registration. Google SSO stays available for
+      // first-time @hd users; non-Google users join via invite + sign-in.
       disableSignUp: config.authDisableSignUp,
     },
     ...(google
@@ -172,7 +173,6 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
               clientSecret: google.clientSecret,
               prompt: google.prompt,
               ...(google.hd ? { hd: google.hd } : {}),
-              ...(google.disableSignUp ? { disableSignUp: true } : {}),
             },
           },
         }

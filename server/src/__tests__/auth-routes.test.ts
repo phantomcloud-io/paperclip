@@ -42,7 +42,10 @@ function createDb(row: Record<string, unknown>) {
 function createApp(
   actor: Express.Request["actor"],
   row: Record<string, unknown>,
-  opts: { deploymentMode?: "local_trusted" | "authenticated" } = {},
+  opts: {
+    deploymentMode?: "local_trusted" | "authenticated";
+    authDisableSignUp?: boolean;
+  } = {},
 ) {
   const app = express();
   app.use(express.json());
@@ -73,7 +76,7 @@ describe.sequential("auth routes", () => {
     const res = await request(app).get("/api/auth/providers");
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ google: false });
+    expect(res.body).toEqual({ google: false, emailSignUp: true });
   });
 
   it("reports google as enabled when credentials are configured", async () => {
@@ -88,13 +91,13 @@ describe.sequential("auth routes", () => {
       const app = createApp(
         { type: "none", source: "none" },
         baseUser,
-        { deploymentMode: "authenticated" },
+        { deploymentMode: "authenticated", authDisableSignUp: true },
       );
 
       const res = await request(app).get("/api/auth/providers");
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ google: true });
+      expect(res.body).toEqual({ google: true, emailSignUp: false });
     } finally {
       if (previous.GOOGLE_CLIENT_ID === undefined) delete process.env.GOOGLE_CLIENT_ID;
       else process.env.GOOGLE_CLIENT_ID = previous.GOOGLE_CLIENT_ID;

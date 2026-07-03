@@ -145,6 +145,7 @@ export async function createApp(
     databaseBackupService?: InstanceDatabaseBackupService;
     deploymentMode: DeploymentMode;
     deploymentExposure: DeploymentExposure;
+    authDisableSignUp?: boolean;
     allowedHostnames: string[];
     bindHost: string;
     authReady: boolean;
@@ -202,6 +203,7 @@ export async function createApp(
     "/api/auth",
     authRoutes(db, {
       deploymentMode: opts.deploymentMode,
+      authDisableSignUp: opts.authDisableSignUp,
     }),
   );
   if (opts.betterAuthHandler) {

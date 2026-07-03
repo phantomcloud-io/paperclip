@@ -51,6 +51,14 @@ export function AuthPage() {
       : `Google sign-in failed: ${oauthError}`);
   }, [oauthError]);
 
+  const emailSignUpEnabled = providers?.emailSignUp !== false;
+
+  useEffect(() => {
+    if (!emailSignUpEnabled && mode === "sign_up") {
+      setMode("sign_in");
+    }
+  }, [emailSignUpEnabled, mode]);
+
   const mutation = useMutation({
     mutationFn: async () => {
       if (mode === "sign_in") {
@@ -123,8 +131,12 @@ export function AuthPage() {
           <p className="mt-1 text-sm text-muted-foreground">
             {mode === "sign_in"
               ? providers?.google
-                ? "Sign in with Google Workspace or use email and password."
-                : "Use your email and password to access this instance."
+                ? emailSignUpEnabled
+                  ? "Sign in with Google Workspace or use email and password."
+                  : "Sign in with Google Workspace (@phantomagent.io) or an existing email account. New access is invite-only."
+                : emailSignUpEnabled
+                  ? "Use your email and password to access this instance."
+                  : "Sign in with an existing account. New access is invite-only."
               : "Create an account for this instance. Email confirmation is not required in v1."}
           </p>
 
@@ -234,19 +246,27 @@ export function AuthPage() {
             </Button>
           </form>
 
-          <div className="mt-5 text-sm text-muted-foreground">
-            {mode === "sign_in" ? "Need an account?" : "Already have an account?"}{" "}
-            <button
-              type="button"
-              className="font-medium text-foreground underline underline-offset-2"
-              onClick={() => {
-                setError(null);
-                setMode(mode === "sign_in" ? "sign_up" : "sign_in");
-              }}
-            >
-              {mode === "sign_in" ? "Create one" : "Sign in"}
-            </button>
-          </div>
+          {emailSignUpEnabled ? (
+            <div className="mt-5 text-sm text-muted-foreground">
+              {mode === "sign_in" ? "Need an account?" : "Already have an account?"}{" "}
+              <button
+                type="button"
+                className="font-medium text-foreground underline underline-offset-2"
+                onClick={() => {
+                  setError(null);
+                  setMode(mode === "sign_in" ? "sign_up" : "sign_in");
+                }}
+              >
+                {mode === "sign_in" ? "Create one" : "Sign in"}
+              </button>
+            </div>
+          ) : (
+            <p className="mt-5 text-sm text-muted-foreground">
+              {providers?.google
+                ? "Phantom team: use Google. Everyone else needs an invite from an admin."
+                : "New access is invite-only. Ask an admin if you need an account."}
+            </p>
+          )}
         </div>
       </div>
 

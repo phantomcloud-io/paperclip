@@ -90,6 +90,8 @@ async function authPatch<T>(path: string, body: Record<string, unknown>, parse: 
 
 export type AuthProviders = {
   google: boolean;
+  /** When false, public email/password registration is disabled. */
+  emailSignUp: boolean;
 };
 
 export const authApi = {
@@ -102,8 +104,11 @@ export const authApi = {
     if (!res.ok) {
       throw new Error(`Failed to load auth providers (${res.status})`);
     }
+    const body = payload as { google?: unknown; emailSignUp?: unknown } | null;
     return {
-      google: Boolean((payload as { google?: unknown } | null)?.google),
+      google: Boolean(body?.google),
+      // Default true for older servers that omit the field.
+      emailSignUp: body?.emailSignUp !== false,
     };
   },
 

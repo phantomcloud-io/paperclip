@@ -49,8 +49,9 @@ export function authRoutes(
     res.json({
       google: isGoogleOAuthConfigured({
         deploymentMode: opts.deploymentMode ?? "local_trusted",
-        authDisableSignUp: opts.authDisableSignUp ?? false,
       }),
+      // When false, hide public email/password registration (invite + Google still OK).
+      emailSignUp: opts.authDisableSignUp !== true,
     });
   });
 
