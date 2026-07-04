@@ -68,7 +68,7 @@ function resolveCredentialTokenActor(
   }
   return {
     agentId: info.agentId,
-    companyId: req.actor.companyId,
+    companyId,
     runId: info.runId,
   };
 }

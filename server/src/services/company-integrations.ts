@@ -139,6 +139,10 @@ function asConfig(row: typeof companyIntegrations.$inferSelect): GitHubIntegrati
   return (row.config ?? {}) as GitHubIntegrationConfig;
 }
 
+function integrationConfigToJson(config: GitHubIntegrationConfig): Record<string, unknown> {
+  return config as Record<string, unknown>;
+}
+
 function normalizeHost(input: string | undefined): string {
   const raw = (input ?? DEFAULT_GITHUB_HOST).trim();
   if (!raw) return DEFAULT_GITHUB_HOST;
@@ -881,7 +885,7 @@ export function companyIntegrationService(
           .set({
             status: "disconnected",
             externalRef: null,
-            config,
+            config: integrationConfigToJson(config),
             updatedAt: new Date(),
           })
           .where(eq(companyIntegrations.id, existing.id))
@@ -896,7 +900,7 @@ export function companyIntegrationService(
             status: "disconnected",
             externalRef: null,
             secretId: null,
-            config,
+            config: integrationConfigToJson(config),
           })
           .returning();
         row = created;
@@ -998,7 +1002,7 @@ export function companyIntegrationService(
         .set({
           secretId,
           status: "disconnected",
-          config: nextConfig,
+          config: integrationConfigToJson(nextConfig),
           updatedAt: new Date(),
         })
         .where(
@@ -1065,7 +1069,7 @@ export function companyIntegrationService(
         .set({
           status: "connected",
           externalRef: input.installationId,
-          config: nextConfig,
+          config: integrationConfigToJson(nextConfig),
           updatedAt: new Date(),
         })
         .where(
@@ -1164,7 +1168,7 @@ export function companyIntegrationService(
           status: "connected",
           externalRef: input.installationId,
           secretId,
-          config: nextConfig,
+          config: integrationConfigToJson(nextConfig),
           updatedAt: new Date(),
         })
         .where(eq(companyIntegrations.id, row.id))
