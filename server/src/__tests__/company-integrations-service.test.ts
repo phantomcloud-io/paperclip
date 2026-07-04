@@ -230,6 +230,25 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     expect(refsAfterDisconnect).toEqual([]);
   });
 
+  it("omits integrations with an explicit deny grant from credentialRefs", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const created = await svc.create(
+      companyId,
+      { provider: "github", externalRef: "inst-deny", status: "connected" },
+      adminActor(),
+    );
+    await svc.setGrants(
+      companyId,
+      created.id,
+      { grants: [{ agentId, allowed: false }] },
+      adminActor(),
+    );
+
+    const refs = await svc.listCredentialRefsForAgent(companyId, agentId);
+    expect(refs).toEqual([]);
+  });
+
   it("rejects grants for agents outside the company", async () => {
     const companyA = await seedCompany("A");
     const companyB = await seedCompany("B");

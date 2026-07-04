@@ -616,8 +616,9 @@ export function companyIntegrationService(
     },
 
     /**
-     * Observe-mode credential refs for an agent: all connected company
-     * integrations. Never includes secret material.
+     * Observe-mode credential refs for an agent: connected company integrations
+     * with company-wide share by default. Honor explicit deny grants.
+     * Never includes secret material.
      */
     listCredentialRefsForAgent: async (
       companyId: string,
@@ -639,14 +640,28 @@ export function companyIntegrationService(
             eq(companyIntegrations.status, "connected"),
           ),
         );
+      if (integrations.length === 0) return [];
 
-      return integrations.map((integration) =>
-        toCredentialRef({
-          id: integration.id,
-          provider: integration.provider,
-          externalRef: integration.externalRef,
-        }),
-      );
+      const denyGrants = await db
+        .select({ companyIntegrationId: agentIntegrationGrants.companyIntegrationId })
+        .from(agentIntegrationGrants)
+        .where(
+          and(
+            eq(agentIntegrationGrants.agentId, agentId),
+            eq(agentIntegrationGrants.allowed, false),
+          ),
+        );
+      const deniedIds = new Set(denyGrants.map((grant) => grant.companyIntegrationId));
+
+      return integrations
+        .filter((integration) => !deniedIds.has(integration.id))
+        .map((integration) =>
+          toCredentialRef({
+            id: integration.id,
+            provider: integration.provider,
+            externalRef: integration.externalRef,
+          }),
+        );
     },
 
     /**

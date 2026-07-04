@@ -138,12 +138,6 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
       secretId: null,
       config: { phase: "connected" },
     });
-    await db.insert(agentIntegrationGrants).values({
-      id: randomUUID(),
-      agentId,
-      companyIntegrationId: integrationId,
-      allowed: true,
-    });
 
     const context: Record<string, unknown> = {
       issueId,
@@ -183,7 +177,7 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
     assertNoSecretMaterialInObserveModePayload(context);
   });
 
-  it("emits empty credentialRefs when agent has no grants", async () => {
+  it("emits empty credentialRefs when company has no connected integrations", async () => {
     const companyId = await seedCompany();
     const agentId = await seedAgent(companyId);
 
@@ -196,5 +190,33 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
     expect(attachment.identity).toBeNull();
     expect(attachment.credentialRefs).toEqual([]);
     expect(context[PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY]).toEqual([]);
+  });
+
+  it("omits credentialRefs for integrations with an explicit deny grant", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const integrationId = randomUUID();
+    await db.insert(companyIntegrations).values({
+      id: integrationId,
+      companyId,
+      provider: "github",
+      status: "connected",
+      externalRef: "111",
+      secretId: null,
+      config: { phase: "connected" },
+    });
+    await db.insert(agentIntegrationGrants).values({
+      id: randomUUID(),
+      agentId,
+      companyIntegrationId: integrationId,
+      allowed: false,
+    });
+
+    const attachment = await attachObserveModeRunMetadata(db, { wakeReason: "timer" }, {
+      companyId,
+      agentId,
+    });
+
+    expect(attachment.credentialRefs).toEqual([]);
   });
 });
