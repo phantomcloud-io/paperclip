@@ -853,6 +853,8 @@ export const ROOM_LIVE_EVENT_TYPES = [
   "proposal.updated",
   "decision.recorded",
   "timeline.appended",
+  "presence.joined",
+  "presence.left",
 ] as const;
 export type RoomLiveEventType = (typeof ROOM_LIVE_EVENT_TYPES)[number];
 

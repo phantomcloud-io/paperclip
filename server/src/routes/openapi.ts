@@ -2745,7 +2745,7 @@ registry.registerPath({
   method: "get",
   path: "/api/conference-rooms/{roomId}/live",
   tags: ["conference-rooms"],
-  summary: "SSE live fan-out for room events",
+  summary: "SSE live fan-out for room events (includes human presence join/leave)",
   request: { params: z.object({ roomId: z.string().uuid() }) },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });

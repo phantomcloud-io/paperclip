@@ -88,6 +88,12 @@ export { boardAuthService } from "./board-auth.js";
 export { instanceSettingsService } from "./instance-settings.js";
 export { conferenceRoomService } from "./conference-rooms.js";
 export { publishRoomLiveEvent, subscribeRoomLiveEvents } from "./room-live-events.js";
+export {
+  joinRoomPresence,
+  leaveRoomPresence,
+  listRoomPresence,
+  resetRoomPresenceForTests,
+} from "./room-presence.js";
 export { bootstrapExecutionPolicyFromEnv } from "./execution-policy-bootstrap.js";
 export { cloudUpstreamService, reconcileCloudUpstreamRunsOnStartup } from "./cloud-upstreams.js";
 export { companyPortabilityService } from "./company-portability.js";

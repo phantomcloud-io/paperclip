@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Proposal, RoomMessage } from "@paperclipai/shared";
+import type { Proposal, RoomMessage, RoomPresenceParticipant } from "@paperclipai/shared";
 import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { conferenceRoomsApi } from "../api/conferenceRooms";
 import { accessApi } from "../api/access";
 import { MarkdownBody } from "../components/MarkdownBody";
 import { Button } from "@/components/ui/button";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ChatComposer } from "../components/ChatComposer";
 import { ActivityFeed } from "../components/ActivityFeed";
 import { cn, formatDateTime } from "../lib/utils";
 import { UserPlus, CheckCircle2, Ban, Briefcase } from "lucide-react";
+
+function initialsForName(name: string) {
+  const parts = name.trim().split(/\s+/);
+  return (((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase()) || "?";
+}
+
+function presenceLabel(participant: RoomPresenceParticipant) {
+  return participant.name?.trim() || participant.userId.slice(0, 8);
+}
 
 type ProposalWithDecision = Proposal & { decisionId?: string | null };
 
@@ -27,6 +37,7 @@ export function ConferenceRoomMultiplayer() {
   const [inviteUserId, setInviteUserId] = useState("");
   const [errorText, setErrorText] = useState("");
   const [statusText, setStatusText] = useState("");
+  const [presentParticipants, setPresentParticipants] = useState<RoomPresenceParticipant[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const liveSourceRef = useRef<EventSource | null>(null);
 
@@ -78,6 +89,7 @@ export function ConferenceRoomMultiplayer() {
   useEffect(() => {
     if (!roomId) return;
     liveSourceRef.current?.close();
+    setPresentParticipants([]);
     const source = new EventSource(conferenceRoomsApi.liveUrl(roomId), { withCredentials: true });
     liveSourceRef.current = source;
 
@@ -95,9 +107,50 @@ export function ConferenceRoomMultiplayer() {
       source.addEventListener(type, onEvent);
     }
 
+    source.addEventListener("ready", (event) => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as {
+          presence?: RoomPresenceParticipant[];
+        };
+        setPresentParticipants(Array.isArray(data.presence) ? data.presence : []);
+      } catch {
+        setPresentParticipants([]);
+      }
+    });
+
+    source.addEventListener("presence.joined", (event) => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as {
+          payload?: { participant?: RoomPresenceParticipant };
+        };
+        const participant = data.payload?.participant;
+        if (!participant?.userId) return;
+        setPresentParticipants((current) => {
+          if (current.some((item) => item.userId === participant.userId)) return current;
+          return [...current, participant].sort((a, b) => a.joinedAt.localeCompare(b.joinedAt));
+        });
+      } catch {
+        // ignore malformed presence events
+      }
+    });
+
+    source.addEventListener("presence.left", (event) => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as {
+          payload?: { userId?: string };
+        };
+        const userId = data.payload?.userId;
+        if (!userId) return;
+        setPresentParticipants((current) => current.filter((item) => item.userId !== userId));
+      } catch {
+        // ignore malformed presence events
+      }
+    });
+
     return () => {
       source.close();
       liveSourceRef.current = null;
+      setPresentParticipants([]);
     };
   }, [roomId, invalidateRoom]);
 
@@ -219,13 +272,49 @@ export function ConferenceRoomMultiplayer() {
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-          <div>
+          <div className="min-w-0">
             <h1 className="text-sm font-semibold">
               {roomQuery.data?.title ?? "Conference Room"}
             </h1>
             <p className="text-xs text-muted-foreground">
               {members.length} member{members.length === 1 ? "" : "s"} · multiplayer
+              {presentParticipants.length > 0
+                ? ` · ${presentParticipants.length} here now`
+                : null}
             </p>
+            {presentParticipants.length > 0 ? (
+              <div
+                className="mt-2 flex flex-wrap items-center gap-1.5"
+                aria-label="Currently in the room"
+              >
+                {presentParticipants.map((participant) => {
+                  const label = presenceLabel(participant);
+                  return (
+                    <div
+                      key={participant.userId}
+                      className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
+                      title={label}
+                    >
+                      <Avatar size="sm" className="size-5">
+                        {participant.image ? (
+                          <AvatarImage src={participant.image} alt={label} />
+                        ) : null}
+                        <AvatarFallback className="text-[10px]">
+                          {initialsForName(label)}
+                        </AvatarFallback>
+                      </Avatar>
+                      <span className="max-w-[8rem] truncate text-xs text-foreground">
+                        {label}
+                      </span>
+                      <span
+                        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                        aria-hidden
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
