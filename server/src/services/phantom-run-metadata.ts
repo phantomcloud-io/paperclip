@@ -10,6 +10,11 @@ import {
   type PhantomCallerIdentityClaims,
 } from "./phantom-caller-identity.js";
 
+/** External Phantom Agent facade adapters (plugin), not legacy built-in phantom_runner. */
+export function isPhantomAgentAdapter(adapterType: string): boolean {
+  return adapterType.endsWith("_phantom_agent") || adapterType === "phantom_agent_local";
+}
+
 /** Adapter context key for observe-mode credentialRefs[] (no secrets). */
 export const PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY = "paperclipPhantomCredentialRefs";
 /** Adapter context key for Paperclip company tenant id on run-task metadata. */
@@ -97,7 +102,7 @@ export async function resolveObserveModeRunMetadata(
 
 /**
  * Attach observe-mode fields onto adapter execution context (in place).
- * Safe for all adapters; only phantom_runner currently consumes these keys.
+ * Safe for all adapters; Phantom Agent facade adapters consume these keys.
  */
 export async function attachObserveModeRunMetadata(
   db: Db,

@@ -15,6 +15,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import {
   assertNoSecretMaterialInObserveModePayload,
   attachObserveModeRunMetadata,
+  isPhantomAgentAdapter,
   PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY,
   PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY,
 } from "../services/phantom-run-metadata.js";
@@ -28,6 +29,16 @@ if (!embeddedPostgresSupport.supported) {
     `Skipping phantom run metadata tests on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
   );
 }
+
+describe("isPhantomAgentAdapter", () => {
+  it("matches Phantom Agent facade adapter types", () => {
+    expect(isPhantomAgentAdapter("cursor_phantom_agent")).toBe(true);
+    expect(isPhantomAgentAdapter("hermes_phantom_agent")).toBe(true);
+    expect(isPhantomAgentAdapter("phantom_agent_local")).toBe(true);
+    expect(isPhantomAgentAdapter("phantom_runner")).toBe(false);
+    expect(isPhantomAgentAdapter("cursor")).toBe(false);
+  });
+});
 
 describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
   let stopDb: (() => Promise<void>) | null = null;
@@ -70,10 +81,10 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
     await db.insert(agents).values({
       id,
       companyId,
-      name: "Runner",
+      name: "Phantom QA",
       role: "engineer",
       status: "idle",
-      adapterType: "phantom_runner",
+      adapterType: "cursor_phantom_agent",
       adapterConfig: {},
       runtimeConfig: {},
       permissions: {},
