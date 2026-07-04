@@ -3,8 +3,9 @@
 Ansible playbook for **initial** provision of Paperclip as a control-plane-only
 host on AWS: EC2 Graviton + SSM + Docker + Caddy + Postgres.
 
-Ongoing deploys use GitHub Actions on push to `production` — see
-[deploy/hosted/README.md](../hosted/README.md).
+Ongoing deploys use GitHub Actions on push to `production` (SSM SendCommand, no
+GitHub IP allowlisting) — see [deploy/hosted/README.md](../hosted/README.md).
+One-time IAM setup: `scripts/setup-github-actions-ssm-deploy.sh`.
 
 Phantom Agent execution stays on your k3s cluster; this box serves the UI/API.
 
@@ -96,7 +97,7 @@ Uses key pair `distributed-service-key` and your existing security groups.
 |---------|--------|
 | Instance | t4g.small, 30 GB gp3 |
 | VPC / subnet | `vpc-9b840ce1` / `subnet-d4a5d9b3` |
-| Security groups | common-ports, developer access |
+| Security groups | `paperclip-control-plane` (80/443), `developer access` (SSH from dev IPs) |
 | Mode | `authenticated` + `public` |
 | Repo | `PhantomOrganization/paperclip` @ `main` |
 

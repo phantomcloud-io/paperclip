@@ -9,53 +9,89 @@ concurrency:
   group: deploy-production
   cancel-in-progress: false
 
+permissions:
+  id-token: write
+  contents: read
+
 jobs:
   deploy:
     name: Deploy hosted Paperclip
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
+    env:
+      AWS_REGION: us-east-1
+      INSTANCE_ID: ${{ vars.PAPERCLIP_DEPLOY_INSTANCE_ID || 'i-0084b5e08bf294cf5' }}
+      DEPLOY_SCRIPT: /opt/paperclip/src/deploy/hosted/deploy-remote.sh
     steps:
-      - name: Check deploy secrets
+      - name: Check deploy configuration
         env:
-          HOST: ${{ secrets.PAPERCLIP_DEPLOY_HOST }}
-          USER: ${{ secrets.PAPERCLIP_DEPLOY_USER }}
-          KEY: ${{ secrets.PAPERCLIP_DEPLOY_SSH_KEY }}
+          ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         run: |
-          missing=0
-          for name in HOST USER KEY; do
-            if [ -z "${!name}" ]; then
-              echo "::error::Missing repository secret PAPERCLIP_DEPLOY_${name}"
-              missing=1
-            fi
-          done
-          if [ "$missing" -ne 0 ]; then
-            echo "Add secrets in GitHub → Settings → Secrets and variables → Actions:"
-            echo "  PAPERCLIP_DEPLOY_HOST     (e.g. 34.233.37.103 or paperclip.phantomagent.io)"
-            echo "  PAPERCLIP_DEPLOY_USER     (e.g. ubuntu)"
-            echo "  PAPERCLIP_DEPLOY_SSH_KEY  (private key authorized on the host)"
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::error::Missing repository secret AWS_DEPLOY_ROLE_ARN"
+            echo "Run deploy/ansible/scripts/setup-github-actions-ssm-deploy.sh once, then add the role ARN."
             exit 1
           fi
 
-      - name: Deploy over SSH
-        uses: appleboy/ssh-action@v1.2.2
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          host: ${{ secrets.PAPERCLIP_DEPLOY_HOST }}
-          username: ${{ secrets.PAPERCLIP_DEPLOY_USER }}
-          key: ${{ secrets.PAPERCLIP_DEPLOY_SSH_KEY }}
-          port: 22
-          command_timeout: 40m
-          script: |
-            set -euo pipefail
-            INSTALL_DIR="${PAPERCLIP_INSTALL_DIR:-/opt/paperclip/src}"
-            GIT_KEY="${PAPERCLIP_GIT_SSH_KEY:-/home/ubuntu/.ssh/github_phantom}"
-            export GIT_SSH_COMMAND="ssh -i ${GIT_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
-            # Pull first so we run the latest deploy-remote.sh from production.
-            cd "$INSTALL_DIR"
-            sudo -u ubuntu --preserve-env=GIT_SSH_COMMAND git fetch origin production
-            sudo -u ubuntu --preserve-env=GIT_SSH_COMMAND git checkout -B production origin/production
+      - name: Wait for SSM agent
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            STATUS="$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
+              --query 'InstanceInformationList[0].PingStatus' \
+              --output text)"
+            echo "SSM ping status: ${STATUS:-Unknown}"
+            if [ "$STATUS" = "Online" ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::SSM agent not Online on ${INSTANCE_ID}"
+          exit 1
 
-            sudo bash "$INSTALL_DIR/deploy/hosted/deploy-remote.sh"
+      - name: Deploy via SSM
+        id: deploy
+        run: |
+          set -euo pipefail
+          CMD_ID="$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "GitHub Actions production deploy ${GITHUB_SHA}" \
+            --timeout-seconds 3600 \
+            --parameters commands="sudo bash ${DEPLOY_SCRIPT}" \
+            --query 'Command.CommandId' \
+            --output text)"
+          echo "command_id=${CMD_ID}" >> "$GITHUB_OUTPUT"
+          echo "SSM CommandId=${CMD_ID}"
+
+          if ! aws ssm wait command-executed \
+            --command-id "$CMD_ID" \
+            --instance-id "$INSTANCE_ID"; then
+            echo "::group::SSM command output"
+            aws ssm get-command-invocation \
+              --command-id "$CMD_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
+              --output json
+            echo "::endgroup::"
+            echo "::error::SSM deploy command failed"
+            exit 1
+          fi
+
+          echo "::group::SSM command output"
+          aws ssm get-command-invocation \
+            --command-id "$CMD_ID" \
+            --instance-id "$INSTANCE_ID" \
+            --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
+            --output json
+          echo "::endgroup::"
 
       - name: Verify public health
         run: |
