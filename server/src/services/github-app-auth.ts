@@ -20,8 +20,9 @@ export function parseGitHubAppSecretMaterial(raw: string): GitHubAppSecretMateri
     const parsed = JSON.parse(raw) as Partial<GitHubAppSecretMaterial>;
     if (parsed?.type !== "github_app") return null;
     const appId = typeof parsed.appId === "string" ? parsed.appId.trim() : "";
-    const privateKey = typeof parsed.privateKey === "string" ? parsed.privateKey.trim() : "";
-    if (!appId || !privateKey) return null;
+    // Preserve PEM newlines; only reject blank material.
+    const privateKey = typeof parsed.privateKey === "string" ? parsed.privateKey : "";
+    if (!appId || !privateKey.trim()) return null;
     return {
       type: "github_app",
       appId,

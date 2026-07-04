@@ -88,19 +88,25 @@ export const githubManifestStartSchema = z
 /** Exchange one-time manifest code after GitHub redirects back. */
 export const githubManifestCallbackSchema = z
   .object({
-    integrationId: z.string().uuid(),
+    /** Optional when `state` is present (manifest redirect_url cannot carry query params). */
+    integrationId: z.string().uuid().optional(),
     code: z.string().trim().min(1).max(200),
     state: z.string().trim().min(1).max(200).optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => Boolean(value.integrationId || value.state), {
+    message: "integrationId or state is required",
+  });
 
 /** Persist installation id + selected repos after install-on-repos. */
 export const githubInstallCompleteSchema = z
   .object({
-    integrationId: z.string().uuid(),
+    /** Optional when `state` is present or a single awaiting_install row exists. */
+    integrationId: z.string().uuid().optional(),
     installationId: idLikeSchema,
     repos: repoListSchema.optional(),
     accountLogin: z.string().trim().min(1).max(200).optional(),
+    state: z.string().trim().min(1).max(200).optional(),
   })
   .strict();
 

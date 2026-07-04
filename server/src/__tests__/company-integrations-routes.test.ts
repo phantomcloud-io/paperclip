@@ -271,12 +271,17 @@ describe("company integration routes", () => {
 
     const res = await request(createApp()).get(
       `/api/companies/${companyId}/integrations/github/manifest/callback` +
-        `?integrationId=${integrationId}&code=one-time-code&state=state-token`,
+        `?code=one-time-code&state=state-token`,
     );
 
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe(
       "https://github.com/apps/paperclip-acme/installations/new",
+    );
+    expect(mockService.completeGitHubManifestCallback).toHaveBeenCalledWith(
+      companyId,
+      expect.objectContaining({ code: "one-time-code", state: "state-token" }),
+      expect.anything(),
     );
   });
 

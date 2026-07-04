@@ -5,8 +5,14 @@ import type {
 } from "../constants.js";
 
 /**
- * Observe-mode credential reference. Never includes secret material —
- * only provider, integration id, kind, and external installation/account ref.
+ * Observe-mode credential reference for Phantom run-task metadata.
+ *
+ * Emitted on run metadata as:
+ * `{ tenantId, identity?, credentialRefs: CredentialRef[] }`
+ *
+ * Never includes secret material — only provider, integration id, kind,
+ * and external installation/account ref. Phantom may observe these in v1;
+ * broker resolution is out of scope.
  */
 export interface CredentialRef {
   provider: IntegrationProvider | string;

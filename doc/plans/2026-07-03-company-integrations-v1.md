@@ -230,11 +230,11 @@ Do **not** ship manual-only. Auto-create is the product experience; manual is th
 - [ ] **Secondary:** Manual configure path (App ID, Installation ID, PEM) works for existing apps / GHES
 - [ ] Installation reference stored securely (no plaintext in agent adapter config)
 - [ ] Agent can be allowlisted / revoked for company GitHub integration
-- [ ] `credentialRef` shape documented and emitted on run metadata (no secrets in payload)
-- [ ] No raw tokens sent to Phantom
+- [x] `credentialRef` shape documented and emitted on run metadata (no secrets in payload)
+- [x] No raw tokens sent to Phantom
 - [ ] Phantom credential precedence docs remain source of truth
-- [ ] Existing CEO / task / agent pipeline unchanged
-- [ ] Manual `GITHUB_TOKEN` secrets still work for legacy external objects (no hard break)
+- [x] Existing CEO / task / agent pipeline unchanged
+- [x] Manual `GITHUB_TOKEN` secrets still work for legacy external objects (no hard break)
 
 ---
 

@@ -46,8 +46,10 @@ function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string
 }
 
 function resolveRequestPublicBaseUrl(req: Request): string | undefined {
+  // Hosted: explicit public URL wins (must be reachable by the browser after GitHub redirects).
   const fromEnv = process.env.PAPERCLIP_PUBLIC_URL?.trim();
   if (fromEnv) return fromEnv;
+  // Local vite-dev / paperclipai run: derive from the request Host (localhost:3100).
   const proto = req.get("x-forwarded-proto")?.split(",")[0]?.trim() || req.protocol || "http";
   const host = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host");
   if (!host) return undefined;
@@ -160,7 +162,11 @@ export function companyIntegrationRoutes(db: Db) {
   router.get("/companies/:companyId/integrations/github/manifest/callback", async (req, res) => {
     const companyId = req.params.companyId as string;
     const actor = resolveActor(req, companyId);
-    const integrationId = String(req.query.integrationId ?? "");
+    // GitHub appends ?code=&state= to redirect_url (no integrationId — manifest forbids query params there).
+    const integrationId =
+      req.query.integrationId != null && String(req.query.integrationId).trim()
+        ? String(req.query.integrationId)
+        : undefined;
     const code = String(req.query.code ?? "");
     const state = req.query.state != null ? String(req.query.state) : undefined;
     const parsed = githubManifestCallbackSchema.safeParse({ integrationId, code, state });
@@ -223,27 +229,22 @@ export function companyIntegrationRoutes(db: Db) {
   router.get("/companies/:companyId/integrations/github/setup", async (req, res) => {
     const companyId = req.params.companyId as string;
     const actor = resolveActor(req, companyId);
-    const integrationId = String(req.query.integrationId ?? "");
+    // setup_url is query-free; GitHub appends installation_id (and state if we passed it on install URL).
+    const integrationId =
+      req.query.integrationId != null && String(req.query.integrationId).trim()
+        ? String(req.query.integrationId)
+        : undefined;
     const installationId = String(req.query.installation_id ?? "");
     const state = req.query.state != null ? String(req.query.state) : undefined;
     const parsed = githubInstallCompleteSchema.safeParse({
       integrationId,
       installationId,
+      state,
       repos: [],
     });
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid GitHub setup callback parameters" });
       return;
-    }
-
-    // State is validated against pending manifest config when present.
-    if (state) {
-      const current = await svc.get(companyId, integrationId);
-      const manifestState = (current.config as { manifestState?: string }).manifestState;
-      if (manifestState && manifestState !== state) {
-        res.status(403).json({ error: "Invalid setup state" });
-        return;
-      }
     }
 
     const result = await svc.completeGitHubInstall(companyId, parsed.data, actor);

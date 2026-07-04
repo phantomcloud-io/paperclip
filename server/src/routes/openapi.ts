@@ -102,6 +102,14 @@ import {
   acceptIssueThreadInteractionSchema,
   rejectIssueThreadInteractionSchema,
   respondIssueThreadInteractionSchema,
+  // Conference rooms
+  createRoomMessageSchema,
+  inviteRoomMemberSchema,
+  createProposalSchema,
+  updateProposalSchema,
+  submitProposalApprovalSchema,
+  recordDecisionSchema,
+  assignDecisionSchema,
   // Auth / profile
   updateCurrentUserProfileSchema,
   // Company portability (legacy routes)
@@ -2716,7 +2724,7 @@ registry.registerPath({
   summary: "Invite an existing company member into the room (Owner/Admin)",
   request: {
     params: z.object({ roomId: z.string().uuid() }),
-    body: jsonBody(z.object({ userId: z.string(), role: z.enum(["host", "member", "guest"]).optional() })),
+    body: jsonBody(inviteRoomMemberSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
 });
@@ -2735,7 +2743,10 @@ registry.registerPath({
   path: "/api/conference-rooms/{roomId}/messages",
   tags: ["conference-rooms"],
   summary: "List room messages",
-  request: { params: z.object({ roomId: z.string().uuid() }) },
+  request: {
+    params: z.object({ roomId: z.string().uuid() }),
+    query: z.object({ limit: z.coerce.number().int().min(1).optional() }),
+  },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
 
@@ -2746,7 +2757,7 @@ registry.registerPath({
   summary: "Post a room message",
   request: {
     params: z.object({ roomId: z.string().uuid() }),
-    body: jsonBody(z.object({ body: z.string().min(1) })),
+    body: jsonBody(createRoomMessageSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
@@ -2776,7 +2787,7 @@ registry.registerPath({
   summary: "Create a proposal in a room",
   request: {
     params: z.object({ roomId: z.string().uuid() }),
-    body: jsonBody(z.object({ title: z.string().min(1), body: z.string().optional() })),
+    body: jsonBody(createProposalSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
@@ -2788,12 +2799,7 @@ registry.registerPath({
   summary: "Update a draft proposal title or body",
   request: {
     params: z.object({ proposalId: z.string().uuid() }),
-    body: jsonBody(
-      z.object({
-        title: z.string().min(1).optional(),
-        body: z.string().optional(),
-      }),
-    ),
+    body: jsonBody(updateProposalSchema),
   },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
 });
@@ -2805,7 +2811,7 @@ registry.registerPath({
   summary: "Submit single-approver approval (Owner/Admin); approved proposals record an immutable decision",
   request: {
     params: z.object({ proposalId: z.string().uuid() }),
-    body: jsonBody(z.object({ value: z.enum(["approved", "rejected"]), note: z.string().nullable().optional() })),
+    body: jsonBody(submitProposalApprovalSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
@@ -2829,7 +2835,7 @@ registry.registerPath({
   summary: "Record an immutable decision for a proposal (Owner/Admin)",
   request: {
     params: z.object({ proposalId: z.string().uuid() }),
-    body: jsonBody(z.object({ summary: z.string().optional() })),
+    body: jsonBody(recordDecisionSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
@@ -2850,7 +2856,7 @@ registry.registerPath({
   summary: "Assign an approved decision to the company CEO as a normal issue (Owner/Admin)",
   request: {
     params: z.object({ decisionId: z.string().uuid() }),
-    body: jsonBody(z.object({ title: z.string().optional(), description: z.string().optional() })),
+    body: jsonBody(assignDecisionSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
 });
@@ -3114,7 +3120,14 @@ registry.registerPath({
   path: "/api/auth/providers",
   tags: ["auth"],
   summary: "List enabled auth providers for the login UI",
-  responses: { 200: r.ok() },
+  responses: {
+    200: r.ok(
+      z.object({
+        google: z.boolean(),
+        emailSignUp: z.boolean(),
+      }),
+    ),
+  },
 });
 
 registry.registerPath({

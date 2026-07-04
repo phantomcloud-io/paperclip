@@ -42,7 +42,21 @@ function CompanyAwareBreadcrumbProvider({ children }: { children: React.ReactNod
   return <BreadcrumbProvider companyName={selectedCompany?.name ?? null}>{children}</BreadcrumbProvider>;
 }
 
-createRoot(document.getElementById("root")!).render(
+type PaperclipHmrGlobals = typeof globalThis & {
+  __paperclipReactRoot?: ReturnType<typeof createRoot>;
+};
+
+const rootEl = document.getElementById("root")!;
+// Reuse the root across Vite HMR full reloads of this module. Calling
+// createRoot() twice on the same container corrupts React's DOM ownership
+// (removeChild errors) when agents/plugins trigger hot updates.
+const hmrGlobals = globalThis as PaperclipHmrGlobals;
+const root = hmrGlobals.__paperclipReactRoot ?? createRoot(rootEl);
+if (import.meta.hot) {
+  hmrGlobals.__paperclipReactRoot = root;
+}
+
+root.render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>

@@ -282,39 +282,6 @@ export function ConferenceRoomMultiplayer() {
                 ? ` · ${presentParticipants.length} here now`
                 : null}
             </p>
-            {presentParticipants.length > 0 ? (
-              <div
-                className="mt-2 flex flex-wrap items-center gap-1.5"
-                aria-label="Currently in the room"
-              >
-                {presentParticipants.map((participant) => {
-                  const label = presenceLabel(participant);
-                  return (
-                    <div
-                      key={participant.userId}
-                      className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
-                      title={label}
-                    >
-                      <Avatar size="sm" className="size-5">
-                        {participant.image ? (
-                          <AvatarImage src={participant.image} alt={label} />
-                        ) : null}
-                        <AvatarFallback className="text-[10px]">
-                          {initialsForName(label)}
-                        </AvatarFallback>
-                      </Avatar>
-                      <span className="max-w-[8rem] truncate text-xs text-foreground">
-                        {label}
-                      </span>
-                      <span
-                        className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-                        aria-hidden
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -398,7 +365,53 @@ export function ConferenceRoomMultiplayer() {
         </div>
       </div>
 
+      {/* Right rail: people in room (presence) + proposals + compact activity.
+          Conversation stays full-height on the left; activity does not need much vertical space. */}
       <aside className="flex w-[360px] shrink-0 flex-col border-l border-border">
+        <div className="border-b border-border px-4 py-3">
+          <h2 className="text-sm font-semibold">In this room</h2>
+          <p className="text-xs text-muted-foreground">
+            {presentParticipants.length > 0
+              ? `${presentParticipants.length} here now`
+              : "No one connected yet"}
+          </p>
+          <div
+            className="mt-2 flex flex-wrap items-center gap-1.5"
+            aria-label="Currently in the room"
+          >
+            {presentParticipants.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Open the room on another account to see presence.</p>
+            ) : (
+              presentParticipants.map((participant) => {
+                const label = presenceLabel(participant);
+                return (
+                  <div
+                    key={participant.userId}
+                    className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
+                    title={label}
+                  >
+                    <Avatar size="sm" className="size-5">
+                      {participant.image ? (
+                        <AvatarImage src={participant.image} alt={label} />
+                      ) : null}
+                      <AvatarFallback className="text-[10px]">
+                        {initialsForName(label)}
+                      </AvatarFallback>
+                    </Avatar>
+                    <span className="max-w-[8rem] truncate text-xs text-foreground">
+                      {label}
+                    </span>
+                    <span
+                      className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                      aria-hidden
+                    />
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
         <div className="border-b border-border px-4 py-3">
           <h2 className="text-sm font-semibold">Proposals</h2>
           <p className="text-xs text-muted-foreground">
@@ -484,8 +497,8 @@ export function ConferenceRoomMultiplayer() {
           )}
         </div>
 
-        <div className="max-h-48 overflow-y-auto border-t border-border">
-          <div className="px-4 py-2 text-xs font-medium text-muted-foreground">Activity</div>
+        <div className="max-h-36 shrink-0 overflow-y-auto border-t border-border">
+          <div className="px-4 py-2 text-xs font-medium text-muted-foreground">Agent feed</div>
           <ActivityFeed />
         </div>
       </aside>

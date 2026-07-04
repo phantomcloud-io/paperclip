@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agentIntegrationGrants,
@@ -17,9 +17,11 @@ import { HttpError } from "../errors.js";
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
-const SAMPLE_PEM = `-----BEGIN RSA PRIVATE KEY-----
-MIIEowIBAAKCAQEA0Z3VS5JJcds3xfnygWyF6Ptestkeymaterialnotreal0001
------END RSA PRIVATE KEY-----`;
+const SAMPLE_PEM = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: "pkcs1", format: "pem" },
+  publicKeyEncoding: { type: "pkcs1", format: "pem" },
+}).privateKey;
 
 if (!embeddedPostgresSupport.supported) {
   console.warn(
@@ -252,14 +254,19 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     const companyId = await seedCompany("Manifest Co");
 
     const started = await svc.startGitHubManifest(companyId, {}, adminActor());
-    expect(started.githubManifestUrl).toBe("https://github.com/settings/apps/new");
-    expect(started.manifest.redirect_url).toContain(
-      `/api/companies/${companyId}/integrations/github/manifest/callback`,
+    expect(started.githubManifestUrl).toMatch(
+      /^https:\/\/github\.com\/settings\/apps\/new\?state=/,
     );
-    expect(started.manifest.redirect_url).toContain(started.integration.id);
-    expect(started.manifest.setup_url).toContain(
-      `/api/companies/${companyId}/integrations/github/setup`,
+    expect(started.githubManifestUrl).toContain(started.state);
+    // GitHub rejects query strings on manifest redirect_url / setup_url.
+    expect(started.manifest.redirect_url).toBe(
+      `https://paperclip.test/api/companies/${companyId}/integrations/github/manifest/callback`,
     );
+    expect(started.manifest.redirect_url).not.toContain("?");
+    expect(started.manifest.setup_url).toBe(
+      `https://paperclip.test/api/companies/${companyId}/integrations/github/setup`,
+    );
+    expect(started.manifest.setup_url).not.toContain("?");
     expect(started.manifest.default_permissions).toMatchObject({
       contents: "read",
       metadata: "read",
@@ -291,7 +298,6 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     const converted = await svc.completeGitHubManifestCallback(
       companyId,
       {
-        integrationId: started.integration.id,
         code: "one-time-code",
         state: started.state,
       },
@@ -299,7 +305,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     );
 
     expect(converted.installUrl).toBe(
-      "https://github.com/apps/paperclip-manifest-co/installations/new",
+      `https://github.com/apps/paperclip-manifest-co/installations/new?state=${encodeURIComponent(started.state)}`,
     );
     expect(converted.integration.secretId).toBeTruthy();
     expect(converted.integration.config).toMatchObject({
@@ -425,5 +431,36 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     await expect(svc.startGitHubManifest(companyId, {}, adminActor())).rejects.toMatchObject({
       status: 409,
     });
+  });
+
+  it("resolves a GitHub installation token without leaking PEM", async () => {
+    const companyId = await seedCompany();
+    await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "4242",
+        installationId: "987654",
+        privateKey: SAMPLE_PEM,
+      },
+      adminActor(),
+    );
+
+    fetchFn.mockResolvedValue(
+      new Response(JSON.stringify({ token: "ghs_install_token_xyz" }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const token = await svc.resolveGitHubInstallationToken(companyId);
+    expect(token).toBe("ghs_install_token_xyz");
+    expect(token).not.toMatch(/BEGIN RSA|privateKey/i);
+    expect(fetchFn).toHaveBeenCalledWith(
+      "https://api.github.com/app/installations/987654/access_tokens",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    const missing = await svc.resolveGitHubInstallationToken(randomUUID());
+    expect(missing).toBeNull();
   });
 });

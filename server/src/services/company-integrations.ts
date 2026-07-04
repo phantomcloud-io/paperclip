@@ -124,6 +124,12 @@ function normalizeHost(input: string | undefined): string {
   return raw.replace(/\/+$/, "").toLowerCase();
 }
 
+/**
+ * Base URL GitHub redirects the browser to after manifest / install.
+ * - Hosted: prefer PAPERCLIP_PUBLIC_URL (https://paperclip.phantomagent.io)
+ * - Local: request origin (http://localhost:3100) — GitHub allows localhost callbacks
+ * Normalize 127.0.0.1 → localhost; GitHub manifest validation is pickier about 127.0.0.1.
+ */
 function resolvePublicBaseUrl(options: CompanyIntegrationServiceOptions, override?: string): string {
   const candidate =
     override?.trim() ||
@@ -136,7 +142,11 @@ function resolvePublicBaseUrl(options: CompanyIntegrationServiceOptions, overrid
     );
   }
   try {
-    return new URL(candidate).origin;
+    const url = new URL(candidate);
+    if (url.hostname === "127.0.0.1") {
+      url.hostname = "localhost";
+    }
+    return url.origin;
   } catch {
     throw unprocessable("Invalid public base URL for GitHub App callbacks");
   }
@@ -144,21 +154,18 @@ function resolvePublicBaseUrl(options: CompanyIntegrationServiceOptions, overrid
 
 function buildManifest(input: {
   companyId: string;
-  integrationId: string;
   publicBaseUrl: string;
   companyName: string;
-  state: string;
 }): Record<string, unknown> {
   const base = input.publicBaseUrl.replace(/\/$/, "");
-  // API GET handlers exchange the code / installation_id and redirect the browser.
+  // GitHub rejects manifest redirect_url / setup_url when they include query
+  // strings ("redirect_url must be a valid URL"). Pass state on the form action
+  // URL instead (same pattern as Phantom DialogTabConnection). GitHub appends
+  // ?code=…&state=… (manifest) or ?installation_id=… (setup) on redirect.
   const callbackUrl =
-    `${base}/api/companies/${input.companyId}/integrations/github/manifest/callback` +
-    `?integrationId=${encodeURIComponent(input.integrationId)}` +
-    `&state=${encodeURIComponent(input.state)}`;
+    `${base}/api/companies/${input.companyId}/integrations/github/manifest/callback`;
   const setupUrl =
-    `${base}/api/companies/${input.companyId}/integrations/github/setup` +
-    `?integrationId=${encodeURIComponent(input.integrationId)}` +
-    `&state=${encodeURIComponent(input.state)}`;
+    `${base}/api/companies/${input.companyId}/integrations/github/setup`;
 
   return {
     name: `Paperclip (${input.companyName})`.slice(0, 34),
@@ -196,9 +203,11 @@ function manifestPostUrl(githubHost: string, orgLogin?: string): string {
   return `https://${host}/settings/apps/new`;
 }
 
-function installUrl(githubHost: string, appSlug: string): string {
+function installUrl(githubHost: string, appSlug: string, state?: string): string {
   const host = normalizeHost(githubHost);
-  return `https://${host}/apps/${encodeURIComponent(appSlug)}/installations/new`;
+  const base = `https://${host}/apps/${encodeURIComponent(appSlug)}/installations/new`;
+  if (!state?.trim()) return base;
+  return `${base}?state=${encodeURIComponent(state.trim())}`;
 }
 
 function secretMaterialJson(material: GitHubAppSecretMaterial): string {
@@ -290,6 +299,26 @@ export function companyIntegrationService(
       )
       .orderBy(desc(companyIntegrations.createdAt))
       .then((rows) => rows[0] ?? null);
+  }
+
+  /** Resolve pending GitHub integration from manifest/setup `state` (no query params on redirect_url). */
+  async function findGithubIntegrationByManifestState(companyId: string, state: string) {
+    const rows = await db
+      .select()
+      .from(companyIntegrations)
+      .where(
+        and(
+          eq(companyIntegrations.companyId, companyId),
+          eq(companyIntegrations.provider, GITHUB_PROVIDER),
+        ),
+      )
+      .orderBy(desc(companyIntegrations.createdAt));
+    return (
+      rows.find((row) => {
+        const config = asConfig(row);
+        return config.manifestState === state;
+      }) ?? null
+    );
   }
 
   async function storeGithubAppSecret(
@@ -656,15 +685,16 @@ export function companyIntegrationService(
 
       const manifest = buildManifest({
         companyId,
-        integrationId: row.id,
         publicBaseUrl,
         companyName,
-        state,
       });
+      // Pass state on the form action URL (not inside manifest.redirect_url).
+      const manifestPost = manifestPostUrl(githubHost, input.orgLogin);
+      const githubManifestUrl = `${manifestPost}?state=${encodeURIComponent(state)}`;
       const result: GitHubManifestStartResult = {
         integration: toPublicIntegration(row),
         manifest,
-        githubManifestUrl: manifestPostUrl(githubHost, input.orgLogin),
+        githubManifestUrl,
         state,
       };
       assertNoSecretLeak(result);
@@ -681,7 +711,18 @@ export function companyIntegrationService(
       actor: CompanyIntegrationActor,
     ): Promise<GitHubManifestCallbackResult> => {
       assertCanManage(actor);
-      const row = await getIntegrationOrThrow(companyId, input.integrationId);
+
+      let row: typeof companyIntegrations.$inferSelect;
+      if (input.integrationId) {
+        row = await getIntegrationOrThrow(companyId, input.integrationId);
+      } else if (input.state) {
+        const byState = await findGithubIntegrationByManifestState(companyId, input.state);
+        if (!byState) throw notFound("Integration not found for manifest state");
+        row = byState;
+      } else {
+        throw unprocessable("integrationId or state is required");
+      }
+
       if (row.provider !== GITHUB_PROVIDER) {
         throw unprocessable("Integration is not a GitHub integration");
       }
@@ -750,7 +791,7 @@ export function companyIntegrationService(
 
       const result: GitHubManifestCallbackResult = {
         integration: toPublicIntegration(updated),
-        installUrl: installUrl(githubHost, appSlug),
+        installUrl: installUrl(githubHost, appSlug, config.manifestState),
       };
       assertNoSecretLeak(result);
       return result;
@@ -766,7 +807,23 @@ export function companyIntegrationService(
       actor: CompanyIntegrationActor,
     ): Promise<GitHubInstallCompleteResult> => {
       assertCanManage(actor);
-      const row = await getIntegrationOrThrow(companyId, input.integrationId);
+
+      let row: typeof companyIntegrations.$inferSelect;
+      if (input.integrationId) {
+        row = await getIntegrationOrThrow(companyId, input.integrationId);
+      } else if (input.state) {
+        const byState = await findGithubIntegrationByManifestState(companyId, input.state);
+        if (!byState) throw notFound("Integration not found for setup state");
+        row = byState;
+      } else {
+        // Fallback: latest GitHub integration awaiting install for this company.
+        const latest = await findLatestGithubIntegration(companyId);
+        if (!latest || asConfig(latest).phase !== "awaiting_install") {
+          throw unprocessable("integrationId or state is required");
+        }
+        row = latest;
+      }
+
       if (row.provider !== GITHUB_PROVIDER) {
         throw unprocessable("Integration is not a GitHub integration");
       }
