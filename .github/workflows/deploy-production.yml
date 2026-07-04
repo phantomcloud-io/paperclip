@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: deploy-production
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   id-token: write
@@ -60,6 +60,30 @@ jobs:
         id: deploy
         run: |
           set -euo pipefail
+
+          ssm_ping() {
+            aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
+              --query 'InstanceInformationList[0].PingStatus' \
+              --output text
+          }
+
+          if [ "$(ssm_ping)" != "Online" ]; then
+            echo "::error::SSM agent is not Online before deploy ($(ssm_ping))"
+            exit 1
+          fi
+
+          # Drop stale deploy commands that block new ones (agent disconnect mid-build).
+          STALE="$(aws ssm list-command-invocations \
+            --instance-id "$INSTANCE_ID" \
+            --details false \
+            --query "CommandInvocations[?Status=='Pending' || Status=='InProgress'].CommandId" \
+            --output text || true)"
+          for stale_id in $STALE; do
+            echo "Cancelling stale SSM command ${stale_id}"
+            aws ssm cancel-command --command-id "$stale_id" || true
+          done
+
           CMD_ID="$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
@@ -72,13 +96,20 @@ jobs:
           echo "SSM CommandId=${CMD_ID}"
 
           deadline=$(( $(date +%s) + 3900 ))
+          pending_since=""
           while [ "$(date +%s)" -lt "$deadline" ]; do
+            PING="$(ssm_ping)"
+            if [ "$PING" != "Online" ]; then
+              echo "::error::SSM agent lost connectivity during deploy (${PING})"
+              exit 1
+            fi
+
             STATUS="$(aws ssm get-command-invocation \
               --command-id "$CMD_ID" \
               --instance-id "$INSTANCE_ID" \
               --query 'Status' \
               --output text)"
-            echo "SSM status: ${STATUS}"
+            echo "SSM status: ${STATUS} (agent: ${PING})"
             case "$STATUS" in
               Success)
                 break
@@ -91,6 +122,17 @@ jobs:
                   --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
                   --output json
                 exit 1
+                ;;
+              Pending|InProgress)
+                if [ "$STATUS" = "Pending" ]; then
+                  pending_since="${pending_since:-$(date +%s)}"
+                  if [ $(( $(date +%s) - pending_since )) -gt 300 ]; then
+                    echo "::error::SSM command stuck Pending >5m — agent likely offline or queue blocked"
+                    exit 1
+                  fi
+                else
+                  pending_since=""
+                fi
                 ;;
             esac
             sleep 15
