@@ -220,13 +220,16 @@ export function conferenceRoomRoutes(
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
     res.write(
       `event: ready\ndata: ${JSON.stringify({ roomId, presence: presenceParticipants })}\n\n`,
     );
+    res.flush?.();
 
     const unsubscribe = subscribeRoomLiveEvents(roomId, (event) => {
       res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+      res.flush?.();
     });
 
     const heartbeat = setInterval(() => {

@@ -50,6 +50,17 @@ type ConferenceRoomServiceDeps = {
 
 const DEFAULT_ROOM_TITLE = "Conference Room";
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
+const STANDING_ISSUE_FACILITATION = [
+  "Standing issue for Conference Room CEO facilitation.",
+  "",
+  "When woken with reason `conference_room_message`, reply in the room thread (not only on this issue):",
+  "",
+  "POST /api/conference-rooms/{roomId}/agent-messages",
+  "",
+  "Body JSON: `{ \"body\": \"<markdown reply>\", \"inReplyToRoomMessageId\": \"<trigger message id from wake payload>\" }`",
+  "",
+  "Post exactly one reply per trigger message. Do not wake-loop on your own agent messages.",
+].join("\n");
 
 type ActorContext = {
   actorType: "user" | "agent" | "system";
@@ -157,6 +168,33 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .then((rows) => rows[0] ?? null);
   }
 
+  async function findAgentReplyToMessage(
+    roomId: string,
+    companyId: string,
+    triggerMessageId: string,
+    agentId?: string | null,
+  ) {
+    const rows = await db
+      .select()
+      .from(roomMessages)
+      .where(
+        and(
+          eq(roomMessages.roomId, roomId),
+          eq(roomMessages.companyId, companyId),
+          eq(roomMessages.authorType, "agent"),
+          ...(agentId ? [eq(roomMessages.authorAgentId, agentId)] : []),
+        ),
+      )
+      .orderBy(desc(roomMessages.createdAt));
+
+    return (
+      rows.find((row) => {
+        const metadata = row.metadata as Record<string, unknown> | null | undefined;
+        return metadata?.inReplyToRoomMessageId === triggerMessageId;
+      }) ?? null
+    );
+  }
+
   async function ensureCeoParticipant(
     room: typeof rooms.$inferSelect,
     actor: ActorContext,
@@ -229,13 +267,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
 
     const issue = await issues.create(room.companyId, {
       title: `${room.title} facilitator`,
-      description: [
-        "Standing issue for Conference Room CEO facilitation.",
-        "",
-        `Room ID: ${room.id}`,
-      ].join("\n"),
+      description: [STANDING_ISSUE_FACILITATION, "", `Room ID: ${room.id}`].join("\n"),
       status: "in_progress",
-      priority: "medium",
+      priority: "high",
       assigneeAgentId: ceo.id,
       originKind: "conference_room_standing",
       originId: room.id,
@@ -256,14 +290,22 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     actor: ActorContext;
   }) {
     if (!deps.enqueueWakeup) return;
+    if (input.message.authorType !== "user") return;
+
+    const existingReply = await findAgentReplyToMessage(
+      input.room.id,
+      input.room.companyId,
+      input.message.id,
+    );
+    if (existingReply) return;
 
     const ceo = await findCeoAgent(input.room.companyId);
     await ensureCeoParticipant(input.room, input.actor);
     const standingIssueId = await ensureStandingIssue(input.room, ceo);
 
-    void deps
+    await deps
       .enqueueWakeup(ceo.id, {
-        source: "automation",
+        source: "on_demand",
         triggerDetail: "system",
         reason: CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
         idempotencyKey: `conference_room_message:${input.message.id}`,
@@ -561,6 +603,21 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         throw forbidden("Active room participant required");
       }
 
+      if (data.inReplyToRoomMessageId) {
+        const existing = await findAgentReplyToMessage(
+          roomId,
+          room.companyId,
+          data.inReplyToRoomMessageId,
+          actor.agentId,
+        );
+        if (existing) return existing;
+      }
+
+      const metadata =
+        data.inReplyToRoomMessageId != null
+          ? { inReplyToRoomMessageId: data.inReplyToRoomMessageId }
+          : null;
+
       const [message] = await db
         .insert(roomMessages)
         .values({
@@ -569,6 +626,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           authorType: "agent",
           authorAgentId: actor.agentId,
           body: data.body,
+          metadata,
         })
         .returning();
 

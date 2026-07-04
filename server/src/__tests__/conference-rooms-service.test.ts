@@ -172,6 +172,7 @@ vi.mock("@paperclipai/db", () => ({
     "authorUserId",
     "authorAgentId",
     "body",
+    "metadata",
     "createdAt",
   ]),
   issues: table("issues", ["id", "companyId"]),
@@ -335,6 +336,7 @@ describe("conferenceRoomService", () => {
     expect(mockEnqueueWakeup).toHaveBeenCalledWith(
       "ceo-1",
       expect.objectContaining({
+        source: "on_demand",
         reason: "conference_room_message",
         contextSnapshot: expect.objectContaining({
           roomId: "room-1",
@@ -400,6 +402,69 @@ describe("conferenceRoomService", () => {
         type: "message.created",
       }),
     );
+  });
+
+  it("dedupes agent replies for the same trigger message", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: "standing-issue-1",
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomParticipants.push({
+      id: "rp-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      participantType: "agent",
+      agentId: "ceo-1",
+      role: "facilitator",
+      leftAt: null,
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+    db._tables.roomMessages.push({
+      id: "human-msg-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      authorType: "user",
+      authorUserId: "owner-1",
+      body: "Status update?",
+      createdAt: new Date(),
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any, { enqueueWakeup: mockEnqueueWakeup });
+
+    const actor = {
+      actorType: "agent" as const,
+      actorId: "ceo-1",
+      userId: null,
+      agentId: "ceo-1",
+      membershipRole: null,
+      isLocalImplicit: false,
+    };
+
+    const first = await service.postAgentMessage(
+      "room-1",
+      { body: "Reply one", inReplyToRoomMessageId: "human-msg-1" },
+      actor,
+    );
+    const second = await service.postAgentMessage(
+      "room-1",
+      { body: "Reply two", inReplyToRoomMessageId: "human-msg-1" },
+      actor,
+    );
+
+    expect(second.id).toBe(first.id);
+    expect(db._tables.roomMessages.filter((row) => row.authorType === "agent")).toHaveLength(1);
   });
 
   it("forbids operator from assigning to CEO", async () => {

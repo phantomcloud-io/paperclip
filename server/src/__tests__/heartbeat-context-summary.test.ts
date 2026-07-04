@@ -112,6 +112,31 @@ describe("buildPaperclipTaskMarkdown", () => {
     expect(commentWake).toContain("Update the plan only. Do not write code or perform implementation work.");
     expect(commentWake).not.toContain("Create child issues from the approved plan only");
   });
+
+  it("adds conference room facilitation guidance when wake context includes a room trigger", () => {
+    const markdown = buildPaperclipTaskMarkdown({
+      issue: {
+        id: "issue-standing",
+        identifier: "PHA-900",
+        title: "Conference Room facilitator",
+        workMode: "standard",
+        description: null,
+      },
+      conferenceRoom: {
+        roomId: "room-1",
+        roomTitle: "Conference Room",
+        triggerMessage: {
+          id: "msg-1",
+          body: "Status update?",
+          authorType: "user",
+        },
+      },
+    });
+
+    expect(markdown).toContain("Conference Room facilitation:");
+    expect(markdown).toContain("POST /api/conference-rooms/room-1/agent-messages");
+    expect(markdown).toContain("inReplyToRoomMessageId");
+  });
 });
 
 describe("mergeCoalescedContextSnapshot", () => {

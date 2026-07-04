@@ -4295,6 +4295,15 @@ export function buildPaperclipTaskMarkdown(input: {
     status?: string | null;
   } | null;
   acceptedPlanContinuation?: boolean;
+  conferenceRoom?: {
+    roomId: string;
+    roomTitle: string;
+    triggerMessage: {
+      id: string;
+      body: string;
+      authorType: string;
+    };
+  } | null;
 }) {
   const quoteTaskScalar = (value: string) => JSON.stringify(value);
   const fenceTaskText = (value: string) => {
@@ -4374,6 +4383,20 @@ export function buildPaperclipTaskMarkdown(input: {
   }
   if (wakeComment?.body.trim()) {
     lines.push("", "Latest wake comment:", fenceTaskText(wakeComment.body.trim()));
+  }
+  const conferenceRoom = input.conferenceRoom ?? null;
+  if (conferenceRoom) {
+    lines.push(
+      "",
+      "Conference Room facilitation:",
+      `- Room: ${quoteTaskScalar(conferenceRoom.roomTitle)} (${conferenceRoom.roomId})`,
+      `- Trigger message (${conferenceRoom.triggerMessage.id}): ${quoteTaskScalar(conferenceRoom.triggerMessage.body.slice(0, 500))}`,
+      "",
+      "Reply in the room thread before exiting this heartbeat:",
+      `- POST /api/conference-rooms/${conferenceRoom.roomId}/agent-messages`,
+      `- Body: { \"body\": \"<markdown>\", \"inReplyToRoomMessageId\": \"${conferenceRoom.triggerMessage.id}\" }`,
+      "- Post exactly one agent reply per trigger message.",
+    );
   }
   lines.push("", "Use this task context as the current assignment.");
   return lines.join("\n");
@@ -9901,6 +9924,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       acceptedPlanContinuation:
         readNonEmptyString(context.workspaceRefreshReason) === "accepted_plan_confirmation"
         && Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0,
+      conferenceRoom: paperclipWakePayload?.conferenceRoom ?? null,
     });
     if (issueRef) {
       context.paperclipIssue = {

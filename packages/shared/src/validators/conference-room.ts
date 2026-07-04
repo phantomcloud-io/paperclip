@@ -10,6 +10,8 @@ export const createRoomMessageSchema = z.object({
 
 export const createAgentRoomMessageSchema = z.object({
   body: z.string().trim().min(1).max(20_000),
+  /** When set, idempotently ties this reply to the human message that triggered the wake. */
+  inReplyToRoomMessageId: z.string().uuid().optional(),
 }).strict();
 
 export const inviteRoomMemberSchema = z.object({

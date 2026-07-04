@@ -85,11 +85,25 @@ export function ConferenceRoomMultiplayer() {
   const invalidateRoom = useCallback(async () => {
     if (!roomId) return;
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["conference-room", roomId] }),
-      queryClient.invalidateQueries({ queryKey: ["conference-room-messages", roomId] }),
-      queryClient.invalidateQueries({ queryKey: ["conference-room-proposals", roomId] }),
+      queryClient.invalidateQueries({ queryKey: ["conference-room", roomId], refetchType: "active" }),
+      queryClient.invalidateQueries({ queryKey: ["conference-room-messages", roomId], refetchType: "active" }),
+      queryClient.invalidateQueries({ queryKey: ["conference-room-proposals", roomId], refetchType: "active" }),
     ]);
   }, [queryClient, roomId]);
+
+  const upsertLiveMessage = useCallback(
+    (message: RoomMessage) => {
+      if (!roomId || !message.id) return;
+      queryClient.setQueryData<RoomMessage[]>(["conference-room-messages", roomId], (current) => {
+        const rows = current ?? [];
+        if (rows.some((row) => row.id === message.id)) return rows;
+        return [...rows, message].sort((left, right) =>
+          left.createdAt.localeCompare(right.createdAt),
+        );
+      });
+    },
+    [queryClient, roomId],
+  );
 
   useEffect(() => {
     if (!roomId) return;
@@ -101,8 +115,19 @@ export function ConferenceRoomMultiplayer() {
     const onEvent = () => {
       void invalidateRoom();
     };
+    const onMessageCreated = (event: Event) => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as {
+          payload?: { message?: RoomMessage };
+        };
+        const message = data.payload?.message;
+        if (message) upsertLiveMessage(message);
+      } catch {
+        // ignore malformed live payloads
+      }
+      void invalidateRoom();
+    };
     for (const type of [
-      "message.created",
       "member.joined",
       "member.left",
       "proposal.updated",
@@ -111,6 +136,7 @@ export function ConferenceRoomMultiplayer() {
     ]) {
       source.addEventListener(type, onEvent);
     }
+    source.addEventListener("message.created", onMessageCreated);
 
     source.addEventListener("ready", (event) => {
       try {
@@ -159,7 +185,7 @@ export function ConferenceRoomMultiplayer() {
       liveSourceRef.current = null;
       setPresentParticipants([]);
     };
-  }, [roomId, invalidateRoom]);
+  }, [roomId, invalidateRoom, upsertLiveMessage]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -242,7 +268,20 @@ export function ConferenceRoomMultiplayer() {
   const messages: RoomMessage[] = messagesQuery.data ?? [];
   const proposals: ProposalWithDecision[] = proposalsQuery.data ?? [];
   const members = roomQuery.data?.members ?? [];
+  const participants = roomQuery.data?.participants ?? [];
   const directoryUsers = directoryQuery.data?.users ?? [];
+
+  const authorLabelForMessage = useCallback(
+    (message: RoomMessage) => {
+      if (message.authorType === "agent" && message.authorAgentId) {
+        const participant = participants.find((row) => row.agentId === message.authorAgentId);
+        if (participant?.role === "facilitator") return "CEO";
+        return "Agent";
+      }
+      return message.authorUserId ?? message.authorType;
+    },
+    [participants],
+  );
 
   const inviteCandidates = useMemo(() => {
     const inRoom = new Set(members.map((member) => member.userId));
@@ -340,7 +379,7 @@ export function ConferenceRoomMultiplayer() {
                     )}
                   >
                     <div className="mb-1 text-xs text-muted-foreground">
-                      {message.authorUserId ?? message.authorType}
+                      {authorLabelForMessage(message)}
                       {" · "}
                       {formatDateTime(message.createdAt)}
                     </div>
