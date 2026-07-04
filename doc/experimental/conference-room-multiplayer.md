@@ -8,11 +8,14 @@ Company-scoped Conference Room governance:
 
 - Default room per company (`rooms` / `room_members` / `room_messages`)
 - Live transcript fan-out (SSE)
+- Live **presence** for humans currently connected to the room channel (`presence.joined` / `presence.left`; ephemeral, in-memory — distinct from the invite roster)
 - Invite / remove **existing company members** into the room
 - Proposals → single-approver approval → immutable **Decision** + timeline events
 - Owner/Admin **Assign to CEO** creates a normal Paperclip issue (existing pipeline unchanged)
 
 Conference Room does **not** execute work and does **not** call Phantom.
+
+Presence is company- and room-scoped, requires room membership (same authz as live SSE), and is not activity-logged. Agent presence is out of scope until R2.
 
 ## How to enable
 

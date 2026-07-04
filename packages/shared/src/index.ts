@@ -942,6 +942,7 @@ export type {
   RoomDetail,
   DecisionDetail,
   RoomLiveEvent,
+  RoomPresenceParticipant,
 } from "./types/index.js";
 export { COMPANY_SEARCH_SCOPES } from "./types/index.js";
 export {

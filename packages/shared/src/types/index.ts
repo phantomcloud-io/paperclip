@@ -615,4 +615,5 @@ export type {
   RoomDetail,
   DecisionDetail,
   RoomLiveEvent,
+  RoomPresenceParticipant,
 } from "./conference-room.js";
