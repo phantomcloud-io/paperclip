@@ -68,6 +68,7 @@ import type {
 } from "@paperclipai/adapter-utils";
 import { skillVersionSelectionMap } from "../services/runtime-skill-selections.js";
 import { secretService } from "../services/secrets.js";
+import { mergeAdapterDefaultsFromPlugin } from "../services/adapter-plugin-defaults.js";
 import {
   detectAdapterModel,
   findActiveServerAdapter,
@@ -1632,6 +1633,11 @@ export function agentRoutes(
         undefined,
         { adapterType: type },
       );
+      const adapterConfigWithPluginDefaults = await mergeAdapterDefaultsFromPlugin(
+        db,
+        adapter,
+        runtimeAdapterConfig,
+      );
 
       const { executionTarget, environmentName, fallbackChecks, release } =
         await resolveAdapterTestExecutionContext({
@@ -1665,7 +1671,7 @@ export function agentRoutes(
         const result = await adapter.testEnvironment({
           companyId,
           adapterType: type,
-          config: runtimeAdapterConfig,
+          config: adapterConfigWithPluginDefaults,
           executionTarget,
           environmentName,
         });
