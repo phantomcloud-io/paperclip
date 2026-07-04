@@ -23,6 +23,8 @@ interface RunOptions {
   repair?: boolean;
   yes?: boolean;
   bind?: "loopback" | "lan" | "tailnet";
+  /** Start ngrok and set PAPERCLIP_PUBLIC_URL / PAPERCLIP_GITHUB_WEBHOOK_URL for local GitHub App webhooks. */
+  ngrok?: boolean;
 }
 
 interface StartedServer {
@@ -78,6 +80,43 @@ export async function runCommand(opts: RunOptions): Promise<void> {
   if (!config) {
     p.log.error(`No config found at ${configPath}.`);
     process.exit(1);
+  }
+
+  const wantNgrok =
+    opts.ngrok === true ||
+    process.env.PAPERCLIP_NGROK === "1" ||
+    process.env.PAPERCLIP_NGROK === "true";
+
+  if (wantNgrok) {
+    const listenPort = config.server.port ?? 3100;
+    p.log.step(`Starting ngrok tunnel to port ${listenPort}...`);
+    try {
+      const { startNgrokTunnel } = await import("./ngrok-tunnel.js");
+      const tunnel = await startNgrokTunnel(listenPort);
+      process.env.PAPERCLIP_PUBLIC_URL = tunnel.publicUrl;
+      process.env.PAPERCLIP_GITHUB_WEBHOOK_URL = tunnel.publicUrl;
+      // Remote adapters (cursor_phantom_agent) inject PAPERCLIP_API_URL into workers.
+      // Prefer the public tunnel over loopback PAPERCLIP_RUNTIME_API_URL (PHA-805).
+      process.env.PAPERCLIP_API_URL = tunnel.publicUrl;
+      p.log.success(`ngrok public URL: ${pc.cyan(tunnel.publicUrl)}`);
+      p.log.message(
+        pc.dim("GitHub App manifest will use this URL for redirect + webhook callbacks."),
+      );
+
+      const stopTunnel = () => tunnel.stop();
+      process.once("exit", stopTunnel);
+      process.once("SIGINT", () => {
+        stopTunnel();
+        process.exit(0);
+      });
+      process.once("SIGTERM", () => {
+        stopTunnel();
+        process.exit(0);
+      });
+    } catch (err) {
+      p.log.error(formatError(err));
+      process.exit(1);
+    }
   }
 
   p.log.step("Starting Paperclip server...");
