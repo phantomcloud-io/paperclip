@@ -76,7 +76,6 @@ import { getTelemetryClient } from "../telemetry.js";
 import { companySkillService } from "./company-skills.js";
 import { budgetService, type BudgetEnforcementScope } from "./budgets.js";
 import { secretService, type MissingRuntimeBinding } from "./secrets.js";
-import { attachObserveModeRunMetadata } from "./phantom-run-metadata.js";
 import { resolveDefaultAgentWorkspaceDir, resolveManagedProjectWorkspaceDir } from "../home-paths.js";
 import {
   buildHeartbeatRunIssueComment,
@@ -10941,21 +10940,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           },
         });
       };
-
-      // Observe-mode only: attach tenantId / identity / credentialRefs for Phantom run-task metadata.
-      // Never includes tokens or PEMs; does not change assignment authority.
-      await attachObserveModeRunMetadata(db, context, {
-        companyId: agent.companyId,
-        agentId: agent.id,
-        wakeupRequestId: run.wakeupRequestId,
-      });
-      await db
-        .update(heartbeatRuns)
-        .set({
-          contextSnapshot: context,
-          updatedAt: new Date(),
-        })
-        .where(eq(heartbeatRuns.id, run.id));
 
       const adapter = getServerAdapter(agent.adapterType);
       const authToken = adapter.supportsLocalAgentJwt
