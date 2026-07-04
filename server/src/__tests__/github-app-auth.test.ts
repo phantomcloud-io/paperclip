@@ -63,24 +63,48 @@ describe("createGitHubInstallationAccessToken", () => {
       });
     });
 
-    const token = await createGitHubInstallationAccessToken(
+    const issued = await createGitHubInstallationAccessToken(
       { appId: "4242", privateKey },
       "987654",
       { fetchFn: fetchFn as unknown as typeof fetch },
     );
 
-    expect(token).toBe("ghs_install_token_abc");
-    expect(JSON.stringify({ token })).not.toMatch(/BEGIN RSA|privateKey/i);
+    expect(issued?.token).toBe("ghs_install_token_abc");
+    expect(issued?.expiresAt).toBeInstanceOf(Date);
+    expect(JSON.stringify(issued)).not.toMatch(/BEGIN RSA|privateKey/i);
+  });
+
+  it("parses expires_at and permissions from GitHub", async () => {
+    const expiresAt = "2026-07-04T06:00:00.000Z";
+    const issued = await createGitHubInstallationAccessToken(
+      { appId: "4242", privateKey },
+      "987654",
+      {
+        fetchFn: (async () =>
+          new Response(
+            JSON.stringify({
+              token: "ghs_install_token_abc",
+              expires_at: expiresAt,
+              permissions: { contents: "read", metadata: "read" },
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } },
+          )) as unknown as typeof fetch,
+      },
+    );
+
+    expect(issued?.token).toBe("ghs_install_token_abc");
+    expect(issued?.expiresAt.toISOString()).toBe(expiresAt);
+    expect(issued?.permissions).toEqual({ contents: "read", metadata: "read" });
   });
 
   it("returns null when GitHub rejects the exchange", async () => {
-    const token = await createGitHubInstallationAccessToken(
+    const issued = await createGitHubInstallationAccessToken(
       { appId: "4242", privateKey },
       "987654",
       {
         fetchFn: (async () => new Response("nope", { status: 401 })) as unknown as typeof fetch,
       },
     );
-    expect(token).toBeNull();
+    expect(issued).toBeNull();
   });
 });

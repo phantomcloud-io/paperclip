@@ -1,11 +1,14 @@
 import { Router, type Request } from "express";
+import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { companies } from "@paperclipai/db";
 import {
   createCompanyIntegrationSchema,
   githubInstallCompleteSchema,
   githubManifestCallbackSchema,
   githubManifestStartSchema,
   githubManualConfigureSchema,
+  issueIntegrationCredentialTokenSchema,
   setAgentIntegrationGrantsSchema,
   updateCompanyIntegrationSchema,
 } from "@paperclipai/shared";
@@ -13,8 +16,10 @@ import { validate } from "../middleware/validate.js";
 import {
   companyIntegrationService,
   type CompanyIntegrationActor,
+  type CredentialTokenIssueActor,
 } from "../services/company-integrations.js";
 import { logActivity } from "../services/activity-log.js";
+import { HttpError, forbidden, unauthorized } from "../errors.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 
 type MembershipLike = {
@@ -45,6 +50,29 @@ function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string
   };
 }
 
+/** Path B token-issue: run-scoped agent credential only (PaperclipCredentialProvider). */
+function resolveCredentialTokenActor(
+  req: Parameters<typeof getActorInfo>[0],
+  companyId: string,
+): CredentialTokenIssueActor {
+  if (req.actor.type === "none") {
+    throw unauthorized();
+  }
+  if (req.actor.type !== "agent") {
+    throw forbidden("Run-scoped agent credential required");
+  }
+  assertCompanyAccess(req, companyId);
+  const info = getActorInfo(req);
+  if (!info.agentId) {
+    throw unauthorized("Run-scoped agent credential required");
+  }
+  return {
+    agentId: info.agentId,
+    companyId: req.actor.companyId,
+    runId: info.runId,
+  };
+}
+
 function resolveRequestPublicBaseUrl(req: Request): string | undefined {
   // Hosted: explicit public URL wins (must be reachable by the browser after GitHub redirects).
   const fromEnv = process.env.PAPERCLIP_PUBLIC_URL?.trim();
@@ -56,7 +84,15 @@ function resolveRequestPublicBaseUrl(req: Request): string | undefined {
   return `${proto}://${host}`;
 }
 
-function integrationsSettingsPath(): string {
+/** Board UI routes are company-prefixed (`/PHA/company/settings/...`). */
+async function integrationsSettingsPath(db: Db, companyId: string): Promise<string> {
+  const company = await db
+    .select({ issuePrefix: companies.issuePrefix })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .then((rows) => rows[0] ?? null);
+  const prefix = company?.issuePrefix?.trim();
+  if (prefix) return `/${prefix}/company/settings/integrations`;
   return "/company/settings/integrations";
 }
 
@@ -264,7 +300,8 @@ export function companyIntegrationRoutes(db: Db) {
       },
     });
 
-    res.redirect(302, `${integrationsSettingsPath()}?github=connected`);
+    const settingsPath = await integrationsSettingsPath(db, companyId);
+    res.redirect(302, `${settingsPath}?github=connected`);
   });
 
   router.post(
@@ -391,6 +428,69 @@ export function companyIntegrationRoutes(db: Db) {
       });
 
       res.json(grants);
+    },
+  );
+
+  /**
+   * Path B token-issue (run-scoped agent only).
+   * Phantom PaperclipCredentialProvider is the intended caller.
+   * Audit logs never include token material.
+   */
+  router.post(
+    "/companies/:companyId/integrations/:integrationId/credentials/token",
+    validate(issueIntegrationCredentialTokenSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const integrationId = req.params.integrationId as string;
+      const caller = resolveCredentialTokenActor(req, companyId);
+
+      const auditBase = {
+        companyId,
+        actorType: "agent" as const,
+        actorId: caller.agentId,
+        agentId: caller.agentId,
+        runId: caller.runId,
+        action: "company_integration.credential_token_issued",
+        entityType: "company_integration",
+        entityId: integrationId,
+      };
+
+      try {
+        const issued = await svc.issueCredentialToken(companyId, integrationId, req.body, caller);
+
+        await logActivity(db, {
+          ...auditBase,
+          details: {
+            purpose: req.body.purpose,
+            requestedAccess: req.body.requestedAccess ?? "read",
+            outcome: "issued",
+            scopes: issued.scopes,
+            provider: issued.provider,
+            integrationId: issued.integrationId,
+            externalRef: issued.externalRef,
+            expiresAt: issued.expiresAt,
+            tokenType: issued.tokenType,
+            // Never log token / PEM / client_secret.
+          },
+        });
+
+        res.json(issued);
+      } catch (err) {
+        const status = err instanceof HttpError ? err.status : 500;
+        const message = err instanceof Error ? err.message : "Token issue failed";
+        await logActivity(db, {
+          ...auditBase,
+          action: "company_integration.credential_token_denied",
+          details: {
+            purpose: req.body.purpose,
+            requestedAccess: req.body.requestedAccess ?? "read",
+            outcome: "denied",
+            status,
+            reason: message,
+          },
+        });
+        throw err;
+      }
     },
   );
 

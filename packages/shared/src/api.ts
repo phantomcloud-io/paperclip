@@ -35,6 +35,7 @@ export const API = {
   companyIntegrations: `${API_PREFIX}/companies/:companyId/integrations`,
   companyIntegration: `${API_PREFIX}/companies/:companyId/integrations/:integrationId`,
   companyIntegrationDisconnect: `${API_PREFIX}/companies/:companyId/integrations/:integrationId/disconnect`,
+  companyIntegrationCredentialToken: `${API_PREFIX}/companies/:companyId/integrations/:integrationId/credentials/token`,
   companyIntegrationGrants: `${API_PREFIX}/companies/:companyId/integrations/:integrationId/grants`,
   companyIntegrationGitHubManifestStart: `${API_PREFIX}/companies/:companyId/integrations/github/manifest/start`,
   companyIntegrationGitHubManifestCallback: `${API_PREFIX}/companies/:companyId/integrations/github/manifest/callback`,

@@ -1,6 +1,7 @@
 import type {
   AgentIntegrationGrant,
   CompanyIntegration,
+  GitHubContentsPermission,
   GitHubInstallCompleteResult,
   GitHubIntegrationConfig,
   GitHubManifestCallbackResult,
@@ -12,6 +13,7 @@ import { api } from "./client";
 export type GitHubManifestStartInput = {
   orgLogin?: string;
   githubHost?: string;
+  contentsPermission?: GitHubContentsPermission;
 };
 
 export type GitHubManifestCallbackInput = {
@@ -36,6 +38,7 @@ export type GitHubManualConfigureInput = {
   repos?: string[];
   clientId?: string;
   webhookSecret?: string;
+  contentsPermission?: GitHubContentsPermission;
 };
 
 export type SetAgentIntegrationGrantsInput = {

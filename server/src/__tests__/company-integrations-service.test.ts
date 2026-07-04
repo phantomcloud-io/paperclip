@@ -8,9 +8,13 @@ import {
   companySecrets,
   companySecretVersions,
   createDb,
+  heartbeatRuns,
 } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { companyIntegrationService } from "../services/company-integrations.js";
+import {
+  companyIntegrationService,
+  githubAppManifestName,
+} from "../services/company-integrations.js";
 import type { CompanyIntegrationActor } from "../services/company-integrations.js";
 import { HttpError } from "../errors.js";
 
@@ -47,6 +51,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
 
   afterEach(async () => {
     fetchFn.mockReset();
+    await db.delete(heartbeatRuns);
     await db.delete(agentIntegrationGrants);
     await db.delete(companyIntegrations);
     await db.delete(companySecretVersions);
@@ -145,7 +150,9 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       integrationId: created.id,
       kind: "github_app_installation",
       externalRef: "inst-42",
+      purpose: "git",
     });
+    expect(created.credentialRef.requestedAccess).toBeUndefined();
     expect(JSON.stringify(created)).not.toMatch(/BEGIN RSA|private_key|token_value|plaintext/i);
 
     const listed = await svc.list(companyId);
@@ -195,7 +202,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     ).rejects.toMatchObject({ status: 422 });
   });
 
-  it("disconnects an integration and grants agent access", async () => {
+  it("gives all company agents access to connected integrations", async () => {
     const companyId = await seedCompany();
     const agentId = await seedAgent(companyId);
     const created = await svc.create(
@@ -204,15 +211,6 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       adminActor(),
     );
 
-    const grants = await svc.setGrants(
-      companyId,
-      created.id,
-      { grants: [{ agentId, allowed: true }] },
-      adminActor(),
-    );
-    expect(grants).toHaveLength(1);
-    expect(grants[0].allowed).toBe(true);
-
     const refs = await svc.listCredentialRefsForAgent(companyId, agentId);
     expect(refs).toEqual([
       {
@@ -220,8 +218,10 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
         integrationId: created.id,
         kind: "github_app_installation",
         externalRef: "inst-9",
+        purpose: "git",
       },
     ]);
+    expect(JSON.stringify(refs)).not.toMatch(/ghs_|BEGIN RSA|privateKey|client_secret/i);
 
     const disconnected = await svc.disconnect(companyId, created.id, adminActor());
     expect(disconnected.status).toBe("disconnected");
@@ -250,6 +250,35 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     ).rejects.toMatchObject({ status: 422 });
   });
 
+  it("formats GitHub App manifest names as Paperclip (CompanyAgent)", () => {
+    expect(githubAppManifestName("Phantom")).toBe("Paperclip (PhantomAgent)");
+    expect(githubAppManifestName("Phantom Agent")).toBe("Paperclip (PhantomAgent)");
+    expect(githubAppManifestName("Acme")).toBe("Paperclip (AcmeAgent)");
+  });
+
+  it("omits webhook hook_attributes for localhost public base URL", async () => {
+    const localSvc = companyIntegrationService(db, {
+      publicBaseUrl: "http://127.0.0.1:3100",
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+    const companyId = await seedCompany("Local Manifest Co");
+    const started = await localSvc.startGitHubManifest(companyId, {}, adminActor());
+    expect(started.manifest.redirect_url).toMatch(/^http:\/\/localhost:3100\//);
+    expect(started.manifest.redirect_url).not.toContain("?");
+    expect(started.manifest.hook_attributes).toBeUndefined();
+  });
+
+  it("requests contents write when contentsPermission is write", async () => {
+    const companyId = await seedCompany("Write Access Co");
+    const started = await svc.startGitHubManifest(
+      companyId,
+      { contentsPermission: "write" },
+      adminActor(),
+    );
+    expect(started.manifest.default_permissions).toMatchObject({ contents: "write" });
+    expect(started.integration.config).toMatchObject({ contentsPermission: "write" });
+  });
+
   it("runs manifest start → callback → install without leaking PEM", async () => {
     const companyId = await seedCompany("Manifest Co");
 
@@ -267,6 +296,10 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       `https://paperclip.test/api/companies/${companyId}/integrations/github/setup`,
     );
     expect(started.manifest.setup_url).not.toContain("?");
+    expect(started.manifest.hook_attributes).toEqual({
+      url: "https://paperclip.test/api/integrations/github/webhook",
+      active: true,
+    });
     expect(started.manifest.default_permissions).toMatchObject({
       contents: "read",
       metadata: "read",
@@ -276,6 +309,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     expect(started.manifest.default_permissions).not.toHaveProperty("actions");
     expect(started.integration.status).toBe("disconnected");
     expect(started.integration.config).toMatchObject({
+      contentsPermission: "read",
       flow: "manifest",
       phase: "awaiting_manifest_callback",
     });
@@ -344,6 +378,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       integrationId: started.integration.id,
       kind: "github_app_installation",
       externalRef: "987654",
+      purpose: "git",
     });
     expect(JSON.stringify(installed)).not.toMatch(/BEGIN RSA|super-secret|privateKey/i);
   });
@@ -462,5 +497,170 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
 
     const missing = await svc.resolveGitHubInstallationToken(randomUUID());
     expect(missing).toBeNull();
+  });
+
+  async function seedRunningRun(companyId: string, agentId: string) {
+    const runId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      status: "running",
+      invocationSource: "on_demand",
+      startedAt: new Date(),
+    });
+    return runId;
+  }
+
+  it("issues a Path B credential token with purpose and no secret leakage", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const configured = await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "4242",
+        installationId: "987654",
+        privateKey: SAMPLE_PEM,
+        contentsPermission: "read",
+      },
+      adminActor(),
+    );
+
+    const expiresAt = "2026-07-04T06:00:00.000Z";
+    fetchFn.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          token: "ghs_install_token_xyz",
+          expires_at: expiresAt,
+          permissions: { contents: "read" },
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const issued = await svc.issueCredentialToken(
+      companyId,
+      configured.integration.id,
+      { purpose: "git", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+
+    expect(issued).toEqual({
+      token: "ghs_install_token_xyz",
+      tokenType: "github_installation",
+      expiresAt,
+      scopes: { contents: "read" },
+      provider: "github",
+      integrationId: configured.integration.id,
+      externalRef: "987654",
+    });
+    expect(JSON.stringify(issued)).not.toMatch(/BEGIN RSA|privateKey|client_secret|webhook/i);
+  });
+
+  it("denies write when integration contentsPermission is read-only", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const configured = await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "4242",
+        installationId: "987654",
+        privateKey: SAMPLE_PEM,
+        contentsPermission: "read",
+      },
+      adminActor(),
+    );
+
+    await expect(
+      svc.issueCredentialToken(
+        companyId,
+        configured.integration.id,
+        { purpose: "git", requestedAccess: "write", agentId },
+        { agentId, companyId, runId },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("rejects token issue for disconnected integrations", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const configured = await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "4242",
+        installationId: "987654",
+        privateKey: SAMPLE_PEM,
+      },
+      adminActor(),
+    );
+    await svc.disconnect(companyId, configured.integration.id, adminActor());
+
+    await expect(
+      svc.issueCredentialToken(
+        companyId,
+        configured.integration.id,
+        { purpose: "git", agentId },
+        { agentId, companyId, runId },
+      ),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+
+  it("rejects token issue when agentId does not match caller", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const otherAgentId = await seedAgent(companyId, "Other");
+    const runId = await seedRunningRun(companyId, agentId);
+    const configured = await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "4242",
+        installationId: "987654",
+        privateKey: SAMPLE_PEM,
+      },
+      adminActor(),
+    );
+
+    await expect(
+      svc.issueCredentialToken(
+        companyId,
+        configured.integration.id,
+        { purpose: "git", agentId: otherAgentId },
+        { agentId, companyId, runId },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("honors explicit deny grants on token issue", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const configured = await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "4242",
+        installationId: "987654",
+        privateKey: SAMPLE_PEM,
+      },
+      adminActor(),
+    );
+    await svc.setGrants(
+      companyId,
+      configured.integration.id,
+      { grants: [{ agentId, allowed: false }] },
+      adminActor(),
+    );
+
+    await expect(
+      svc.issueCredentialToken(
+        companyId,
+        configured.integration.id,
+        { purpose: "git", agentId },
+        { agentId, companyId, runId },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });

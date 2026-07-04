@@ -664,6 +664,7 @@ export {
   githubManifestCallbackSchema,
   githubInstallCompleteSchema,
   githubManualConfigureSchema,
+  issueIntegrationCredentialTokenSchema,
   knownCredentialRefKindSchema,
   type CreateCompanyIntegration,
   type UpdateCompanyIntegration,
@@ -672,4 +673,5 @@ export {
   type GitHubManifestCallback,
   type GitHubInstallComplete,
   type GitHubManualConfigure,
+  type IssueIntegrationCredentialToken,
 } from "./company-integrations.js";

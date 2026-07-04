@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Building2,
   CheckCircle2,
+  Eye,
   Github,
+  KeyRound,
   Loader2,
+  Pencil,
   Plug,
   Unplug,
+  User,
 } from "lucide-react";
 import type {
-  Agent,
-  AgentIntegrationGrant,
   CompanyIntegration,
+  GitHubContentsPermission,
   GitHubIntegrationConfig,
 } from "@paperclipai/shared";
-import { agentsApi } from "@/api/agents";
 import {
   companyIntegrationsApi,
   submitGitHubManifestForm,
@@ -24,11 +27,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { ToggleSwitch } from "@/components/ui/toggle-switch";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useToast } from "@/context/ToastContext";
-import { Link, useLocation } from "@/lib/router";
+import { useLocation } from "@/lib/router";
+import { cn } from "@/lib/utils";
 import { queryKeys } from "@/lib/queryKeys";
 
 /** Phantom Agent mark used for GitHub App branding (upload in GitHub App settings). */
@@ -43,6 +46,12 @@ function githubAppSettingsUrl(config: GitHubIntegrationConfig): string | null {
     return `https://${host}/organizations/${encodeURIComponent(org)}/settings/apps/${encodeURIComponent(slug)}`;
   }
   return `https://${host}/settings/apps/${encodeURIComponent(slug)}`;
+}
+
+type ConnectMethod = "organization" | "personal" | "manual";
+
+function contentsPermissionLabel(permission: GitHubContentsPermission | undefined): string {
+  return permission === "write" ? "Read & write" : "Read only";
 }
 
 function asGitHubConfig(config: Record<string, unknown> | undefined): GitHubIntegrationConfig {
@@ -92,7 +101,9 @@ export function CompanyIntegrations() {
   const queryClient = useQueryClient();
   const location = useLocation();
 
-  const [showManual, setShowManual] = useState(false);
+  const [connectMethod, setConnectMethod] = useState<ConnectMethod>("organization");
+  const [contentsPermission, setContentsPermission] =
+    useState<GitHubContentsPermission>("read");
   const [orgLogin, setOrgLogin] = useState("");
   const [githubHost, setGithubHost] = useState("");
   const [manualForm, setManualForm] = useState({
@@ -121,7 +132,7 @@ export function CompanyIntegrations() {
     if (!githubConnectedNotice) return;
     pushToast({
       title: "GitHub connected",
-      body: "Installation completed. You can allowlist agents below.",
+      body: "Installation completed. All agents in this company can use it.",
       tone: "success",
     });
     const url = new URL(window.location.href);
@@ -143,47 +154,24 @@ export function CompanyIntegrations() {
   const status = githubStatusLabel(githubIntegration);
   const connected = isGitHubConnected(githubIntegration);
 
-  const agentsQuery = useQuery({
-    queryKey: selectedCompanyId ? queryKeys.agents.list(selectedCompanyId) : ["agents", "__disabled__"],
-    queryFn: () => agentsApi.list(selectedCompanyId!),
-    enabled: !!selectedCompanyId && connected,
-  });
-
-  const grantsQuery = useQuery({
-    queryKey:
-      selectedCompanyId && githubIntegration
-        ? queryKeys.companyIntegrations.grants(selectedCompanyId, githubIntegration.id)
-        : ["company-integrations", "grants", "__disabled__"],
-    queryFn: () => companyIntegrationsApi.listGrants(selectedCompanyId!, githubIntegration!.id),
-    enabled: !!selectedCompanyId && !!githubIntegration && connected,
-  });
-
-  const grantsByAgentId = useMemo(() => {
-    const map = new Map<string, AgentIntegrationGrant>();
-    for (const grant of grantsQuery.data ?? []) {
-      map.set(grant.agentId, grant);
-    }
-    return map;
-  }, [grantsQuery.data]);
-
   async function invalidateIntegrations() {
     if (!selectedCompanyId) return;
     await queryClient.invalidateQueries({
       queryKey: queryKeys.companyIntegrations.list(selectedCompanyId),
     });
-    if (githubIntegration) {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.companyIntegrations.grants(selectedCompanyId, githubIntegration.id),
-      });
-    }
   }
 
   const startManifestMutation = useMutation({
-    mutationFn: () =>
-      companyIntegrationsApi.startGitHubManifest(selectedCompanyId!, {
-        orgLogin: orgLogin.trim() || undefined,
+    mutationFn: () => {
+      if (connectMethod === "organization" && !orgLogin.trim()) {
+        throw new Error("Enter your GitHub organization login to continue.");
+      }
+      return companyIntegrationsApi.startGitHubManifest(selectedCompanyId!, {
+        orgLogin: connectMethod === "organization" ? orgLogin.trim() : undefined,
         githubHost: githubHost.trim() || undefined,
-      }),
+        contentsPermission,
+      });
+    },
     onSuccess: (result) => {
       submitGitHubManifestForm(result.githubManifestUrl, result.manifest);
     },
@@ -200,7 +188,6 @@ export function CompanyIntegrations() {
     mutationFn: (input: GitHubManualConfigureInput) =>
       companyIntegrationsApi.configureGitHubManual(selectedCompanyId!, input),
     onSuccess: async () => {
-      setShowManual(false);
       setManualForm({
         appId: "",
         installationId: "",
@@ -239,29 +226,6 @@ export function CompanyIntegrations() {
     },
   });
 
-  const grantMutation = useMutation({
-    mutationFn: (input: { agentId: string; allowed: boolean }) =>
-      companyIntegrationsApi.setGrants(selectedCompanyId!, githubIntegration!.id, {
-        grants: [input],
-      }),
-    onSuccess: async (_grants, variables) => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.companyIntegrations.grants(selectedCompanyId!, githubIntegration!.id),
-      });
-      pushToast({
-        title: variables.allowed ? "Agent allowlisted" : "Agent access revoked",
-        tone: "success",
-      });
-    },
-    onError: (error) => {
-      pushToast({
-        title: "Failed to update agent grant",
-        body: error instanceof Error ? error.message : "Unknown error",
-        tone: "error",
-      });
-    },
-  });
-
   function submitManual(event: FormEvent) {
     event.preventDefault();
     const repos = parseRepos(manualForm.repos);
@@ -274,6 +238,7 @@ export function CompanyIntegrations() {
       repos: repos.length > 0 ? repos : undefined,
       clientId: manualForm.clientId.trim() || undefined,
       webhookSecret: manualForm.webhookSecret.trim() || undefined,
+      contentsPermission,
     });
   }
 
@@ -295,8 +260,6 @@ export function CompanyIntegrations() {
     return <div className="text-sm text-destructive">{message}</div>;
   }
 
-  const agents = (agentsQuery.data ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
-
   return (
     <div className="max-w-5xl space-y-8">
       <div className="space-y-3">
@@ -305,8 +268,8 @@ export function CompanyIntegrations() {
           <h1 className="text-lg font-semibold">Integrations</h1>
         </div>
         <p className="max-w-3xl text-sm text-muted-foreground">
-          Connect external providers for this company and control which agents may use them.
-          Integration credentials are stored in Secrets; this page never shows secret material.
+          Connect external providers for this company. All agents can use connected integrations.
+          Credentials are stored in Secrets; this page never shows secret material.
         </p>
       </div>
 
@@ -346,6 +309,8 @@ export function CompanyIntegrations() {
                       · installation <span className="font-mono">{githubIntegration.externalRef}</span>
                     </>
                   ) : null}
+                  {" "}
+                  · {contentsPermissionLabel(githubConfig.contentsPermission)}
                 </p>
               ) : null}
               {connected && githubConfig.appSlug ? (
@@ -401,58 +366,151 @@ export function CompanyIntegrations() {
         </div>
 
         {!connected ? (
-          <div className="space-y-4 border-t border-border pt-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1.5 text-sm">
-                <span className="text-muted-foreground">Organization login (optional)</span>
-                <Input
-                  value={orgLogin}
-                  onChange={(event) => setOrgLogin(event.target.value)}
-                  placeholder="my-org"
-                  autoComplete="off"
-                />
-              </label>
-              <label className="space-y-1.5 text-sm">
-                <span className="text-muted-foreground">GitHub host (optional)</span>
-                <Input
-                  value={githubHost}
-                  onChange={(event) => setGithubHost(event.target.value)}
-                  placeholder="github.com"
-                  autoComplete="off"
-                />
-              </label>
+          <div className="space-y-6 border-t border-border pt-5">
+            <div className="space-y-1">
+              <h3 className="text-sm font-medium">How do you want to connect?</h3>
+              <p className="text-sm text-muted-foreground">
+                Auto-create a GitHub App under an organization or your personal account, or paste
+                credentials for an app you already manage.
+              </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                onClick={() => startManifestMutation.mutate()}
-                disabled={startManifestMutation.isPending}
-              >
-                {startManifestMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Github className="h-4 w-4" />
-                )}
-                Create GitHub App
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowManual((value) => !value)}
-              >
-                {showManual ? "Hide manual configure" : "Manually configure"}
-              </Button>
+            <div
+              className="grid gap-3 sm:grid-cols-3"
+              role="radiogroup"
+              aria-label="GitHub connection method"
+            >
+              <ConnectMethodCard
+                selected={connectMethod === "organization"}
+                icon={Building2}
+                title="Organization"
+                description="Create the app under a GitHub org. Best for teams and shared repos."
+                recommended
+                onSelect={() => setConnectMethod("organization")}
+              />
+              <ConnectMethodCard
+                selected={connectMethod === "personal"}
+                icon={User}
+                title="Personal account"
+                description="Create the app under your personal GitHub user. Fine for solo setups."
+                onSelect={() => setConnectMethod("personal")}
+              />
+              <ConnectMethodCard
+                selected={connectMethod === "manual"}
+                icon={KeyRound}
+                title="Manual configure"
+                description="Paste App ID, installation ID, and PEM for an existing app or GHES."
+                onSelect={() => setConnectMethod("manual")}
+              />
             </div>
 
-            {showManual ? (
-              <form onSubmit={submitManual} className="space-y-3 rounded-md border border-border p-4">
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <h3 className="text-sm font-medium">Repository access</h3>
                 <p className="text-sm text-muted-foreground">
-                  Use this path for an existing GitHub App or GitHub Enterprise Server installation.
+                  Defaults to read-only. Choose write only if agents should push commits directly
+                  (no pull request required). Branch protection still applies.
+                </p>
+              </div>
+              <div
+                className="grid gap-3 sm:grid-cols-2"
+                role="radiogroup"
+                aria-label="Repository access level"
+              >
+                <ConnectMethodCard
+                  selected={contentsPermission === "read"}
+                  icon={Eye}
+                  title="Read only"
+                  description="Clone and browse repositories. Safest default for observe-mode access."
+                  recommended
+                  onSelect={() => setContentsPermission("read")}
+                />
+                <ConnectMethodCard
+                  selected={contentsPermission === "write"}
+                  icon={Pencil}
+                  title="Read & write"
+                  description="Direct push to repositories. GitHub will ask you to approve write access."
+                  onSelect={() => setContentsPermission("write")}
+                />
+              </div>
+              {contentsPermission === "write" ? (
+                <p className="text-xs text-amber-700 dark:text-amber-400">
+                  Write access lets the GitHub App push commits. Prefer protected branches and review
+                  policies. Agents still need install-token wiring for git push in a later step.
+                </p>
+              ) : null}
+            </div>
+
+            {connectMethod === "organization" || connectMethod === "personal" ? (
+              <div className="space-y-4 rounded-lg border border-border bg-muted/20 p-4">
+                {connectMethod === "organization" ? (
+                  <label className="block space-y-1.5 text-sm">
+                    <span className="font-medium">Organization login</span>
+                    <Input
+                      value={orgLogin}
+                      onChange={(event) => setOrgLogin(event.target.value)}
+                      placeholder="my-org"
+                      autoComplete="off"
+                      aria-describedby="github-org-hint"
+                    />
+                    <span id="github-org-hint" className="block text-xs text-muted-foreground">
+                      The org slug from github.com/your-org — you need admin access.
+                    </span>
+                  </label>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Creates a Paperclip GitHub App under the personal account you&apos;re signed into on
+                    GitHub, then walks you through installing it on repositories.
+                  </p>
+                )}
+
+                <details className="group text-sm">
+                  <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                    Advanced: GitHub host
+                  </summary>
+                  <label className="mt-3 block space-y-1.5">
+                    <span className="text-muted-foreground">Host</span>
+                    <Input
+                      value={githubHost}
+                      onChange={(event) => setGithubHost(event.target.value)}
+                      placeholder="github.com"
+                      autoComplete="off"
+                    />
+                    <span className="block text-xs text-muted-foreground">
+                      Leave blank for github.com. Use your GHES hostname when applicable.
+                    </span>
+                  </label>
+                </details>
+
+                <Button
+                  onClick={() => startManifestMutation.mutate()}
+                  disabled={
+                    startManifestMutation.isPending ||
+                    (connectMethod === "organization" && !orgLogin.trim())
+                  }
+                >
+                  {startManifestMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Github className="h-4 w-4" />
+                  )}
+                  {connectMethod === "organization"
+                    ? "Create GitHub App for organization"
+                    : "Create GitHub App for personal account"}
+                </Button>
+              </div>
+            ) : (
+              <form
+                onSubmit={submitManual}
+                className="space-y-4 rounded-lg border border-border bg-muted/20 p-4"
+              >
+                <p className="text-sm text-muted-foreground">
+                  For an existing GitHub App or GitHub Enterprise Server. Credentials are stored in
+                  Secrets and never shown again.
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="space-y-1.5 text-sm">
-                    <span>App ID</span>
+                    <span className="font-medium">App ID</span>
                     <Input
                       required
                       value={manualForm.appId}
@@ -463,7 +521,7 @@ export function CompanyIntegrations() {
                     />
                   </label>
                   <label className="space-y-1.5 text-sm">
-                    <span>Installation ID</span>
+                    <span className="font-medium">Installation ID</span>
                     <Input
                       required
                       value={manualForm.installationId}
@@ -477,7 +535,7 @@ export function CompanyIntegrations() {
                     />
                   </label>
                   <label className="space-y-1.5 text-sm">
-                    <span>API base URL (optional)</span>
+                    <span className="text-muted-foreground">API base URL (optional)</span>
                     <Input
                       value={manualForm.apiBaseUrl}
                       onChange={(event) =>
@@ -488,7 +546,7 @@ export function CompanyIntegrations() {
                     />
                   </label>
                   <label className="space-y-1.5 text-sm">
-                    <span>GitHub host (optional)</span>
+                    <span className="text-muted-foreground">GitHub host (optional)</span>
                     <Input
                       value={manualForm.githubHost}
                       onChange={(event) =>
@@ -499,7 +557,7 @@ export function CompanyIntegrations() {
                     />
                   </label>
                   <label className="space-y-1.5 text-sm">
-                    <span>Client ID (optional)</span>
+                    <span className="text-muted-foreground">Client ID (optional)</span>
                     <Input
                       value={manualForm.clientId}
                       onChange={(event) =>
@@ -509,7 +567,7 @@ export function CompanyIntegrations() {
                     />
                   </label>
                   <label className="space-y-1.5 text-sm">
-                    <span>Webhook secret (optional)</span>
+                    <span className="text-muted-foreground">Webhook secret (optional)</span>
                     <Input
                       type="password"
                       value={manualForm.webhookSecret}
@@ -524,7 +582,7 @@ export function CompanyIntegrations() {
                   </label>
                 </div>
                 <label className="block space-y-1.5 text-sm">
-                  <span>Private key (PEM)</span>
+                  <span className="font-medium">Private key (PEM)</span>
                   <Textarea
                     required
                     value={manualForm.privateKey}
@@ -538,14 +596,14 @@ export function CompanyIntegrations() {
                   />
                 </label>
                 <label className="block space-y-1.5 text-sm">
-                  <span>Repos (optional, comma or newline separated)</span>
+                  <span className="text-muted-foreground">Repos (optional)</span>
                   <Textarea
                     value={manualForm.repos}
                     onChange={(event) =>
                       setManualForm((current) => ({ ...current, repos: event.target.value }))
                     }
                     rows={3}
-                    placeholder="org/repo-one&#10;org/repo-two"
+                    placeholder={"org/repo-one\norg/repo-two"}
                     autoComplete="off"
                   />
                 </label>
@@ -558,87 +616,71 @@ export function CompanyIntegrations() {
                   Save manual configuration
                 </Button>
               </form>
-            ) : null}
+            )}
           </div>
         ) : null}
       </section>
-
-      {connected && githubIntegration ? (
-        <section className="rounded-lg border border-border p-5 space-y-4">
-          <div className="space-y-1">
-            <h2 className="text-base font-semibold">Agent allowlist</h2>
-            <p className="text-sm text-muted-foreground">
-              Only allowlisted agents receive observe-mode GitHub credentials. You can also manage this
-              from each agent&apos;s Configuration tab.
-            </p>
-          </div>
-
-          {agentsQuery.isLoading || grantsQuery.isLoading ? (
-            <div className="text-sm text-muted-foreground">Loading agents…</div>
-          ) : agents.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No agents yet.{" "}
-              <Link to="/agents/new" className="text-primary underline">
-                Create an agent
-              </Link>{" "}
-              to grant access.
-            </p>
-          ) : (
-            <div className="divide-y divide-border rounded-md border border-border">
-              {agents.map((agent) => (
-                <AgentGrantRow
-                  key={agent.id}
-                  agent={agent}
-                  allowed={grantsByAgentId.get(agent.id)?.allowed === true}
-                  pending={
-                    grantMutation.isPending && grantMutation.variables?.agentId === agent.id
-                  }
-                  onToggle={(allowed) =>
-                    grantMutation.mutate({ agentId: agent.id, allowed })
-                  }
-                />
-              ))}
-            </div>
-          )}
-        </section>
-      ) : null}
     </div>
   );
 }
 
-function AgentGrantRow({
-  agent,
-  allowed,
-  pending,
-  onToggle,
+function ConnectMethodCard({
+  selected,
+  icon: Icon,
+  title,
+  description,
+  recommended,
+  onSelect,
 }: {
-  agent: Agent;
-  allowed: boolean;
-  pending: boolean;
-  onToggle: (allowed: boolean) => void;
+  selected: boolean;
+  icon: typeof Building2;
+  title: string;
+  description: string;
+  recommended?: boolean;
+  onSelect: () => void;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 px-4 py-3">
-      <div className="min-w-0 space-y-0.5">
-        <div className="truncate text-sm font-medium">
-          <Link to={`/agents/${agent.urlKey || agent.id}`} className="hover:underline">
-            {agent.name}
-          </Link>
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className={cn(
+        "flex h-full flex-col gap-3 rounded-lg border p-4 text-left transition-colors",
+        "hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        selected
+          ? "border-foreground/30 bg-muted/30 shadow-sm"
+          : "border-border bg-background",
+      )}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div
+          className={cn(
+            "rounded-md border p-2",
+            selected ? "border-foreground/20 bg-background" : "border-border",
+          )}
+        >
+          <Icon className="h-4 w-4" aria-hidden />
         </div>
-        <p className="truncate text-xs text-muted-foreground">
-          {agent.role}
-          {agent.urlKey ? ` · ${agent.urlKey}` : null}
-        </p>
+        {recommended ? (
+          <Badge variant="secondary" className="shrink-0 text-[10px] font-medium uppercase tracking-wide">
+            Recommended
+          </Badge>
+        ) : null}
       </div>
-      <div className="flex items-center gap-2 shrink-0">
-        <span className="text-xs text-muted-foreground">{allowed ? "Allowed" : "Revoked"}</span>
-        <ToggleSwitch
-          checked={allowed}
-          disabled={pending}
-          onCheckedChange={(value) => onToggle(value)}
-          aria-label={`Toggle GitHub access for ${agent.name}`}
-        />
+      <div className="space-y-1">
+        <div className="flex items-center gap-2">
+          <span className="text-sm font-medium">{title}</span>
+          <span
+            aria-hidden
+            className={cn(
+              "ml-auto h-3.5 w-3.5 shrink-0 rounded-full border",
+              selected ? "border-foreground bg-foreground" : "border-muted-foreground/40",
+            )}
+          />
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
       </div>
-    </div>
+    </button>
   );
 }

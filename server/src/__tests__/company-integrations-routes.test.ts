@@ -3,7 +3,7 @@ import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { companyIntegrationRoutes } from "../routes/company-integrations.js";
 import { errorHandler } from "../middleware/error-handler.js";
-import { forbidden } from "../errors.js";
+import { forbidden, HttpError } from "../errors.js";
 
 const mockService = vi.hoisted(() => ({
   list: vi.fn(),
@@ -14,6 +14,7 @@ const mockService = vi.hoisted(() => ({
   listGrants: vi.fn(),
   setGrants: vi.fn(),
   listCredentialRefsForAgent: vi.fn(),
+  issueCredentialToken: vi.fn(),
   startGitHubManifest: vi.fn(),
   completeGitHubManifestCallback: vi.fn(),
   completeGitHubInstall: vi.fn(),
@@ -74,7 +75,20 @@ const sampleIntegration = {
     integrationId,
     kind: "github_app_installation",
     externalRef: "987654",
+    purpose: "git",
   },
+};
+
+const runId = "55555555-5555-5555-5555-555555555555";
+
+const sampleIssuedToken = {
+  token: "ghs_install_token_xyz",
+  tokenType: "github_installation",
+  expiresAt: "2026-07-04T06:00:00.000Z",
+  scopes: { contents: "read" as const },
+  provider: "github",
+  integrationId,
+  externalRef: "987654",
 };
 
 describe("company integration routes", () => {
@@ -256,7 +270,7 @@ describe("company integration routes", () => {
 
     expect(mockService.startGitHubManifest).toHaveBeenCalledWith(
       companyId,
-      {},
+      { contentsPermission: "read" },
       expect.objectContaining({ membershipRole: "operator" }),
       expect.any(String),
     );
@@ -359,5 +373,89 @@ describe("company integration routes", () => {
     expect(JSON.stringify(mockLogActivity.mock.calls.at(-1)?.[1])).not.toMatch(
       /BEGIN RSA|private_key/i,
     );
+  });
+
+  it("issues credential tokens for run-scoped agents and audits without token material", async () => {
+    mockService.issueCredentialToken.mockResolvedValue(sampleIssuedToken);
+
+    const res = await request(
+      createApp({
+        type: "agent",
+        agentId,
+        companyId,
+        runId,
+        source: "agent_jwt",
+      }),
+    )
+      .post(`/api/companies/${companyId}/integrations/${integrationId}/credentials/token`)
+      .set("X-Paperclip-Run-Id", runId)
+      .send({ purpose: "git", requestedAccess: "read", agentId });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(sampleIssuedToken);
+    expect(mockService.issueCredentialToken).toHaveBeenCalledWith(
+      companyId,
+      integrationId,
+      { purpose: "git", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+    expect(mockLogActivity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: "company_integration.credential_token_issued",
+        agentId,
+        runId,
+        details: expect.objectContaining({
+          purpose: "git",
+          requestedAccess: "read",
+          outcome: "issued",
+          scopes: { contents: "read" },
+        }),
+      }),
+    );
+    expect(JSON.stringify(mockLogActivity.mock.calls.at(-1)?.[1])).not.toMatch(
+      /ghs_install_token|BEGIN RSA|privateKey|client_secret/i,
+    );
+  });
+
+  it("rejects board callers on token-issue", async () => {
+    const res = await request(createApp())
+      .post(`/api/companies/${companyId}/integrations/${integrationId}/credentials/token`)
+      .send({ purpose: "git", agentId });
+
+    expect(res.status).toBe(403);
+    expect(mockService.issueCredentialToken).not.toHaveBeenCalled();
+  });
+
+  it("audits write denials without token material", async () => {
+    mockService.issueCredentialToken.mockRejectedValue(
+      new HttpError(403, "Write access is not enabled for this integration"),
+    );
+
+    const res = await request(
+      createApp({
+        type: "agent",
+        agentId,
+        companyId,
+        runId,
+        source: "agent_jwt",
+      }),
+    )
+      .post(`/api/companies/${companyId}/integrations/${integrationId}/credentials/token`)
+      .send({ purpose: "git", requestedAccess: "write", agentId });
+
+    expect(res.status).toBe(403);
+    expect(mockLogActivity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: "company_integration.credential_token_denied",
+        details: expect.objectContaining({
+          outcome: "denied",
+          status: 403,
+          requestedAccess: "write",
+        }),
+      }),
+    );
+    expect(JSON.stringify(mockLogActivity.mock.calls.at(-1)?.[1])).not.toMatch(/ghs_/i);
   });
 });
