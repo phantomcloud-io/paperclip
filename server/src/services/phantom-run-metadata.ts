@@ -1,0 +1,140 @@
+import { eq } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import { agentWakeupRequests, issueComments } from "@paperclipai/db";
+import type { CredentialRef } from "@paperclipai/shared";
+import { companyIntegrationService } from "./company-integrations.js";
+import {
+  PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY,
+  resolvePhantomCallerIdentity,
+  resolvePhantomIdentityInitiatingUserId,
+  type PhantomCallerIdentityClaims,
+} from "./phantom-caller-identity.js";
+
+/** Adapter context key for observe-mode credentialRefs[] (no secrets). */
+export const PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY = "paperclipPhantomCredentialRefs";
+/** Adapter context key for Paperclip company tenant id on run-task metadata. */
+export const PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY = "paperclipTenantId";
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+export type ObserveModeRunMetadataAttachment = {
+  tenantId: string;
+  identity: PhantomCallerIdentityClaims | null;
+  credentialRefs: CredentialRef[];
+};
+
+/**
+ * Resolve observe-mode fields for Phantom run-task metadata:
+ * tenantId (company), optional SSO identity claims, and granted credentialRefs.
+ * Never includes tokens, PEMs, or other secret material.
+ */
+export async function resolveObserveModeRunMetadata(
+  db: Db,
+  input: {
+    companyId: string;
+    agentId: string;
+    context: Record<string, unknown>;
+    wakeupRequestId?: string | null;
+  },
+): Promise<ObserveModeRunMetadataAttachment> {
+  const wakeCommentId =
+    readNonEmptyString(input.context.wakeCommentId) ?? readNonEmptyString(input.context.commentId);
+
+  let wakeCommentAuthorUserId: string | null = null;
+  if (wakeCommentId) {
+    const comment = await db
+      .select({ authorUserId: issueComments.authorUserId })
+      .from(issueComments)
+      .where(eq(issueComments.id, wakeCommentId))
+      .then((rows) => rows[0] ?? null);
+    wakeCommentAuthorUserId = readNonEmptyString(comment?.authorUserId);
+  }
+
+  let wakeupRequestedByActorType: string | null = null;
+  let wakeupRequestedByActorId: string | null = null;
+  if (input.wakeupRequestId) {
+    const wakeup = await db
+      .select({
+        requestedByActorType: agentWakeupRequests.requestedByActorType,
+        requestedByActorId: agentWakeupRequests.requestedByActorId,
+      })
+      .from(agentWakeupRequests)
+      .where(eq(agentWakeupRequests.id, input.wakeupRequestId))
+      .then((rows) => rows[0] ?? null);
+    wakeupRequestedByActorType = readNonEmptyString(wakeup?.requestedByActorType);
+    wakeupRequestedByActorId = readNonEmptyString(wakeup?.requestedByActorId);
+  }
+
+  const initiatingUserId = resolvePhantomIdentityInitiatingUserId({
+    wakeCommentAuthorUserId,
+    wakeupRequestedByActorType,
+    wakeupRequestedByActorId,
+  });
+
+  let identity: PhantomCallerIdentityClaims | null = null;
+  if (initiatingUserId) {
+    identity = await resolvePhantomCallerIdentity(db, initiatingUserId);
+  }
+
+  let credentialRefs: CredentialRef[] = [];
+  try {
+    credentialRefs = await companyIntegrationService(db).listCredentialRefsForAgent(
+      input.companyId,
+      input.agentId,
+    );
+  } catch {
+    credentialRefs = [];
+  }
+
+  return {
+    tenantId: input.companyId,
+    identity,
+    credentialRefs,
+  };
+}
+
+/**
+ * Attach observe-mode fields onto adapter execution context (in place).
+ * Safe for all adapters; only phantom_runner currently consumes these keys.
+ */
+export async function attachObserveModeRunMetadata(
+  db: Db,
+  context: Record<string, unknown>,
+  input: {
+    companyId: string;
+    agentId: string;
+    wakeupRequestId?: string | null;
+  },
+): Promise<ObserveModeRunMetadataAttachment> {
+  const attachment = await resolveObserveModeRunMetadata(db, {
+    companyId: input.companyId,
+    agentId: input.agentId,
+    context,
+    wakeupRequestId: input.wakeupRequestId,
+  });
+
+  context[PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY] = attachment.tenantId;
+  context[PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY] = attachment.credentialRefs;
+
+  if (attachment.identity) {
+    context[PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY] = attachment.identity;
+  } else {
+    delete context[PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY];
+  }
+
+  return attachment;
+}
+
+/** Defensive check used by tests — observe-mode payloads must never carry secrets. */
+export function assertNoSecretMaterialInObserveModePayload(value: unknown): void {
+  const serialized = JSON.stringify(value);
+  if (
+    /BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|client_secret|webhook_secret|privateKey|ghp_[A-Za-z0-9]|ghs_[A-Za-z0-9]/i.test(
+      serialized,
+    )
+  ) {
+    throw new Error("Observe-mode payload must not include secret material");
+  }
+}

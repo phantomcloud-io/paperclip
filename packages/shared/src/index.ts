@@ -228,6 +228,12 @@ export {
   PLUGIN_UI_SLOT_TYPES,
   PLUGIN_UI_SLOT_ENTITY_TYPES,
   PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS,
+  INTEGRATION_PROVIDERS,
+  INTEGRATION_STATUSES,
+  CREDENTIAL_REF_KINDS,
+  CREDENTIAL_REF_PURPOSES,
+  CREDENTIAL_REF_ACCESS_LEVELS,
+  GITHUB_CONTENTS_PERMISSIONS,
   PLUGIN_LAUNCHER_PLACEMENT_ZONES,
   PLUGIN_LAUNCHER_ACTIONS,
   PLUGIN_LAUNCHER_BOUNDS,
@@ -373,6 +379,12 @@ export {
   type PluginUiSlotType,
   type PluginUiSlotEntityType,
   type PluginReservedCompanySettingsRouteSegment,
+  type IntegrationProvider,
+  type IntegrationStatus,
+  type CredentialRefKind,
+  type CredentialRefPurpose,
+  type CredentialRefAccessLevel,
+  type GitHubContentsPermission,
   type PluginLauncherPlacementZone,
   type PluginLauncherAction,
   type PluginLauncherBounds,
@@ -942,8 +954,23 @@ export type {
   RoomDetail,
   DecisionDetail,
   RoomLiveEvent,
+  RoomPresenceParticipant,
+  CredentialRef,
+  CompanyIntegration,
+  AgentIntegrationGrant,
+  GitHubIntegrationConfig,
+  GitHubManifestStartResult,
+  GitHubManifestCallbackResult,
+  GitHubInstallCompleteResult,
+  GitHubManualConfigureResult,
+  IssuedCredentialToken,
 } from "./types/index.js";
-export { COMPANY_SEARCH_SCOPES } from "./types/index.js";
+export {
+  COMPANY_SEARCH_SCOPES,
+  defaultCredentialRefKind,
+  defaultCredentialRefPurpose,
+  toCredentialRef,
+} from "./types/index.js";
 export {
   ISSUE_REFERENCE_IDENTIFIER_RE,
   buildIssueReferenceHref,
@@ -1065,6 +1092,27 @@ export {
   type RecordDecision,
   type AssignDecision,
 } from "./validators/conference-room.js";
+
+export {
+  credentialRefSchema,
+  createCompanyIntegrationSchema,
+  updateCompanyIntegrationSchema,
+  setAgentIntegrationGrantsSchema,
+  githubManifestStartSchema,
+  githubManifestCallbackSchema,
+  githubInstallCompleteSchema,
+  githubManualConfigureSchema,
+  issueIntegrationCredentialTokenSchema,
+  knownCredentialRefKindSchema,
+  type CreateCompanyIntegration,
+  type UpdateCompanyIntegration,
+  type SetAgentIntegrationGrants,
+  type GitHubManifestStart,
+  type GitHubManifestCallback,
+  type GitHubInstallComplete,
+  type GitHubManualConfigure,
+  type IssueIntegrationCredentialToken,
+} from "./validators/company-integrations.js";
 
 export {
   instanceSettingsSchema,

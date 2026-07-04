@@ -247,6 +247,13 @@ export const queryKeys = {
     usage: (secretId: string) => ["secrets", "usage", secretId] as const,
     accessEvents: (secretId: string) => ["secrets", "access-events", secretId] as const,
   },
+  companyIntegrations: {
+    list: (companyId: string) => ["company-integrations", companyId] as const,
+    detail: (companyId: string, integrationId: string) =>
+      ["company-integrations", companyId, integrationId] as const,
+    grants: (companyId: string, integrationId: string) =>
+      ["company-integrations", companyId, integrationId, "grants"] as const,
+  },
   companySearch: {
     search: (companyId: string, q: string, scope: string, limit: number, offset: number) =>
       ["company-search", companyId, q, scope, limit, offset] as const,

@@ -654,3 +654,24 @@ export {
   type RecordDecision,
   type AssignDecision,
 } from "./conference-room.js";
+
+export {
+  credentialRefSchema,
+  createCompanyIntegrationSchema,
+  updateCompanyIntegrationSchema,
+  setAgentIntegrationGrantsSchema,
+  githubManifestStartSchema,
+  githubManifestCallbackSchema,
+  githubInstallCompleteSchema,
+  githubManualConfigureSchema,
+  issueIntegrationCredentialTokenSchema,
+  knownCredentialRefKindSchema,
+  type CreateCompanyIntegration,
+  type UpdateCompanyIntegration,
+  type SetAgentIntegrationGrants,
+  type GitHubManifestStart,
+  type GitHubManifestCallback,
+  type GitHubInstallComplete,
+  type GitHubManualConfigure,
+  type IssueIntegrationCredentialToken,
+} from "./company-integrations.js";

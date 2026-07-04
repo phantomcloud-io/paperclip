@@ -1,0 +1,165 @@
+import { z } from "zod";
+import {
+  CREDENTIAL_REF_ACCESS_LEVELS,
+  CREDENTIAL_REF_KINDS,
+  CREDENTIAL_REF_PURPOSES,
+  GITHUB_CONTENTS_PERMISSIONS,
+  INTEGRATION_PROVIDERS,
+  INTEGRATION_STATUSES,
+} from "../constants.js";
+
+const githubContentsPermissionSchema = z.enum(GITHUB_CONTENTS_PERMISSIONS);
+
+const idLikeSchema = z
+  .union([z.string().trim().min(1).max(100), z.number().int().positive()])
+  .transform((value) => String(value));
+
+const repoListSchema = z.array(z.string().trim().min(1).max(500)).max(500);
+
+const pemPrivateKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50_000)
+  .refine(
+    (value) =>
+      /BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY/.test(value) &&
+      /END (?:RSA |EC |OPENSSH )?PRIVATE KEY/.test(value),
+    { message: "privateKey must be a PEM-encoded private key" },
+  );
+
+export const credentialRefSchema = z
+  .object({
+    provider: z.string().trim().min(1),
+    integrationId: z.string().uuid(),
+    kind: z.string().trim().min(1),
+    externalRef: z.string().trim().min(1).nullable(),
+    purpose: z.string().trim().min(1),
+    requestedAccess: z.enum(CREDENTIAL_REF_ACCESS_LEVELS).optional(),
+  })
+  .strict();
+
+/** Path B token-issue request body (PaperclipCredentialProvider → Paperclip). */
+export const issueIntegrationCredentialTokenSchema = z
+  .object({
+    purpose: z.enum(CREDENTIAL_REF_PURPOSES),
+    requestedAccess: z.enum(CREDENTIAL_REF_ACCESS_LEVELS).optional().default("read"),
+    agentId: z.string().uuid(),
+  })
+  .strict();
+
+export const createCompanyIntegrationSchema = z
+  .object({
+    provider: z.enum(INTEGRATION_PROVIDERS),
+    status: z.enum(INTEGRATION_STATUSES).optional().default("connected"),
+    externalRef: z.string().trim().min(1).max(500).optional().nullable(),
+    secretId: z.string().uuid().optional().nullable(),
+    config: z.record(z.string(), z.unknown()).optional().default({}),
+  })
+  .strict();
+
+export const updateCompanyIntegrationSchema = z
+  .object({
+    status: z.enum(INTEGRATION_STATUSES).optional(),
+    externalRef: z.string().trim().min(1).max(500).optional().nullable(),
+    secretId: z.string().uuid().optional().nullable(),
+    config: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.status !== undefined ||
+      value.externalRef !== undefined ||
+      value.secretId !== undefined ||
+      value.config !== undefined,
+    { message: "At least one field is required" },
+  );
+
+export const setAgentIntegrationGrantsSchema = z
+  .object({
+    grants: z
+      .array(
+        z
+          .object({
+            agentId: z.string().uuid(),
+            allowed: z.boolean(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(200),
+  })
+  .strict();
+
+/** Start GitHub App manifest auto-create (primary connect path). */
+export const githubManifestStartSchema = z
+  .object({
+    /** Create the app under an org instead of the user account. */
+    orgLogin: z.string().trim().min(1).max(200).optional(),
+    /** github.com (default) or GHES hostname. */
+    githubHost: z.string().trim().min(1).max(200).optional(),
+    /**
+     * Repository contents permission for the GitHub App manifest.
+     * Defaults to read-only; write enables direct push (no PR required).
+     */
+    contentsPermission: githubContentsPermissionSchema.optional().default("read"),
+  })
+  .strict();
+
+/** Exchange one-time manifest code after GitHub redirects back. */
+export const githubManifestCallbackSchema = z
+  .object({
+    /** Optional when `state` is present (manifest redirect_url cannot carry query params). */
+    integrationId: z.string().uuid().optional(),
+    code: z.string().trim().min(1).max(200),
+    state: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.integrationId || value.state), {
+    message: "integrationId or state is required",
+  });
+
+/** Persist installation id + selected repos after install-on-repos. */
+export const githubInstallCompleteSchema = z
+  .object({
+    /** Optional when `state` is present or a single awaiting_install row exists. */
+    integrationId: z.string().uuid().optional(),
+    installationId: idLikeSchema,
+    repos: repoListSchema.optional(),
+    accountLogin: z.string().trim().min(1).max(200).optional(),
+    state: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+/** Secondary path: manually configure an existing GitHub App / GHES. */
+export const githubManualConfigureSchema = z
+  .object({
+    appId: idLikeSchema,
+    installationId: idLikeSchema,
+    privateKey: pemPrivateKeySchema,
+    /** Optional API base (https://api.github.com or GHES /api/v3). */
+    apiBaseUrl: z.string().trim().url().max(500).optional(),
+    /** Optional github.com / GHES hostname when apiBaseUrl is omitted. */
+    githubHost: z.string().trim().min(1).max(200).optional(),
+    repos: repoListSchema.optional(),
+    clientId: z.string().trim().min(1).max(200).optional(),
+    webhookSecret: z.string().trim().min(1).max(500).optional(),
+    /**
+     * Declared contents permission of the existing app (Paperclip cannot change it).
+     * Defaults to read-only.
+     */
+    contentsPermission: githubContentsPermissionSchema.optional().default("read"),
+  })
+  .strict();
+
+export type CreateCompanyIntegration = z.infer<typeof createCompanyIntegrationSchema>;
+export type UpdateCompanyIntegration = z.infer<typeof updateCompanyIntegrationSchema>;
+export type SetAgentIntegrationGrants = z.infer<typeof setAgentIntegrationGrantsSchema>;
+export type GitHubManifestStart = z.infer<typeof githubManifestStartSchema>;
+export type GitHubManifestCallback = z.infer<typeof githubManifestCallbackSchema>;
+export type GitHubInstallComplete = z.infer<typeof githubInstallCompleteSchema>;
+export type GitHubManualConfigure = z.infer<typeof githubManualConfigureSchema>;
+/** Input shape for token-issue (requestedAccess optional; defaults to read). */
+export type IssueIntegrationCredentialToken = z.input<typeof issueIntegrationCredentialTokenSchema>;
+
+export const knownCredentialRefKindSchema = z.enum(CREDENTIAL_REF_KINDS);

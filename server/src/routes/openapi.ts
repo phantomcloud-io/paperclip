@@ -52,6 +52,14 @@ import {
   createSecretSchema,
   updateSecretSchema,
   rotateSecretSchema,
+  // Company integrations
+  createCompanyIntegrationSchema,
+  updateCompanyIntegrationSchema,
+  setAgentIntegrationGrantsSchema,
+  githubManifestStartSchema,
+  githubManifestCallbackSchema,
+  githubInstallCompleteSchema,
+  githubManualConfigureSchema,
   // Approval
   createApprovalSchema,
   resolveApprovalSchema,
@@ -94,6 +102,14 @@ import {
   acceptIssueThreadInteractionSchema,
   rejectIssueThreadInteractionSchema,
   respondIssueThreadInteractionSchema,
+  // Conference rooms
+  createRoomMessageSchema,
+  inviteRoomMemberSchema,
+  createProposalSchema,
+  updateProposalSchema,
+  submitProposalApprovalSchema,
+  recordDecisionSchema,
+  assignDecisionSchema,
   // Auth / profile
   updateCurrentUserProfileSchema,
   // Company portability (legacy routes)
@@ -612,6 +628,7 @@ const AUTHENTICATED_SECURITY: Array<Record<string, string[]>> = [
 const PUBLIC_OPERATIONS = new Set([
   "GET /api/health",
   "GET /api/openapi.json",
+  "GET /api/auth/providers",
   "GET /api/board-claim/{token}",
   "POST /api/cli-auth/challenges",
   "GET /api/cli-auth/challenges/{id}",
@@ -2684,6 +2701,7 @@ registry.registerPath({
 registry.registerPath({
   method: "get",
   path: "/api/companies/{companyId}/conference-rooms",
+
   tags: ["conference-rooms"],
   summary: "List conference rooms (creates default room when none exist)",
   request: { params: z.object({ companyId: z.string().uuid() }) },
@@ -2706,7 +2724,7 @@ registry.registerPath({
   summary: "Invite an existing company member into the room (Owner/Admin)",
   request: {
     params: z.object({ roomId: z.string().uuid() }),
-    body: jsonBody(z.object({ userId: z.string(), role: z.enum(["host", "member", "guest"]).optional() })),
+    body: jsonBody(inviteRoomMemberSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
 });
@@ -2725,7 +2743,10 @@ registry.registerPath({
   path: "/api/conference-rooms/{roomId}/messages",
   tags: ["conference-rooms"],
   summary: "List room messages",
-  request: { params: z.object({ roomId: z.string().uuid() }) },
+  request: {
+    params: z.object({ roomId: z.string().uuid() }),
+    query: z.object({ limit: z.coerce.number().int().min(1).optional() }),
+  },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
 
@@ -2736,7 +2757,7 @@ registry.registerPath({
   summary: "Post a room message",
   request: {
     params: z.object({ roomId: z.string().uuid() }),
-    body: jsonBody(z.object({ body: z.string().min(1) })),
+    body: jsonBody(createRoomMessageSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
@@ -2751,15 +2772,36 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "get",
+  path: "/api/conference-rooms/{roomId}/proposals",
+  tags: ["conference-rooms"],
+  summary: "List proposals in a room",
+  request: { params: z.object({ roomId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
   method: "post",
   path: "/api/conference-rooms/{roomId}/proposals",
   tags: ["conference-rooms"],
   summary: "Create a proposal in a room",
   request: {
     params: z.object({ roomId: z.string().uuid() }),
-    body: jsonBody(z.object({ title: z.string().min(1), body: z.string().optional() })),
+    body: jsonBody(createProposalSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "patch",
+  path: "/api/proposals/{proposalId}",
+  tags: ["conference-rooms"],
+  summary: "Update a draft proposal title or body",
+  request: {
+    params: z.object({ proposalId: z.string().uuid() }),
+    body: jsonBody(updateProposalSchema),
+  },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
 });
 
 registry.registerPath({
@@ -2769,9 +2811,21 @@ registry.registerPath({
   summary: "Submit single-approver approval (Owner/Admin); approved proposals record an immutable decision",
   request: {
     params: z.object({ proposalId: z.string().uuid() }),
-    body: jsonBody(z.object({ value: z.enum(["approved", "rejected"]), note: z.string().nullable().optional() })),
+    body: jsonBody(submitProposalApprovalSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/proposals/{proposalId}/reject",
+  tags: ["conference-rooms"],
+  summary: "Reject a proposal (Owner/Admin)",
+  request: {
+    params: z.object({ proposalId: z.string().uuid() }),
+    body: jsonBody(z.object({ note: z.string().nullable().optional() })),
+  },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 
 registry.registerPath({
@@ -2781,7 +2835,7 @@ registry.registerPath({
   summary: "Record an immutable decision for a proposal (Owner/Admin)",
   request: {
     params: z.object({ proposalId: z.string().uuid() }),
-    body: jsonBody(z.object({ summary: z.string().optional() })),
+    body: jsonBody(recordDecisionSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
@@ -2802,7 +2856,7 @@ registry.registerPath({
   summary: "Assign an approved decision to the company CEO as a normal issue (Owner/Admin)",
   request: {
     params: z.object({ decisionId: z.string().uuid() }),
-    body: jsonBody(z.object({ title: z.string().optional(), description: z.string().optional() })),
+    body: jsonBody(assignDecisionSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
 });
@@ -3060,6 +3114,21 @@ registry.registerPath({
 });
 
 // ─── Auth / profile ──────────────────────────────────────────────────────────
+
+registry.registerPath({
+  method: "get",
+  path: "/api/auth/providers",
+  tags: ["auth"],
+  summary: "List enabled auth providers for the login UI",
+  responses: {
+    200: r.ok(
+      z.object({
+        google: z.boolean(),
+        emailSignUp: z.boolean(),
+      }),
+    ),
+  },
+});
 
 registry.registerPath({
   method: "get",
@@ -4778,6 +4847,93 @@ registerCurrentRoute({
   tags: ["secrets"],
   summary: "Preview remote secret import",
   body: remoteSecretImportPreviewSchema,
+});
+
+for (const route of [
+  ["get", "/api/companies/{companyId}/integrations", "List company integrations"],
+  ["get", "/api/companies/{companyId}/integrations/{integrationId}", "Get a company integration"],
+  ["post", "/api/companies/{companyId}/integrations/{integrationId}/disconnect", "Disconnect a company integration"],
+  ["get", "/api/companies/{companyId}/integrations/{integrationId}/grants", "List agent integration grants"],
+] as const) {
+  registerCurrentRoute({
+    method: route[0],
+    path: route[1],
+    tags: ["integrations"],
+    summary: route[2],
+  });
+}
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations",
+  tags: ["integrations"],
+  summary: "Create a company integration",
+  body: createCompanyIntegrationSchema,
+  responses: { 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
+
+registerCurrentRoute({
+  method: "patch",
+  path: "/api/companies/{companyId}/integrations/{integrationId}",
+  tags: ["integrations"],
+  summary: "Update a company integration",
+  body: updateCompanyIntegrationSchema,
+});
+
+registerCurrentRoute({
+  method: "put",
+  path: "/api/companies/{companyId}/integrations/{integrationId}/grants",
+  tags: ["integrations"],
+  summary: "Set agent integration grants",
+  body: setAgentIntegrationGrantsSchema,
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/manifest/start",
+  tags: ["integrations"],
+  summary: "Start GitHub App manifest auto-create",
+  body: githubManifestStartSchema,
+  responses: { 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/manifest/callback",
+  tags: ["integrations"],
+  summary: "Exchange GitHub App manifest code and store credentials",
+  body: githubManifestCallbackSchema,
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/integrations/github/manifest/callback",
+  tags: ["integrations"],
+  summary: "GitHub manifest redirect callback (exchanges code, redirects to install)",
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/install/complete",
+  tags: ["integrations"],
+  summary: "Complete GitHub App install and persist selected repos",
+  body: githubInstallCompleteSchema,
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/integrations/github/setup",
+  tags: ["integrations"],
+  summary: "GitHub App setup redirect (persists installation, redirects to settings)",
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/manual",
+  tags: ["integrations"],
+  summary: "Manually configure a GitHub App integration",
+  body: githubManualConfigureSchema,
+  responses: { 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
 });
 
 registerCurrentRoute({

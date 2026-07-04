@@ -932,4 +932,34 @@ Core must not require the plugin for proposals, decisions, invites, or human mul
 | Execution pipeline unchanged | Assign to CEO = normal issue; CEO/org/agents unchanged |
 | Company Execution Policy | Company-level; Phantom applies; not in Conference Room |
 | Proposals not forever room-bound | `company_id` required, `room_id` nullable |
-| Generic room tables | `rooms` / `room_members` (product: Conference Room) |
+| Testing & QA | See §21 for QA checklist driving [PHA-747](/PHA/issues/PHA-747) |
+
+## 21. Release 1 QA (issue [PHA-747](/PHA/issues/PHA-747))
+
+Release 1 is gated on QA proving the multiplayer + proposal → decision → assign path works for real companies. This section is the QA guardrail to confirm we meet the acceptance criteria before marking [PHA-747](/PHA/issues/PHA-747) done.
+
+### Focus areas
+
+1. **Flag gating** – `enableConferenceRoomMultiplayer` must unlock the Conference Room surface and realtime APIs; the `enableConferenceRoomChat` solo concierge continues to work when the multiplayer flag is off.
+2. **Company rooms & members** – each company should have a default room; invites/removals only on company members using `conference_room_members` + existing membership APIs.
+3. **Proposals, approvals, decisions** – humans can create proposals, run the single-approver workflow, record an immutable decision, and append timeline events.
+4. **Assign to CEO** – Owner/Admin must be the only membership group that can create a CEO issue tied to the decision; the issue must contain decision/context links and activity log entries while respecting company isolation.
+5. **Activity log & audit** – all mutations (invite, proposal updates, decision recording, assignment) are traced in the activity log with company scoping preserved.
+6. **Contracts + docs** – `packages/db`, `packages/shared`, `server`, `ui`, OpenAPI, and flags/docs all updated; docs explain R2/R3 out-of-scope.
+7. **Tests** – automated coverage for membership authz, immutable decisions, assign-to-CEO flow, and company-scoped proposals.
+
+### QA checklist (manual + automated)
+
+- [ ] Confirm the multiplayer flag gate is hidden unless `enableConferenceRoomMultiplayer` is true and that the solo concierge still renders when only `enableConferenceRoomChat` is enabled.
+- [ ] Add a second company member, invite them into the default room, and verify live fan-out: both members see posted messages via `/api/conference-rooms/:roomId/live`.
+- [ ] Create a proposal in the room, approve it through the single-approver workflow, record a decision, and inspect the timeline events (proposal created, approval recorded, decision created).
+- [ ] Assign the decision to the CEO (Owner/Admin only); confirm the created issue links the decision, records the timeline snippet, and is scoped to the same company without leaking data to other companies.
+- [ ] Hit the activity-log endpoints or UI to verify every mutation mentioned above emits an entry scoped to the company.
+- [ ] Run the regression suite (`pnpm test` or targeted suites) that covers company isolation, immutable decisions, assignment, and invitation guards. Document the specific tests exercised in the QA issue comment.
+- [ ] Update docs/flag references to call out the multiplayer flag, note R2/R3 exclusions, and reference this QA checklist for boarding.
+
+### Next actions
+
+- Owner: QA (issue [PHA-747](/PHA/issues/PHA-747)) – mark each checklist item in this section with evidence (videos, screenshots, test results).
+- CTO: ensure dependencies (schema, services, UI, docs, flag) stay synced until the checklist is fully green; escalate blockers immediately via first-class blockers.
+- CEO: once checklist is complete, verify assignment issues look identical to other Paperclip initiatives and accept [PHA-747](/PHA/issues/PHA-747) for release.

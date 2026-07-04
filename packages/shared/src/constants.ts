@@ -853,6 +853,8 @@ export const ROOM_LIVE_EVENT_TYPES = [
   "proposal.updated",
   "decision.recorded",
   "timeline.appended",
+  "presence.joined",
+  "presence.left",
 ] as const;
 export type RoomLiveEventType = (typeof ROOM_LIVE_EVENT_TYPES)[number];
 
@@ -1139,8 +1141,33 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "members",
   "invites",
   "secrets",
+  "integrations",
   "instance",
 ] as const;
+
+export const INTEGRATION_PROVIDERS = ["github", "google_drive"] as const;
+export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
+
+export const INTEGRATION_STATUSES = ["connected", "disconnected", "error"] as const;
+export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
+
+export const CREDENTIAL_REF_KINDS = ["github_app_installation", "oauth_connection"] as const;
+export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
+
+/**
+ * Credential-ref purpose for Path B resolve (business credentials).
+ * GitHub install defaults to `git`; `api` is supported for GitHub REST/GraphQL use.
+ */
+export const CREDENTIAL_REF_PURPOSES = ["git", "api"] as const;
+export type CredentialRefPurpose = (typeof CREDENTIAL_REF_PURPOSES)[number];
+
+/** Access level requested when resolving a credentialRef (default: read / least privilege). */
+export const CREDENTIAL_REF_ACCESS_LEVELS = ["read", "write"] as const;
+export type CredentialRefAccessLevel = (typeof CREDENTIAL_REF_ACCESS_LEVELS)[number];
+
+/** GitHub App `contents` permission requested at connect time. */
+export const GITHUB_CONTENTS_PERMISSIONS = ["read", "write"] as const;
+export type GitHubContentsPermission = (typeof GITHUB_CONTENTS_PERMISSIONS)[number];
 export type PluginReservedCompanySettingsRouteSegment =
   (typeof PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS)[number];
 

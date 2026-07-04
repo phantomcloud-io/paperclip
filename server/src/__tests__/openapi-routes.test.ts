@@ -21,7 +21,9 @@ const apiPrefixes: Record<string, string> = {
   "board-chat.ts": "/api",
   "cloud-upstreams.ts": "/api",
   "companies.ts": "/api/companies",
+  "company-integrations.ts": "/api",
   "company-skills.ts": "/api",
+  "conference-rooms.ts": "/api",
   "costs.ts": "/api",
   "dashboard.ts": "/api",
   "environments.ts": "/api",
@@ -54,6 +56,10 @@ const HTTP_METHODS = new Set(["get", "put", "post", "delete", "options", "head",
 const explicitOpenApiCoverageExclusions = new Set([
   // Pipeline routes are experimental and not yet represented in the public OpenAPI document.
   "pipelines.ts",
+  // Experimental / in-progress surfaces not yet in the public OpenAPI document.
+  "context-engine.ts",
+  "context-snapshots.ts",
+  "engineering-program.ts",
 ]);
 
 function createApp() {
@@ -177,6 +183,7 @@ describe("openapi routes", () => {
     const { spec } = loadSpecRoutes();
 
     expect(spec.paths["/api/openapi.json"].get.security).toEqual([]);
+    expect(spec.paths["/api/auth/providers"].get.security).toEqual([]);
     expect(spec.paths["/api/plugins/install"].post.security).toEqual([
       { BoardSessionAuth: [] },
       { BoardApiKeyAuth: [] },

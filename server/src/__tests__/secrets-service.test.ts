@@ -34,11 +34,25 @@ describeEmbeddedPostgres("secretService", () => {
   let stopDb: (() => Promise<void>) | null = null;
   let db!: ReturnType<typeof createDb>;
   const previousKeyFile = process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE;
+  const previousAwsEnv = {
+    PAPERCLIP_SECRETS_AWS_REGION: process.env.PAPERCLIP_SECRETS_AWS_REGION,
+    PAPERCLIP_SECRETS_AWS_DEPLOYMENT_ID: process.env.PAPERCLIP_SECRETS_AWS_DEPLOYMENT_ID,
+    PAPERCLIP_SECRETS_AWS_KMS_KEY_ID: process.env.PAPERCLIP_SECRETS_AWS_KMS_KEY_ID,
+  };
   const secretsTmpDir = path.join(os.tmpdir(), `paperclip-secrets-service-${randomUUID()}`);
 
   beforeAll(async () => {
     mkdirSync(secretsTmpDir, { recursive: true });
     process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE = path.join(secretsTmpDir, "master.key");
+    if (!process.env.PAPERCLIP_SECRETS_AWS_REGION) {
+      process.env.PAPERCLIP_SECRETS_AWS_REGION = "us-east-1";
+    }
+    if (!process.env.PAPERCLIP_SECRETS_AWS_DEPLOYMENT_ID) {
+      process.env.PAPERCLIP_SECRETS_AWS_DEPLOYMENT_ID = "tests";
+    }
+    if (!process.env.PAPERCLIP_SECRETS_AWS_KMS_KEY_ID) {
+      process.env.PAPERCLIP_SECRETS_AWS_KMS_KEY_ID = "arn:aws:kms:us-east-1:000000000000:key/test";
+    }
     const started = await startEmbeddedPostgresTestDatabase("secrets-service");
     stopDb = started.cleanup;
     db = createDb(started.connectionString);
@@ -62,6 +76,13 @@ describeEmbeddedPostgres("secretService", () => {
       delete process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE;
     } else {
       process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE = previousKeyFile;
+    }
+    for (const [key, value] of Object.entries(previousAwsEnv)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
     }
     rmSync(secretsTmpDir, { recursive: true, force: true });
   });

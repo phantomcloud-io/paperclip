@@ -791,7 +791,12 @@ export function PluginLauncherOutlet({
   itemClassName,
   errorClassName,
 }: PluginLauncherOutletProps) {
-  const { activateLauncher } = usePluginLauncherRuntime();
+  // During Vite HMR, provider/consumer module identities can briefly diverge
+  // (agents editing files, plugin-dev-watcher reloads). Fail soft instead of
+  // white-screening the whole shell.
+  const runtime = useContext(PluginLauncherRuntimeContext);
+  if (!runtime) return null;
+  const { activateLauncher } = runtime;
   const { launchers, contributionsByPluginId, errorMessage } = usePluginLaunchers({
     placementZones,
     entityType,

@@ -615,4 +615,21 @@ export type {
   RoomDetail,
   DecisionDetail,
   RoomLiveEvent,
+  RoomPresenceParticipant,
 } from "./conference-room.js";
+export type {
+  CredentialRef,
+  CompanyIntegration,
+  AgentIntegrationGrant,
+  GitHubIntegrationConfig,
+  GitHubManifestStartResult,
+  GitHubManifestCallbackResult,
+  GitHubInstallCompleteResult,
+  GitHubManualConfigureResult,
+  IssuedCredentialToken,
+} from "./company-integrations.js";
+export {
+  defaultCredentialRefKind,
+  defaultCredentialRefPurpose,
+  toCredentialRef,
+} from "./company-integrations.js";

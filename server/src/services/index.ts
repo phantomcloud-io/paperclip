@@ -58,6 +58,7 @@ export { budgetService } from "./budgets.js";
 export { secretService } from "./secrets.js";
 export { mergeAdapterDefaultsFromPlugin } from "./adapter-plugin-defaults.js";
 export { routineService } from "./routines.js";
+
 export { costService } from "./costs.js";
 export { financeService } from "./finance.js";
 export { heartbeatService } from "./heartbeat.js";
@@ -88,7 +89,16 @@ export type {
 export { boardAuthService } from "./board-auth.js";
 export { instanceSettingsService } from "./instance-settings.js";
 export { conferenceRoomService } from "./conference-rooms.js";
+export { companyIntegrationService } from "./company-integrations.js";
+export type { CompanyIntegrationActor } from "./company-integrations.js";
 export { publishRoomLiveEvent, subscribeRoomLiveEvents } from "./room-live-events.js";
+
+export {
+  joinRoomPresence,
+  leaveRoomPresence,
+  listRoomPresence,
+  resetRoomPresenceForTests,
+} from "./room-presence.js";
 export { bootstrapExecutionPolicyFromEnv } from "./execution-policy-bootstrap.js";
 export { cloudUpstreamService, reconcileCloudUpstreamRunsOnStartup } from "./cloud-upstreams.js";
 export { companyPortabilityService } from "./company-portability.js";

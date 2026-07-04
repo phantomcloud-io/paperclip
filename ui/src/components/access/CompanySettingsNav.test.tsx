@@ -74,6 +74,8 @@ describe("CompanySettingsNav", () => {
     expect(getCompanySettingsTab("/PAP/company/settings/access")).toBe("members");
     expect(getCompanySettingsTab("/company/settings/invites")).toBe("invites");
     expect(getCompanySettingsTab("/PAP/company/settings/secrets")).toBe("secrets");
+    expect(getCompanySettingsTab("/company/settings/integrations")).toBe("integrations");
+    expect(getCompanySettingsTab("/PAP/company/settings/integrations")).toBe("integrations");
     expect(getCompanySettingsTab("/company/settings/instance/profile")).toBe("instance-profile");
     expect(getCompanySettingsTab("/PAP/company/settings/instance/general")).toBe("instance-general");
     expect(getCompanySettingsTab("/company/settings/instance/environments")).toBe("instance-environments");
@@ -102,6 +104,7 @@ describe("CompanySettingsNav", () => {
           { value: "members", label: "Members" },
           { value: "invites", label: "Invites" },
           { value: "secrets", label: "Secrets" },
+          { value: "integrations", label: "Integrations" },
           { value: "instance-profile", label: "Instance profile" },
           { value: "instance-general", label: "Instance general" },
           { value: "instance-environments", label: "Instance environments" },

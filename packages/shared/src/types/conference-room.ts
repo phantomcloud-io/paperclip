@@ -119,3 +119,11 @@ export interface RoomLiveEvent {
   createdAt: string;
   payload: Record<string, unknown>;
 }
+
+/** Ephemeral human currently connected to a room live channel (not the invite roster). */
+export interface RoomPresenceParticipant {
+  userId: string;
+  name: string | null;
+  image: string | null;
+  joinedAt: string;
+}

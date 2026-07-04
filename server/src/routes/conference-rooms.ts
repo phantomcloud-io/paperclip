@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { decisions, proposals, rooms } from "@paperclipai/db";
+import { authUsers, decisions, proposals, rooms } from "@paperclipai/db";
 import {
   assignDecisionSchema,
   createProposalSchema,
@@ -10,10 +11,12 @@ import {
   recordDecisionSchema,
   submitProposalApprovalSchema,
   updateProposalSchema,
+  type RoomPresenceParticipant,
 } from "@paperclipai/shared";
 import { conferenceRoomService } from "../services/conference-rooms.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { subscribeRoomLiveEvents } from "../services/room-live-events.js";
+import { joinRoomPresence, leaveRoomPresence } from "../services/room-presence.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { notFound } from "../errors.js";
 import type { Response } from "express";
@@ -154,11 +157,35 @@ export function conferenceRoomRoutes(db: Db) {
     const actor = resolveActor(req, room.companyId);
     await service.getRoom(roomId, actor);
 
+    const connectionId = randomUUID();
+    let presenceParticipants: RoomPresenceParticipant[] = [];
+    // R1.1: human presence only (agents are R2).
+    if (actor.actorType === "user" && actor.userId) {
+      const profile =
+        actor.userId === "board"
+          ? { name: "Board" as string | null, image: null as string | null }
+          : await db
+              .select({ name: authUsers.name, image: authUsers.image })
+              .from(authUsers)
+              .where(eq(authUsers.id, actor.userId))
+              .then((rows) => rows[0] ?? { name: null, image: null });
+      presenceParticipants = joinRoomPresence({
+        roomId,
+        companyId: room.companyId,
+        userId: actor.userId,
+        connectionId,
+        name: profile.name,
+        image: profile.image,
+      }).participants;
+    }
+
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
     res.flushHeaders?.();
-    res.write(`event: ready\ndata: ${JSON.stringify({ roomId })}\n\n`);
+    res.write(
+      `event: ready\ndata: ${JSON.stringify({ roomId, presence: presenceParticipants })}\n\n`,
+    );
 
     const unsubscribe = subscribeRoomLiveEvents(roomId, (event) => {
       res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
@@ -171,6 +198,7 @@ export function conferenceRoomRoutes(db: Db) {
     req.on("close", () => {
       clearInterval(heartbeat);
       unsubscribe();
+      leaveRoomPresence(connectionId);
     });
   });
 
