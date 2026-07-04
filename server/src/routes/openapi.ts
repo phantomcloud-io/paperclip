@@ -56,6 +56,10 @@ import {
   createCompanyIntegrationSchema,
   updateCompanyIntegrationSchema,
   setAgentIntegrationGrantsSchema,
+  githubManifestStartSchema,
+  githubManifestCallbackSchema,
+  githubInstallCompleteSchema,
+  githubManualConfigureSchema,
   // Approval
   createApprovalSchema,
   resolveApprovalSchema,
@@ -4869,6 +4873,54 @@ registerCurrentRoute({
   tags: ["integrations"],
   summary: "Set agent integration grants",
   body: setAgentIntegrationGrantsSchema,
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/manifest/start",
+  tags: ["integrations"],
+  summary: "Start GitHub App manifest auto-create",
+  body: githubManifestStartSchema,
+  responses: { 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/manifest/callback",
+  tags: ["integrations"],
+  summary: "Exchange GitHub App manifest code and store credentials",
+  body: githubManifestCallbackSchema,
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/integrations/github/manifest/callback",
+  tags: ["integrations"],
+  summary: "GitHub manifest redirect callback (exchanges code, redirects to install)",
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/install/complete",
+  tags: ["integrations"],
+  summary: "Complete GitHub App install and persist selected repos",
+  body: githubInstallCompleteSchema,
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/integrations/github/setup",
+  tags: ["integrations"],
+  summary: "GitHub App setup redirect (persists installation, redirects to settings)",
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/github/manual",
+  tags: ["integrations"],
+  summary: "Manually configure a GitHub App integration",
+  body: githubManualConfigureSchema,
+  responses: { 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
 });
 
 registerCurrentRoute({

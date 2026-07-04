@@ -621,6 +621,11 @@ export type {
   CredentialRef,
   CompanyIntegration,
   AgentIntegrationGrant,
+  GitHubIntegrationConfig,
+  GitHubManifestStartResult,
+  GitHubManifestCallbackResult,
+  GitHubInstallCompleteResult,
+  GitHubManualConfigureResult,
 } from "./company-integrations.js";
 export {
   defaultCredentialRefKind,

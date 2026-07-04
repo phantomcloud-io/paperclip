@@ -268,7 +268,7 @@ function configuredAwsSecretsManagerDescriptor() {
   };
 }
 
-function canLoadAwsSecretsManagerConfig() {
+export function canLoadAwsSecretsManagerConfig() {
   return getAwsConfigReadiness().missingConfig.length === 0;
 }
 

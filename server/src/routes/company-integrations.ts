@@ -1,7 +1,11 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import type { Db } from "@paperclipai/db";
 import {
   createCompanyIntegrationSchema,
+  githubInstallCompleteSchema,
+  githubManifestCallbackSchema,
+  githubManifestStartSchema,
+  githubManualConfigureSchema,
   setAgentIntegrationGrantsSchema,
   updateCompanyIntegrationSchema,
 } from "@paperclipai/shared";
@@ -41,6 +45,19 @@ function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string
   };
 }
 
+function resolveRequestPublicBaseUrl(req: Request): string | undefined {
+  const fromEnv = process.env.PAPERCLIP_PUBLIC_URL?.trim();
+  if (fromEnv) return fromEnv;
+  const proto = req.get("x-forwarded-proto")?.split(",")[0]?.trim() || req.protocol || "http";
+  const host = req.get("x-forwarded-host")?.split(",")[0]?.trim() || req.get("host");
+  if (!host) return undefined;
+  return `${proto}://${host}`;
+}
+
+function integrationsSettingsPath(): string {
+  return "/company/settings/integrations";
+}
+
 export function companyIntegrationRoutes(db: Db) {
   const router = Router();
   const svc = companyIntegrationService(db);
@@ -75,6 +92,208 @@ export function companyIntegrationRoutes(db: Db) {
       });
 
       res.status(201).json(created);
+    },
+  );
+
+  // GitHub connect routes must be registered before `/:integrationId` so "github" is not captured.
+  router.post(
+    "/companies/:companyId/integrations/github/manifest/start",
+    validate(githubManifestStartSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const actor = resolveActor(req, companyId);
+      const result = await svc.startGitHubManifest(
+        companyId,
+        req.body,
+        actor,
+        resolveRequestPublicBaseUrl(req),
+      );
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: actor.actorId,
+        action: "company_integration.github_manifest_started",
+        entityType: "company_integration",
+        entityId: result.integration.id,
+        details: {
+          provider: "github",
+          flow: "manifest",
+          phase: "awaiting_manifest_callback",
+          orgLogin: req.body.orgLogin ?? null,
+        },
+      });
+
+      res.status(201).json(result);
+    },
+  );
+
+  router.post(
+    "/companies/:companyId/integrations/github/manifest/callback",
+    validate(githubManifestCallbackSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const actor = resolveActor(req, companyId);
+      const result = await svc.completeGitHubManifestCallback(companyId, req.body, actor);
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: actor.actorId,
+        action: "company_integration.github_manifest_converted",
+        entityType: "company_integration",
+        entityId: result.integration.id,
+        details: {
+          provider: "github",
+          flow: "manifest",
+          phase: "awaiting_install",
+          hasSecretId: Boolean(result.integration.secretId),
+          hasInstallUrl: Boolean(result.installUrl),
+        },
+      });
+
+      res.json(result);
+    },
+  );
+
+  /** Browser redirect from GitHub after manifest confirmation. */
+  router.get("/companies/:companyId/integrations/github/manifest/callback", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    const actor = resolveActor(req, companyId);
+    const integrationId = String(req.query.integrationId ?? "");
+    const code = String(req.query.code ?? "");
+    const state = req.query.state != null ? String(req.query.state) : undefined;
+    const parsed = githubManifestCallbackSchema.safeParse({ integrationId, code, state });
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid GitHub manifest callback parameters" });
+      return;
+    }
+
+    const result = await svc.completeGitHubManifestCallback(companyId, parsed.data, actor);
+
+    await logActivity(db, {
+      companyId,
+      actorType: "user",
+      actorId: actor.actorId,
+      action: "company_integration.github_manifest_converted",
+      entityType: "company_integration",
+      entityId: result.integration.id,
+      details: {
+        provider: "github",
+        flow: "manifest",
+        phase: "awaiting_install",
+        hasSecretId: Boolean(result.integration.secretId),
+        via: "redirect",
+      },
+    });
+
+    res.redirect(302, result.installUrl);
+  });
+
+  router.post(
+    "/companies/:companyId/integrations/github/install/complete",
+    validate(githubInstallCompleteSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const actor = resolveActor(req, companyId);
+      const result = await svc.completeGitHubInstall(companyId, req.body, actor);
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: actor.actorId,
+        action: "company_integration.github_install_completed",
+        entityType: "company_integration",
+        entityId: result.integration.id,
+        details: {
+          provider: "github",
+          status: result.integration.status,
+          hasExternalRef: Boolean(result.integration.externalRef),
+          repoCount: Array.isArray((result.integration.config as { repos?: unknown }).repos)
+            ? (result.integration.config as { repos: unknown[] }).repos.length
+            : 0,
+        },
+      });
+
+      res.json(result);
+    },
+  );
+
+  /** Browser redirect from GitHub after install-on-repos (setup_url). */
+  router.get("/companies/:companyId/integrations/github/setup", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    const actor = resolveActor(req, companyId);
+    const integrationId = String(req.query.integrationId ?? "");
+    const installationId = String(req.query.installation_id ?? "");
+    const state = req.query.state != null ? String(req.query.state) : undefined;
+    const parsed = githubInstallCompleteSchema.safeParse({
+      integrationId,
+      installationId,
+      repos: [],
+    });
+    if (!parsed.success) {
+      res.status(400).json({ error: "Invalid GitHub setup callback parameters" });
+      return;
+    }
+
+    // State is validated against pending manifest config when present.
+    if (state) {
+      const current = await svc.get(companyId, integrationId);
+      const manifestState = (current.config as { manifestState?: string }).manifestState;
+      if (manifestState && manifestState !== state) {
+        res.status(403).json({ error: "Invalid setup state" });
+        return;
+      }
+    }
+
+    const result = await svc.completeGitHubInstall(companyId, parsed.data, actor);
+
+    await logActivity(db, {
+      companyId,
+      actorType: "user",
+      actorId: actor.actorId,
+      action: "company_integration.github_install_completed",
+      entityType: "company_integration",
+      entityId: result.integration.id,
+      details: {
+        provider: "github",
+        status: result.integration.status,
+        hasExternalRef: Boolean(result.integration.externalRef),
+        via: "setup_redirect",
+      },
+    });
+
+    res.redirect(302, `${integrationsSettingsPath()}?github=connected`);
+  });
+
+  router.post(
+    "/companies/:companyId/integrations/github/manual",
+    validate(githubManualConfigureSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const actor = resolveActor(req, companyId);
+      const result = await svc.configureGitHubManual(companyId, req.body, actor);
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: actor.actorId,
+        action: "company_integration.github_manual_configured",
+        entityType: "company_integration",
+        entityId: result.integration.id,
+        details: {
+          provider: "github",
+          flow: "manual",
+          status: result.integration.status,
+          hasSecretId: Boolean(result.integration.secretId),
+          hasExternalRef: Boolean(result.integration.externalRef),
+          repoCount: Array.isArray((result.integration.config as { repos?: unknown }).repos)
+            ? (result.integration.config as { repos: unknown[] }).repos.length
+            : 0,
+        },
+      });
+
+      res.status(201).json(result);
     },
   );
 

@@ -8,6 +8,7 @@ import {
   type AgentPermissionUpdate,
 } from "../api/agents";
 import { companySkillsApi } from "../api/companySkills";
+import { companyIntegrationsApi } from "../api/companyIntegrations";
 import { budgetsApi } from "../api/budgets";
 import { heartbeatsApi } from "../api/heartbeats";
 import { instanceSettingsApi } from "../api/instanceSettings";
@@ -1760,6 +1761,104 @@ function ConfigurationTab({
               disabled={updatePermissions.isPending || taskAssignLocked}
             />
           </div>
+        </div>
+      </div>
+
+      {companyId ? <AgentIntegrationGrantsSection agentId={agent.id} companyId={companyId} /> : null}
+    </div>
+  );
+}
+
+function AgentIntegrationGrantsSection({
+  agentId,
+  companyId,
+}: {
+  agentId: string;
+  companyId: string;
+}) {
+  const queryClient = useQueryClient();
+  const { pushToast } = useToastActions();
+
+  const integrationsQuery = useQuery({
+    queryKey: queryKeys.companyIntegrations.list(companyId),
+    queryFn: () => companyIntegrationsApi.list(companyId),
+  });
+
+  const githubIntegration =
+    integrationsQuery.data?.find(
+      (item) =>
+        item.provider === "github" &&
+        item.status === "connected" &&
+        (Boolean(item.externalRef) ||
+          (item.config as { phase?: string } | undefined)?.phase === "connected"),
+    ) ?? null;
+
+  const grantsQuery = useQuery({
+    queryKey: githubIntegration
+      ? queryKeys.companyIntegrations.grants(companyId, githubIntegration.id)
+      : ["company-integrations", "grants", "__disabled__"],
+    queryFn: () => companyIntegrationsApi.listGrants(companyId, githubIntegration!.id),
+    enabled: Boolean(githubIntegration),
+  });
+
+  const allowed =
+    grantsQuery.data?.some((grant) => grant.agentId === agentId && grant.allowed) === true;
+
+  const grantMutation = useMutation({
+    mutationFn: (nextAllowed: boolean) =>
+      companyIntegrationsApi.setGrants(companyId, githubIntegration!.id, {
+        grants: [{ agentId, allowed: nextAllowed }],
+      }),
+    onSuccess: async (_grants, nextAllowed) => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.companyIntegrations.grants(companyId, githubIntegration!.id),
+      });
+      pushToast({
+        title: nextAllowed ? "GitHub access granted" : "GitHub access revoked",
+        tone: "success",
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: "Failed to update GitHub access",
+        body: err instanceof Error ? err.message : "Unknown error",
+        tone: "error",
+      });
+    },
+  });
+
+  if (integrationsQuery.isLoading) return null;
+  if (!githubIntegration) {
+    return (
+      <div>
+        <h3 className="text-sm font-medium mb-3">Integrations</h3>
+        <div className="border border-border rounded-lg p-4 text-sm text-muted-foreground">
+          No connected GitHub integration. Connect one in{" "}
+          <Link to="/company/settings/integrations" className="text-primary underline">
+            Company Settings → Integrations
+          </Link>
+          .
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <h3 className="text-sm font-medium mb-3">Integrations</h3>
+      <div className="border border-border rounded-lg p-4 space-y-4">
+        <div className="flex items-center justify-between gap-4 text-sm">
+          <div className="space-y-1">
+            <div>GitHub access</div>
+            <p className="text-xs text-muted-foreground">
+              Allow this agent to use the company GitHub App installation (observe-mode credentials only).
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={allowed}
+            onCheckedChange={(value) => grantMutation.mutate(value)}
+            disabled={grantsQuery.isLoading || grantMutation.isPending}
+          />
         </div>
       </div>
     </div>

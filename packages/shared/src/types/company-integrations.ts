@@ -59,3 +59,42 @@ export function toCredentialRef(input: {
     externalRef: input.externalRef,
   };
 }
+
+/** Non-secret GitHub App metadata stored in company_integrations.config. */
+export interface GitHubIntegrationConfig {
+  flow?: "manifest" | "manual";
+  phase?: "awaiting_manifest_callback" | "awaiting_install" | "connected";
+  appId?: string;
+  appSlug?: string;
+  clientId?: string;
+  apiBaseUrl?: string;
+  githubHost?: string;
+  repos?: string[];
+  accountLogin?: string;
+  manifestState?: string;
+  orgLogin?: string;
+}
+
+export interface GitHubManifestStartResult {
+  integration: CompanyIntegration;
+  /** GitHub App manifest JSON for browser form POST. */
+  manifest: Record<string, unknown>;
+  /** URL to POST the manifest form to (user or org settings/apps/new). */
+  githubManifestUrl: string;
+  /** CSRF/state token echoed on callback. */
+  state: string;
+}
+
+export interface GitHubManifestCallbackResult {
+  integration: CompanyIntegration;
+  /** Redirect operator here to install the app on org/repos. */
+  installUrl: string;
+}
+
+export interface GitHubInstallCompleteResult {
+  integration: CompanyIntegration;
+}
+
+export interface GitHubManualConfigureResult {
+  integration: CompanyIntegration;
+}

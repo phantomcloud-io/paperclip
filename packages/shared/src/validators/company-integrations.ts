@@ -5,6 +5,24 @@ import {
   INTEGRATION_STATUSES,
 } from "../constants.js";
 
+const idLikeSchema = z
+  .union([z.string().trim().min(1).max(100), z.number().int().positive()])
+  .transform((value) => String(value));
+
+const repoListSchema = z.array(z.string().trim().min(1).max(500)).max(500);
+
+const pemPrivateKeySchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(50_000)
+  .refine(
+    (value) =>
+      /BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY/.test(value) &&
+      /END (?:RSA |EC |OPENSSH )?PRIVATE KEY/.test(value),
+    { message: "privateKey must be a PEM-encoded private key" },
+  );
+
 export const credentialRefSchema = z
   .object({
     provider: z.string().trim().min(1),
@@ -57,8 +75,57 @@ export const setAgentIntegrationGrantsSchema = z
   })
   .strict();
 
+/** Start GitHub App manifest auto-create (primary connect path). */
+export const githubManifestStartSchema = z
+  .object({
+    /** Create the app under an org instead of the user account. */
+    orgLogin: z.string().trim().min(1).max(200).optional(),
+    /** github.com (default) or GHES hostname. */
+    githubHost: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+/** Exchange one-time manifest code after GitHub redirects back. */
+export const githubManifestCallbackSchema = z
+  .object({
+    integrationId: z.string().uuid(),
+    code: z.string().trim().min(1).max(200),
+    state: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+/** Persist installation id + selected repos after install-on-repos. */
+export const githubInstallCompleteSchema = z
+  .object({
+    integrationId: z.string().uuid(),
+    installationId: idLikeSchema,
+    repos: repoListSchema.optional(),
+    accountLogin: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+/** Secondary path: manually configure an existing GitHub App / GHES. */
+export const githubManualConfigureSchema = z
+  .object({
+    appId: idLikeSchema,
+    installationId: idLikeSchema,
+    privateKey: pemPrivateKeySchema,
+    /** Optional API base (https://api.github.com or GHES /api/v3). */
+    apiBaseUrl: z.string().trim().url().max(500).optional(),
+    /** Optional github.com / GHES hostname when apiBaseUrl is omitted. */
+    githubHost: z.string().trim().min(1).max(200).optional(),
+    repos: repoListSchema.optional(),
+    clientId: z.string().trim().min(1).max(200).optional(),
+    webhookSecret: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+
 export type CreateCompanyIntegration = z.infer<typeof createCompanyIntegrationSchema>;
 export type UpdateCompanyIntegration = z.infer<typeof updateCompanyIntegrationSchema>;
 export type SetAgentIntegrationGrants = z.infer<typeof setAgentIntegrationGrantsSchema>;
+export type GitHubManifestStart = z.infer<typeof githubManifestStartSchema>;
+export type GitHubManifestCallback = z.infer<typeof githubManifestCallbackSchema>;
+export type GitHubInstallComplete = z.infer<typeof githubInstallCompleteSchema>;
+export type GitHubManualConfigure = z.infer<typeof githubManualConfigureSchema>;
 
 export const knownCredentialRefKindSchema = z.enum(CREDENTIAL_REF_KINDS);

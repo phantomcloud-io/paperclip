@@ -3,6 +3,7 @@ import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { companyIntegrationRoutes } from "../routes/company-integrations.js";
 import { errorHandler } from "../middleware/error-handler.js";
+import { forbidden } from "../errors.js";
 
 const mockService = vi.hoisted(() => ({
   list: vi.fn(),
@@ -13,6 +14,10 @@ const mockService = vi.hoisted(() => ({
   listGrants: vi.fn(),
   setGrants: vi.fn(),
   listCredentialRefsForAgent: vi.fn(),
+  startGitHubManifest: vi.fn(),
+  completeGitHubManifestCallback: vi.fn(),
+  completeGitHubInstall: vi.fn(),
+  configureGitHubManual: vi.fn(),
 }));
 const mockLogActivity = vi.hoisted(() => vi.fn());
 
@@ -190,5 +195,164 @@ describe("company integration routes", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.status).toBe("disconnected");
+  });
+
+  it("starts GitHub manifest flow for admin", async () => {
+    const pending = {
+      ...sampleIntegration,
+      status: "disconnected",
+      externalRef: null,
+      secretId: null,
+      config: { flow: "manifest", phase: "awaiting_manifest_callback" },
+    };
+    mockService.startGitHubManifest.mockResolvedValue({
+      integration: pending,
+      manifest: {
+        name: "Paperclip (Acme)",
+        default_permissions: { contents: "read", metadata: "read" },
+      },
+      githubManifestUrl: "https://github.com/settings/apps/new",
+      state: "state-token",
+    });
+
+    const res = await request(createApp())
+      .post(`/api/companies/${companyId}/integrations/github/manifest/start`)
+      .send({});
+
+    expect(res.status).toBe(201);
+    expect(res.body.state).toBe("state-token");
+    expect(res.body.githubManifestUrl).toContain("settings/apps/new");
+    expect(JSON.stringify(res.body)).not.toMatch(/BEGIN RSA|private_key|client_secret/i);
+    expect(mockLogActivity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: "company_integration.github_manifest_started",
+      }),
+    );
+  });
+
+  it("rejects GitHub manifest start for non-admin membership", async () => {
+    mockService.startGitHubManifest.mockRejectedValue(
+      forbidden("Only Owner/Admin can manage company integrations"),
+    );
+
+    const res = await request(
+      createApp({
+        type: "board",
+        userId: "user-1",
+        source: "session",
+        companyIds: [companyId],
+        memberships: [
+          {
+            companyId,
+            status: "active",
+            membershipRole: "operator",
+          },
+        ],
+      }),
+    )
+      .post(`/api/companies/${companyId}/integrations/github/manifest/start`)
+      .send({});
+
+    expect(mockService.startGitHubManifest).toHaveBeenCalledWith(
+      companyId,
+      {},
+      expect.objectContaining({ membershipRole: "operator" }),
+      expect.any(String),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it("redirects browser manifest callback to install URL", async () => {
+    mockService.completeGitHubManifestCallback.mockResolvedValue({
+      integration: sampleIntegration,
+      installUrl: "https://github.com/apps/paperclip-acme/installations/new",
+    });
+
+    const res = await request(createApp()).get(
+      `/api/companies/${companyId}/integrations/github/manifest/callback` +
+        `?integrationId=${integrationId}&code=one-time-code&state=state-token`,
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe(
+      "https://github.com/apps/paperclip-acme/installations/new",
+    );
+  });
+
+  it("completes manifest callback without leaking secrets", async () => {
+    mockService.completeGitHubManifestCallback.mockResolvedValue({
+      integration: {
+        ...sampleIntegration,
+        status: "disconnected",
+        externalRef: null,
+        config: { flow: "manifest", phase: "awaiting_install", appId: "42", appSlug: "paperclip-acme" },
+      },
+      installUrl: "https://github.com/apps/paperclip-acme/installations/new",
+    });
+
+    const res = await request(createApp())
+      .post(`/api/companies/${companyId}/integrations/github/manifest/callback`)
+      .send({ integrationId, code: "one-time-code", state: "state-token" });
+
+    expect(res.status).toBe(200);
+    expect(res.body.installUrl).toContain("/installations/new");
+    expect(JSON.stringify(res.body)).not.toMatch(/BEGIN RSA|private_key|client_secret|pem/i);
+  });
+
+  it("completes install and persists repos", async () => {
+    mockService.completeGitHubInstall.mockResolvedValue({
+      integration: {
+        ...sampleIntegration,
+        status: "connected",
+        externalRef: "987654",
+        config: { repos: ["acme/api"], phase: "connected" },
+      },
+    });
+
+    const res = await request(createApp())
+      .post(`/api/companies/${companyId}/integrations/github/install/complete`)
+      .send({
+        integrationId,
+        installationId: "987654",
+        repos: ["acme/api"],
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.integration.status).toBe("connected");
+    expect(res.body.integration.config.repos).toEqual(["acme/api"]);
+  });
+
+  it("manual configure stores same shape without returning PEM", async () => {
+    mockService.configureGitHubManual.mockResolvedValue({
+      integration: sampleIntegration,
+    });
+
+    const res = await request(createApp())
+      .post(`/api/companies/${companyId}/integrations/github/manual`)
+      .send({
+        appId: "12345",
+        installationId: "987654",
+        privateKey:
+          "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF7PZqH+example\n-----END RSA PRIVATE KEY-----",
+        repos: ["acme/api"],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.integration.credentialRef.kind).toBe("github_app_installation");
+    expect(JSON.stringify(res.body)).not.toMatch(/BEGIN RSA PRIVATE KEY/);
+    expect(mockLogActivity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: "company_integration.github_manual_configured",
+        details: expect.objectContaining({
+          hasSecretId: true,
+          hasExternalRef: true,
+        }),
+      }),
+    );
+    expect(JSON.stringify(mockLogActivity.mock.calls.at(-1)?.[1])).not.toMatch(
+      /BEGIN RSA|private_key/i,
+    );
   });
 });

@@ -952,6 +952,11 @@ export type {
   CredentialRef,
   CompanyIntegration,
   AgentIntegrationGrant,
+  GitHubIntegrationConfig,
+  GitHubManifestStartResult,
+  GitHubManifestCallbackResult,
+  GitHubInstallCompleteResult,
+  GitHubManualConfigureResult,
 } from "./types/index.js";
 export { COMPANY_SEARCH_SCOPES, defaultCredentialRefKind, toCredentialRef } from "./types/index.js";
 export {
@@ -1081,10 +1086,18 @@ export {
   createCompanyIntegrationSchema,
   updateCompanyIntegrationSchema,
   setAgentIntegrationGrantsSchema,
+  githubManifestStartSchema,
+  githubManifestCallbackSchema,
+  githubInstallCompleteSchema,
+  githubManualConfigureSchema,
   knownCredentialRefKindSchema,
   type CreateCompanyIntegration,
   type UpdateCompanyIntegration,
   type SetAgentIntegrationGrants,
+  type GitHubManifestStart,
+  type GitHubManifestCallback,
+  type GitHubInstallComplete,
+  type GitHubManualConfigure,
 } from "./validators/company-integrations.js";
 
 export {

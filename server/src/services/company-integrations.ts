@@ -1,8 +1,10 @@
-import { and, asc, eq } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { and, asc, desc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agentIntegrationGrants,
   agents,
+  companies,
   companyIntegrations,
   companySecrets,
 } from "@paperclipai/db";
@@ -10,13 +12,49 @@ import type {
   AgentIntegrationGrant,
   CompanyIntegration,
   CreateCompanyIntegration,
+  GitHubInstallComplete,
+  GitHubInstallCompleteResult,
+  GitHubIntegrationConfig,
+  GitHubManifestCallback,
+  GitHubManifestCallbackResult,
+  GitHubManifestStart,
+  GitHubManifestStartResult,
+  GitHubManualConfigure,
+  GitHubManualConfigureResult,
   SetAgentIntegrationGrants,
   UpdateCompanyIntegration,
 } from "@paperclipai/shared";
 import { toCredentialRef } from "@paperclipai/shared";
-import { forbidden, notFound, unprocessable } from "../errors.js";
+import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
+import {
+  createGitHubInstallationAccessToken,
+  parseGitHubAppSecretMaterial,
+  type GitHubAppSecretMaterial,
+} from "./github-app-auth.js";
+import { gitHubApiBase, ghFetch } from "./github-fetch.js";
+import { secretService } from "./secrets.js";
 
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
+const GITHUB_PROVIDER = "github";
+const DEFAULT_GITHUB_HOST = "github.com";
+
+type GitHubManifestConversion = {
+  id: number | string;
+  slug?: string;
+  client_id?: string;
+  client_secret?: string;
+  webhook_secret?: string;
+  pem?: string;
+  name?: string;
+  html_url?: string;
+};
+
+export type CompanyIntegrationServiceOptions = {
+  /** Override public base URL (tests / explicit host). */
+  publicBaseUrl?: string;
+  /** Inject fetch for GitHub API calls (tests). */
+  fetchFn?: typeof fetch;
+};
 
 export type CompanyIntegrationActor = {
   actorType: "user" | "agent" | "system";
@@ -71,7 +109,117 @@ function toPublicGrant(
   };
 }
 
-export function companyIntegrationService(db: Db) {
+function asConfig(row: typeof companyIntegrations.$inferSelect): GitHubIntegrationConfig {
+  return (row.config ?? {}) as GitHubIntegrationConfig;
+}
+
+function normalizeHost(input: string | undefined): string {
+  const raw = (input ?? DEFAULT_GITHUB_HOST).trim();
+  if (!raw) return DEFAULT_GITHUB_HOST;
+  try {
+    if (raw.includes("://")) return new URL(raw).hostname;
+  } catch {
+    // fall through
+  }
+  return raw.replace(/\/+$/, "").toLowerCase();
+}
+
+function resolvePublicBaseUrl(options: CompanyIntegrationServiceOptions, override?: string): string {
+  const candidate =
+    override?.trim() ||
+    options.publicBaseUrl?.trim() ||
+    process.env.PAPERCLIP_PUBLIC_URL?.trim() ||
+    "";
+  if (!candidate) {
+    throw unprocessable(
+      "Public base URL is required for GitHub App callbacks (set PAPERCLIP_PUBLIC_URL or pass publicBaseUrl)",
+    );
+  }
+  try {
+    return new URL(candidate).origin;
+  } catch {
+    throw unprocessable("Invalid public base URL for GitHub App callbacks");
+  }
+}
+
+function buildManifest(input: {
+  companyId: string;
+  integrationId: string;
+  publicBaseUrl: string;
+  companyName: string;
+  state: string;
+}): Record<string, unknown> {
+  const base = input.publicBaseUrl.replace(/\/$/, "");
+  // API GET handlers exchange the code / installation_id and redirect the browser.
+  const callbackUrl =
+    `${base}/api/companies/${input.companyId}/integrations/github/manifest/callback` +
+    `?integrationId=${encodeURIComponent(input.integrationId)}` +
+    `&state=${encodeURIComponent(input.state)}`;
+  const setupUrl =
+    `${base}/api/companies/${input.companyId}/integrations/github/setup` +
+    `?integrationId=${encodeURIComponent(input.integrationId)}` +
+    `&state=${encodeURIComponent(input.state)}`;
+
+  return {
+    name: `Paperclip (${input.companyName})`.slice(0, 34),
+    url: base,
+    hook_attributes: {
+      url: `${base}/api/integrations/github/webhook`,
+      active: false,
+    },
+    redirect_url: callbackUrl,
+    setup_url: setupUrl,
+    callback_urls: [callbackUrl],
+    description: "Paperclip company integration for agent repository access",
+    public: false,
+    default_permissions: {
+      contents: "read",
+      metadata: "read",
+      pull_requests: "write",
+      issues: "write",
+    },
+    default_events: [
+      "issues",
+      "issue_comment",
+      "pull_request",
+      "pull_request_review",
+      "push",
+    ],
+  };
+}
+
+function manifestPostUrl(githubHost: string, orgLogin?: string): string {
+  const host = normalizeHost(githubHost);
+  if (orgLogin?.trim()) {
+    return `https://${host}/organizations/${encodeURIComponent(orgLogin.trim())}/settings/apps/new`;
+  }
+  return `https://${host}/settings/apps/new`;
+}
+
+function installUrl(githubHost: string, appSlug: string): string {
+  const host = normalizeHost(githubHost);
+  return `https://${host}/apps/${encodeURIComponent(appSlug)}/installations/new`;
+}
+
+function secretMaterialJson(material: GitHubAppSecretMaterial): string {
+  return JSON.stringify(material);
+}
+
+function assertNoSecretLeak(value: unknown) {
+  const serialized = JSON.stringify(value);
+  if (/BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|client_secret|webhook_secret|privateKey/i.test(serialized)) {
+    // Defensive: public responses must never include install material.
+    throw new Error("Refusing to return secret material in integration response");
+  }
+}
+
+export function companyIntegrationService(
+  db: Db,
+  options: CompanyIntegrationServiceOptions = {},
+) {
+  const secrets = secretService(db);
+  const fetchFn = options.fetchFn ?? ghFetch;
+
   async function getIntegrationOrThrow(companyId: string, integrationId: string) {
     const row = await db
       .select()
@@ -118,6 +266,82 @@ export function companyIntegrationService(db: Db) {
     if (missing.length > 0) {
       throw unprocessable("All agents must belong to this company");
     }
+  }
+
+  async function getCompanyName(companyId: string): Promise<string> {
+    const company = await db
+      .select({ name: companies.name })
+      .from(companies)
+      .where(eq(companies.id, companyId))
+      .then((rows) => rows[0] ?? null);
+    if (!company) throw notFound("Company not found");
+    return company.name;
+  }
+
+  async function findLatestGithubIntegration(companyId: string) {
+    return db
+      .select()
+      .from(companyIntegrations)
+      .where(
+        and(
+          eq(companyIntegrations.companyId, companyId),
+          eq(companyIntegrations.provider, GITHUB_PROVIDER),
+        ),
+      )
+      .orderBy(desc(companyIntegrations.createdAt))
+      .then((rows) => rows[0] ?? null);
+  }
+
+  async function storeGithubAppSecret(
+    companyId: string,
+    integrationId: string,
+    material: GitHubAppSecretMaterial,
+    actor: CompanyIntegrationActor,
+    existingSecretId: string | null,
+  ): Promise<string> {
+    const value = secretMaterialJson(material);
+    const actorRef = { userId: actor.userId, agentId: null as string | null };
+
+    if (existingSecretId) {
+      await secrets.rotate(existingSecretId, { value }, actorRef);
+      return existingSecretId;
+    }
+
+    const created = await secrets.create(
+      companyId,
+      {
+        name: `github-app-${integrationId}`,
+        key: `github_app_${integrationId.replace(/-/g, "").slice(0, 24)}`,
+        provider: "local_encrypted",
+        value,
+        description: "GitHub App install material for company integration (managed)",
+        managedMode: "paperclip_managed",
+      },
+      actorRef,
+    );
+    return created.id;
+  }
+
+  async function convertManifestCode(
+    code: string,
+    githubHost: string,
+  ): Promise<GitHubManifestConversion> {
+    const apiBase = gitHubApiBase(githubHost);
+    const url = `${apiBase}/app-manifests/${encodeURIComponent(code)}/conversions`;
+    const response = await fetchFn(url, {
+      method: "POST",
+      headers: {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+    });
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      throw unprocessable(
+        `GitHub manifest conversion failed (${response.status})${body ? `: ${body.slice(0, 200)}` : ""}`,
+      );
+    }
+    return (await response.json()) as GitHubManifestConversion;
   }
 
   return {
@@ -327,6 +551,352 @@ export function companyIntegrationService(db: Db) {
             externalRef: integration.externalRef,
           }),
         );
+    },
+
+    /**
+     * Resolve a short-lived GitHub App installation token for company-scoped
+     * external-object reads. Prefers the connected company install; returns null
+     * when absent or unusable so callers can fall back to legacy PAT secrets.
+     * Never returns PEM / client secrets.
+     */
+    resolveGitHubInstallationToken: async (companyId: string): Promise<string | null> => {
+      const row = await db
+        .select()
+        .from(companyIntegrations)
+        .where(
+          and(
+            eq(companyIntegrations.companyId, companyId),
+            eq(companyIntegrations.provider, GITHUB_PROVIDER),
+            eq(companyIntegrations.status, "connected"),
+          ),
+        )
+        .orderBy(desc(companyIntegrations.updatedAt))
+        .then((rows) => rows[0] ?? null);
+      if (!row?.secretId || !row.externalRef) return null;
+
+      const config = asConfig(row);
+      let materialRaw: string;
+      try {
+        materialRaw = await secrets.resolveSecretValue(companyId, row.secretId, "latest");
+      } catch {
+        return null;
+      }
+
+      const material = parseGitHubAppSecretMaterial(materialRaw);
+      if (!material) return null;
+
+      try {
+        return await createGitHubInstallationAccessToken(material, row.externalRef, {
+          githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
+          fetchFn,
+        });
+      } catch {
+        return null;
+      }
+    },
+
+    /**
+     * Primary connect path: prepare GitHub App manifest for browser form POST.
+     * Does not change assignment authority; stores a pending integration row only.
+     */
+    startGitHubManifest: async (
+      companyId: string,
+      input: GitHubManifestStart,
+      actor: CompanyIntegrationActor,
+      publicBaseUrlOverride?: string,
+    ): Promise<GitHubManifestStartResult> => {
+      assertCanManage(actor);
+      const publicBaseUrl = resolvePublicBaseUrl(options, publicBaseUrlOverride);
+      const githubHost = normalizeHost(input.githubHost);
+      const companyName = await getCompanyName(companyId);
+      const state = randomBytes(24).toString("base64url");
+
+      const existing = await findLatestGithubIntegration(companyId);
+      if (existing?.status === "connected") {
+        throw conflict("GitHub integration is already connected; disconnect before reconnecting");
+      }
+
+      const config: GitHubIntegrationConfig = {
+        flow: "manifest",
+        phase: "awaiting_manifest_callback",
+        manifestState: state,
+        githubHost,
+        apiBaseUrl: gitHubApiBase(githubHost),
+        orgLogin: input.orgLogin,
+        repos: [],
+      };
+
+      let row: typeof companyIntegrations.$inferSelect;
+      if (existing) {
+        const [updated] = await db
+          .update(companyIntegrations)
+          .set({
+            status: "disconnected",
+            externalRef: null,
+            config,
+            updatedAt: new Date(),
+          })
+          .where(eq(companyIntegrations.id, existing.id))
+          .returning();
+        row = updated;
+      } else {
+        const [created] = await db
+          .insert(companyIntegrations)
+          .values({
+            companyId,
+            provider: GITHUB_PROVIDER,
+            status: "disconnected",
+            externalRef: null,
+            secretId: null,
+            config,
+          })
+          .returning();
+        row = created;
+      }
+
+      const manifest = buildManifest({
+        companyId,
+        integrationId: row.id,
+        publicBaseUrl,
+        companyName,
+        state,
+      });
+      const result: GitHubManifestStartResult = {
+        integration: toPublicIntegration(row),
+        manifest,
+        githubManifestUrl: manifestPostUrl(githubHost, input.orgLogin),
+        state,
+      };
+      assertNoSecretLeak(result);
+      return result;
+    },
+
+    /**
+     * Exchange one-time manifest `code` for app credentials, store via secrets,
+     * and return the install-on-repos URL.
+     */
+    completeGitHubManifestCallback: async (
+      companyId: string,
+      input: GitHubManifestCallback,
+      actor: CompanyIntegrationActor,
+    ): Promise<GitHubManifestCallbackResult> => {
+      assertCanManage(actor);
+      const row = await getIntegrationOrThrow(companyId, input.integrationId);
+      if (row.provider !== GITHUB_PROVIDER) {
+        throw unprocessable("Integration is not a GitHub integration");
+      }
+
+      const config = asConfig(row);
+      if (config.phase !== "awaiting_manifest_callback") {
+        throw conflict("GitHub manifest callback is not pending for this integration");
+      }
+      if (input.state && config.manifestState && input.state !== config.manifestState) {
+        throw forbidden("Invalid manifest state");
+      }
+      if (!input.state && config.manifestState) {
+        throw forbidden("Manifest state is required");
+      }
+
+      const githubHost = normalizeHost(config.githubHost);
+      const conversion = await convertManifestCode(input.code, githubHost);
+      if (!conversion.pem?.trim()) {
+        throw unprocessable("GitHub manifest conversion did not return a private key");
+      }
+
+      const appId = String(conversion.id);
+      const appSlug = conversion.slug?.trim() || `app-${appId}`;
+      const secretId = await storeGithubAppSecret(
+        companyId,
+        row.id,
+        {
+          type: "github_app",
+          appId,
+          clientId: conversion.client_id ?? null,
+          clientSecret: conversion.client_secret ?? null,
+          webhookSecret: conversion.webhook_secret ?? null,
+          privateKey: conversion.pem,
+        },
+        actor,
+        row.secretId,
+      );
+
+      const nextConfig: GitHubIntegrationConfig = {
+        ...config,
+        flow: "manifest",
+        phase: "awaiting_install",
+        appId,
+        appSlug,
+        clientId: conversion.client_id,
+        githubHost,
+        apiBaseUrl: gitHubApiBase(githubHost),
+        manifestState: config.manifestState,
+      };
+
+      const [updated] = await db
+        .update(companyIntegrations)
+        .set({
+          secretId,
+          status: "disconnected",
+          config: nextConfig,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(companyIntegrations.id, row.id),
+            eq(companyIntegrations.companyId, companyId),
+          ),
+        )
+        .returning();
+
+      const result: GitHubManifestCallbackResult = {
+        integration: toPublicIntegration(updated),
+        installUrl: installUrl(githubHost, appSlug),
+      };
+      assertNoSecretLeak(result);
+      return result;
+    },
+
+    /**
+     * Persist installation id + selected repos after install-on-repos.
+     * Marks the integration connected.
+     */
+    completeGitHubInstall: async (
+      companyId: string,
+      input: GitHubInstallComplete,
+      actor: CompanyIntegrationActor,
+    ): Promise<GitHubInstallCompleteResult> => {
+      assertCanManage(actor);
+      const row = await getIntegrationOrThrow(companyId, input.integrationId);
+      if (row.provider !== GITHUB_PROVIDER) {
+        throw unprocessable("Integration is not a GitHub integration");
+      }
+      if (!row.secretId) {
+        throw unprocessable("GitHub App credentials must be stored before completing install");
+      }
+
+      const config = asConfig(row);
+      const nextConfig: GitHubIntegrationConfig = {
+        ...config,
+        phase: "connected",
+        repos: input.repos ?? config.repos ?? [],
+        accountLogin: input.accountLogin ?? config.accountLogin,
+        manifestState: undefined,
+      };
+
+      const [updated] = await db
+        .update(companyIntegrations)
+        .set({
+          status: "connected",
+          externalRef: input.installationId,
+          config: nextConfig,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(companyIntegrations.id, row.id),
+            eq(companyIntegrations.companyId, companyId),
+          ),
+        )
+        .returning();
+
+      const result: GitHubInstallCompleteResult = {
+        integration: toPublicIntegration(updated),
+      };
+      assertNoSecretLeak(result);
+      return result;
+    },
+
+    /**
+     * Secondary path: manually configure an existing GitHub App (or GHES).
+     * Stores PEM via company secrets; never returns plaintext material.
+     */
+    configureGitHubManual: async (
+      companyId: string,
+      input: GitHubManualConfigure,
+      actor: CompanyIntegrationActor,
+    ): Promise<GitHubManualConfigureResult> => {
+      assertCanManage(actor);
+
+      const githubHost = normalizeHost(
+        input.githubHost ??
+          (input.apiBaseUrl
+            ? (() => {
+                try {
+                  const host = new URL(input.apiBaseUrl).hostname;
+                  return host === "api.github.com" ? DEFAULT_GITHUB_HOST : host;
+                } catch {
+                  return DEFAULT_GITHUB_HOST;
+                }
+              })()
+            : DEFAULT_GITHUB_HOST),
+      );
+      const apiBaseUrl = input.apiBaseUrl?.trim() || gitHubApiBase(githubHost);
+
+      const existing = await findLatestGithubIntegration(companyId);
+      if (existing?.status === "connected") {
+        throw conflict("GitHub integration is already connected; disconnect before reconnecting");
+      }
+
+      let row: typeof companyIntegrations.$inferSelect;
+      if (existing) {
+        row = existing;
+      } else {
+        const [created] = await db
+          .insert(companyIntegrations)
+          .values({
+            companyId,
+            provider: GITHUB_PROVIDER,
+            status: "disconnected",
+            externalRef: null,
+            secretId: null,
+            config: {},
+          })
+          .returning();
+        row = created;
+      }
+
+      const secretId = await storeGithubAppSecret(
+        companyId,
+        row.id,
+        {
+          type: "github_app",
+          appId: input.appId,
+          clientId: input.clientId ?? null,
+          clientSecret: null,
+          webhookSecret: input.webhookSecret ?? null,
+          privateKey: input.privateKey,
+        },
+        actor,
+        row.secretId,
+      );
+
+      const nextConfig: GitHubIntegrationConfig = {
+        flow: "manual",
+        phase: "connected",
+        appId: input.appId,
+        clientId: input.clientId,
+        githubHost,
+        apiBaseUrl,
+        repos: input.repos ?? [],
+      };
+
+      const [updated] = await db
+        .update(companyIntegrations)
+        .set({
+          status: "connected",
+          externalRef: input.installationId,
+          secretId,
+          config: nextConfig,
+          updatedAt: new Date(),
+        })
+        .where(eq(companyIntegrations.id, row.id))
+        .returning();
+
+      const result: GitHubManualConfigureResult = {
+        integration: toPublicIntegration(updated),
+      };
+      assertNoSecretLeak(result);
+      return result;
     },
   };
 }
