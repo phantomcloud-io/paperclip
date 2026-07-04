@@ -626,8 +626,10 @@ export type {
   GitHubManifestCallbackResult,
   GitHubInstallCompleteResult,
   GitHubManualConfigureResult,
+  IssuedCredentialToken,
 } from "./company-integrations.js";
 export {
   defaultCredentialRefKind,
+  defaultCredentialRefPurpose,
   toCredentialRef,
 } from "./company-integrations.js";

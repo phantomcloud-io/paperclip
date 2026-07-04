@@ -231,6 +231,9 @@ export {
   INTEGRATION_PROVIDERS,
   INTEGRATION_STATUSES,
   CREDENTIAL_REF_KINDS,
+  CREDENTIAL_REF_PURPOSES,
+  CREDENTIAL_REF_ACCESS_LEVELS,
+  GITHUB_CONTENTS_PERMISSIONS,
   PLUGIN_LAUNCHER_PLACEMENT_ZONES,
   PLUGIN_LAUNCHER_ACTIONS,
   PLUGIN_LAUNCHER_BOUNDS,
@@ -379,6 +382,9 @@ export {
   type IntegrationProvider,
   type IntegrationStatus,
   type CredentialRefKind,
+  type CredentialRefPurpose,
+  type CredentialRefAccessLevel,
+  type GitHubContentsPermission,
   type PluginLauncherPlacementZone,
   type PluginLauncherAction,
   type PluginLauncherBounds,
@@ -957,8 +963,14 @@ export type {
   GitHubManifestCallbackResult,
   GitHubInstallCompleteResult,
   GitHubManualConfigureResult,
+  IssuedCredentialToken,
 } from "./types/index.js";
-export { COMPANY_SEARCH_SCOPES, defaultCredentialRefKind, toCredentialRef } from "./types/index.js";
+export {
+  COMPANY_SEARCH_SCOPES,
+  defaultCredentialRefKind,
+  defaultCredentialRefPurpose,
+  toCredentialRef,
+} from "./types/index.js";
 export {
   ISSUE_REFERENCE_IDENTIFIER_RE,
   buildIssueReferenceHref,
@@ -1090,6 +1102,7 @@ export {
   githubManifestCallbackSchema,
   githubInstallCompleteSchema,
   githubManualConfigureSchema,
+  issueIntegrationCredentialTokenSchema,
   knownCredentialRefKindSchema,
   type CreateCompanyIntegration,
   type UpdateCompanyIntegration,
@@ -1098,6 +1111,7 @@ export {
   type GitHubManifestCallback,
   type GitHubInstallComplete,
   type GitHubManualConfigure,
+  type IssueIntegrationCredentialToken,
 } from "./validators/company-integrations.js";
 
 export {

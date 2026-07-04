@@ -1,0 +1,222 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  agentIntegrationGrants,
+  agents,
+  authAccounts,
+  authUsers,
+  companies,
+  companyIntegrations,
+  createDb,
+  issueComments,
+  issues,
+} from "@paperclipai/db";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import {
+  assertNoSecretMaterialInObserveModePayload,
+  attachObserveModeRunMetadata,
+  PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY,
+  PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY,
+} from "../services/phantom-run-metadata.js";
+import { PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY } from "../services/phantom-caller-identity.js";
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+if (!embeddedPostgresSupport.supported) {
+  console.warn(
+    `Skipping phantom run metadata tests on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
+  );
+}
+
+describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
+  let stopDb: (() => Promise<void>) | null = null;
+  let db!: ReturnType<typeof createDb>;
+
+  beforeAll(async () => {
+    const started = await startEmbeddedPostgresTestDatabase("phantom-run-metadata");
+    stopDb = started.cleanup;
+    db = createDb(started.connectionString);
+  });
+
+  afterEach(async () => {
+    await db.delete(agentIntegrationGrants);
+    await db.delete(companyIntegrations);
+    await db.delete(issueComments);
+    await db.delete(issues);
+    await db.delete(agents);
+    await db.delete(authAccounts);
+    await db.delete(authUsers);
+    await db.delete(companies);
+  });
+
+  afterAll(async () => {
+    if (stopDb) await stopDb();
+  });
+
+  async function seedCompany() {
+    const id = randomUUID();
+    await db.insert(companies).values({
+      id,
+      name: "Observe Co",
+      status: "active",
+      issuePrefix: `O${id.replace(/-/g, "").slice(0, 7)}`.toUpperCase(),
+    });
+    return id;
+  }
+
+  async function seedAgent(companyId: string) {
+    const id = randomUUID();
+    await db.insert(agents).values({
+      id,
+      companyId,
+      name: "Runner",
+      role: "engineer",
+      status: "idle",
+      adapterType: "phantom_runner",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    return id;
+  }
+
+  async function seedUserWithGoogle() {
+    const userId = randomUUID();
+    const now = new Date();
+    await db.insert(authUsers).values({
+      id: userId,
+      name: "Board User",
+      email: `board-${userId.slice(0, 8)}@example.com`,
+      emailVerified: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.insert(authAccounts).values({
+      id: randomUUID(),
+      accountId: `google-sub-${userId.slice(0, 8)}`,
+      providerId: "google",
+      userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return userId;
+  }
+
+  it("attaches tenantId, identity, and credentialRefs without secret material", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const userId = await seedUserWithGoogle();
+
+    const issueId = randomUUID();
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      title: "Observe run",
+      status: "todo",
+      priority: "medium",
+      identifier: "OBS-1",
+      issueNumber: 1,
+    });
+
+    const commentId = randomUUID();
+    await db.insert(issueComments).values({
+      id: commentId,
+      companyId,
+      issueId,
+      body: "please run",
+      authorUserId: userId,
+    });
+
+    const integrationId = randomUUID();
+    await db.insert(companyIntegrations).values({
+      id: integrationId,
+      companyId,
+      provider: "github",
+      status: "connected",
+      externalRef: "987654",
+      secretId: null,
+      config: { phase: "connected" },
+    });
+
+    const context: Record<string, unknown> = {
+      issueId,
+      wakeCommentId: commentId,
+      wakeReason: "issue_commented",
+    };
+
+    const attachment = await attachObserveModeRunMetadata(db, context, {
+      companyId,
+      agentId,
+    });
+
+    expect(attachment.tenantId).toBe(companyId);
+    expect(attachment.identity).toMatchObject({
+      provider: "google",
+      tenantId: "example.com",
+      email: expect.stringContaining("@example.com"),
+    });
+    expect(attachment.credentialRefs).toEqual([
+      {
+        provider: "github",
+        integrationId,
+        kind: "github_app_installation",
+        externalRef: "987654",
+        purpose: "git",
+      },
+    ]);
+    expect(attachment.credentialRefs[0]?.requestedAccess).toBeUndefined();
+
+    expect(context[PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY]).toBe(companyId);
+    expect(context[PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY]).toMatchObject({
+      provider: "google",
+    });
+    expect(context[PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY]).toEqual(attachment.credentialRefs);
+
+    assertNoSecretMaterialInObserveModePayload(attachment);
+    assertNoSecretMaterialInObserveModePayload(context);
+  });
+
+  it("emits empty credentialRefs when company has no connected integrations", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+
+    const context: Record<string, unknown> = { wakeReason: "timer" };
+    const attachment = await attachObserveModeRunMetadata(db, context, {
+      companyId,
+      agentId,
+    });
+
+    expect(attachment.identity).toBeNull();
+    expect(attachment.credentialRefs).toEqual([]);
+    expect(context[PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY]).toEqual([]);
+  });
+
+  it("omits credentialRefs for integrations with an explicit deny grant", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const integrationId = randomUUID();
+    await db.insert(companyIntegrations).values({
+      id: integrationId,
+      companyId,
+      provider: "github",
+      status: "connected",
+      externalRef: "111",
+      secretId: null,
+      config: { phase: "connected" },
+    });
+    await db.insert(agentIntegrationGrants).values({
+      id: randomUUID(),
+      agentId,
+      companyIntegrationId: integrationId,
+      allowed: false,
+    });
+
+    const attachment = await attachObserveModeRunMetadata(db, { wakeReason: "timer" }, {
+      companyId,
+      agentId,
+    });
+
+    expect(attachment.credentialRefs).toEqual([]);
+  });
+});

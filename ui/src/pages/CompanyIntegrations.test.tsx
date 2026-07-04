@@ -8,9 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CompanyIntegrations } from "./CompanyIntegrations";
 
 const listIntegrationsMock = vi.hoisted(() => vi.fn());
-const listAgentsMock = vi.hoisted(() => vi.fn());
-const listGrantsMock = vi.hoisted(() => vi.fn());
-const setGrantsMock = vi.hoisted(() => vi.fn());
 const startManifestMock = vi.hoisted(() => vi.fn());
 const configureManualMock = vi.hoisted(() => vi.fn());
 const disconnectMock = vi.hoisted(() => vi.fn());
@@ -21,10 +18,6 @@ const setBreadcrumbsMock = vi.hoisted(() => vi.fn());
 vi.mock("@/api/companyIntegrations", () => ({
   companyIntegrationsApi: {
     list: (companyId: string) => listIntegrationsMock(companyId),
-    listGrants: (companyId: string, integrationId: string) =>
-      listGrantsMock(companyId, integrationId),
-    setGrants: (companyId: string, integrationId: string, input: unknown) =>
-      setGrantsMock(companyId, integrationId, input),
     startGitHubManifest: (companyId: string, input: unknown) =>
       startManifestMock(companyId, input),
     configureGitHubManual: (companyId: string, input: unknown) =>
@@ -34,12 +27,6 @@ vi.mock("@/api/companyIntegrations", () => ({
   },
   submitGitHubManifestForm: (url: string, manifest: Record<string, unknown>) =>
     submitManifestFormMock(url, manifest),
-}));
-
-vi.mock("@/api/agents", () => ({
-  agentsApi: {
-    list: (companyId: string) => listAgentsMock(companyId),
-  },
 }));
 
 vi.mock("@/context/CompanyContext", () => ({
@@ -78,8 +65,6 @@ describe("CompanyIntegrations", () => {
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });
     listIntegrationsMock.mockResolvedValue([]);
-    listAgentsMock.mockResolvedValue([]);
-    listGrantsMock.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -103,14 +88,20 @@ describe("CompanyIntegrations", () => {
     return root;
   }
 
-  it("lists GitHub as not connected and offers create + manual paths", async () => {
+  it("lists GitHub as not connected and offers organization, personal, and manual paths", async () => {
     const root = await renderPage();
 
     expect(container.textContent).toContain("Integrations");
     expect(container.textContent).toContain("GitHub");
     expect(container.textContent).toContain("Not connected");
-    expect(container.textContent).toContain("Create GitHub App");
-    expect(container.textContent).toContain("Manually configure");
+    expect(container.textContent).toContain("How do you want to connect?");
+    expect(container.textContent).toContain("Organization");
+    expect(container.textContent).toContain("Personal account");
+    expect(container.textContent).toContain("Manual configure");
+    expect(container.textContent).toContain("Repository access");
+    expect(container.textContent).toContain("Read only");
+    expect(container.textContent).toContain("Read & write");
+    expect(container.textContent).toContain("Create GitHub App for organization");
     expect(container.textContent).not.toContain("Agent allowlist");
 
     await act(async () => {
@@ -118,7 +109,7 @@ describe("CompanyIntegrations", () => {
     });
   });
 
-  it("starts the manifest flow when Create GitHub App is clicked", async () => {
+  it("starts the manifest flow for a personal account", async () => {
     startManifestMock.mockResolvedValue({
       integration: { id: "int-1", provider: "github", status: "connected", config: {} },
       manifest: { name: "Paperclip" },
@@ -127,8 +118,18 @@ describe("CompanyIntegrations", () => {
     });
 
     const root = await renderPage();
+
+    const personalCard = Array.from(container.querySelectorAll('[role="radio"]')).find((el) =>
+      el.textContent?.includes("Personal account"),
+    );
+    expect(personalCard).toBeTruthy();
+    await act(async () => {
+      (personalCard as HTMLButtonElement).click();
+    });
+    await flushReact();
+
     const button = Array.from(container.querySelectorAll("button")).find((el) =>
-      el.textContent?.includes("Create GitHub App"),
+      el.textContent?.includes("Create GitHub App for personal account"),
     );
     expect(button).toBeTruthy();
 
@@ -137,7 +138,9 @@ describe("CompanyIntegrations", () => {
     });
     await flushReact();
 
-    expect(startManifestMock).toHaveBeenCalledWith("company-1", {});
+    expect(startManifestMock).toHaveBeenCalledWith("company-1", {
+      contentsPermission: "read",
+    });
     expect(submitManifestFormMock).toHaveBeenCalledWith("https://github.com/settings/apps/new", {
       name: "Paperclip",
     });
@@ -147,7 +150,96 @@ describe("CompanyIntegrations", () => {
     });
   });
 
-  it("shows agent allowlist when GitHub is connected", async () => {
+  it("starts the manifest flow with write access when selected", async () => {
+    startManifestMock.mockResolvedValue({
+      integration: { id: "int-1", provider: "github", status: "connected", config: {} },
+      manifest: { name: "Paperclip", default_permissions: { contents: "write" } },
+      githubManifestUrl: "https://github.com/settings/apps/new",
+      state: "state-1",
+    });
+
+    const root = await renderPage();
+
+    const writeCard = Array.from(container.querySelectorAll('[role="radio"]')).find((el) =>
+      el.textContent?.includes("Read & write"),
+    );
+    expect(writeCard).toBeTruthy();
+    await act(async () => {
+      (writeCard as HTMLButtonElement).click();
+    });
+
+    const personalCard = Array.from(container.querySelectorAll('[role="radio"]')).find((el) =>
+      el.textContent?.includes("Personal account"),
+    );
+    await act(async () => {
+      (personalCard as HTMLButtonElement).click();
+    });
+    await flushReact();
+
+    const button = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Create GitHub App for personal account"),
+    );
+    await act(async () => {
+      button!.click();
+    });
+    await flushReact();
+
+    expect(startManifestMock).toHaveBeenCalledWith("company-1", {
+      contentsPermission: "write",
+    });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("starts the manifest flow for an organization when login is provided", async () => {
+    startManifestMock.mockResolvedValue({
+      integration: { id: "int-1", provider: "github", status: "connected", config: {} },
+      manifest: { name: "Paperclip" },
+      githubManifestUrl: "https://github.com/organizations/acme/settings/apps/new",
+      state: "state-1",
+    });
+
+    const root = await renderPage();
+
+    const orgInput = container.querySelector(
+      'input[placeholder="my-org"]',
+    ) as HTMLInputElement | null;
+    expect(orgInput).toBeTruthy();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+      setter?.call(orgInput, "acme");
+      orgInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flushReact();
+
+    const button = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Create GitHub App for organization"),
+    );
+    expect(button).toBeTruthy();
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => {
+      button!.click();
+    });
+    await flushReact();
+
+    expect(startManifestMock).toHaveBeenCalledWith("company-1", {
+      orgLogin: "acme",
+      contentsPermission: "read",
+    });
+    expect(submitManifestFormMock).toHaveBeenCalledWith(
+      "https://github.com/organizations/acme/settings/apps/new",
+      { name: "Paperclip" },
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("shows connected status without an agent allowlist", async () => {
     listIntegrationsMock.mockResolvedValue([
       {
         id: "int-1",
@@ -156,7 +248,12 @@ describe("CompanyIntegrations", () => {
         status: "connected",
         externalRef: "12345",
         secretId: "secret-1",
-        config: { phase: "connected", appSlug: "paperclip-app", accountLogin: "acme" },
+        config: {
+          phase: "connected",
+          appSlug: "paperclip-app",
+          accountLogin: "acme",
+          contentsPermission: "read",
+        },
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         credentialRef: {
@@ -164,25 +261,8 @@ describe("CompanyIntegrations", () => {
           integrationId: "int-1",
           kind: "github_app_installation",
           externalRef: "12345",
+          purpose: "git",
         },
-      },
-    ]);
-    listAgentsMock.mockResolvedValue([
-      {
-        id: "agent-1",
-        name: "Repo Engineer",
-        role: "engineer",
-        urlKey: "repo-engineer",
-        companyId: "company-1",
-      },
-    ]);
-    listGrantsMock.mockResolvedValue([
-      {
-        id: "grant-1",
-        agentId: "agent-1",
-        companyIntegrationId: "int-1",
-        allowed: true,
-        createdAt: new Date().toISOString(),
       },
     ]);
 
@@ -190,10 +270,10 @@ describe("CompanyIntegrations", () => {
     await flushReact();
 
     expect(container.textContent).toContain("Connected");
-    expect(container.textContent).toContain("Agent allowlist");
-    expect(container.textContent).toContain("Repo Engineer");
-    expect(container.textContent).toContain("Allowed");
-    expect(listGrantsMock).toHaveBeenCalledWith("company-1", "int-1");
+    expect(container.textContent).toContain("All agents can use connected integrations");
+    expect(container.textContent).toContain("Read only");
+    expect(container.textContent).not.toContain("Agent allowlist");
+    expect(container.textContent).not.toContain("Allowed");
 
     await act(async () => {
       root.unmount();

@@ -62,15 +62,24 @@ export type CreateInstallationAccessTokenOptions = {
   fetchFn?: typeof fetch;
 };
 
+/** Short-lived GitHub App installation token. Never persist into run metadata. */
+export type GitHubInstallationAccessToken = {
+  token: string;
+  expiresAt: Date;
+  permissions: Record<string, string>;
+};
+
+const DEFAULT_INSTALL_TOKEN_TTL_MS = 60 * 60 * 1000;
+
 /**
  * Exchange App JWT + installation id for a short-lived installation access token.
- * Returns the token string only — callers must not persist it into run metadata.
+ * Returns token + expiry metadata — callers must not persist the token into run metadata.
  */
 export async function createGitHubInstallationAccessToken(
   material: Pick<GitHubAppSecretMaterial, "appId" | "privateKey">,
   installationId: string,
   options: CreateInstallationAccessTokenOptions = {},
-): Promise<string | null> {
+): Promise<GitHubInstallationAccessToken | null> {
   const installation = installationId.trim();
   if (!installation) return null;
 
@@ -92,8 +101,30 @@ export async function createGitHubInstallationAccessToken(
   if (!response.ok) return null;
 
   try {
-    const body = (await response.json()) as { token?: unknown };
-    return typeof body.token === "string" && body.token.trim().length > 0 ? body.token.trim() : null;
+    const body = (await response.json()) as {
+      token?: unknown;
+      expires_at?: unknown;
+      permissions?: unknown;
+    };
+    const token = typeof body.token === "string" && body.token.trim().length > 0 ? body.token.trim() : null;
+    if (!token) return null;
+
+    let expiresAt = new Date(Date.now() + DEFAULT_INSTALL_TOKEN_TTL_MS);
+    if (typeof body.expires_at === "string" && body.expires_at.trim().length > 0) {
+      const parsed = new Date(body.expires_at);
+      if (!Number.isNaN(parsed.getTime())) expiresAt = parsed;
+    }
+
+    const permissions: Record<string, string> = {};
+    if (body.permissions && typeof body.permissions === "object" && !Array.isArray(body.permissions)) {
+      for (const [key, value] of Object.entries(body.permissions as Record<string, unknown>)) {
+        if (typeof value === "string" && value.trim().length > 0) {
+          permissions[key] = value.trim();
+        }
+      }
+    }
+
+    return { token, expiresAt, permissions };
   } catch {
     return null;
   }

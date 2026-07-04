@@ -267,13 +267,48 @@ Paperclip emits references only, for example:
       "provider": "github",
       "integrationId": "<company_integrations.id>",
       "kind": "github_app_installation",
-      "externalRef": "<installation id>"
+      "externalRef": "<installation id>",
+      "purpose": "git"
     }
   ]
 }
 ```
 
+- `purpose` is **required** (GitHub install defaults to `git`; `api` is also supported).
+- `requestedAccess` is **optional**; omitted means least privilege (`read`). Write is only honored when the company integration has `config.contentsPermission === "write"` **and** the resolve request explicitly asks for write.
+- Never includes token, PEM, client_secret, refresh_token, or webhook_secret.
+
 Phantom may log/observe in v1; must not require broker implementation in this sprint.
+
+---
+
+## 7.1 Path B — token-issue API (frozen)
+
+**Frozen rule:** CredentialRefs are non-secret execution capabilities. Credential Resolver turns them into short-lived runtime secrets through providers. ExecutionContext stays replayable. Environment Adapter injects secrets into the sandbox. Receipts prove what was resolved without leaking the secret.
+
+Path A (stuffing `ghs_` into adapter env as the primary design) is rejected.
+
+```http
+POST /api/companies/{companyId}/integrations/{integrationId}/credentials/token
+Authorization: Bearer <run-scoped Paperclip service credential>
+X-Paperclip-Run-Id: <run id>
+
+{ "purpose": "git" | "api", "requestedAccess": "read" | "write", "agentId": "<uuid>" }
+```
+
+| Condition | Status |
+|-----------|--------|
+| Integration missing / wrong company | 404 |
+| Disconnected / not ready | 422 |
+| `requestedAccess=write` but `contentsPermission != write` | 403 |
+| Auth / run / agent invalid | 401 / 403 |
+| Unsupported `purpose` for provider | 422 |
+
+**200 response:** `{ token, tokenType, expiresAt, scopes, provider, integrationId, externalRef }` — never PEM/client_secret.
+
+Audit logs record resolve events **without** token material (`integrationId`, `agentId`, `runId`, `purpose`, `requestedAccess`, `outcome`, `scopes`).
+
+Implementation reuses `resolveGitHubInstallationToken` / `createGitHubInstallationAccessToken`. Caller is Phantom’s `PaperclipCredentialProvider` only (run-scoped agent JWT).
 
 ---
 

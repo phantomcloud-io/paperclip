@@ -1,24 +1,34 @@
 import type {
+  CredentialRefAccessLevel,
   CredentialRefKind,
+  CredentialRefPurpose,
+  GitHubContentsPermission,
   IntegrationProvider,
   IntegrationStatus,
 } from "../constants.js";
 
 /**
- * Observe-mode credential reference for Phantom run-task metadata.
+ * Non-secret execution capability reference for Phantom run-task metadata.
  *
  * Emitted on run metadata as:
  * `{ tenantId, identity?, credentialRefs: CredentialRef[] }`
  *
  * Never includes secret material — only provider, integration id, kind,
- * and external installation/account ref. Phantom may observe these in v1;
- * broker resolution is out of scope.
+ * purpose, optional requestedAccess, and external installation/account ref.
+ * Path B Credential Resolver turns these into short-lived runtime secrets.
  */
 export interface CredentialRef {
   provider: IntegrationProvider | string;
   integrationId: string;
   kind: CredentialRefKind | string;
   externalRef: string | null;
+  /** Required resolve purpose (e.g. `git` | `api`). GitHub install defaults to `git`. */
+  purpose: CredentialRefPurpose | string;
+  /**
+   * Optional access level. When omitted, resolvers treat as `read` (least privilege).
+   * Write requires explicit agent/run config and company integration write permission.
+   */
+  requestedAccess?: CredentialRefAccessLevel;
 }
 
 export interface CompanyIntegration {
@@ -52,18 +62,44 @@ export function defaultCredentialRefKind(
   return "oauth_connection";
 }
 
+/** Default purpose for emitted credentialRefs (GitHub install → `git`). */
+export function defaultCredentialRefPurpose(
+  provider: IntegrationProvider | string,
+): CredentialRefPurpose | string {
+  if (provider === "github") return "git";
+  return "api";
+}
+
 export function toCredentialRef(input: {
   id: string;
   provider: IntegrationProvider | string;
   externalRef: string | null;
   kind?: CredentialRefKind | string;
+  purpose?: CredentialRefPurpose | string;
+  requestedAccess?: CredentialRefAccessLevel;
 }): CredentialRef {
-  return {
+  const ref: CredentialRef = {
     provider: input.provider,
     integrationId: input.id,
     kind: input.kind ?? defaultCredentialRefKind(input.provider),
     externalRef: input.externalRef,
+    purpose: input.purpose ?? defaultCredentialRefPurpose(input.provider),
   };
+  if (input.requestedAccess) {
+    ref.requestedAccess = input.requestedAccess;
+  }
+  return ref;
+}
+
+/** Short-lived token returned by Path B token-issue API (never durable). */
+export interface IssuedCredentialToken {
+  token: string;
+  tokenType: string;
+  expiresAt: string;
+  scopes: { contents: CredentialRefAccessLevel };
+  provider: IntegrationProvider | string;
+  integrationId: string;
+  externalRef: string | null;
 }
 
 /** Non-secret GitHub App metadata stored in company_integrations.config. */
@@ -79,6 +115,12 @@ export interface GitHubIntegrationConfig {
   accountLogin?: string;
   manifestState?: string;
   orgLogin?: string;
+  /**
+   * Repository contents permission requested at connect time.
+   * `read` (default) — clone/browse only.
+   * `write` — direct push allowed by the GitHub App (no PR required).
+   */
+  contentsPermission?: GitHubContentsPermission;
 }
 
 export interface GitHubManifestStartResult {

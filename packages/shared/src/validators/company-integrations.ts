@@ -1,9 +1,14 @@
 import { z } from "zod";
 import {
+  CREDENTIAL_REF_ACCESS_LEVELS,
   CREDENTIAL_REF_KINDS,
+  CREDENTIAL_REF_PURPOSES,
+  GITHUB_CONTENTS_PERMISSIONS,
   INTEGRATION_PROVIDERS,
   INTEGRATION_STATUSES,
 } from "../constants.js";
+
+const githubContentsPermissionSchema = z.enum(GITHUB_CONTENTS_PERMISSIONS);
 
 const idLikeSchema = z
   .union([z.string().trim().min(1).max(100), z.number().int().positive()])
@@ -29,6 +34,17 @@ export const credentialRefSchema = z
     integrationId: z.string().uuid(),
     kind: z.string().trim().min(1),
     externalRef: z.string().trim().min(1).nullable(),
+    purpose: z.string().trim().min(1),
+    requestedAccess: z.enum(CREDENTIAL_REF_ACCESS_LEVELS).optional(),
+  })
+  .strict();
+
+/** Path B token-issue request body (PaperclipCredentialProvider → Paperclip). */
+export const issueIntegrationCredentialTokenSchema = z
+  .object({
+    purpose: z.enum(CREDENTIAL_REF_PURPOSES),
+    requestedAccess: z.enum(CREDENTIAL_REF_ACCESS_LEVELS).optional().default("read"),
+    agentId: z.string().uuid(),
   })
   .strict();
 
@@ -82,6 +98,11 @@ export const githubManifestStartSchema = z
     orgLogin: z.string().trim().min(1).max(200).optional(),
     /** github.com (default) or GHES hostname. */
     githubHost: z.string().trim().min(1).max(200).optional(),
+    /**
+     * Repository contents permission for the GitHub App manifest.
+     * Defaults to read-only; write enables direct push (no PR required).
+     */
+    contentsPermission: githubContentsPermissionSchema.optional().default("read"),
   })
   .strict();
 
@@ -123,6 +144,11 @@ export const githubManualConfigureSchema = z
     repos: repoListSchema.optional(),
     clientId: z.string().trim().min(1).max(200).optional(),
     webhookSecret: z.string().trim().min(1).max(500).optional(),
+    /**
+     * Declared contents permission of the existing app (Paperclip cannot change it).
+     * Defaults to read-only.
+     */
+    contentsPermission: githubContentsPermissionSchema.optional().default("read"),
   })
   .strict();
 
@@ -133,5 +159,7 @@ export type GitHubManifestStart = z.infer<typeof githubManifestStartSchema>;
 export type GitHubManifestCallback = z.infer<typeof githubManifestCallbackSchema>;
 export type GitHubInstallComplete = z.infer<typeof githubInstallCompleteSchema>;
 export type GitHubManualConfigure = z.infer<typeof githubManualConfigureSchema>;
+/** Input shape for token-issue (requestedAccess optional; defaults to read). */
+export type IssueIntegrationCredentialToken = z.input<typeof issueIntegrationCredentialTokenSchema>;
 
 export const knownCredentialRefKindSchema = z.enum(CREDENTIAL_REF_KINDS);

@@ -7,11 +7,14 @@ import {
   companies,
   companyIntegrations,
   companySecrets,
+  heartbeatRuns,
 } from "@paperclipai/db";
 import type {
   AgentIntegrationGrant,
   CompanyIntegration,
   CreateCompanyIntegration,
+  CredentialRefAccessLevel,
+  CredentialRefPurpose,
   GitHubInstallComplete,
   GitHubInstallCompleteResult,
   GitHubIntegrationConfig,
@@ -21,11 +24,13 @@ import type {
   GitHubManifestStartResult,
   GitHubManualConfigure,
   GitHubManualConfigureResult,
+  IssueIntegrationCredentialToken,
+  IssuedCredentialToken,
   SetAgentIntegrationGrants,
   UpdateCompanyIntegration,
 } from "@paperclipai/shared";
 import { toCredentialRef } from "@paperclipai/shared";
-import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
+import { conflict, forbidden, notFound, unauthorized, unprocessable } from "../errors.js";
 import {
   createGitHubInstallationAccessToken,
   parseGitHubAppSecretMaterial,
@@ -37,6 +42,10 @@ import { secretService } from "./secrets.js";
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 const GITHUB_PROVIDER = "github";
 const DEFAULT_GITHUB_HOST = "github.com";
+const GITHUB_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["git", "api"]);
+const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "scheduled_retry"]);
+/** Runs finished within this window still count as recently active for token issue. */
+const RECENTLY_ACTIVE_RUN_MS = 15 * 60 * 1000;
 
 type GitHubManifestConversion = {
   id: number | string;
@@ -64,6 +73,23 @@ export type CompanyIntegrationActor = {
   isLocalImplicit: boolean;
   isInstanceAdmin?: boolean;
 };
+
+/** Run-scoped agent caller for Path B token-issue (PaperclipCredentialProvider). */
+export type CredentialTokenIssueActor = {
+  agentId: string;
+  companyId: string;
+  runId: string | null;
+};
+
+function isRunActiveOrRecent(run: {
+  status: string;
+  finishedAt: Date | null;
+  updatedAt: Date;
+}): boolean {
+  if (ACTIVE_RUN_STATUSES.has(run.status)) return true;
+  const end = run.finishedAt ?? run.updatedAt;
+  return Date.now() - end.getTime() <= RECENTLY_ACTIVE_RUN_MS;
+}
 
 function isOwnerOrAdmin(actor: CompanyIntegrationActor): boolean {
   if (actor.isLocalImplicit || actor.isInstanceAdmin) return true;
@@ -152,10 +178,55 @@ function resolvePublicBaseUrl(options: CompanyIntegrationServiceOptions, overrid
   }
 }
 
+/** GitHub App title: `Paperclip (PhantomAgent)` from company name "Phantom" / "Phantom Agent". */
+export function githubAppManifestName(companyName: string): string {
+  const compact = companyName.trim().replace(/\s+/g, "");
+  const label = compact.length === 0 ? "Agent" : /agent$/i.test(compact) ? compact : `${compact}Agent`;
+  return `Paperclip (${label})`.slice(0, 34);
+}
+
+function isLoopbackPublicBaseUrl(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Webhook URL for the GitHub App manifest.
+ * GitHub requires a publicly reachable hook URL (rejects localhost).
+ * - Hosted: use public base URL
+ * - Local: omit webhook unless PAPERCLIP_GITHUB_WEBHOOK_URL is a public tunnel
+ *   (e.g. ngrok / cloudflared / smee.io forwarding to :3100)
+ */
+function resolveGithubWebhookUrl(publicBaseUrl: string): string | null {
+  const override = process.env.PAPERCLIP_GITHUB_WEBHOOK_URL?.trim();
+  if (override) {
+    try {
+      const origin = new URL(override).origin;
+      if (isLoopbackPublicBaseUrl(origin)) return null;
+      return `${origin.replace(/\/$/, "")}/api/integrations/github/webhook`;
+    } catch {
+      return null;
+    }
+  }
+  if (isLoopbackPublicBaseUrl(publicBaseUrl)) return null;
+  return `${publicBaseUrl.replace(/\/$/, "")}/api/integrations/github/webhook`;
+}
+
+function normalizeContentsPermission(
+  value: GitHubIntegrationConfig["contentsPermission"] | undefined,
+): NonNullable<GitHubIntegrationConfig["contentsPermission"]> {
+  return value === "write" ? "write" : "read";
+}
+
 function buildManifest(input: {
   companyId: string;
   publicBaseUrl: string;
   companyName: string;
+  contentsPermission?: GitHubIntegrationConfig["contentsPermission"];
 }): Record<string, unknown> {
   const base = input.publicBaseUrl.replace(/\/$/, "");
   // GitHub rejects manifest redirect_url / setup_url when they include query
@@ -166,14 +237,12 @@ function buildManifest(input: {
     `${base}/api/companies/${input.companyId}/integrations/github/manifest/callback`;
   const setupUrl =
     `${base}/api/companies/${input.companyId}/integrations/github/setup`;
+  const contentsPermission = normalizeContentsPermission(input.contentsPermission);
 
-  return {
-    name: `Paperclip (${input.companyName})`.slice(0, 34),
+  const manifest: Record<string, unknown> = {
+    // "Phantom" → "Paperclip (PhantomAgent)"; names already ending in Agent are unchanged.
+    name: githubAppManifestName(input.companyName),
     url: base,
-    hook_attributes: {
-      url: `${base}/api/integrations/github/webhook`,
-      active: false,
-    },
     redirect_url: callbackUrl,
     setup_url: setupUrl,
     callback_urls: [callbackUrl],
@@ -181,7 +250,7 @@ function buildManifest(input: {
       "Paperclip company integration powered by Phantom Agent for repository access",
     public: false,
     default_permissions: {
-      contents: "read",
+      contents: contentsPermission,
       metadata: "read",
       pull_requests: "write",
       issues: "write",
@@ -194,6 +263,17 @@ function buildManifest(input: {
       "push",
     ],
   };
+
+  // hook_attributes is optional. Omit on localhost — GitHub rejects non-public hook URLs.
+  const webhookUrl = resolveGithubWebhookUrl(base);
+  if (webhookUrl) {
+    manifest.hook_attributes = {
+      url: webhookUrl,
+      active: true,
+    };
+  }
+
+  return manifest;
 }
 
 function manifestPostUrl(githubHost: string, orgLogin?: string): string {
@@ -536,8 +616,9 @@ export function companyIntegrationService(
     },
 
     /**
-     * Observe-mode credential refs for an agent: connected integrations with an
-     * allowed grant. Never includes secret material.
+     * Observe-mode credential refs for an agent: connected company integrations
+     * with company-wide share by default. Honor explicit deny grants.
+     * Never includes secret material.
      */
     listCredentialRefsForAgent: async (
       companyId: string,
@@ -550,17 +631,6 @@ export function companyIntegrationService(
         .then((rows) => rows[0] ?? null);
       if (!agent) throw notFound("Agent not found");
 
-      const grants = await db
-        .select()
-        .from(agentIntegrationGrants)
-        .where(
-          and(
-            eq(agentIntegrationGrants.agentId, agentId),
-            eq(agentIntegrationGrants.allowed, true),
-          ),
-        );
-      if (grants.length === 0) return [];
-
       const integrations = await db
         .select()
         .from(companyIntegrations)
@@ -570,10 +640,21 @@ export function companyIntegrationService(
             eq(companyIntegrations.status, "connected"),
           ),
         );
-      const allowedIds = new Set(grants.map((grant) => grant.companyIntegrationId));
+      if (integrations.length === 0) return [];
+
+      const denyGrants = await db
+        .select({ companyIntegrationId: agentIntegrationGrants.companyIntegrationId })
+        .from(agentIntegrationGrants)
+        .where(
+          and(
+            eq(agentIntegrationGrants.agentId, agentId),
+            eq(agentIntegrationGrants.allowed, false),
+          ),
+        );
+      const deniedIds = new Set(denyGrants.map((grant) => grant.companyIntegrationId));
 
       return integrations
-        .filter((integration) => allowedIds.has(integration.id))
+        .filter((integration) => !deniedIds.has(integration.id))
         .map((integration) =>
           toCredentialRef({
             id: integration.id,
@@ -616,13 +697,148 @@ export function companyIntegrationService(
       if (!material) return null;
 
       try {
-        return await createGitHubInstallationAccessToken(material, row.externalRef, {
+        const issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
+          githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
+          fetchFn,
+        });
+        return issued?.token ?? null;
+      } catch {
+        return null;
+      }
+    },
+
+    /**
+     * Path B token-issue: mint a short-lived installation token for a run-scoped
+     * agent caller. Never returns PEM / client_secret / refresh_token.
+     */
+    issueCredentialToken: async (
+      companyId: string,
+      integrationId: string,
+      input: IssueIntegrationCredentialToken,
+      caller: CredentialTokenIssueActor,
+    ): Promise<IssuedCredentialToken> => {
+      if (!caller.agentId || caller.companyId !== companyId) {
+        throw unauthorized("Run-scoped agent credential required");
+      }
+      if (!caller.runId) {
+        throw forbidden("X-Paperclip-Run-Id is required");
+      }
+      if (caller.agentId !== input.agentId) {
+        throw forbidden("agentId does not match authenticated agent");
+      }
+
+      const agent = await db
+        .select({ id: agents.id, companyId: agents.companyId })
+        .from(agents)
+        .where(and(eq(agents.id, input.agentId), eq(agents.companyId, companyId)))
+        .then((rows) => rows[0] ?? null);
+      if (!agent) throw notFound("Agent not found");
+
+      const run = await db
+        .select({
+          id: heartbeatRuns.id,
+          companyId: heartbeatRuns.companyId,
+          agentId: heartbeatRuns.agentId,
+          status: heartbeatRuns.status,
+          finishedAt: heartbeatRuns.finishedAt,
+          updatedAt: heartbeatRuns.updatedAt,
+        })
+        .from(heartbeatRuns)
+        .where(
+          and(
+            eq(heartbeatRuns.id, caller.runId),
+            eq(heartbeatRuns.companyId, companyId),
+            eq(heartbeatRuns.agentId, input.agentId),
+          ),
+        )
+        .then((rows) => rows[0] ?? null);
+      if (!run || !isRunActiveOrRecent(run)) {
+        throw forbidden("Run is not active for this agent and company");
+      }
+
+      const row = await db
+        .select()
+        .from(companyIntegrations)
+        .where(
+          and(
+            eq(companyIntegrations.id, integrationId),
+            eq(companyIntegrations.companyId, companyId),
+          ),
+        )
+        .then((rows) => rows[0] ?? null);
+      if (!row) throw notFound("Integration not found");
+
+      if (row.status !== "connected") {
+        throw unprocessable("Integration is not connected");
+      }
+      if (!row.secretId || !row.externalRef) {
+        throw unprocessable("Integration is not ready for credential issue");
+      }
+
+      if (row.provider !== GITHUB_PROVIDER) {
+        throw unprocessable(`Unsupported provider for token issue: ${row.provider}`);
+      }
+      if (!GITHUB_TOKEN_PURPOSES.has(input.purpose)) {
+        throw unprocessable(`Unsupported purpose for provider: ${input.purpose}`);
+      }
+
+      const requestedAccess: CredentialRefAccessLevel = input.requestedAccess ?? "read";
+      const contentsPermission = normalizeContentsPermission(asConfig(row).contentsPermission);
+      if (requestedAccess === "write" && contentsPermission !== "write") {
+        throw forbidden("Write access is not enabled for this integration");
+      }
+
+      // Company-wide share by default; honor explicit deny grants when present.
+      const grant = await db
+        .select({ allowed: agentIntegrationGrants.allowed })
+        .from(agentIntegrationGrants)
+        .where(
+          and(
+            eq(agentIntegrationGrants.agentId, input.agentId),
+            eq(agentIntegrationGrants.companyIntegrationId, integrationId),
+          ),
+        )
+        .then((rows) => rows[0] ?? null);
+      if (grant && !grant.allowed) {
+        throw forbidden("Agent is not allowed to use this integration");
+      }
+
+      let materialRaw: string;
+      try {
+        materialRaw = await secrets.resolveSecretValue(companyId, row.secretId, "latest");
+      } catch {
+        throw unprocessable("Integration secret material is unavailable");
+      }
+
+      const material = parseGitHubAppSecretMaterial(materialRaw);
+      if (!material) {
+        throw unprocessable("Integration secret material is invalid");
+      }
+
+      const config = asConfig(row);
+      let issued;
+      try {
+        issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
           githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
           fetchFn,
         });
       } catch {
-        return null;
+        issued = null;
       }
+      if (!issued) {
+        throw unprocessable("Failed to mint installation token");
+      }
+
+      // Response scopes reflect authorized access, not GitHub app max permissions.
+      return {
+        token: issued.token,
+        tokenType: "github_installation",
+        expiresAt: issued.expiresAt.toISOString(),
+        scopes: { contents: requestedAccess },
+        provider: row.provider,
+        integrationId: row.id,
+        externalRef: row.externalRef,
+      };
     },
 
     /**
@@ -646,6 +862,7 @@ export function companyIntegrationService(
         throw conflict("GitHub integration is already connected; disconnect before reconnecting");
       }
 
+      const contentsPermission = normalizeContentsPermission(input.contentsPermission);
       const config: GitHubIntegrationConfig = {
         flow: "manifest",
         phase: "awaiting_manifest_callback",
@@ -653,6 +870,7 @@ export function companyIntegrationService(
         githubHost,
         apiBaseUrl: gitHubApiBase(githubHost),
         orgLogin: input.orgLogin,
+        contentsPermission,
         repos: [],
       };
 
@@ -688,6 +906,7 @@ export function companyIntegrationService(
         companyId,
         publicBaseUrl,
         companyName,
+        contentsPermission,
       });
       // Pass state on the form action URL (not inside manifest.redirect_url).
       const manifestPost = manifestPostUrl(githubHost, input.orgLogin);
@@ -935,6 +1154,7 @@ export function companyIntegrationService(
         clientId: input.clientId,
         githubHost,
         apiBaseUrl,
+        contentsPermission: normalizeContentsPermission(input.contentsPermission),
         repos: input.repos ?? [],
       };
 
