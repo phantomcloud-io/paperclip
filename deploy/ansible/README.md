@@ -1,7 +1,10 @@
-# Paperclip AWS deployment (t4g.small)
+# Paperclip AWS deployment (t4g.medium)
 
-Ansible playbook to run Paperclip as a **control-plane-only** host on AWS:
-EC2 Graviton + SSM Session Manager + Docker + Caddy + embedded Postgres.
+Ansible playbook for **initial** provision of Paperclip as a control-plane-only
+host on AWS: EC2 Graviton + SSM + Docker + Caddy + Postgres.
+
+Ongoing deploys use GitHub Actions on push to `production` — see
+[deploy/hosted/README.md](../hosted/README.md).
 
 Phantom Agent execution stays on your k3s cluster; this box serves the UI/API.
 
