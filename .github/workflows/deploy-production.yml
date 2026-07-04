@@ -44,9 +44,6 @@ jobs:
           key: ${{ secrets.PAPERCLIP_DEPLOY_SSH_KEY }}
           port: 22
           command_timeout: 40m
-          script_stop: true
-          # Host may be busy during docker build; keep the session alive.
-          keepalive_interval: 30s
           script: |
             set -euo pipefail
             INSTALL_DIR="${PAPERCLIP_INSTALL_DIR:-/opt/paperclip/src}"
