@@ -228,6 +228,9 @@ export {
   PLUGIN_UI_SLOT_TYPES,
   PLUGIN_UI_SLOT_ENTITY_TYPES,
   PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS,
+  INTEGRATION_PROVIDERS,
+  INTEGRATION_STATUSES,
+  CREDENTIAL_REF_KINDS,
   PLUGIN_LAUNCHER_PLACEMENT_ZONES,
   PLUGIN_LAUNCHER_ACTIONS,
   PLUGIN_LAUNCHER_BOUNDS,
@@ -373,6 +376,9 @@ export {
   type PluginUiSlotType,
   type PluginUiSlotEntityType,
   type PluginReservedCompanySettingsRouteSegment,
+  type IntegrationProvider,
+  type IntegrationStatus,
+  type CredentialRefKind,
   type PluginLauncherPlacementZone,
   type PluginLauncherAction,
   type PluginLauncherBounds,
@@ -943,8 +949,16 @@ export type {
   DecisionDetail,
   RoomLiveEvent,
   RoomPresenceParticipant,
+  CredentialRef,
+  CompanyIntegration,
+  AgentIntegrationGrant,
+  GitHubIntegrationConfig,
+  GitHubManifestStartResult,
+  GitHubManifestCallbackResult,
+  GitHubInstallCompleteResult,
+  GitHubManualConfigureResult,
 } from "./types/index.js";
-export { COMPANY_SEARCH_SCOPES } from "./types/index.js";
+export { COMPANY_SEARCH_SCOPES, defaultCredentialRefKind, toCredentialRef } from "./types/index.js";
 export {
   ISSUE_REFERENCE_IDENTIFIER_RE,
   buildIssueReferenceHref,
@@ -1066,6 +1080,25 @@ export {
   type RecordDecision,
   type AssignDecision,
 } from "./validators/conference-room.js";
+
+export {
+  credentialRefSchema,
+  createCompanyIntegrationSchema,
+  updateCompanyIntegrationSchema,
+  setAgentIntegrationGrantsSchema,
+  githubManifestStartSchema,
+  githubManifestCallbackSchema,
+  githubInstallCompleteSchema,
+  githubManualConfigureSchema,
+  knownCredentialRefKindSchema,
+  type CreateCompanyIntegration,
+  type UpdateCompanyIntegration,
+  type SetAgentIntegrationGrants,
+  type GitHubManifestStart,
+  type GitHubManifestCallback,
+  type GitHubInstallComplete,
+  type GitHubManualConfigure,
+} from "./validators/company-integrations.js";
 
 export {
   instanceSettingsSchema,

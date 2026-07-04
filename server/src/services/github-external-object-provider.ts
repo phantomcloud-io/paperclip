@@ -1,5 +1,6 @@
 import type { Db } from "@paperclipai/db";
 import type { ExternalObjectCanonicalUrl } from "@paperclipai/shared";
+import { companyIntegrationService } from "./company-integrations.js";
 import { ghFetch, gitHubApiBase } from "./github-fetch.js";
 import { secretService } from "./secrets.js";
 import type {
@@ -15,6 +16,8 @@ type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 export interface GitHubExternalObjectProviderOptions {
   fetch?: FetchLike;
   tokenProvider?: (companyId: string) => Promise<string | null> | string | null;
+  /** Prefer company GitHub App install when present; defaults to company integrations resolver. */
+  installationTokenProvider?: (companyId: string) => Promise<string | null> | string | null;
   secretNames?: readonly string[];
 }
 
@@ -305,7 +308,7 @@ async function safeJson(response: Response) {
   }
 }
 
-async function defaultTokenProvider(db: Db, companyId: string, secretNames: readonly string[]) {
+async function defaultLegacyPatTokenProvider(db: Db, companyId: string, secretNames: readonly string[]) {
   const secrets = secretService(db);
   for (const secretName of secretNames) {
     const secret = await secrets.getByName(companyId, secretName);
@@ -317,15 +320,47 @@ async function defaultTokenProvider(db: Db, companyId: string, secretNames: read
   return null;
 }
 
+async function defaultInstallationTokenProvider(db: Db, companyId: string): Promise<string | null> {
+  try {
+    return await companyIntegrationService(db).resolveGitHubInstallationToken(companyId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Prefer company GitHub App installation token; fall back to legacy GITHUB_TOKEN / GH_TOKEN secrets.
+ */
+async function defaultTokenProvider(
+  db: Db,
+  companyId: string,
+  secretNames: readonly string[],
+  installationTokenProvider: (companyId: string) => Promise<string | null> | string | null,
+): Promise<string | null> {
+  try {
+    const installationToken = await installationTokenProvider(companyId);
+    const trimmedInstall = installationToken?.trim() || null;
+    if (trimmedInstall) return trimmedInstall;
+  } catch {
+    // Fall through to legacy PAT secrets.
+  }
+  return defaultLegacyPatTokenProvider(db, companyId, secretNames);
+}
+
 export function createGitHubExternalObjectProvider(
   db: Db,
   opts: GitHubExternalObjectProviderOptions = {},
 ): { detector: ExternalObjectDetector; resolvers: ExternalObjectResolver[] } {
   const fetchImpl = opts.fetch ?? ghFetch;
   const secretNames = opts.secretNames ?? DEFAULT_GITHUB_TOKEN_SECRET_NAMES;
+  const installationTokenProvider =
+    Object.prototype.hasOwnProperty.call(opts, "installationTokenProvider") &&
+    opts.installationTokenProvider !== undefined
+      ? opts.installationTokenProvider
+      : ((companyId: string) => defaultInstallationTokenProvider(db, companyId));
   const tokenProvider = Object.prototype.hasOwnProperty.call(opts, "tokenProvider") && opts.tokenProvider !== undefined
     ? opts.tokenProvider
-    : ((companyId: string) => defaultTokenProvider(db, companyId, secretNames));
+    : ((companyId: string) => defaultTokenProvider(db, companyId, secretNames, installationTokenProvider));
 
   const detector: ExternalObjectDetector = {
     key: "github",

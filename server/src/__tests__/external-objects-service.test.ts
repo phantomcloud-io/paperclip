@@ -314,6 +314,53 @@ describe("GitHub external object provider", () => {
     expect(JSON.stringify(result)).not.toContain("ghp_secret");
   });
 
+  it("prefers company GitHub App installation token over legacy PAT secrets", async () => {
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.headers).toEqual(
+        expect.objectContaining({ authorization: "Bearer ghs_install_token" }),
+      );
+      return response({ state: "open", draft: false, merged: false, title: "App PR" });
+    });
+    const installationTokenProvider = vi.fn(async () => "ghs_install_token");
+    // Default token provider path: installation first, then PAT secrets.
+    const provider = createGitHubExternalObjectProvider({} as any, {
+      fetch,
+      installationTokenProvider,
+    });
+    const resolver = provider.resolvers.find((entry) => entry.objectType === "pull_request")!;
+
+    const result = await resolver.resolve({
+      companyId: "company-1",
+      object: githubObject("pull/42", "pull_request"),
+    });
+
+    expect(installationTokenProvider).toHaveBeenCalledWith("company-1");
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("ghs_install_token");
+  });
+
+  it("falls back to legacy GITHUB_TOKEN when no App install token is available", async () => {
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.headers).toEqual(expect.objectContaining({ authorization: "Bearer ghp_legacy" }));
+      return response({ state: "open", draft: false, merged: false, title: "Legacy PR" });
+    });
+    // Explicit tokenProvider override models the legacy PAT path used when install is absent.
+    const provider = createGitHubExternalObjectProvider({} as any, {
+      fetch,
+      installationTokenProvider: async () => null,
+      tokenProvider: async () => "ghp_legacy",
+    });
+    const resolver = provider.resolvers.find((entry) => entry.objectType === "pull_request")!;
+
+    const result = await resolver.resolve({
+      companyId: "company-1",
+      object: githubObject("pull/42", "pull_request"),
+    });
+
+    expect(result.ok).toBe(true);
+    expect(JSON.stringify(result)).not.toContain("ghp_legacy");
+  });
+
   it.each([
     [
       "auth-required",

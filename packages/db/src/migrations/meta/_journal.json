@@ -904,6 +904,13 @@
       "when": 1783110000000,
       "tag": "0128_conference_room_r1",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1783120000000,
+      "tag": "0129_company_integrations",
+      "breakpoints": true
     }
   ]
 }
