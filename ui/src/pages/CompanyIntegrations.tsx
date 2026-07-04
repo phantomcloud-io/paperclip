@@ -50,22 +50,8 @@ function githubAppSettingsUrl(config: GitHubIntegrationConfig): string | null {
 
 type ConnectMethod = "organization" | "personal" | "manual";
 
-/** Phantom Agent mark used for GitHub App branding (upload in GitHub App settings). */
-const PHANTOM_AGENT_LOGO_SRC = "/brands/phantom-agent-logo.png";
-
 function contentsPermissionLabel(permission: GitHubContentsPermission | undefined): string {
   return permission === "write" ? "Read & write" : "Read only";
-}
-
-function githubAppSettingsUrl(config: GitHubIntegrationConfig): string | null {
-  const slug = config.appSlug?.trim();
-  if (!slug) return null;
-  const host = (config.githubHost?.trim() || "github.com").replace(/^https?:\/\//, "");
-  const org = config.orgLogin?.trim();
-  if (org) {
-    return `https://${host}/organizations/${encodeURIComponent(org)}/settings/apps/${encodeURIComponent(slug)}`;
-  }
-  return `https://${host}/settings/apps/${encodeURIComponent(slug)}`;
 }
 
 function asGitHubConfig(config: Record<string, unknown> | undefined): GitHubIntegrationConfig {
