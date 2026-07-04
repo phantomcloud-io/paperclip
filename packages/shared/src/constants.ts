@@ -1141,8 +1141,18 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "members",
   "invites",
   "secrets",
+  "integrations",
   "instance",
 ] as const;
+
+export const INTEGRATION_PROVIDERS = ["github", "google_drive"] as const;
+export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
+
+export const INTEGRATION_STATUSES = ["connected", "disconnected", "error"] as const;
+export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
+
+export const CREDENTIAL_REF_KINDS = ["github_app_installation", "oauth_connection"] as const;
+export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
 export type PluginReservedCompanySettingsRouteSegment =
   (typeof PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS)[number];
 

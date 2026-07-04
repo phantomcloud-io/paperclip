@@ -57,6 +57,7 @@ export { approvalService } from "./approvals.js";
 export { budgetService } from "./budgets.js";
 export { secretService } from "./secrets.js";
 export { routineService } from "./routines.js";
+
 export { costService } from "./costs.js";
 export { financeService } from "./finance.js";
 export { heartbeatService } from "./heartbeat.js";
@@ -87,7 +88,10 @@ export type {
 export { boardAuthService } from "./board-auth.js";
 export { instanceSettingsService } from "./instance-settings.js";
 export { conferenceRoomService } from "./conference-rooms.js";
+export { companyIntegrationService } from "./company-integrations.js";
+export type { CompanyIntegrationActor } from "./company-integrations.js";
 export { publishRoomLiveEvent, subscribeRoomLiveEvents } from "./room-live-events.js";
+
 export {
   joinRoomPresence,
   leaveRoomPresence,
