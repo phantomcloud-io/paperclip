@@ -397,6 +397,21 @@ export interface ServerAdapterModule {
    */
   getConfigSchema?: () => Promise<AdapterConfigSchema> | AdapterConfigSchema;
 
+  /**
+   * Optional: fill missing adapterConfig keys from an installed plugin's
+   * instance configuration before execute / testEnvironment.
+   *
+   * Agent-level values always win. Plugin defaults apply only when the agent
+   * field is absent or blank. Use for instance-wide connection settings
+   * (API URL, application credentials) owned by a companion plugin.
+   */
+  defaultsFromPlugin?: {
+    /** Manifest plugin id / pluginKey (e.g. "phantomagent.plugin-paperclip"). */
+    pluginId: string;
+    /** Top-level keys to copy from plugin configJson when missing on the agent. */
+    keys: string[];
+  };
+
   // ---------------------------------------------------------------------------
   // Adapter capability flags
   //

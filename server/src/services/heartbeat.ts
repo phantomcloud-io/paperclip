@@ -60,6 +60,7 @@ import { logger } from "../middleware/logger.js";
 import { publishLiveEvent } from "./live-events.js";
 import { getRunLogStore, type RunLogHandle } from "./run-log-store.js";
 import { getServerAdapter, listAdapterModelProfiles, runningProcesses } from "../adapters/index.js";
+import { mergeAdapterDefaultsFromPlugin } from "./adapter-plugin-defaults.js";
 import type {
   AdapterExecutionResult,
   AdapterInvocationMeta,
@@ -75,6 +76,7 @@ import { getTelemetryClient } from "../telemetry.js";
 import { companySkillService } from "./company-skills.js";
 import { budgetService, type BudgetEnforcementScope } from "./budgets.js";
 import { secretService, type MissingRuntimeBinding } from "./secrets.js";
+import { attachObserveModeRunMetadata } from "./phantom-run-metadata.js";
 import { resolveDefaultAgentWorkspaceDir, resolveManagedProjectWorkspaceDir } from "../home-paths.js";
 import {
   buildHeartbeatRunIssueComment,
@@ -10940,6 +10942,21 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         });
       };
 
+      // Observe-mode only: attach tenantId / identity / credentialRefs for Phantom run-task metadata.
+      // Never includes tokens or PEMs; does not change assignment authority.
+      await attachObserveModeRunMetadata(db, context, {
+        companyId: agent.companyId,
+        agentId: agent.id,
+        wakeupRequestId: run.wakeupRequestId,
+      });
+      await db
+        .update(heartbeatRuns)
+        .set({
+          contextSnapshot: context,
+          updatedAt: new Date(),
+        })
+        .where(eq(heartbeatRuns.id, run.id));
+
       const adapter = getServerAdapter(agent.adapterType);
       const authToken = adapter.supportsLocalAgentJwt
         ? createLocalAgentJwt(agent.id, agent.companyId, agent.adapterType, run.id)
@@ -10955,6 +10972,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           "local agent jwt secret missing or invalid; running without injected PAPERCLIP_API_KEY",
         );
       }
+      const adapterRuntimeConfig = await mergeAdapterDefaultsFromPlugin(
+        db,
+        adapter,
+        runtimeConfig,
+      );
       let adapterFinalizeOutcome: "succeeded" | "failed" | null = null;
       const inspectFinalizeWorkspaceBranch = async () => {
         const workspaceRecord = persistedExecutionWorkspace?.id
@@ -11125,9 +11147,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           runId: run.id,
           agent,
           runtime: runtimeForAdapter,
-          config: runtimeConfig,
+          config: adapterRuntimeConfig,
           context,
-          runtimeCommandSpec: adapter.getRuntimeCommandSpec?.(runtimeConfig) ?? null,
+          runtimeCommandSpec: adapter.getRuntimeCommandSpec?.(adapterRuntimeConfig) ?? null,
           executionTarget,
           executionTransport: remoteExecution
             ? { remoteExecution: remoteExecution as unknown as Record<string, unknown> }
