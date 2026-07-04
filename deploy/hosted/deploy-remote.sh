@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Run on the Paperclip EC2 host to pull production and rebuild containers.
-# Invoked by GitHub Actions (.github/workflows/deploy-production.yml) or manually:
-#   sudo bash /opt/paperclip/src/deploy/hosted/deploy-remote.sh
+# Run on the Paperclip EC2 host to deploy production.
+#
+# Preferred (ACR): set PAPERCLIP_IMAGE then pull + up — no on-host build.
+#   PAPERCLIP_IMAGE=phantomagent.azurecr.io/paperclip:<sha> sudo -E bash deploy/hosted/deploy-remote.sh
+#
+# Legacy fallback: omit PAPERCLIP_IMAGE to build on the host (not recommended).
+#
+# Invoked by GitHub Actions (.github/workflows/deploy-production.yml) or manually.
 set -euo pipefail
 
 INSTALL_DIR="${PAPERCLIP_INSTALL_DIR:-/opt/paperclip/src}"
 ENV_FILE="${PAPERCLIP_ENV_FILE:-/opt/paperclip/paperclip.env}"
+ACR_ENV_FILE="${PAPERCLIP_ACR_ENV_FILE:-/opt/paperclip/acr.env}"
 DEPLOY_USER="${PAPERCLIP_DEPLOY_USER:-ubuntu}"
 GIT_KEY="${PAPERCLIP_GIT_SSH_KEY:-/home/${DEPLOY_USER}/.ssh/github_phantom}"
 BRANCH="${PAPERCLIP_DEPLOY_BRANCH:-production}"
-COMPOSE_FILE="docker/docker-compose.yml"
+COMPOSE_FILE="${PAPERCLIP_COMPOSE_FILE:-docker/docker-compose.hosted.yml}"
+LEGACY_COMPOSE_FILE="docker/docker-compose.yml"
 HEALTH_URL="${PAPERCLIP_HEALTH_URL:-http://127.0.0.1:3100/api/health}"
 PUBLIC_HEALTH_URL="${PAPERCLIP_PUBLIC_HEALTH_URL:-https://paperclip.phantomagent.io/api/health}"
 DEPLOY_LOCK="${PAPERCLIP_DEPLOY_LOCK:-/var/lock/paperclip-deploy.lock}"
@@ -24,11 +31,6 @@ if [[ ! -f "$ENV_FILE" ]]; then
   exit 1
 fi
 
-if [[ ! -f "$GIT_KEY" ]]; then
-  echo "Missing git SSH key: $GIT_KEY" >&2
-  exit 1
-fi
-
 exec 9>"$DEPLOY_LOCK"
 if ! flock -n 9; then
   echo "Another deploy is already running (lock: $DEPLOY_LOCK)." >&2
@@ -36,33 +38,67 @@ if ! flock -n 9; then
 fi
 
 export GIT_SSH_COMMAND="ssh -i ${GIT_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-export DOCKER_BUILDKIT=1
-export COMPOSE_DOCKER_CLI_BUILD=1
-export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
 
 echo "==> Fetching ${BRANCH} in ${INSTALL_DIR}"
 cd "$INSTALL_DIR"
+if [[ ! -f "$GIT_KEY" ]]; then
+  echo "Missing git SSH key: $GIT_KEY" >&2
+  exit 1
+fi
 sudo -u "$DEPLOY_USER" --preserve-env=GIT_SSH_COMMAND \
   git fetch origin "$BRANCH"
 sudo -u "$DEPLOY_USER" --preserve-env=GIT_SSH_COMMAND \
   git checkout -B "$BRANCH" "origin/${BRANCH}"
 sudo -u "$DEPLOY_USER" git log -1 --oneline
 
-echo "==> Building and starting compose (${COMPOSE_FILE})"
 set -a
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 set +a
 export BETTER_AUTH_SECRET
 
-# Stop app container during build to free RAM on small instances (keep Postgres up).
-docker compose -f "$COMPOSE_FILE" stop paperclip 2>/dev/null || true
+acr_login() {
+  if [[ -n "${ACR_ACCESS_TOKEN:-}" && -n "${ACR_REGISTRY:-}" ]]; then
+    echo "==> Logging in to ${ACR_REGISTRY} (short-lived token)"
+    echo "$ACR_ACCESS_TOKEN" | docker login "$ACR_REGISTRY" \
+      -u 00000000-0000-0000-0000-000000000000 --password-stdin
+    return 0
+  fi
+  if [[ ! -f "$ACR_ENV_FILE" ]]; then
+    echo "Missing ACR credentials: set ACR_ACCESS_TOKEN or create $ACR_ENV_FILE" >&2
+    echo "For manual deploy: run deploy/ansible/scripts/setup-host-acr-auth.sh" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  source "$ACR_ENV_FILE"
+  if [[ -z "${ACR_REGISTRY:-}" || -z "${ACR_USERNAME:-}" || -z "${ACR_PASSWORD:-}" ]]; then
+    echo "ACR env file must set ACR_REGISTRY, ACR_USERNAME, ACR_PASSWORD" >&2
+    exit 1
+  fi
+  echo "==> Logging in to ${ACR_REGISTRY}"
+  echo "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
+}
 
-echo "==> docker compose build paperclip"
-docker compose -f "$COMPOSE_FILE" build paperclip
+ACTIVE_COMPOSE="$COMPOSE_FILE"
+if [[ -z "${PAPERCLIP_IMAGE:-}" ]]; then
+  ACTIVE_COMPOSE="$LEGACY_COMPOSE_FILE"
+fi
 
-echo "==> docker compose up -d"
-docker compose -f "$COMPOSE_FILE" up -d
+if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
+  echo "==> Pull deploy (${COMPOSE_FILE})"
+  echo "    Image: ${PAPERCLIP_IMAGE}"
+  acr_login
+  docker compose -f "$COMPOSE_FILE" pull paperclip
+  docker compose -f "$COMPOSE_FILE" up -d
+else
+  echo "==> Legacy on-host build (${LEGACY_COMPOSE_FILE}) — prefer PAPERCLIP_IMAGE + ACR"
+  export DOCKER_BUILDKIT=1
+  export COMPOSE_DOCKER_CLI_BUILD=1
+  export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
+  docker compose -f "$LEGACY_COMPOSE_FILE" stop paperclip 2>/dev/null || true
+  docker compose -f "$LEGACY_COMPOSE_FILE" build paperclip
+  docker compose -f "$LEGACY_COMPOSE_FILE" up -d
+fi
 
 echo "==> Waiting for health"
 ok=0
@@ -76,8 +112,8 @@ done
 
 if [[ "$ok" -ne 1 ]]; then
   echo "Local health check failed: $HEALTH_URL" >&2
-  docker compose -f "$COMPOSE_FILE" ps
-  docker compose -f "$COMPOSE_FILE" logs --tail 80 paperclip || true
+  docker compose -f "$ACTIVE_COMPOSE" ps
+  docker compose -f "$ACTIVE_COMPOSE" logs --tail 80 paperclip || true
   exit 1
 fi
 
@@ -86,7 +122,7 @@ curl -sS "$HEALTH_URL"
 echo
 
 if curl -sf "$PUBLIC_HEALTH_URL" >/dev/null; then
-  echo "Public health OK: $PUBLIC_HEALTH_URL"
+  echo "Public health OK: ${PUBLIC_HEALTH_URL}"
   curl -sS "$PUBLIC_HEALTH_URL"
   echo
 else

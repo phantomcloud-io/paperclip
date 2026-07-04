@@ -1,44 +1,17 @@
-# Hosted Paperclip deploy (GitHub Actions)
+# Hosted Paperclip deploy (GitHub Actions + ACR)
 
 Deploys `production` to the EC2 control plane at `paperclip.phantomagent.io`.
-
-## Host stability
-
-The production host runs `docker compose build` (Vite + full monorepo). On a **4 GB**
-instance without swap this triggers **OOM kills**, reboots, and SSM `ConnectionLost`.
-
-Baseline hardening:
-
-| Fix | Why |
-|-----|-----|
-| **8 GB swap** | Absorbs Vite/build spikes without killing the kernel |
-| **Deploy flock lock** | Only one build at a time (no stacked GHA + manual deploys) |
-| **Stop app before build** | Frees RAM; Postgres stays up |
-| **`NODE_OPTIONS=--max-old-space-size=2048`** | Caps Node heap during Docker build |
-| **`t4g.large` (8 GB RAM)** | Recommended instance type in Ansible vars |
-
-One-shot apply on a reachable host:
-
-```bash
-chmod +x deploy/ansible/scripts/ensure-host-stability.sh
-./deploy/ansible/scripts/ensure-host-stability.sh
-```
-
-Resize instance type (requires brief downtime):
-
-```bash
-aws ec2 stop-instances --instance-ids i-0084b5e08bf294cf5
-aws ec2 modify-instance-attribute --instance-id i-0084b5e08bf294cf5 --instance-type t4g.large
-aws ec2 start-instances --instance-ids i-0084b5e08bf294cf5
-```
 
 ## How it works
 
 1. Push to `production` (or run **Actions → Deploy production → Run workflow**).
-2. GitHub Actions assumes an AWS IAM role (OIDC) and runs the deploy script on the host
-   via **SSM SendCommand** — no inbound SSH from GitHub IP ranges required.
-3. Host runs `deploy/hosted/deploy-remote.sh` (`docker compose -f docker/docker-compose.yml up -d --build`).
+2. **Job 1 — Build:** GHA builds `linux/arm64` Docker image and pushes to ACR:
+   `phantomagent.azurecr.io/paperclip:<sha>` and `:production`
+3. **Job 2 — Deploy:** GHA uses SSM to run `deploy/hosted/deploy-remote.sh` on the host with
+   `PAPERCLIP_IMAGE` set — **pull + restart only** (~2–5 min, no Vite build on EC2).
 4. Workflow checks `https://paperclip.phantomagent.io/api/health`.
+
+Same pattern as `PhantomOrganization/orchestrator` (Azure login → ACR push → deploy hook).
 
 There is **no** auto-deploy from `main`. Promote with:
 
@@ -48,84 +21,65 @@ git merge main
 git push origin production
 ```
 
-## One-time AWS + GitHub setup
+## One-time setup
 
-### 1. IAM role for GitHub Actions (SSM deploy)
+### 1. GitHub secrets (ACR build)
 
-On a machine with AWS admin credentials:
+Copy from another Phantom repo (e.g. `orchestrator`) or set on `PhantomOrganization/paperclip`:
 
-```bash
-cd deploy/ansible/scripts
-./setup-github-actions-ssm-deploy.sh
-```
+| Secret | Example |
+|--------|---------|
+| `REGISTRY_LOGIN_SERVER` | `phantomagent.azurecr.io` |
+| `AZURE_CLIENT_ID` | Azure service principal |
+| `AZURE_TENANT_ID` | Azure tenant |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription |
 
-This creates role `paperclip-github-actions-deploy` trusted for `PhantomOrganization/paperclip`
-via GitHub OIDC. The EC2 instance must already have SSM agent online (`paperclip-ec2-ssm-role`).
-
-### 2. GitHub secrets and variables
-
-Repo → **Settings → Secrets and variables → Actions**:
+### 2. GitHub secrets (SSM deploy)
 
 | Secret | Value |
 |--------|--------|
-| `AWS_DEPLOY_ROLE_ARN` | Output from setup script (`arn:aws:iam::<account-id>:role/paperclip-github-actions-deploy`) |
+| `AWS_DEPLOY_ROLE_ARN` | From `deploy/ansible/scripts/setup-github-actions-ssm-deploy.sh` |
 
-Optional **variable**:
+Optional **variable**: `PAPERCLIP_DEPLOY_INSTANCE_ID` (default `i-0084b5e08bf294cf5`)
 
-| Variable | Default |
-|----------|---------|
-| `PAPERCLIP_DEPLOY_INSTANCE_ID` | `i-0084b5e08bf294cf5` |
-| `PAPERCLIP_PUBLIC_HEALTH_URL` | `https://paperclip.phantomagent.io/api/health` |
+### 3. ACR pull credentials on EC2
 
-**Remove obsolete SSH secrets** (no longer used by the workflow):
-
-- `PAPERCLIP_DEPLOY_HOST`
-- `PAPERCLIP_DEPLOY_USER`
-- `PAPERCLIP_DEPLOY_SSH_KEY`
-
-The host must already have:
-
-- `/opt/paperclip/src` git checkout (with `github_phantom` deploy key)
-- `/opt/paperclip/paperclip.env` (from Ansible)
-- Docker + compose
-- Passwordless `sudo` for the deploy user (for `docker` / deploy script)
-
-### Network (security groups)
-
-The Paperclip EC2 instance uses dedicated SG **`paperclip-control-plane`** (public 80/443 only)
-plus **`developer access`** (SSH from developer `/32` IPs). It does **not** use the shared
-`common-ports` group (that stays on the k3s dev node for NodePort ranges). Deploy uses SSM,
-not inbound SSH from GitHub.
-
-## Manual deploy (same script)
+The host must pull from `phantomagent.azurecr.io` (same creds as k8s `phantom-acr-auth`):
 
 ```bash
-# SSM (no SSH key)
-aws ssm start-session --target i-0084b5e08bf294cf5
-sudo bash /opt/paperclip/src/deploy/hosted/deploy-remote.sh
+chmod +x deploy/ansible/scripts/setup-host-acr-auth.sh
+ACR_USERNAME=development ACR_PASSWORD='...' ./deploy/ansible/scripts/setup-host-acr-auth.sh
 ```
 
-Or over SSH from a developer IP:
+Writes `/opt/paperclip/acr.env` (mode 600).
+
+### 4. Create ACR repository (once)
 
 ```bash
-ssh -i ~/.ssh/phantom ubuntu@34.233.37.103
-sudo bash /opt/paperclip/src/deploy/hosted/deploy-remote.sh
+az acr repository show --name phantomagent --repository paperclip \
+  || az acr repository create --name phantomagent --repository paperclip
 ```
 
-If the script is not on the host yet:
+## Manual deploy
 
 ```bash
-cd /opt/paperclip/src
-sudo -u ubuntu GIT_SSH_COMMAND='ssh -i /home/ubuntu/.ssh/github_phantom -o IdentitiesOnly=yes' \
-  git fetch origin production && \
-sudo -u ubuntu GIT_SSH_COMMAND='ssh -i /home/ubuntu/.ssh/github_phantom -o IdentitiesOnly=yes' \
-  git checkout -B production origin/production
-sudo bash /opt/paperclip/src/deploy/hosted/deploy-remote.sh
+export PAPERCLIP_IMAGE=phantomagent.azurecr.io/paperclip:production
+ssh -i ~/.ssh/phantom ubuntu@34.233.37.103 \
+  "export PAPERCLIP_IMAGE=${PAPERCLIP_IMAGE} && sudo -E bash /opt/paperclip/src/deploy/hosted/deploy-remote.sh"
 ```
+
+## Host sizing
+
+With ACR pull deploys, **on-host builds are gone** — `t4g.medium` is likely enough again for runtime.
+Keep **8 GB swap** as cheap insurance (`deploy/ansible/scripts/ensure-host-stability.sh`).
+
+## Network (security groups)
+
+Dedicated SG **`paperclip-control-plane`** (80/443) + **`developer access`** (SSH from dev IPs).
+Deploy uses SSM, not inbound GitHub IPs.
 
 ## Adapter / plugin packages
 
 Phantom facade adapters publish from
 [PhantomOrganization/integrations](https://github.com/PhantomOrganization/integrations)
-(`publish-packages.yml`, manual). After npm publish, reinstall/reload adapters
-in Paperclip Adapter manager — that is separate from this host deploy.
+— separate from this host deploy.

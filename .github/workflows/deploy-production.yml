@@ -13,15 +13,85 @@ permissions:
   id-token: write
   contents: read
 
+env:
+  APP_NAME: paperclip
+
 jobs:
+  build-and-push:
+    name: Build and push to ACR
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      image: ${{ steps.image.outputs.ref }}
+    steps:
+      - name: Check ACR configuration
+        env:
+          REGISTRY: ${{ secrets.REGISTRY_LOGIN_SERVER }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          missing=0
+          for name in REGISTRY AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing secret for ${name}"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Add org/repo secrets (same as PhantomOrganization/orchestrator):"
+            echo "  REGISTRY_LOGIN_SERVER, AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Login via Azure CLI
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to ACR
+        run: |
+          ACR_NAME="$(echo "${{ secrets.REGISTRY_LOGIN_SERVER }}" | cut -d'.' -f1)"
+          az acr login --name "$ACR_NAME"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push (linux/arm64)
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: |
+            ${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:${{ github.sha }}
+            ${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:production
+
+      - name: Record image ref
+        id: image
+        run: |
+          ref="${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:${{ github.sha }}"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Pushed ${ref} and :production"
+
   deploy:
     name: Deploy hosted Paperclip
+    needs: build-and-push
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 30
     env:
       AWS_REGION: us-east-1
       INSTANCE_ID: ${{ vars.PAPERCLIP_DEPLOY_INSTANCE_ID || 'i-0084b5e08bf294cf5' }}
       DEPLOY_SCRIPT: /opt/paperclip/src/deploy/hosted/deploy-remote.sh
+      PAPERCLIP_IMAGE: ${{ needs.build-and-push.outputs.image }}
     steps:
       - name: Check deploy configuration
         env:
@@ -33,12 +103,29 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Login via Azure CLI
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Get ACR pull token
+        id: acr
+        run: |
+          ACR_NAME="$(echo "${{ secrets.REGISTRY_LOGIN_SERVER }}" | cut -d'.' -f1)"
+          TOKEN="$(az acr login --name "$ACR_NAME" --expose-token --output tsv --query accessToken)"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          echo "registry=${{ secrets.REGISTRY_LOGIN_SERVER }}" >> "$GITHUB_OUTPUT"
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-          role-duration-seconds: 14400
 
       - name: Wait for SSM agent
         run: |
@@ -59,32 +146,8 @@ jobs:
 
       - name: Deploy via SSM
         id: deploy
-        env:
-          ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
         run: |
           set -euo pipefail
-
-          creds_refreshed_at=0
-          refresh_aws_credentials() {
-            if [ -z "${AWS_WEB_IDENTITY_TOKEN_FILE:-}" ] || [ -z "$ROLE_ARN" ]; then
-              return 0
-            fi
-            local now
-            now="$(date +%s)"
-            if [ "$creds_refreshed_at" -ne 0 ] && [ $(( now - creds_refreshed_at )) -lt 2400 ]; then
-              return 0
-            fi
-            echo "Refreshing AWS credentials for long-running SSM poll"
-            read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN <<<"$(aws sts assume-role-with-web-identity \
-              --role-arn "$ROLE_ARN" \
-              --role-session-name "gha-deploy-poll-${GITHUB_RUN_ID}" \
-              --web-identity-token "$(cat "$AWS_WEB_IDENTITY_TOKEN_FILE")" \
-              --duration-seconds 14400 \
-              --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' \
-              --output text)"
-            export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-            creds_refreshed_at="$now"
-          }
 
           ssm_ping() {
             aws ssm describe-instance-information \
@@ -98,7 +161,6 @@ jobs:
             exit 1
           fi
 
-          # Drop stale deploy commands that block new ones (agent disconnect mid-build).
           STALE="$(aws ssm list-command-invocations \
             --instance-id "$INSTANCE_ID" \
             --details false \
@@ -109,21 +171,22 @@ jobs:
             aws ssm cancel-command --command-id "$stale_id" || true
           done
 
+          REMOTE_CMD="export PAPERCLIP_IMAGE='${PAPERCLIP_IMAGE}' ACR_REGISTRY='${{ steps.acr.outputs.registry }}' ACR_ACCESS_TOKEN='${{ steps.acr.outputs.token }}' && sudo -E bash ${DEPLOY_SCRIPT}"
           CMD_ID="$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
             --comment "GitHub Actions production deploy ${GITHUB_SHA}" \
-            --timeout-seconds 3600 \
-            --parameters commands="sudo bash ${DEPLOY_SCRIPT}" \
+            --timeout-seconds 900 \
+            --parameters commands="$REMOTE_CMD" \
             --query 'Command.CommandId' \
             --output text)"
           echo "command_id=${CMD_ID}" >> "$GITHUB_OUTPUT"
           echo "SSM CommandId=${CMD_ID}"
+          echo "Image: ${PAPERCLIP_IMAGE}"
 
-          deadline=$(( $(date +%s) + 3900 ))
+          deadline=$(( $(date +%s) + 840 ))
           pending_since=""
           while [ "$(date +%s)" -lt "$deadline" ]; do
-            refresh_aws_credentials
             PING="$(ssm_ping)"
             if [ "$PING" != "Online" ]; then
               echo "::error::SSM agent lost connectivity during deploy (${PING})"
@@ -149,29 +212,27 @@ jobs:
                   --output json
                 exit 1
                 ;;
-              Pending|InProgress)
-                if [ "$STATUS" = "Pending" ]; then
-                  pending_since="${pending_since:-$(date +%s)}"
-                  if [ $(( $(date +%s) - pending_since )) -gt 300 ]; then
-                    echo "::error::SSM command stuck Pending >5m — agent likely offline or queue blocked"
-                    exit 1
-                  fi
-                else
-                  pending_since=""
+              Pending)
+                pending_since="${pending_since:-$(date +%s)}"
+                if [ $(( $(date +%s) - pending_since )) -gt 300 ]; then
+                  echo "::error::SSM command stuck Pending >5m"
+                  exit 1
                 fi
                 ;;
+              InProgress)
+                pending_since=""
+                ;;
             esac
-            sleep 15
+            sleep 10
           done
 
-          refresh_aws_credentials
           FINAL_STATUS="$(aws ssm get-command-invocation \
             --command-id "$CMD_ID" \
             --instance-id "$INSTANCE_ID" \
             --query 'Status' \
             --output text)"
           if [ "$FINAL_STATUS" != "Success" ]; then
-            echo "::error::SSM deploy timed out waiting for command (last status: ${FINAL_STATUS})"
+            echo "::error::SSM deploy timed out (last status: ${FINAL_STATUS})"
             aws ssm get-command-invocation \
               --command-id "$CMD_ID" \
               --instance-id "$INSTANCE_ID" \
