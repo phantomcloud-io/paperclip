@@ -52,23 +52,28 @@ export function ConferenceRoomMultiplayer() {
   });
 
   const roomId = roomsQuery.data?.[0]?.id ?? null;
+  const roomReady = Boolean(roomId);
 
   const roomQuery = useQuery({
     queryKey: ["conference-room", roomId],
     queryFn: () => conferenceRoomsApi.get(roomId!),
-    enabled: Boolean(roomId),
+    enabled: roomReady,
   });
+
+  // Resolve room membership (getRoom) before loading history so the first
+  // messages fetch does not race ahead of host auto-enrollment.
+  const roomAccessReady = roomReady && roomQuery.isSuccess;
 
   const messagesQuery = useQuery({
     queryKey: ["conference-room-messages", roomId],
     queryFn: () => conferenceRoomsApi.listMessages(roomId!),
-    enabled: Boolean(roomId),
+    enabled: roomAccessReady,
   });
 
   const proposalsQuery = useQuery({
     queryKey: ["conference-room-proposals", roomId],
     queryFn: () => conferenceRoomsApi.listProposals(roomId!) as Promise<ProposalWithDecision[]>,
-    enabled: Boolean(roomId),
+    enabled: roomAccessReady,
   });
 
   const directoryQuery = useQuery({
@@ -116,6 +121,8 @@ export function ConferenceRoomMultiplayer() {
       } catch {
         setPresentParticipants([]);
       }
+      // Hydrate history once the live channel is up (covers missed initial fetch).
+      void invalidateRoom();
     });
 
     source.addEventListener("presence.joined", (event) => {
@@ -314,7 +321,13 @@ export function ConferenceRoomMultiplayer() {
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
           <div className="mx-auto flex max-w-3xl flex-col gap-3">
-            {messages.length === 0 ? (
+            {messagesQuery.isPending ? (
+              <p className="text-sm text-muted-foreground">Loading conversation…</p>
+            ) : messagesQuery.isError ? (
+              <p className="text-sm text-destructive">
+                {(messagesQuery.error as Error).message || "Failed to load conversation"}
+              </p>
+            ) : messages.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 No messages yet. Invite a company member and start the discussion.
               </p>

@@ -20,8 +20,8 @@ vpc_id: vpc-9b840ce1
 ec2_subnet_id: subnet-d4a5d9b3
 
 ec2_security_group_ids:
-  - sg-0474b72e073dd2299   # common-ports
-  - sg-05dcf4d5760081ab4   # developer access
+  - sg-0c6160f1cabdc217d   # paperclip-control-plane (80/443 public only)
+  - sg-05dcf4d5760081ab4   # developer access (SSH + dev services)
 
 allocate_elastic_ip: true
 

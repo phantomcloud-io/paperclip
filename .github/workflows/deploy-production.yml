@@ -71,17 +71,43 @@ jobs:
           echo "command_id=${CMD_ID}" >> "$GITHUB_OUTPUT"
           echo "SSM CommandId=${CMD_ID}"
 
-          if ! aws ssm wait command-executed \
+          deadline=$(( $(date +%s) + 3900 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            STATUS="$(aws ssm get-command-invocation \
+              --command-id "$CMD_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --query 'Status' \
+              --output text)"
+            echo "SSM status: ${STATUS}"
+            case "$STATUS" in
+              Success)
+                break
+                ;;
+              Failed|Cancelled|TimedOut|Cancelling)
+                echo "::error::SSM deploy command ended with status ${STATUS}"
+                aws ssm get-command-invocation \
+                  --command-id "$CMD_ID" \
+                  --instance-id "$INSTANCE_ID" \
+                  --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
+                  --output json
+                exit 1
+                ;;
+            esac
+            sleep 15
+          done
+
+          FINAL_STATUS="$(aws ssm get-command-invocation \
             --command-id "$CMD_ID" \
-            --instance-id "$INSTANCE_ID"; then
-            echo "::group::SSM command output"
+            --instance-id "$INSTANCE_ID" \
+            --query 'Status' \
+            --output text)"
+          if [ "$FINAL_STATUS" != "Success" ]; then
+            echo "::error::SSM deploy timed out waiting for command (last status: ${FINAL_STATUS})"
             aws ssm get-command-invocation \
               --command-id "$CMD_ID" \
               --instance-id "$INSTANCE_ID" \
               --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
               --output json
-            echo "::endgroup::"
-            echo "::error::SSM deploy command failed"
             exit 1
           fi
 

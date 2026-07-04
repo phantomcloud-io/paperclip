@@ -48,6 +48,30 @@ const SPLIT_MIN_PANE_PX = 280;
 const DEFAULT_CHAT_FRACTION = 2 / 3;
 
 
+const BOARD_ISSUE_STORAGE_PREFIX = "paperclip.boardChat.boardIssueId.";
+
+function readStoredBoardIssueId(companyId: string | null): string | null {
+  if (!companyId) return null;
+  try {
+    return sessionStorage.getItem(`${BOARD_ISSUE_STORAGE_PREFIX}${companyId}`);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredBoardIssueId(companyId: string | null, issueId: string | null) {
+  if (!companyId) return;
+  try {
+    const key = `${BOARD_ISSUE_STORAGE_PREFIX}${companyId}`;
+    if (issueId) {
+      sessionStorage.setItem(key, issueId);
+    } else {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // sessionStorage unavailable
+  }
+}
 /** Wrapped markdown in bubbles; pre/table scroll horizontally when needed. */
 const BOARD_CHAT_MARKDOWN_CLASS =
   "max-w-full overflow-visible [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto";
@@ -199,7 +223,9 @@ function BoardChatSolo() {
   const [streamingText, setStreamingText] = useState("");
   const [statusText, setStatusText] = useState("");
   const [errorText, setErrorText] = useState("");
-  const [boardIssueId, setBoardIssueId] = useState<string | null>(null);
+  const [boardIssueId, setBoardIssueId] = useState<string | null>(() =>
+    readStoredBoardIssueId(selectedCompanyId),
+  );
   const [elapsedSec, setElapsedSec] = useState(0);
   const [optimisticMessage, setOptimisticMessage] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -242,7 +268,7 @@ function BoardChatSolo() {
       if (boardIssueId) {
         queryClient.removeQueries({ queryKey: queryKeys.issues.comments(boardIssueId) });
       }
-      setBoardIssueId(null);
+      setBoardIssueId(readStoredBoardIssueId(selectedCompanyId));
       setStreamingText("");
       setStatusText("");
       setSending(false);
@@ -307,26 +333,30 @@ function BoardChatSolo() {
     return active?.title ?? null;
   }, [goals]);
 
-  // Find or detect the board operations issue
-  const { data: issues } = useQuery({
-    queryKey: queryKeys.issues.list(selectedCompanyId!),
-    queryFn: () => issuesApi.list(selectedCompanyId!),
+  // Find the standing Board Operations issue (targeted search, not full inbox).
+  const { data: boardIssues } = useQuery({
+    queryKey: [...queryKeys.issues.list(selectedCompanyId!), "board-operations"],
+    queryFn: () =>
+      issuesApi.list(selectedCompanyId!, {
+        q: "Board Operations",
+        status: "todo,in_progress,backlog,in_review,blocked",
+        limit: 10,
+      }),
     enabled: !!selectedCompanyId,
   });
 
   useEffect(() => {
-    if (!issues) {
-      setBoardIssueId(null);
-      return;
-    }
-    const boardIssue = issues.find(
+    if (!boardIssues) return;
+    const boardIssue = boardIssues.find(
       (i) => i.title === "Board Operations" && i.status !== "done" && i.status !== "cancelled",
     );
-    setBoardIssueId(boardIssue?.id ?? null);
-  }, [issues]);
+    const nextId = boardIssue?.id ?? null;
+    setBoardIssueId(nextId);
+    writeStoredBoardIssueId(selectedCompanyId, nextId);
+  }, [boardIssues, selectedCompanyId]);
 
   // Fetch comments for the board issue
-  const { data: comments } = useQuery({
+  const { data: comments, isPending: commentsLoading } = useQuery({
     queryKey: queryKeys.issues.comments(boardIssueId ?? ""),
     queryFn: () => issuesApi.listComments(boardIssueId!),
     enabled: !!boardIssueId,
@@ -613,6 +643,7 @@ function BoardChatSolo() {
                 setStatusText(event.text);
               } else if (event.type === "start" && event.issueId) {
                 setBoardIssueId(event.issueId);
+                writeStoredBoardIssueId(selectedCompanyId, event.issueId);
               } else if (event.type === "error") {
                 setErrorText(
                   event.message ||
@@ -621,6 +652,8 @@ function BoardChatSolo() {
                 setStatusText("");
               } else if (event.type === "done") {
                 if (event.issueId) {
+                  setBoardIssueId(event.issueId);
+                  writeStoredBoardIssueId(selectedCompanyId, event.issueId);
                   queryClient.invalidateQueries({
                     queryKey: queryKeys.issues.comments(event.issueId),
                   });
@@ -749,6 +782,10 @@ function BoardChatSolo() {
                    timer fires, so the animation is guaranteed to be
                    visible even while agent/goal data is still loading. */}
               {!welcomeRevealed && <TypingBubble />}
+
+              {boardIssueId && commentsLoading && sortedComments.length === 0 ? (
+                <p className="text-sm text-muted-foreground pl-1">Loading conversation…</p>
+              ) : null}
 
               {welcomeRevealed && ceoAgent && selectedCompany && (() => {
                 const ceoName = ceoAgent.name;
