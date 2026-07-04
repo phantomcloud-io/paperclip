@@ -606,6 +606,7 @@ export type {
 export type {
   Room,
   RoomMember,
+  RoomParticipant,
   RoomMessage,
   Proposal,
   ProposalApproval,

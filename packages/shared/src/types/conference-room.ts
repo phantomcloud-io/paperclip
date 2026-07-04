@@ -33,6 +33,18 @@ export interface RoomMember {
   leftAt: Date | string | null;
 }
 
+export interface RoomParticipant {
+  id: string;
+  roomId: string;
+  companyId: string;
+  participantType: string;
+  userId: string | null;
+  agentId: string | null;
+  role: string;
+  joinedAt: Date | string;
+  leftAt: Date | string | null;
+}
+
 export interface RoomMessage {
   id: string;
   roomId: string;
@@ -103,6 +115,7 @@ export interface DecisionAssignment {
 
 export interface RoomDetail extends Room {
   members: RoomMember[];
+  participants: RoomParticipant[];
 }
 
 export interface DecisionDetail extends Decision {

@@ -208,6 +208,9 @@ export {
   ROOM_KINDS,
   ROOM_STATUSES,
   ROOM_MEMBER_ROLES,
+  ROOM_PARTICIPANT_TYPES,
+  ROOM_PARTICIPANT_ROLES,
+  CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
   ROOM_MESSAGE_AUTHOR_TYPES,
   PROPOSAL_STATUSES,
   PROPOSAL_SOURCES,
@@ -945,6 +948,7 @@ export type {
   ProviderQuotaResult,
   Room,
   RoomMember,
+  RoomParticipant,
   RoomMessage,
   Proposal,
   ProposalApproval,
@@ -1078,6 +1082,7 @@ export {
 
 export {
   createRoomMessageSchema,
+  createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
   createProposalSchema,
   updateProposalSchema,
@@ -1085,6 +1090,7 @@ export {
   recordDecisionSchema,
   assignDecisionSchema,
   type CreateRoomMessage,
+  type CreateAgentRoomMessage,
   type InviteRoomMember,
   type CreateProposal,
   type UpdateProposal,

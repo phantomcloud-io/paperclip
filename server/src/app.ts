@@ -247,7 +247,7 @@ export async function createApp(
   api.use(executionWorkspaceRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(goalRoutes(db));
   api.use(boardChatRoutes(db, { deploymentMode: opts.deploymentMode }));
-  api.use(conferenceRoomRoutes(db));
+  api.use(conferenceRoomRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(companyIntegrationRoutes(db));
   api.use(approvalRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(secretRoutes(db));

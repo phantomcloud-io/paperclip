@@ -911,6 +911,13 @@
       "when": 1783120000000,
       "tag": "0129_company_integrations",
       "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1783200000000,
+      "tag": "0130_conference_room_r2a_participants",
+      "breakpoints": true
     }
   ]
 }

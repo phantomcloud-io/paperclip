@@ -105,6 +105,7 @@ import {
   respondIssueThreadInteractionSchema,
   // Conference rooms
   createRoomMessageSchema,
+  createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
   createProposalSchema,
   updateProposalSchema,
@@ -2759,6 +2760,18 @@ registry.registerPath({
   request: {
     params: z.object({ roomId: z.string().uuid() }),
     body: jsonBody(createRoomMessageSchema),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/conference-rooms/{roomId}/agent-messages",
+  tags: ["conference-rooms"],
+  summary: "Post an agent-authored room message",
+  request: {
+    params: z.object({ roomId: z.string().uuid() }),
+    body: jsonBody(createAgentRoomMessageSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });

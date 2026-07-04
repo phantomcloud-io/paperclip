@@ -10,10 +10,13 @@ import {
   proposals,
   roomMembers,
   roomMessages,
+  roomParticipants,
   rooms,
+  issues as issuesTable,
 } from "@paperclipai/db";
 import type {
   AssignDecision,
+  CreateAgentRoomMessage,
   CreateProposal,
   CreateRoomMessage,
   InviteRoomMember,
@@ -21,10 +24,29 @@ import type {
   SubmitProposalApproval,
   UpdateProposal,
 } from "@paperclipai/shared";
+import { CONFERENCE_ROOM_MESSAGE_WAKE_REASON } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
 import { publishRoomLiveEvent } from "./room-live-events.js";
+
+type ConferenceRoomWakeup = (
+  agentId: string,
+  opts: {
+    source?: "timer" | "assignment" | "on_demand" | "automation";
+    triggerDetail?: "manual" | "ping" | "callback" | "system";
+    reason?: string | null;
+    payload?: Record<string, unknown> | null;
+    idempotencyKey?: string | null;
+    requestedByActorType?: "user" | "agent" | "system";
+    requestedByActorId?: string | null;
+    contextSnapshot?: Record<string, unknown>;
+  },
+) => Promise<unknown>;
+
+type ConferenceRoomServiceDeps = {
+  enqueueWakeup?: ConferenceRoomWakeup;
+};
 
 const DEFAULT_ROOM_TITLE = "Conference Room";
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
@@ -33,6 +55,7 @@ type ActorContext = {
   actorType: "user" | "agent" | "system";
   actorId: string;
   userId: string | null;
+  agentId?: string | null;
   membershipRole: string | null;
   isLocalImplicit: boolean;
 };
@@ -42,7 +65,7 @@ function isOwnerOrAdmin(actor: ActorContext): boolean {
   return actor.membershipRole != null && OWNER_ADMIN_ROLES.has(actor.membershipRole);
 }
 
-export function conferenceRoomService(db: Db) {
+export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = {}) {
   const issues = issueService(db);
 
   async function requireActiveCompanyMember(companyId: string, userId: string) {
@@ -109,6 +132,157 @@ export function conferenceRoomService(db: Db) {
       .from(roomMembers)
       .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
       .orderBy(asc(roomMembers.joinedAt));
+  }
+
+  async function listActiveParticipants(roomId: string) {
+    return db
+      .select()
+      .from(roomParticipants)
+      .where(and(eq(roomParticipants.roomId, roomId), isNull(roomParticipants.leftAt)))
+      .orderBy(asc(roomParticipants.joinedAt));
+  }
+
+  async function getActiveAgentParticipant(roomId: string, agentId: string) {
+    return db
+      .select()
+      .from(roomParticipants)
+      .where(
+        and(
+          eq(roomParticipants.roomId, roomId),
+          eq(roomParticipants.agentId, agentId),
+          eq(roomParticipants.participantType, "agent"),
+          isNull(roomParticipants.leftAt),
+        ),
+      )
+      .then((rows) => rows[0] ?? null);
+  }
+
+  async function ensureCeoParticipant(
+    room: typeof rooms.$inferSelect,
+    actor: ActorContext,
+  ) {
+    const ceo = await findCeoAgent(room.companyId);
+    const existing = await getActiveAgentParticipant(room.id, ceo.id);
+    if (existing) return existing;
+
+    const prior = await db
+      .select()
+      .from(roomParticipants)
+      .where(and(eq(roomParticipants.roomId, room.id), eq(roomParticipants.agentId, ceo.id)))
+      .then((rows) => rows[0] ?? null);
+
+    if (prior) {
+      const [reactivated] = await db
+        .update(roomParticipants)
+        .set({ leftAt: null, joinedAt: new Date(), role: "facilitator" })
+        .where(eq(roomParticipants.id, prior.id))
+        .returning();
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_participant.seeded",
+        entityType: "room",
+        entityId: room.id,
+        details: { agentId: ceo.id, reactivated: true },
+      });
+      return reactivated;
+    }
+
+    const [participant] = await db
+      .insert(roomParticipants)
+      .values({
+        roomId: room.id,
+        companyId: room.companyId,
+        participantType: "agent",
+        agentId: ceo.id,
+        role: "facilitator",
+      })
+      .returning();
+
+    await logActivity(db, {
+      companyId: room.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room_participant.seeded",
+      entityType: "room",
+      entityId: room.id,
+      details: { agentId: ceo.id },
+    });
+    return participant;
+  }
+
+  async function ensureStandingIssue(
+    room: typeof rooms.$inferSelect,
+    ceo: typeof agents.$inferSelect,
+  ) {
+    if (room.standingIssueId) {
+      const existing = await db
+        .select({ id: issuesTable.id })
+        .from(issuesTable)
+        .where(
+          and(eq(issuesTable.id, room.standingIssueId), eq(issuesTable.companyId, room.companyId)),
+        )
+        .then((rows) => rows[0] ?? null);
+      if (existing) return room.standingIssueId;
+    }
+
+    const issue = await issues.create(room.companyId, {
+      title: `${room.title} facilitator`,
+      description: [
+        "Standing issue for Conference Room CEO facilitation.",
+        "",
+        `Room ID: ${room.id}`,
+      ].join("\n"),
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: ceo.id,
+      originKind: "conference_room_standing",
+      originId: room.id,
+    });
+
+    const [updatedRoom] = await db
+      .update(rooms)
+      .set({ standingIssueId: issue.id, updatedAt: new Date() })
+      .where(eq(rooms.id, room.id))
+      .returning();
+
+    return updatedRoom.standingIssueId ?? issue.id;
+  }
+
+  async function wakeCeoForHumanMessage(input: {
+    room: typeof rooms.$inferSelect;
+    message: typeof roomMessages.$inferSelect;
+    actor: ActorContext;
+  }) {
+    if (!deps.enqueueWakeup) return;
+
+    const ceo = await findCeoAgent(input.room.companyId);
+    await ensureCeoParticipant(input.room, input.actor);
+    const standingIssueId = await ensureStandingIssue(input.room, ceo);
+
+    void deps
+      .enqueueWakeup(ceo.id, {
+        source: "automation",
+        triggerDetail: "system",
+        reason: CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
+        idempotencyKey: `conference_room_message:${input.message.id}`,
+        payload: {
+          issueId: standingIssueId,
+          roomId: input.room.id,
+          roomMessageId: input.message.id,
+        },
+        requestedByActorType: input.actor.actorType,
+        requestedByActorId: input.actor.actorId,
+        contextSnapshot: {
+          issueId: standingIssueId,
+          taskId: standingIssueId,
+          wakeReason: CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
+          roomId: input.room.id,
+          roomMessageId: input.message.id,
+        },
+      })
+      .catch(() => undefined);
   }
 
   async function ensureMember(
@@ -258,9 +432,12 @@ export function conferenceRoomService(db: Db) {
       if (existing.length === 0) {
         const room = await thisCreateDefaultRoom(companyId, actor);
         existing = [room];
-      } else if (actor.userId && (actor.isLocalImplicit || isOwnerOrAdmin(actor))) {
-        const defaultRoom = existing[0]!;
-        await ensureMember(defaultRoom, actor.userId, "host", actor);
+      } else {
+        await ensureCeoParticipant(existing[0]!, actor);
+        if (actor.userId && (actor.isLocalImplicit || isOwnerOrAdmin(actor))) {
+          const defaultRoom = existing[0]!;
+          await ensureMember(defaultRoom, actor.userId, "host", actor);
+        }
       }
 
       return existing;
@@ -268,8 +445,10 @@ export function conferenceRoomService(db: Db) {
 
     getRoom: async (roomId: string, actor: ActorContext) => {
       const room = await assertRoomAccess(roomId, actor);
+      await ensureCeoParticipant(room, actor);
       const members = await listActiveMembers(roomId);
-      return { ...room, members };
+      const participants = await listActiveParticipants(roomId);
+      return { ...room, members, participants };
     },
 
     inviteMember: async (roomId: string, data: InviteRoomMember, actor: ActorContext) => {
@@ -355,6 +534,58 @@ export function conferenceRoomService(db: Db) {
         entityType: "room_message",
         entityId: message.id,
         details: { roomId },
+      });
+      await wakeCeoForHumanMessage({ room, message, actor });
+      return message;
+    },
+
+    postAgentMessage: async (
+      roomId: string,
+      data: CreateAgentRoomMessage,
+      actor: ActorContext,
+    ) => {
+      if (actor.actorType !== "agent" || !actor.agentId) {
+        throw forbidden("Agent access required");
+      }
+      const room = await getRoomOrThrow(roomId);
+      const agentRow = await db
+        .select({ companyId: agents.companyId })
+        .from(agents)
+        .where(eq(agents.id, actor.agentId))
+        .then((rows) => rows[0] ?? null);
+      if (!agentRow || agentRow.companyId !== room.companyId) {
+        throw forbidden("Agent cannot post to this room");
+      }
+      const participant = await getActiveAgentParticipant(roomId, actor.agentId);
+      if (!participant) {
+        throw forbidden("Active room participant required");
+      }
+
+      const [message] = await db
+        .insert(roomMessages)
+        .values({
+          roomId,
+          companyId: room.companyId,
+          authorType: "agent",
+          authorAgentId: actor.agentId,
+          body: data.body,
+        })
+        .returning();
+
+      publishRoomLiveEvent({
+        roomId,
+        companyId: room.companyId,
+        type: "message.created",
+        payload: { message },
+      });
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_message.created",
+        entityType: "room_message",
+        entityId: message.id,
+        details: { roomId, authorType: "agent" },
       });
       return message;
     },
@@ -659,6 +890,8 @@ export function conferenceRoomService(db: Db) {
     if (actor.userId) {
       await ensureMember(room, actor.userId, "host", actor);
     }
+
+    await ensureCeoParticipant(room, actor);
 
     await logActivity(db, {
       companyId,

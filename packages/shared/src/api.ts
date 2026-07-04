@@ -46,6 +46,7 @@ export const API = {
   conferenceRoomMembers: `${API_PREFIX}/conference-rooms/:roomId/members`,
   conferenceRoomMember: `${API_PREFIX}/conference-rooms/:roomId/members/:userId`,
   conferenceRoomMessages: `${API_PREFIX}/conference-rooms/:roomId/messages`,
+  conferenceRoomAgentMessages: `${API_PREFIX}/conference-rooms/:roomId/agent-messages`,
   conferenceRoomLive: `${API_PREFIX}/conference-rooms/:roomId/live`,
   conferenceRoomProposals: `${API_PREFIX}/conference-rooms/:roomId/proposals`,
   proposal: `${API_PREFIX}/proposals/:proposalId`,

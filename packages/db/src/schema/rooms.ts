@@ -32,6 +32,31 @@ export const rooms = pgTable(
   }),
 );
 
+export const roomParticipants = pgTable(
+  "room_participants",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    roomId: uuid("room_id")
+      .notNull()
+      .references(() => rooms.id, { onDelete: "cascade" }),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    participantType: text("participant_type").notNull(),
+    userId: text("user_id"),
+    agentId: uuid("agent_id").references(() => agents.id, { onDelete: "cascade" }),
+    role: text("role").notNull().default("facilitator"),
+    joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+    leftAt: timestamp("left_at", { withTimezone: true }),
+  },
+  (table) => ({
+    roomIdx: index("room_participants_room_idx").on(table.roomId),
+    companyIdx: index("room_participants_company_idx").on(table.companyId),
+    roomAgentUq: uniqueIndex("room_participants_room_agent_uq").on(table.roomId, table.agentId),
+    roomUserUq: uniqueIndex("room_participants_room_user_uq").on(table.roomId, table.userId),
+  }),
+);
+
 export const roomMembers = pgTable(
   "room_members",
   {

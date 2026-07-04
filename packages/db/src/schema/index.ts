@@ -12,6 +12,7 @@ export { cliAuthChallenges } from "./cli_auth_challenges.js";
 export { companyMemberships } from "./company_memberships.js";
 export {
   rooms,
+  roomParticipants,
   roomMembers,
   roomMessages,
   proposals,

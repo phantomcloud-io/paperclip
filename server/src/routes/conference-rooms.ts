@@ -5,6 +5,7 @@ import type { Db } from "@paperclipai/db";
 import { authUsers, decisions, proposals, rooms } from "@paperclipai/db";
 import {
   assignDecisionSchema,
+  createAgentRoomMessageSchema,
   createProposalSchema,
   createRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -14,10 +15,11 @@ import {
   type RoomPresenceParticipant,
 } from "@paperclipai/shared";
 import { conferenceRoomService } from "../services/conference-rooms.js";
+import { heartbeatService, type HeartbeatServiceOptions } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { subscribeRoomLiveEvents } from "../services/room-live-events.js";
 import { joinRoomPresence, leaveRoomPresence } from "../services/room-presence.js";
-import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { notFound } from "../errors.js";
 import type { Response } from "express";
 
@@ -28,7 +30,7 @@ type MembershipLike = {
 };
 
 function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string) {
-  assertBoard(req);
+  assertBoardOrAgent(req);
   assertCompanyAccess(req, companyId);
   const info = getActorInfo(req);
   const memberships = (req.actor.type === "board" ? req.actor.memberships : null) as
@@ -42,6 +44,28 @@ function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string
     actorType: info.actorType === "agent" ? ("agent" as const) : ("user" as const),
     actorId: info.actorId,
     userId: info.actorType === "user" ? info.actorId : null,
+    agentId: info.actorType === "agent" ? info.agentId : null,
+    membershipRole: membership?.membershipRole ?? null,
+    isLocalImplicit,
+  };
+}
+
+function resolveBoardActor(req: Parameters<typeof getActorInfo>[0], companyId: string) {
+  assertBoard(req);
+  assertCompanyAccess(req, companyId);
+  const info = getActorInfo(req);
+  const memberships = (req.actor.type === "board" ? req.actor.memberships : null) as
+    | MembershipLike[]
+    | null
+    | undefined;
+  const membership = memberships?.find((item) => item.companyId === companyId) ?? null;
+  const isLocalImplicit = req.actor.type === "board" && req.actor.source === "local_implicit";
+
+  return {
+    actorType: "user" as const,
+    actorId: info.actorId,
+    userId: info.actorId,
+    agentId: null,
     membershipRole: membership?.membershipRole ?? null,
     isLocalImplicit,
   };
@@ -89,14 +113,18 @@ async function loadDecision(db: Db, decisionId: string) {
   return decision;
 }
 
-export function conferenceRoomRoutes(db: Db) {
+export function conferenceRoomRoutes(
+  db: Db,
+  opts: HeartbeatServiceOptions = {},
+) {
   const router = Router();
-  const service = conferenceRoomService(db);
+  const heartbeat = heartbeatService(db, { pluginWorkerManager: opts.pluginWorkerManager });
+  const service = conferenceRoomService(db, { enqueueWakeup: heartbeat.wakeup });
 
   router.get("/companies/:companyId/conference-rooms", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const companyId = req.params.companyId as string;
-    const actor = resolveActor(req, companyId);
+    const actor = resolveBoardActor(req, companyId);
     const result = await service.listRooms(companyId, actor);
     res.json(result);
   });
@@ -105,7 +133,7 @@ export function conferenceRoomRoutes(db: Db) {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     const detail = await service.getRoom(roomId, actor);
     res.json(detail);
   });
@@ -115,7 +143,7 @@ export function conferenceRoomRoutes(db: Db) {
     const roomId = req.params.roomId as string;
     const body = inviteRoomMemberSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     const member = await service.inviteMember(roomId, body, actor);
     res.status(201).json(member);
   });
@@ -125,7 +153,7 @@ export function conferenceRoomRoutes(db: Db) {
     const roomId = req.params.roomId as string;
     const userId = req.params.userId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     const member = await service.removeMember(roomId, userId, actor);
     res.json(member);
   });
@@ -134,7 +162,7 @@ export function conferenceRoomRoutes(db: Db) {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     const limit = req.query.limit ? Number(req.query.limit) : 100;
     const messages = await service.listMessages(roomId, actor, Number.isFinite(limit) ? limit : 100);
     res.json(messages);
@@ -145,8 +173,18 @@ export function conferenceRoomRoutes(db: Db) {
     const roomId = req.params.roomId as string;
     const body = createRoomMessageSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     const message = await service.postMessage(roomId, body, actor);
+    res.status(201).json(message);
+  });
+
+  router.post("/conference-rooms/:roomId/agent-messages", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = createAgentRoomMessageSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveActor(req, room.companyId);
+    const message = await service.postAgentMessage(roomId, body, actor);
     res.status(201).json(message);
   });
 
@@ -154,7 +192,7 @@ export function conferenceRoomRoutes(db: Db) {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     await service.getRoom(roomId, actor);
 
     const connectionId = randomUUID();
@@ -206,7 +244,7 @@ export function conferenceRoomRoutes(db: Db) {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     const result = await service.listRoomProposals(roomId, actor);
     res.json(result);
   });
@@ -216,7 +254,7 @@ export function conferenceRoomRoutes(db: Db) {
     const roomId = req.params.roomId as string;
     const body = createProposalSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveActor(req, room.companyId);
+    const actor = resolveBoardActor(req, room.companyId);
     const proposal = await service.createProposal(roomId, body, actor);
     res.status(201).json(proposal);
   });
@@ -226,7 +264,7 @@ export function conferenceRoomRoutes(db: Db) {
     const proposalId = req.params.proposalId as string;
     const body = updateProposalSchema.parse(req.body);
     const proposal = await loadProposal(db, proposalId);
-    const actor = resolveActor(req, proposal.companyId);
+    const actor = resolveBoardActor(req, proposal.companyId);
     const updated = await service.updateProposal(proposalId, body, actor);
     res.json(updated);
   });
@@ -236,7 +274,7 @@ export function conferenceRoomRoutes(db: Db) {
     const proposalId = req.params.proposalId as string;
     const body = submitProposalApprovalSchema.parse(req.body);
     const proposal = await loadProposal(db, proposalId);
-    const actor = resolveActor(req, proposal.companyId);
+    const actor = resolveBoardActor(req, proposal.companyId);
     const result = await service.submitApproval(proposalId, body, actor);
     res.status(201).json(result);
   });
@@ -246,7 +284,7 @@ export function conferenceRoomRoutes(db: Db) {
     const proposalId = req.params.proposalId as string;
     const note = typeof req.body?.note === "string" ? req.body.note : null;
     const proposal = await loadProposal(db, proposalId);
-    const actor = resolveActor(req, proposal.companyId);
+    const actor = resolveBoardActor(req, proposal.companyId);
     const result = await service.rejectProposal(proposalId, actor, note);
     res.json(result);
   });
@@ -256,7 +294,7 @@ export function conferenceRoomRoutes(db: Db) {
     const proposalId = req.params.proposalId as string;
     const body = recordDecisionSchema.parse(req.body ?? {});
     const proposal = await loadProposal(db, proposalId);
-    const actor = resolveActor(req, proposal.companyId);
+    const actor = resolveBoardActor(req, proposal.companyId);
     const decision = await service.recordDecision(proposalId, body, actor);
     res.status(201).json(decision);
   });
@@ -265,7 +303,7 @@ export function conferenceRoomRoutes(db: Db) {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const decisionId = req.params.decisionId as string;
     const decision = await loadDecision(db, decisionId);
-    const actor = resolveActor(req, decision.companyId);
+    const actor = resolveBoardActor(req, decision.companyId);
     const detail = await service.getDecision(decisionId, actor);
     res.json(detail);
   });
@@ -275,7 +313,7 @@ export function conferenceRoomRoutes(db: Db) {
     const decisionId = req.params.decisionId as string;
     const body = assignDecisionSchema.parse(req.body ?? {});
     const decision = await loadDecision(db, decisionId);
-    const actor = resolveActor(req, decision.companyId);
+    const actor = resolveBoardActor(req, decision.companyId);
     const result = await service.assignToCeo(decisionId, body, actor);
     res.status(201).json(result);
   });

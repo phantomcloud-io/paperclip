@@ -8,6 +8,10 @@ export const createRoomMessageSchema = z.object({
   body: z.string().trim().min(1).max(20_000),
 }).strict();
 
+export const createAgentRoomMessageSchema = z.object({
+  body: z.string().trim().min(1).max(20_000),
+}).strict();
+
 export const inviteRoomMemberSchema = z.object({
   userId: z.string().trim().min(1),
   role: z.enum(ROOM_MEMBER_ROLES).optional().default("member"),
@@ -41,6 +45,7 @@ export const assignDecisionSchema = z.object({
 }).strict();
 
 export type CreateRoomMessage = z.infer<typeof createRoomMessageSchema>;
+export type CreateAgentRoomMessage = z.infer<typeof createAgentRoomMessageSchema>;
 export type InviteRoomMember = z.infer<typeof inviteRoomMemberSchema>;
 export type CreateProposal = z.infer<typeof createProposalSchema>;
 export type UpdateProposal = z.infer<typeof updateProposalSchema>;

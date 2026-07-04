@@ -268,6 +268,7 @@ export const ISSUE_ORIGIN_KINDS = [
   "task_watchdog",
   TASK_WATCHDOG_PRODUCT_BUG_ORIGIN_KIND,
   "conference_room_decision",
+  "conference_room_standing",
 ] as const;
 export type BuiltInIssueOriginKind = (typeof ISSUE_ORIGIN_KINDS)[number];
 export type PluginIssueOriginKind = `plugin:${string}`;
@@ -814,6 +815,14 @@ export type RoomStatus = (typeof ROOM_STATUSES)[number];
 
 export const ROOM_MEMBER_ROLES = ["host", "member", "guest"] as const;
 export type RoomMemberRole = (typeof ROOM_MEMBER_ROLES)[number];
+
+export const ROOM_PARTICIPANT_TYPES = ["human", "agent"] as const;
+export type RoomParticipantType = (typeof ROOM_PARTICIPANT_TYPES)[number];
+
+export const ROOM_PARTICIPANT_ROLES = ["facilitator", "advisor"] as const;
+export type RoomParticipantRole = (typeof ROOM_PARTICIPANT_ROLES)[number];
+
+export const CONFERENCE_ROOM_MESSAGE_WAKE_REASON = "conference_room_message" as const;
 
 export const ROOM_MESSAGE_AUTHOR_TYPES = ["user", "agent", "system"] as const;
 export type RoomMessageAuthorType = (typeof ROOM_MESSAGE_AUTHOR_TYPES)[number];

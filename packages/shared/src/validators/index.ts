@@ -640,6 +640,7 @@ export {
 
 export {
   createRoomMessageSchema,
+  createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
   createProposalSchema,
   updateProposalSchema,
@@ -647,6 +648,7 @@ export {
   recordDecisionSchema,
   assignDecisionSchema,
   type CreateRoomMessage,
+  type CreateAgentRoomMessage,
   type InviteRoomMember,
   type CreateProposal,
   type UpdateProposal,

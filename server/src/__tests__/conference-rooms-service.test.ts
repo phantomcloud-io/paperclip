@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mockLogActivity = vi.hoisted(() => vi.fn());
 const mockPublishRoomLiveEvent = vi.hoisted(() => vi.fn());
 const mockIssueCreate = vi.hoisted(() => vi.fn());
+const mockEnqueueWakeup = vi.hoisted(() => vi.fn());
 
 vi.mock("../services/activity-log.js", () => ({
   logActivity: mockLogActivity,
@@ -24,6 +25,7 @@ function createMemoryDb() {
   const tables = {
     rooms: [] as Row[],
     roomMembers: [] as Row[],
+    roomParticipants: [] as Row[],
     roomMessages: [] as Row[],
     proposals: [] as Row[],
     proposalApprovals: [] as Row[],
@@ -32,6 +34,7 @@ function createMemoryDb() {
     decisionAssignments: [] as Row[],
     companyMemberships: [] as Row[],
     agents: [] as Row[],
+    issues: [] as Row[],
   };
 
   function matches(row: Row, where: Row) {
@@ -138,6 +141,8 @@ vi.mock("@paperclipai/db", () => ({
     "status",
     "standingIssueId",
     "createdByUserId",
+    "createdAt",
+    "updatedAt",
   ]),
   roomMembers: table("roomMembers", [
     "id",
@@ -148,15 +153,28 @@ vi.mock("@paperclipai/db", () => ({
     "joinedAt",
     "leftAt",
   ]),
+  roomParticipants: table("roomParticipants", [
+    "id",
+    "roomId",
+    "companyId",
+    "participantType",
+    "userId",
+    "agentId",
+    "role",
+    "joinedAt",
+    "leftAt",
+  ]),
   roomMessages: table("roomMessages", [
     "id",
     "roomId",
     "companyId",
     "authorType",
     "authorUserId",
+    "authorAgentId",
     "body",
     "createdAt",
   ]),
+  issues: table("issues", ["id", "companyId"]),
   proposals: table("proposals", [
     "id",
     "companyId",
@@ -228,11 +246,160 @@ vi.mock("drizzle-orm", () => ({
 describe("conferenceRoomService", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockEnqueueWakeup.mockResolvedValue(null);
     mockIssueCreate.mockResolvedValue({
       id: "issue-1",
       identifier: "PHA-900",
       title: "Ship v2",
     });
+  });
+
+  it("seeds CEO participant when creating the default room", async () => {
+    const db = createMemoryDb();
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+
+    const rooms = await service.listRooms("company-1", {
+      actorType: "user",
+      actorId: "owner-1",
+      userId: "owner-1",
+      membershipRole: "owner",
+      isLocalImplicit: true,
+    });
+
+    expect(rooms).toHaveLength(1);
+    expect(db._tables.roomParticipants).toHaveLength(1);
+    expect(db._tables.roomParticipants[0]).toMatchObject({
+      roomId: rooms[0]!.id,
+      participantType: "agent",
+      agentId: "ceo-1",
+      role: "facilitator",
+    });
+  });
+
+  it("wakes CEO after a human posts a room message", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: null,
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomMembers.push({
+      id: "rm-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      userId: "owner-1",
+      role: "host",
+      leftAt: null,
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+
+    mockIssueCreate.mockResolvedValueOnce({
+      id: "standing-issue-1",
+      identifier: "PHA-901",
+      title: "Conference Room facilitator",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any, { enqueueWakeup: mockEnqueueWakeup });
+
+    const message = await service.postMessage(
+      "room-1",
+      { body: "Status update?" },
+      {
+        actorType: "user",
+        actorId: "owner-1",
+        userId: "owner-1",
+        membershipRole: "owner",
+        isLocalImplicit: false,
+      },
+    );
+
+    expect(message.authorType).toBe("user");
+    expect(mockEnqueueWakeup).toHaveBeenCalledWith(
+      "ceo-1",
+      expect.objectContaining({
+        reason: "conference_room_message",
+        contextSnapshot: expect.objectContaining({
+          roomId: "room-1",
+          roomMessageId: message.id,
+          issueId: "standing-issue-1",
+        }),
+      }),
+    );
+    expect(db._tables.rooms[0]?.standingIssueId).toBe("standing-issue-1");
+  });
+
+  it("persists agent replies with authorType agent and broadcasts SSE", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: "standing-issue-1",
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomParticipants.push({
+      id: "rp-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      participantType: "agent",
+      agentId: "ceo-1",
+      role: "facilitator",
+      leftAt: null,
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+
+    const message = await service.postAgentMessage(
+      "room-1",
+      { body: "Here is the latest status." },
+      {
+        actorType: "agent",
+        actorId: "ceo-1",
+        userId: null,
+        agentId: "ceo-1",
+        membershipRole: null,
+        isLocalImplicit: false,
+      },
+    );
+
+    expect(message).toMatchObject({
+      authorType: "agent",
+      authorAgentId: "ceo-1",
+      body: "Here is the latest status.",
+    });
+    expect(mockPublishRoomLiveEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roomId: "room-1",
+        type: "message.created",
+      }),
+    );
   });
 
   it("forbids operator from assigning to CEO", async () => {
