@@ -109,6 +109,7 @@ import {
   type RealizedExecutionWorkspace,
   sanitizeRuntimeServiceBaseEnv,
 } from "./workspace-runtime.js";
+import { attachObserveModeRunMetadata, isPhantomAgentAdapter } from "./phantom-run-metadata.js";
 import { issueService } from "./issues.js";
 import {
   buildIssueMonitorClearedPatch,
@@ -9535,6 +9536,25 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
 
     const runtime = await ensureRuntimeState(agent);
     const context = parseObject(run.contextSnapshot);
+    if (isPhantomAgentAdapter(agent.adapterType)) {
+      try {
+        await attachObserveModeRunMetadata(db, context, {
+          companyId: agent.companyId,
+          agentId: agent.id,
+          wakeupRequestId: run.wakeupRequestId ?? null,
+        });
+      } catch (err) {
+        logger.warn(
+          {
+            runId: run.id,
+            agentId: agent.id,
+            adapterType: agent.adapterType,
+            err,
+          },
+          "failed to attach observe-mode run metadata",
+        );
+      }
+    }
     const taskKey = deriveTaskKeyWithHeartbeatFallback(context, null);
     const sessionCodec = getAdapterSessionCodec(agent.adapterType);
     const issueId = readNonEmptyString(context.issueId);
