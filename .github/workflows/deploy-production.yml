@@ -1,0 +1,80 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy hosted Paperclip
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check deploy secrets
+        env:
+          HOST: ${{ secrets.PAPERCLIP_DEPLOY_HOST }}
+          USER: ${{ secrets.PAPERCLIP_DEPLOY_USER }}
+          KEY: ${{ secrets.PAPERCLIP_DEPLOY_SSH_KEY }}
+        run: |
+          missing=0
+          for name in HOST USER KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret PAPERCLIP_DEPLOY_${name}"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Add secrets in GitHub → Settings → Secrets and variables → Actions:"
+            echo "  PAPERCLIP_DEPLOY_HOST     (e.g. 34.233.37.103 or paperclip.phantomagent.io)"
+            echo "  PAPERCLIP_DEPLOY_USER     (e.g. ubuntu)"
+            echo "  PAPERCLIP_DEPLOY_SSH_KEY  (private key authorized on the host)"
+            exit 1
+          fi
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.PAPERCLIP_DEPLOY_HOST }}
+          username: ${{ secrets.PAPERCLIP_DEPLOY_USER }}
+          key: ${{ secrets.PAPERCLIP_DEPLOY_SSH_KEY }}
+          port: 22
+          command_timeout: 40m
+          script_stop: true
+          # Host may be busy during docker build; keep the session alive.
+          keepalive_interval: 30s
+          script: |
+            set -euo pipefail
+            INSTALL_DIR="${PAPERCLIP_INSTALL_DIR:-/opt/paperclip/src}"
+            GIT_KEY="${PAPERCLIP_GIT_SSH_KEY:-/home/ubuntu/.ssh/github_phantom}"
+            export GIT_SSH_COMMAND="ssh -i ${GIT_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+
+            # Pull first so we run the latest deploy-remote.sh from production.
+            cd "$INSTALL_DIR"
+            sudo -u ubuntu --preserve-env=GIT_SSH_COMMAND git fetch origin production
+            sudo -u ubuntu --preserve-env=GIT_SSH_COMMAND git checkout -B production origin/production
+
+            sudo bash "$INSTALL_DIR/deploy/hosted/deploy-remote.sh"
+
+      - name: Verify public health
+        run: |
+          set -euo pipefail
+          url="${{ vars.PAPERCLIP_PUBLIC_HEALTH_URL }}"
+          if [ -z "$url" ]; then
+            url="https://paperclip.phantomagent.io/api/health"
+          fi
+          echo "Checking $url"
+          for i in $(seq 1 30); do
+            if curl -sf "$url"; then
+              echo
+              echo "Public health OK"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Public health check failed"
+          exit 1
