@@ -1,0 +1,40 @@
+---
+- name: Check existing swap
+  ansible.builtin.command: swapon --show
+  register: swap_status
+  changed_when: false
+  failed_when: false
+
+- name: Configure swap for build headroom
+  when: "'/swapfile' not in swap_status.stdout"
+  block:
+    - name: Allocate swap file
+      ansible.builtin.command: fallocate -l {{ paperclip_swap_size_mb }}M /swapfile
+      args:
+        creates: /swapfile
+
+    - name: Secure swap file permissions
+      ansible.builtin.file:
+        path: /swapfile
+        mode: "0600"
+
+    - name: Format swap
+      ansible.builtin.command: mkswap /swapfile
+      changed_when: true
+
+    - name: Enable swap
+      ansible.builtin.command: swapon /swapfile
+      changed_when: true
+
+    - name: Persist swap in fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: "/swapfile none swap sw 0 0"
+        state: present
+
+- name: Tune swappiness for server workload
+  ansible.posix.sysctl:
+    name: vm.swappiness
+    value: "10"
+    state: present
+    reload: true

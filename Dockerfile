@@ -48,6 +48,7 @@ RUN pnpm install --frozen-lockfile
 
 FROM base AS build
 WORKDIR /app
+ENV NODE_OPTIONS=--max-old-space-size=2048
 COPY --from=deps /app /app
 COPY . .
 RUN pnpm --filter @paperclipai/ui build

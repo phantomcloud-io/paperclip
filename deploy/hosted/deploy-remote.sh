@@ -12,6 +12,7 @@ BRANCH="${PAPERCLIP_DEPLOY_BRANCH:-production}"
 COMPOSE_FILE="docker/docker-compose.yml"
 HEALTH_URL="${PAPERCLIP_HEALTH_URL:-http://127.0.0.1:3100/api/health}"
 PUBLIC_HEALTH_URL="${PAPERCLIP_PUBLIC_HEALTH_URL:-https://paperclip.phantomagent.io/api/health}"
+DEPLOY_LOCK="${PAPERCLIP_DEPLOY_LOCK:-/var/lock/paperclip-deploy.lock}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Run as root (sudo)." >&2
@@ -28,7 +29,16 @@ if [[ ! -f "$GIT_KEY" ]]; then
   exit 1
 fi
 
+exec 9>"$DEPLOY_LOCK"
+if ! flock -n 9; then
+  echo "Another deploy is already running (lock: $DEPLOY_LOCK)." >&2
+  exit 1
+fi
+
 export GIT_SSH_COMMAND="ssh -i ${GIT_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+export DOCKER_BUILDKIT=1
+export COMPOSE_DOCKER_CLI_BUILD=1
+export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
 
 echo "==> Fetching ${BRANCH} in ${INSTALL_DIR}"
 cd "$INSTALL_DIR"
@@ -45,7 +55,14 @@ source "$ENV_FILE"
 set +a
 export BETTER_AUTH_SECRET
 
-docker compose -f "$COMPOSE_FILE" up -d --build
+# Stop app container during build to free RAM on small instances (keep Postgres up).
+docker compose -f "$COMPOSE_FILE" stop paperclip 2>/dev/null || true
+
+echo "==> docker compose build paperclip"
+docker compose -f "$COMPOSE_FILE" build paperclip
+
+echo "==> docker compose up -d"
+docker compose -f "$COMPOSE_FILE" up -d
 
 echo "==> Waiting for health"
 ok=0

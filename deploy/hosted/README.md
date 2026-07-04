@@ -2,6 +2,36 @@
 
 Deploys `production` to the EC2 control plane at `paperclip.phantomagent.io`.
 
+## Host stability
+
+The production host runs `docker compose build` (Vite + full monorepo). On a **4 GB**
+instance without swap this triggers **OOM kills**, reboots, and SSM `ConnectionLost`.
+
+Baseline hardening:
+
+| Fix | Why |
+|-----|-----|
+| **8 GB swap** | Absorbs Vite/build spikes without killing the kernel |
+| **Deploy flock lock** | Only one build at a time (no stacked GHA + manual deploys) |
+| **Stop app before build** | Frees RAM; Postgres stays up |
+| **`NODE_OPTIONS=--max-old-space-size=2048`** | Caps Node heap during Docker build |
+| **`t4g.large` (8 GB RAM)** | Recommended instance type in Ansible vars |
+
+One-shot apply on a reachable host:
+
+```bash
+chmod +x deploy/ansible/scripts/ensure-host-stability.sh
+./deploy/ansible/scripts/ensure-host-stability.sh
+```
+
+Resize instance type (requires brief downtime):
+
+```bash
+aws ec2 stop-instances --instance-ids i-0084b5e08bf294cf5
+aws ec2 modify-instance-attribute --instance-id i-0084b5e08bf294cf5 --instance-type t4g.large
+aws ec2 start-instances --instance-ids i-0084b5e08bf294cf5
+```
+
 ## How it works
 
 1. Push to `production` (or run **Actions → Deploy production → Run workflow**).

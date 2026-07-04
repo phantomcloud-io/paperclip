@@ -95,7 +95,7 @@ Uses key pair `distributed-service-key` and your existing security groups.
 
 | Setting | Value |
 |---------|--------|
-| Instance | t4g.small, 30 GB gp3 |
+| Instance | t4g.large, 30 GB gp3, 8 GB swap |
 | VPC / subnet | `vpc-9b840ce1` / `subnet-d4a5d9b3` |
 | Security groups | `paperclip-control-plane` (80/443), `developer access` (SSH from dev IPs) |
 | Mode | `authenticated` + `public` |

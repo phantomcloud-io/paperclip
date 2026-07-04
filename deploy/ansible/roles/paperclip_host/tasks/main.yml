@@ -1,4 +1,7 @@
 ---
+- name: Configure swap for Docker build headroom
+  ansible.builtin.import_tasks: swap.yml
+
 - name: Install packages
   ansible.builtin.apt:
     name:
