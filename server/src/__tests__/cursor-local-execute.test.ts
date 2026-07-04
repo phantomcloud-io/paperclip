@@ -6,7 +6,9 @@ import { runChildProcess } from "@paperclipai/adapter-utils/server-utils";
 import { execute } from "@paperclipai/adapter-cursor-local/server";
 
 async function writeFakeCursorCommand(commandPath: string): Promise<void> {
-  const script = `#!/usr/bin/env node
+  // Use process.execPath so the fake survives sandbox PATH sanitization
+  // (defaultPathForPlatform often lacks nvm/fnm/cursor-agent node installs).
+  const script = `#!${process.execPath}
 const fs = require("node:fs");
 
 const capturePath = process.env.PAPERCLIP_TEST_CAPTURE_PATH;
@@ -42,7 +44,9 @@ console.log(JSON.stringify({
 }
 
 async function writeFakeSandboxCursorAgent(commandPath: string, capturePath: string): Promise<void> {
-  const script = `#!/usr/bin/env node
+  // Absolute node path: sandbox runners replace PATH with a minimal default that
+  // may not include the host's node, so `#!/usr/bin/env node` exits 127.
+  const script = `#!${process.execPath}
 const fs = require("node:fs");
 
 const payload = {
