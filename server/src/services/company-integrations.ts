@@ -177,7 +177,8 @@ function buildManifest(input: {
     redirect_url: callbackUrl,
     setup_url: setupUrl,
     callback_urls: [callbackUrl],
-    description: "Paperclip company integration for agent repository access",
+    description:
+      "Paperclip company integration powered by Phantom Agent for repository access",
     public: false,
     default_permissions: {
       contents: "read",

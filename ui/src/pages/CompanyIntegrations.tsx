@@ -31,6 +31,20 @@ import { useToast } from "@/context/ToastContext";
 import { Link, useLocation } from "@/lib/router";
 import { queryKeys } from "@/lib/queryKeys";
 
+/** Phantom Agent mark used for GitHub App branding (upload in GitHub App settings). */
+const PHANTOM_AGENT_LOGO_SRC = "/brands/phantom-agent-logo.png";
+
+function githubAppSettingsUrl(config: GitHubIntegrationConfig): string | null {
+  const slug = config.appSlug?.trim();
+  if (!slug) return null;
+  const host = (config.githubHost?.trim() || "github.com").replace(/^https?:\/\//, "");
+  const org = config.orgLogin?.trim();
+  if (org) {
+    return `https://${host}/organizations/${encodeURIComponent(org)}/settings/apps/${encodeURIComponent(slug)}`;
+  }
+  return `https://${host}/settings/apps/${encodeURIComponent(slug)}`;
+}
+
 function asGitHubConfig(config: Record<string, unknown> | undefined): GitHubIntegrationConfig {
   return (config ?? {}) as GitHubIntegrationConfig;
 }
@@ -299,8 +313,14 @@ export function CompanyIntegrations() {
       <section className="rounded-lg border border-border p-5 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="mt-0.5 rounded-md border border-border p-2">
-              <Github className="h-5 w-5" />
+            <div className="mt-0.5 overflow-hidden rounded-md border border-border bg-background p-1">
+              <img
+                src={PHANTOM_AGENT_LOGO_SRC}
+                alt="Phantom Agent"
+                className="h-8 w-8 object-contain"
+                width={32}
+                height={32}
+              />
             </div>
             <div className="space-y-1">
               <div className="flex items-center gap-2">
@@ -308,7 +328,8 @@ export function CompanyIntegrations() {
                 <Badge variant={status.variant}>{status.label}</Badge>
               </div>
               <p className="text-sm text-muted-foreground">
-                Connect a GitHub App so allowlisted agents can access repositories for this company.
+                Connect a Paperclip GitHub App (Phantom Agent) so agents can access repositories for
+                this company.
               </p>
               {connected && githubConfig.appSlug ? (
                 <p className="text-xs text-muted-foreground">
@@ -325,6 +346,33 @@ export function CompanyIntegrations() {
                       · installation <span className="font-mono">{githubIntegration.externalRef}</span>
                     </>
                   ) : null}
+                </p>
+              ) : null}
+              {connected && githubConfig.appSlug ? (
+                <p className="text-xs text-muted-foreground">
+                  GitHub does not accept a logo in the manifest. Set the Phantom Agent mark under
+                  Display information in{" "}
+                  {githubAppSettingsUrl(githubConfig) ? (
+                    <a
+                      href={githubAppSettingsUrl(githubConfig)!}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline"
+                    >
+                      App settings
+                    </a>
+                  ) : (
+                    "App settings"
+                  )}
+                  {" · "}
+                  <a
+                    href={PHANTOM_AGENT_LOGO_SRC}
+                    download="phantom-agent-logo.png"
+                    className="text-primary underline"
+                  >
+                    Download logo
+                  </a>
+                  .
                 </p>
               ) : null}
               {githubConfig.phase === "awaiting_install" ? (
