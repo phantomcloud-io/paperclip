@@ -56,6 +56,7 @@ import {
   createCompanyIntegrationSchema,
   updateCompanyIntegrationSchema,
   setAgentIntegrationGrantsSchema,
+  issueIntegrationCredentialTokenSchema,
   githubManifestStartSchema,
   githubManifestCallbackSchema,
   githubInstallCompleteSchema,
@@ -4886,6 +4887,15 @@ registerCurrentRoute({
   tags: ["integrations"],
   summary: "Set agent integration grants",
   body: setAgentIntegrationGrantsSchema,
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/companies/{companyId}/integrations/{integrationId}/credentials/token",
+  tags: ["integrations"],
+  summary: "Issue a short-lived integration credential token for a run-scoped agent",
+  body: issueIntegrationCredentialTokenSchema,
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
 });
 
 registerCurrentRoute({
