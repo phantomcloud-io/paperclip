@@ -215,7 +215,7 @@ export function conferenceRoomRoutes(
     }
     if (!resolvedLlm) {
       res.status(422).json({
-        error: "Model Provider is required for Conference Room facilitator streaming.",
+        error: "Connect a Model Provider in Company Settings to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
       });
       return;

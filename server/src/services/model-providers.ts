@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companyModelProviders, companySecrets } from "@paperclipai/db";
 import type {
@@ -10,11 +10,11 @@ import type {
   UpdateModelProviderInput,
 } from "@paperclipai/shared";
 import {
-  CHAT_STREAM_MODEL_PROVIDER_IDS,
   DEFAULT_API_BASE_BY_PROVIDER,
   DEFAULT_MODEL_BY_PROVIDER,
   MODEL_PROVIDER_IDS,
   MODEL_PROVIDER_SECRET_KEYS,
+  modelProviderSupportsChatStream,
   toModelProviderCredentialRef,
 } from "@paperclipai/shared";
 import { forbidden, notFound, unprocessable } from "../errors.js";
@@ -381,32 +381,27 @@ export function modelProviderService(db: Db) {
     resolveDefaultForConcierge: async (
       companyId: string,
     ): Promise<ResolvedModelProvider | null> => {
-      const chatProviderFilter = inArray(
-        companyModelProviders.provider,
-        [...CHAT_STREAM_MODEL_PROVIDER_IDS],
-      );
-      const connectedChatProvider = and(
+      const connected = and(
         eq(companyModelProviders.companyId, companyId),
         eq(companyModelProviders.status, "connected"),
-        chatProviderFilter,
       );
 
+      const connectedRows = await db
+        .select()
+        .from(companyModelProviders)
+        .where(connected)
+        .orderBy(desc(companyModelProviders.isDefault), desc(companyModelProviders.updatedAt));
+
+      const defaultRow = connectedRows.find((row) => row.isDefault) ?? null;
       const row =
-        (await db
-          .select()
-          .from(companyModelProviders)
-          .where(and(connectedChatProvider, eq(companyModelProviders.isDefault, true)))
-          .then((rows) => rows[0] ?? null)) ??
-        (await db
-          .select()
-          .from(companyModelProviders)
-          .where(connectedChatProvider)
-          .orderBy(desc(companyModelProviders.updatedAt))
-          .then((rows) => rows[0] ?? null));
+        (defaultRow && modelProviderSupportsChatStream(defaultRow.provider) ? defaultRow : null) ??
+        connectedRows.find((candidate) => modelProviderSupportsChatStream(candidate.provider)) ??
+        null;
 
       if (!row?.secretId || row.status !== "connected") return null;
 
       const provider = assertKnownProvider(row.provider);
+      if (!modelProviderSupportsChatStream(provider)) return null;
       const config = asConfig(row.config as Record<string, unknown>);
       const model = config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[provider];
       const secretRaw = (await secrets.resolveSecretValue(companyId, row.secretId, "latest")).trim();

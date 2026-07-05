@@ -645,4 +645,7 @@ export {
 export {
   toModelProviderCredentialRef,
   modelProviderDisplayName,
+  modelProviderStreamProtocol,
+  modelProviderSupportsChatStream,
+  defaultApiBaseUrlForModelProvider,
 } from "./model-providers.js";

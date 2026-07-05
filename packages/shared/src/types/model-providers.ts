@@ -1,5 +1,10 @@
 import type { ModelProviderId, ModelProviderStatus } from "../constants.js";
-import { CHAT_STREAM_MODEL_PROVIDER_IDS, type ChatStreamModelProviderId } from "../constants.js";
+import {
+  DEFAULT_API_BASE_BY_PROVIDER,
+  MODEL_PROVIDER_IDS,
+  MODEL_PROVIDER_STREAM_PROTOCOL,
+  type ModelProviderStreamProtocol,
+} from "../constants.js";
 import type { CredentialRef } from "./company-integrations.js";
 
 export interface ModelProviderConfig {
@@ -38,12 +43,21 @@ export function modelProviderDisplayName(provider: ModelProviderId | string): st
   if (provider === "anthropic") return "Anthropic";
   if (provider === "openai") return "OpenAI";
   if (provider === "bedrock") return "AWS Bedrock";
-  if (provider === "cursor") return "Cursor";
   return provider;
 }
 
-export function isChatStreamModelProvider(
+export function modelProviderStreamProtocol(
   provider: ModelProviderId | string,
-): provider is ChatStreamModelProviderId {
-  return (CHAT_STREAM_MODEL_PROVIDER_IDS as readonly string[]).includes(provider);
+): ModelProviderStreamProtocol | null {
+  if (!(MODEL_PROVIDER_IDS as readonly string[]).includes(provider)) return null;
+  return MODEL_PROVIDER_STREAM_PROTOCOL[provider as ModelProviderId];
+}
+
+export function modelProviderSupportsChatStream(provider: ModelProviderId | string): boolean {
+  return modelProviderStreamProtocol(provider) !== null;
+}
+
+export function defaultApiBaseUrlForModelProvider(provider: ModelProviderId | string): string | undefined {
+  if (!(MODEL_PROVIDER_IDS as readonly string[]).includes(provider)) return undefined;
+  return DEFAULT_API_BASE_BY_PROVIDER[provider as ModelProviderId];
 }

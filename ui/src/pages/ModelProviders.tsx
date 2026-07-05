@@ -178,10 +178,10 @@ export function ModelProviders() {
           <h1 className="text-lg font-semibold">Model Providers</h1>
         </div>
         <p className="text-sm text-muted-foreground">
-          LLM API keys for the Conference Room fast lane. Keys are stored as company secrets with
-          fixed names (e.g. <code className="text-xs">{MODEL_PROVIDER_SECRET_KEYS.anthropic}</code>)
-          so board chat can resolve them predictably. This takes priority over the local{" "}
-          <code className="text-xs">claude</code> CLI when a default provider is connected.
+          Connect an LLM vendor for Board chat and the Conference Room facilitator stream. The
+          default connected provider is used automatically. Keys are stored as company secrets with
+          fixed names (e.g.{" "}
+          <code className="text-xs">{MODEL_PROVIDER_SECRET_KEYS.anthropic}</code>).
         </p>
       </header>
 
@@ -241,12 +241,6 @@ export function ModelProviders() {
 
               {isActive ? (
                 <div className="space-y-3 border-t border-border pt-3">
-                  {providerId === "cursor" ? (
-                    <p className="text-xs text-amber-600 dark:text-amber-400">
-                      Cursor&apos;s public API does not support chat completions. Conference Room and
-                      Board chat use Anthropic, OpenAI, or Bedrock — set one of those as default.
-                    </p>
-                  ) : null}
                   {providerId === "bedrock" ? (
                     <>
                       <div>
@@ -297,9 +291,7 @@ export function ModelProviders() {
                         placeholder={
                           row
                             ? "••••••••"
-                            : providerId === "cursor"
-                              ? "crsr_…"
-                              : "sk-…"
+                            : "sk-…"
                         }
                         value={apiKey}
                         onChange={(event) => setApiKey(event.target.value)}

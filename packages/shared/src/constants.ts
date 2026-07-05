@@ -1205,12 +1205,25 @@ export const GITHUB_CONTENTS_PERMISSIONS = ["read", "write"] as const;
 export type GitHubContentsPermission = (typeof GITHUB_CONTENTS_PERMISSIONS)[number];
 
 /** Built-in LLM vendors for Conference Room fast lane. */
-export const MODEL_PROVIDER_IDS = ["anthropic", "openai", "bedrock", "cursor"] as const;
+export const MODEL_PROVIDER_IDS = ["anthropic", "openai", "bedrock"] as const;
 export type ModelProviderId = (typeof MODEL_PROVIDER_IDS)[number];
 
-/** Providers that support direct chat streaming for Board chat and Conference Room. */
-export const CHAT_STREAM_MODEL_PROVIDER_IDS = ["anthropic", "openai", "bedrock"] as const;
-export type ChatStreamModelProviderId = (typeof CHAT_STREAM_MODEL_PROVIDER_IDS)[number];
+/** Wire protocol used to stream chat from a model provider. */
+export const MODEL_PROVIDER_STREAM_PROTOCOLS = [
+  "anthropic_messages",
+  "openai_chat_completions",
+  "bedrock_converse",
+] as const;
+export type ModelProviderStreamProtocol = (typeof MODEL_PROVIDER_STREAM_PROTOCOLS)[number];
+
+export const MODEL_PROVIDER_STREAM_PROTOCOL: Record<
+  ModelProviderId,
+  ModelProviderStreamProtocol
+> = {
+  anthropic: "anthropic_messages",
+  openai: "openai_chat_completions",
+  bedrock: "bedrock_converse",
+};
 
 export const MODEL_PROVIDER_STATUSES = ["connected", "disconnected", "error"] as const;
 export type ModelProviderStatus = (typeof MODEL_PROVIDER_STATUSES)[number];
@@ -1220,21 +1233,18 @@ export const MODEL_PROVIDER_SECRET_KEYS: Record<ModelProviderId, string> = {
   anthropic: "paperclip_llm_anthropic",
   openai: "paperclip_llm_openai",
   bedrock: "paperclip_llm_bedrock",
-  cursor: "paperclip_llm_cursor",
 };
 
 export const DEFAULT_MODEL_BY_PROVIDER: Record<ModelProviderId, string> = {
   anthropic: "claude-sonnet-4-20250514",
   openai: "gpt-4o",
   bedrock: "anthropic.claude-3-5-sonnet-20241022-v2:0",
-  cursor: "gpt-4o",
 };
 
 /** Server-side API bases — not exposed in Company Settings UI. */
 export const DEFAULT_API_BASE_BY_PROVIDER: Partial<Record<ModelProviderId, string>> = {
   anthropic: "https://api.anthropic.com",
   openai: "https://api.openai.com/v1",
-  cursor: "https://api.cursor.com/v1",
 };
 
 export type PluginReservedCompanySettingsRouteSegment =

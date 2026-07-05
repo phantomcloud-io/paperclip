@@ -4,6 +4,7 @@ import {
   type ConverseStreamOutput,
 } from "@aws-sdk/client-bedrock-runtime";
 import type { BedrockModelProviderSecret, ModelProviderId } from "@paperclipai/shared";
+import { modelProviderStreamProtocol } from "@paperclipai/shared";
 
 export type LlmChatMessage = {
   role: "user" | "assistant";
@@ -23,18 +24,16 @@ export type StreamBoardChatLlmInput = {
 };
 
 export async function streamBoardChatLlm(input: StreamBoardChatLlmInput): Promise<string> {
-  if (input.provider === "bedrock") {
-    return streamBedrock(input);
+  switch (modelProviderStreamProtocol(input.provider)) {
+    case "bedrock_converse":
+      return streamBedrock(input);
+    case "anthropic_messages":
+      return streamAnthropic(input);
+    case "openai_chat_completions":
+      return streamOpenAiCompatible(input);
+    default:
+      throw new Error(`Model provider "${input.provider}" does not support chat streaming.`);
   }
-  if (input.provider === "anthropic") {
-    return streamAnthropic(input);
-  }
-  if (input.provider === "cursor") {
-    throw new Error(
-      "Cursor does not expose OpenAI-compatible chat streaming. Connect Anthropic, OpenAI, or Bedrock in Model Providers and set one as default.",
-    );
-  }
-  return streamOpenAiCompatible(input);
 }
 
 async function streamBedrock(input: StreamBoardChatLlmInput): Promise<string> {
@@ -103,7 +102,7 @@ async function streamAnthropic(input: StreamBoardChatLlmInput): Promise<string> 
   if (!response.ok || !response.body) {
     const body = await response.text().catch(() => "");
     throw new Error(
-      `Anthropic API error (${response.status})${body ? `: ${body.slice(0, 300)}` : ""}`,
+      `Model provider API error (${response.status})${body ? `: ${body.slice(0, 300)}` : ""}`,
     );
   }
 
@@ -145,7 +144,7 @@ async function streamOpenAiCompatible(input: StreamBoardChatLlmInput): Promise<s
   if (!response.ok || !response.body) {
     const body = await response.text().catch(() => "");
     throw new Error(
-      `LLM API error (${input.provider} ${base}/chat/completions, ${response.status})${body ? `: ${body.slice(0, 300)}` : ""}`,
+      `Model provider API error (${response.status})${body ? `: ${body.slice(0, 300)}` : ""}`,
     );
   }
 
