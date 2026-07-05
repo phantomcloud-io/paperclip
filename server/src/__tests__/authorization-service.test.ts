@@ -228,7 +228,7 @@ describeEmbeddedPostgres("authorization service", () => {
     expect(decision.explanation).toContain("Agent key cannot access another company");
   });
 
-  it("allows simple-mode task assignment between same-company agents without explicit grants", async () => {
+  it("denies simple-mode task assignment for AI agents without organizational authority", async () => {
     const company = await createCompany(db, "AssignmentDefault");
     const actorAgent = await createAgent(db, company.id, { role: "engineer" });
     const targetAgent = await createAgent(db, company.id, { role: "engineer" });
@@ -248,10 +248,61 @@ describeEmbeddedPostgres("authorization service", () => {
     });
 
     expect(decision).toMatchObject({
-      allowed: true,
-      reason: "allow_simple_company_member",
+      allowed: false,
+      reason: "deny_organizational_authority",
     });
-    expect(decision.explanation).toContain("simple mode");
+    expect(decision.explanation).toContain("AI agents cannot assign tasks");
+  });
+
+  it("denies Finance-role agent API keys from assigning issues", async () => {
+    const company = await createCompany(db, "FinanceAssignmentDenied");
+    const financeAgent = await createAgent(db, company.id, { role: "finance" });
+    const targetAgent = await createAgent(db, company.id, { role: "engineer" });
+    await db.insert(companyMemberships).values({
+      companyId: company.id,
+      principalType: "agent",
+      principalId: financeAgent.id,
+      status: "active",
+      membershipRole: "member",
+    });
+
+    const decision = await authorizationService(db).decide({
+      actor: { type: "agent", agentId: financeAgent.id, companyId: company.id, source: "agent_key" },
+      action: "tasks:assign",
+      resource: { type: "issue", companyId: company.id, assigneeAgentId: targetAgent.id },
+      scope: { assigneeAgentId: targetAgent.id },
+    });
+
+    expect(decision).toMatchObject({
+      allowed: false,
+      reason: "deny_organizational_authority",
+    });
+  });
+
+  it("denies AI agents from waking peer agents", async () => {
+    const company = await createCompany(db, "PeerWakeDenied");
+    const actorAgent = await createAgent(db, company.id, { role: "ceo" });
+    const peerAgent = await createAgent(db, company.id, { role: "engineer" });
+
+    const peerWake = await authorizationService(db).decide({
+      actor: { type: "agent", agentId: actorAgent.id, companyId: company.id, source: "agent_key" },
+      action: "agent:wake",
+      resource: { type: "agent", companyId: company.id, agentId: peerAgent.id },
+    });
+    const selfWake = await authorizationService(db).decide({
+      actor: { type: "agent", agentId: actorAgent.id, companyId: company.id, source: "agent_key" },
+      action: "agent:wake",
+      resource: { type: "agent", companyId: company.id, agentId: actorAgent.id },
+    });
+
+    expect(peerWake).toMatchObject({
+      allowed: false,
+      reason: "deny_organizational_authority",
+    });
+    expect(selfWake).toMatchObject({
+      allowed: true,
+      reason: "allow_self",
+    });
   });
 
   it("limits low-trust issue reads to the configured project and root issue boundary", async () => {
@@ -386,7 +437,7 @@ describeEmbeddedPostgres("authorization service", () => {
         assigneeAgentId: higherTrustAgent.id,
       },
       scope: { projectId: project.id, assigneeAgentId: higherTrustAgent.id },
-    })).resolves.toMatchObject({ allowed: false, reason: "deny_low_trust_boundary" });
+    })).resolves.toMatchObject({ allowed: false, reason: "deny_organizational_authority" });
   });
 
   it("denies simple-mode assignment when the target agent requires protected-assignment approval", async () => {
@@ -418,12 +469,11 @@ describeEmbeddedPostgres("authorization service", () => {
 
     expect(decision).toMatchObject({
       allowed: false,
-      reason: "deny_policy_restricted",
+      reason: "deny_organizational_authority",
     });
-    expect(decision.explanation).toContain("requires approval");
   });
 
-  it("requires an explicit grant before assigning to a private target agent", async () => {
+  it("denies agent task assignment even with an explicit scoped grant", async () => {
     const company = await createCompany(db, "PrivateAssignment");
     const actorAgent = await createAgent(db, company.id, { role: "engineer" });
     const targetAgent = await createAgent(db, company.id, {
@@ -466,13 +516,11 @@ describeEmbeddedPostgres("authorization service", () => {
 
     expect(denied).toMatchObject({
       allowed: false,
-      reason: "deny_policy_restricted",
+      reason: "deny_organizational_authority",
     });
-    expect(denied.explanation).toContain("private");
     expect(allowed).toMatchObject({
-      allowed: true,
-      reason: "allow_explicit_grant",
-      grant: { permissionKey: "tasks:assign_scope" },
+      allowed: false,
+      reason: "deny_organizational_authority",
     });
   });
 
@@ -1005,7 +1053,7 @@ describeEmbeddedPostgres("authorization service", () => {
 
     expect(decision).toMatchObject({
       allowed: false,
-      reason: "deny_company_boundary",
+      reason: "deny_organizational_authority",
     });
   });
 
