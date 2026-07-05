@@ -10,7 +10,43 @@ vi.mock("../services/plugin-registry.js", () => ({
   }),
 }));
 
-import { mergeAdapterDefaultsFromPlugin } from "../services/adapter-plugin-defaults.js";
+import {
+  filterConfigSchemaForAgentUi,
+  mergeAdapterDefaultsFromPlugin,
+} from "../services/adapter-plugin-defaults.js";
+
+describe("filterConfigSchemaForAgentUi", () => {
+  it("returns schema unchanged when adapter has no defaultsFromPlugin", () => {
+    const schema = {
+      fields: [{ key: "phantomApiUrl", label: "URL", type: "text" as const }],
+    };
+    expect(filterConfigSchemaForAgentUi({ type: "claude_local" }, schema)).toBe(schema);
+  });
+
+  it("removes fields listed in defaultsFromPlugin.keys", () => {
+    const schema = {
+      fields: [
+        { key: "phantomApiUrl", label: "URL", type: "text" as const },
+        { key: "applicationClientId", label: "Client ID", type: "text" as const },
+        { key: "timeoutSec", label: "Timeout", type: "number" as const },
+      ],
+    };
+    expect(
+      filterConfigSchemaForAgentUi(
+        {
+          type: "cursor_phantom_agent",
+          defaultsFromPlugin: {
+            pluginId: "phantomagent.plugin-paperclip",
+            keys: ["phantomApiUrl", "applicationClientId", "applicationClientSecret"],
+          },
+        },
+        schema,
+      ),
+    ).toEqual({
+      fields: [{ key: "timeoutSec", label: "Timeout", type: "number" }],
+    });
+  });
+});
 
 describe("mergeAdapterDefaultsFromPlugin", () => {
   beforeEach(() => {

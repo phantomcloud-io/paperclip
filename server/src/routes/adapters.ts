@@ -41,6 +41,7 @@ import {
 } from "../services/adapter-plugin-store.js";
 import type { AdapterPluginRecord } from "../services/adapter-plugin-store.js";
 import type { ServerAdapterModule, AdapterConfigSchema } from "../adapters/types.js";
+import { filterConfigSchemaForAgentUi } from "../services/adapter-plugin-defaults.js";
 import { loadExternalAdapterPackage, getUiParserSource, getOrExtractUiParserSource, reloadExternalAdapter } from "../adapters/plugin-loader.js";
 import { logger } from "../middleware/logger.js";
 import { assertBoardOrgAccess, assertInstanceAdmin } from "./authz.js";
@@ -659,7 +660,8 @@ export function adapterRoutes() {
     }
 
     try {
-      const schema = await adapter.getConfigSchema();
+      const rawSchema = await adapter.getConfigSchema();
+      const schema = filterConfigSchemaForAgentUi(adapter, rawSchema);
       configSchemaCache.set(type, { adapter, schema, fetchedAt: Date.now() });
       res.json(schema);
     } catch (err) {
