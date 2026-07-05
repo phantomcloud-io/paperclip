@@ -23,6 +23,14 @@ import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } fr
 import { notFound } from "../errors.js";
 import type { Response } from "express";
 
+type CompressionResponse = Response & {
+  flush?: () => void;
+};
+
+function flushSseChunk(res: Response) {
+  (res as CompressionResponse).flush?.();
+}
+
 type MembershipLike = {
   companyId: string;
   membershipRole?: string | null;
@@ -225,11 +233,11 @@ export function conferenceRoomRoutes(
     res.write(
       `event: ready\ndata: ${JSON.stringify({ roomId, presence: presenceParticipants })}\n\n`,
     );
-    res.flush?.();
+    flushSseChunk(res);
 
     const unsubscribe = subscribeRoomLiveEvents(roomId, (event) => {
       res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-      res.flush?.();
+      flushSseChunk(res);
     });
 
     const heartbeat = setInterval(() => {
