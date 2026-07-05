@@ -135,6 +135,12 @@ export function CompanySettingsSidebar() {
           <SidebarNavItem to="/company/settings/invites" label="Invites" icon={MailPlus} end />
           <SidebarNavItem to="/company/settings/secrets" label="Secrets" icon={KeyRound} end />
           <SidebarNavItem to="/company/settings/integrations" label="Integrations" icon={Plug} end />
+          <SidebarNavItem
+            to="/company/settings/model-providers"
+            label="Model Providers"
+            icon={Cpu}
+            end
+          />
         </div>
         <div className="mt-5 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           Instance settings

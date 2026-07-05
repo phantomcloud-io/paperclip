@@ -1761,3 +1761,19 @@ export {
   type FinishEnvironmentCustomImageSetupSession,
   type CancelEnvironmentCustomImageSetupSession,
 } from "./validators/environment-custom-images.js";
+
+export {
+  INVITE_KINDS,
+  PERMISSION_PRESETS,
+  CONSULTANT_MEMBERSHIP_ROLE,
+  buildConsultantInviteDefaultsPayload,
+  parseInviteDefaultsPayload,
+  extractInviteKind,
+  extractPermissionPreset,
+  shouldAutoJoinDefaultConferenceRoom,
+  isConsultantMembershipRole,
+  consultantConferenceRoomPath,
+  type InviteKind,
+  type PermissionPreset,
+  type ConsultantInviteDefaultsPayload,
+} from "./invite-presets.js";

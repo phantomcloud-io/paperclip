@@ -931,6 +931,37 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         decisionId: row.decisionId ?? null,
       }));
     },
+
+    ensureDefaultRoomMembershipForUser: async (
+      companyId: string,
+      userId: string,
+      invitedByUserId: string | null,
+    ) => {
+      const actor: ActorContext = {
+        actorType: "user",
+        actorId: invitedByUserId ?? userId,
+        userId: invitedByUserId,
+        membershipRole: null,
+        isLocalImplicit: false,
+      };
+
+      const existing = await db
+        .select()
+        .from(rooms)
+        .where(and(eq(rooms.companyId, companyId), eq(rooms.status, "active")))
+        .orderBy(asc(rooms.createdAt));
+
+      const room =
+        existing[0] ??
+        (await thisCreateDefaultRoom(companyId, {
+          ...actor,
+          userId: invitedByUserId ?? userId,
+        }));
+
+      await ensureCeoParticipant(room, actor);
+      await ensureMember(room, userId, "member", actor);
+      return room;
+    },
   };
 
   async function thisCreateDefaultRoom(companyId: string, actor: ActorContext) {

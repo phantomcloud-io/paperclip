@@ -45,6 +45,7 @@ import { CompanyInvites } from "./pages/CompanyInvites";
 import { CompanySkills } from "./pages/CompanySkills";
 import { Secrets } from "./pages/Secrets";
 import { CompanyIntegrations } from "./pages/CompanyIntegrations";
+import { ModelProviders } from "./pages/ModelProviders";
 import { CompanyExport } from "./pages/CompanyExport";
 import { CompanyImport } from "./pages/CompanyImport";
 import { DesignGuide } from "./pages/DesignGuide";
@@ -65,6 +66,7 @@ import { CliAuthPage } from "./pages/CliAuth";
 import { InviteLandingPage } from "./pages/InviteLanding";
 import { JoinRequestQueue } from "./pages/JoinRequestQueue";
 import { NotFoundPage } from "./pages/NotFound";
+import { useCurrentCompanyMembershipRole } from "./hooks/useCurrentCompanyMembershipRole";
 import { useCompany } from "./context/CompanyContext";
 import { useDialogActions, useDialogState } from "./context/DialogContext";
 import { loadLastInboxTab } from "./lib/inbox";
@@ -93,6 +95,7 @@ function boardRoutes() {
       <Route path="company/import" element={<CompanyImport />} />
       <Route path="company/settings/secrets" element={<Secrets />} />
       <Route path="company/settings/integrations" element={<CompanyIntegrations />} />
+      <Route path="company/settings/model-providers" element={<ModelProviders />} />
       <Route path="company/settings/instance" element={<Navigate to="general" replace />} />
       <Route path="company/settings/instance/profile" element={<ProfileSettings />} />
       <Route path="company/settings/instance/general" element={<InstanceGeneralSettings />} />
@@ -313,6 +316,7 @@ function OnboardingRoutePage() {
 function CompanyRootRedirect() {
   const { companies, selectedCompany, loading } = useCompany();
   const location = useLocation();
+  const { isConsultant } = useCurrentCompanyMembershipRole(selectedCompany?.id ?? companies[0]?.id ?? null);
 
   if (loading) {
     return <div className="mx-auto max-w-xl py-10 text-sm text-muted-foreground">Loading...</div>;
@@ -331,7 +335,10 @@ function CompanyRootRedirect() {
     return <NoCompaniesStartPage />;
   }
 
-  return <Navigate to={`/${targetCompany.issuePrefix}/dashboard`} replace />;
+  const destination = isConsultant
+    ? `/${targetCompany.issuePrefix}/board-chat`
+    : `/${targetCompany.issuePrefix}/dashboard`;
+  return <Navigate to={destination} replace />;
 }
 
 function UnprefixedBoardRedirect() {

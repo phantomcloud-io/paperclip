@@ -46,6 +46,8 @@ import {
   updateUserCompanyAccessSchema,
   PERMISSION_KEYS,
   isUuidLike,
+  buildConsultantInviteDefaultsPayload,
+  extractInviteKind,
 } from "@paperclipai/shared";
 import type { DeploymentExposure, DeploymentMode, HumanCompanyMembershipRole, PermissionKey } from "@paperclipai/shared";
 import {
@@ -72,6 +74,7 @@ import {
   resolveHumanInviteRole,
 } from "../services/company-member-roles.js";
 import { humanJoinGrantsFromDefaults } from "../services/invite-grants.js";
+import { applyConsultantInviteSideEffects } from "../services/consultant-invite.js";
 import {
   collapseDuplicatePendingHumanJoinRequests,
   findReusableHumanJoinRequest,
@@ -1072,11 +1075,12 @@ function toInviteSummaryResponse(
       name: string | null;
       brandColor: string | null;
       logoUrl: string | null;
+      issuePrefix?: string | null;
     }
     | null = null
 ) {
   const companyInfo = typeof company === "string"
-    ? { name: company, brandColor: null, logoUrl: null }
+    ? { name: company, brandColor: null, logoUrl: null, issuePrefix: null }
     : company;
   const baseUrl = requestBaseUrl(req);
   const invitePath = `/invite/${token}`;
@@ -1093,6 +1097,10 @@ function toInviteSummaryResponse(
     inviteType: invite.inviteType,
     allowedJoinTypes: invite.allowedJoinTypes,
     humanRole: extractInviteHumanRole(invite),
+    inviteKind: extractInviteKind(
+      invite.defaultsPayload as Record<string, unknown> | null | undefined,
+    ),
+    issuePrefix: companyInfo?.issuePrefix ?? null,
     expiresAt: invite.expiresAt,
     invitePath,
     inviteUrl: baseUrl ? `${baseUrl}${invitePath}` : invitePath,
@@ -1233,6 +1241,7 @@ async function loadCompanyMemberRecords(
 type CompanyMemberRecord = Awaited<ReturnType<typeof loadCompanyMemberRecords>>[number];
 
 const humanRoleRank: Record<HumanCompanyMembershipRole, number> = {
+  consultant: 0,
   viewer: 1,
   operator: 2,
   admin: 3,
@@ -2032,7 +2041,7 @@ function extractInviteMessage(
 function mergeInviteDefaults(
   defaultsPayload: Record<string, unknown> | null | undefined,
   agentMessage: string | null,
-  humanRole: "owner" | "admin" | "operator" | "viewer" | null = null,
+  humanRole: HumanCompanyMembershipRole | null = null,
 ): Record<string, unknown> | null {
   const merged =
     defaultsPayload && typeof defaultsPayload === "object"
@@ -2991,7 +3000,7 @@ export function accessRoutes(
     req: Request;
     companyId: string;
     allowedJoinTypes: "human" | "agent" | "both";
-    humanRole?: "owner" | "admin" | "operator" | "viewer" | null;
+    humanRole?: HumanCompanyMembershipRole | null;
     defaultsPayload?: Record<string, unknown> | null;
     agentMessage?: string | null;
   }) {
@@ -3080,6 +3089,13 @@ export function accessRoutes(
       input.invite.invitedByUserId ?? null,
     );
 
+    await applyConsultantInviteSideEffects(db, {
+      companyId: input.companyId,
+      userId: input.joinRequest.requestingUserId,
+      invitedByUserId: input.invite.invitedByUserId ?? null,
+      defaultsPayload: input.invite.defaultsPayload as Record<string, unknown> | null | undefined,
+    });
+
     if (input.joinRequest.status === "approved") {
       return input.joinRequest;
     }
@@ -3130,15 +3146,17 @@ export function accessRoutes(
     brandColor: string | null;
     logoAssetId: string | null;
     logoUrl: string | null;
+    issuePrefix: string | null;
   }> {
     if (!companyId) {
-      return { name: null, brandColor: null, logoAssetId: null, logoUrl: null };
+      return { name: null, brandColor: null, logoAssetId: null, logoUrl: null, issuePrefix: null };
     }
     const company = await db
       .select({
         name: companies.name,
         brandColor: companies.brandColor,
         logoAssetId: companyLogos.assetId,
+        issuePrefix: companies.issuePrefix,
       })
       .from(companies)
       .leftJoin(companyLogos, eq(companyLogos.companyId, companies.id))
@@ -3172,6 +3190,7 @@ export function accessRoutes(
       brandColor: company?.brandColor ?? null,
       logoAssetId: company?.logoAssetId ?? null,
       logoUrl,
+      issuePrefix: company?.issuePrefix ?? null,
     };
   }
 
@@ -3295,6 +3314,59 @@ export function accessRoutes(
       });
     }
   );
+
+  router.post("/companies/:companyId/invites/consultant", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    await assertCompanyPermission(req, companyId, "users:invite");
+    const agentMessage =
+      typeof req.body?.agentMessage === "string"
+        ? req.body.agentMessage.trim() || null
+        : null;
+    const { token, created, normalizedAgentMessage } =
+      await createCompanyInviteForCompany({
+        req,
+        companyId,
+        allowedJoinTypes: "human",
+        humanRole: "consultant",
+        defaultsPayload: buildConsultantInviteDefaultsPayload(),
+        agentMessage,
+      });
+
+    await logActivity(db, {
+      companyId,
+      actorType: req.actor.type === "agent" ? "agent" : "user",
+      actorId:
+        req.actor.type === "agent"
+          ? req.actor.agentId ?? "unknown-agent"
+          : req.actor.userId ?? "board",
+      action: "invite.created",
+      entityType: "invite",
+      entityId: created.id,
+      details: {
+        inviteType: created.inviteType,
+        allowedJoinTypes: created.allowedJoinTypes,
+        expiresAt: created.expiresAt.toISOString(),
+        humanRole: "consultant",
+        inviteKind: "consultant",
+        hasAgentMessage: Boolean(normalizedAgentMessage),
+      },
+    });
+
+    const companyBranding = await getInviteCompanyBranding(created.companyId, token);
+    const inviteSummary = toInviteSummaryResponse(req, token, created, companyBranding);
+    res.status(201).json({
+      ...created,
+      token,
+      invitePath: inviteSummary.invitePath,
+      inviteUrl: inviteSummary.inviteUrl,
+      companyName: companyBranding.name,
+      onboardingTextPath: inviteSummary.onboardingTextPath,
+      onboardingTextUrl: inviteSummary.onboardingTextUrl,
+      inviteMessage: inviteSummary.inviteMessage,
+      inviteKind: "consultant",
+      issuePrefix: companyBranding.issuePrefix,
+    });
+  });
 
   router.post(
     "/companies/:companyId/openclaw/invite-prompt",
@@ -4166,6 +4238,12 @@ export function accessRoutes(
           grants,
           req.actor.userId ?? null
         );
+        await applyConsultantInviteSideEffects(db, {
+          companyId,
+          userId: existing.requestingUserId,
+          invitedByUserId: invite.invitedByUserId ?? req.actor.userId ?? null,
+          defaultsPayload: invite.defaultsPayload as Record<string, unknown> | null | undefined,
+        });
       } else {
         const existingAgents = await agents.list(companyId);
         const managerId = resolveJoinRequestAgentManagerId(existingAgents);

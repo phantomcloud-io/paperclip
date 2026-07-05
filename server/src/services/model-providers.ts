@@ -1,0 +1,432 @@
+import { and, desc, eq } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import { companyModelProviders, companySecrets } from "@paperclipai/db";
+import type {
+  BedrockModelProviderSecret,
+  CompanyModelProvider,
+  ConnectModelProviderInput,
+  ModelProviderConfig,
+  ModelProviderId,
+  UpdateModelProviderInput,
+} from "@paperclipai/shared";
+import {
+  DEFAULT_API_BASE_BY_PROVIDER,
+  DEFAULT_MODEL_BY_PROVIDER,
+  MODEL_PROVIDER_IDS,
+  MODEL_PROVIDER_SECRET_KEYS,
+  toModelProviderCredentialRef,
+} from "@paperclipai/shared";
+import { forbidden, notFound, unprocessable } from "../errors.js";
+import { secretService } from "./secrets.js";
+
+const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
+
+export type ModelProviderActor = {
+  actorType: "user" | "agent" | "system";
+  actorId: string;
+  userId: string | null;
+  membershipRole: string | null;
+  isLocalImplicit: boolean;
+  isInstanceAdmin?: boolean;
+};
+
+export type ResolvedModelProvider = {
+  row: typeof companyModelProviders.$inferSelect;
+  provider: ModelProviderId;
+  model: string;
+  apiKey?: string;
+  apiBaseUrl?: string;
+  bedrock?: BedrockModelProviderSecret & { region: string };
+};
+
+function isOwnerOrAdmin(actor: ModelProviderActor): boolean {
+  if (actor.isLocalImplicit || actor.isInstanceAdmin) return true;
+  return actor.membershipRole != null && OWNER_ADMIN_ROLES.has(actor.membershipRole);
+}
+
+function assertCanManage(actor: ModelProviderActor) {
+  if (!isOwnerOrAdmin(actor)) {
+    throw forbidden("Only Owner/Admin can manage model providers");
+  }
+}
+
+function asConfig(config: Record<string, unknown> | null | undefined): ModelProviderConfig {
+  return (config ?? {}) as ModelProviderConfig;
+}
+
+function toPublic(row: typeof companyModelProviders.$inferSelect): CompanyModelProvider {
+  return {
+    id: row.id,
+    companyId: row.companyId,
+    provider: row.provider,
+    status: row.status,
+    secretId: row.secretId,
+    config: asConfig(row.config as Record<string, unknown>),
+    isDefault: row.isDefault,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    credentialRef: toModelProviderCredentialRef({
+      id: row.id,
+      provider: row.provider,
+    }),
+  };
+}
+
+function assertKnownProvider(provider: string): ModelProviderId {
+  if (!(MODEL_PROVIDER_IDS as readonly string[]).includes(provider)) {
+    throw unprocessable(`Unknown model provider: ${provider}`);
+  }
+  return provider as ModelProviderId;
+}
+
+function parseBedrockSecret(raw: string): BedrockModelProviderSecret | null {
+  try {
+    const parsed = JSON.parse(raw) as BedrockModelProviderSecret;
+    if (
+      typeof parsed.accessKeyId === "string" &&
+      parsed.accessKeyId.trim() &&
+      typeof parsed.secretAccessKey === "string" &&
+      parsed.secretAccessKey.trim()
+    ) {
+      return {
+        accessKeyId: parsed.accessKeyId.trim(),
+        secretAccessKey: parsed.secretAccessKey.trim(),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function modelProviderService(db: Db) {
+  const secrets = secretService(db);
+
+  async function clearDefault(companyId: string, exceptId?: string) {
+    const rows = await db
+      .select()
+      .from(companyModelProviders)
+      .where(and(eq(companyModelProviders.companyId, companyId), eq(companyModelProviders.isDefault, true)));
+    for (const row of rows) {
+      if (exceptId && row.id === exceptId) continue;
+      await db
+        .update(companyModelProviders)
+        .set({ isDefault: false, updatedAt: new Date() })
+        .where(eq(companyModelProviders.id, row.id));
+    }
+  }
+
+  async function storeProviderSecret(
+    companyId: string,
+    provider: ModelProviderId,
+    value: string,
+    actor: ModelProviderActor,
+    existingSecretId: string | null,
+  ): Promise<string> {
+    const key = MODEL_PROVIDER_SECRET_KEYS[provider];
+    const name = `model-provider-${provider}`;
+    const actorRef = { userId: actor.userId, agentId: null as string | null };
+
+    if (existingSecretId) {
+      await secrets.rotate(existingSecretId, { value }, actorRef);
+      return existingSecretId;
+    }
+
+    const existingByKey = await db
+      .select({ id: companySecrets.id })
+      .from(companySecrets)
+      .where(and(eq(companySecrets.companyId, companyId), eq(companySecrets.key, key)))
+      .then((rows) => rows[0] ?? null);
+    if (existingByKey) {
+      await secrets.rotate(existingByKey.id, { value }, actorRef);
+      return existingByKey.id;
+    }
+
+    const created = await secrets.create(
+      companyId,
+      {
+        name,
+        key,
+        provider: "local_encrypted",
+        value,
+        description: `${provider} credentials for Model Provider (Conference Room fast lane)`,
+        managedMode: "paperclip_managed",
+      },
+      actorRef,
+    );
+    return created.id;
+  }
+
+  return {
+    list: async (companyId: string, actor: ModelProviderActor): Promise<CompanyModelProvider[]> => {
+      void actor;
+      const rows = await db
+        .select()
+        .from(companyModelProviders)
+        .where(eq(companyModelProviders.companyId, companyId))
+        .orderBy(desc(companyModelProviders.isDefault), desc(companyModelProviders.updatedAt));
+      return rows.map(toPublic);
+    },
+
+    connect: async (
+      companyId: string,
+      input: ConnectModelProviderInput,
+      actor: ModelProviderActor,
+    ): Promise<CompanyModelProvider> => {
+      assertCanManage(actor);
+      const provider = assertKnownProvider(input.provider);
+
+      const existing = await db
+        .select()
+        .from(companyModelProviders)
+        .where(
+          and(
+            eq(companyModelProviders.companyId, companyId),
+            eq(companyModelProviders.provider, provider),
+          ),
+        )
+        .then((rows) => rows[0] ?? null);
+
+      const config: ModelProviderConfig = {
+        ...(input.defaultModel ? { defaultModel: input.defaultModel } : {}),
+        ...(input.awsRegion ? { awsRegion: input.awsRegion } : {}),
+      };
+
+      let row = existing;
+      if (!row) {
+        [row] = await db
+          .insert(companyModelProviders)
+          .values({
+            companyId,
+            provider,
+            status: "connected",
+            config: config as Record<string, unknown>,
+            isDefault: input.isDefault ?? false,
+          })
+          .returning();
+      } else {
+        [row] = await db
+          .update(companyModelProviders)
+          .set({
+            status: "connected",
+            config: { ...asConfig(row.config as Record<string, unknown>), ...config } as Record<
+              string,
+              unknown
+            >,
+            updatedAt: new Date(),
+          })
+          .where(eq(companyModelProviders.id, row.id))
+          .returning();
+      }
+
+      let secretValue: string;
+      if (provider === "bedrock") {
+        const accessKeyId = input.awsAccessKeyId?.trim();
+        const secretAccessKey = input.awsSecretAccessKey?.trim();
+        if (!accessKeyId || !secretAccessKey) {
+          throw unprocessable("Bedrock requires access key id and secret access key");
+        }
+        secretValue = JSON.stringify({
+          accessKeyId,
+          secretAccessKey,
+        } satisfies BedrockModelProviderSecret);
+      } else {
+        if (!input.apiKey?.trim()) {
+          throw unprocessable("apiKey is required for this provider");
+        }
+        secretValue = input.apiKey.trim();
+      }
+
+      const secretId = await storeProviderSecret(
+        companyId,
+        provider,
+        secretValue,
+        actor,
+        row!.secretId,
+      );
+
+      [row] = await db
+        .update(companyModelProviders)
+        .set({ secretId, updatedAt: new Date() })
+        .where(eq(companyModelProviders.id, row!.id))
+        .returning();
+
+      const makeDefault = input.isDefault ?? !existing;
+      if (makeDefault) {
+        await clearDefault(companyId, row!.id);
+        [row] = await db
+          .update(companyModelProviders)
+          .set({ isDefault: true, updatedAt: new Date() })
+          .where(eq(companyModelProviders.id, row!.id))
+          .returning();
+      }
+
+      return toPublic(row!);
+    },
+
+    update: async (
+      id: string,
+      input: UpdateModelProviderInput,
+      actor: ModelProviderActor,
+    ): Promise<CompanyModelProvider> => {
+      assertCanManage(actor);
+      const row = await db
+        .select()
+        .from(companyModelProviders)
+        .where(eq(companyModelProviders.id, id))
+        .then((rows) => rows[0] ?? null);
+      if (!row) throw notFound("Model provider not found");
+
+      const provider = assertKnownProvider(row.provider);
+      const config = { ...asConfig(row.config as Record<string, unknown>) };
+      if (input.defaultModel !== undefined) {
+        if (input.defaultModel === null) delete config.defaultModel;
+        else config.defaultModel = input.defaultModel;
+      }
+      if (input.awsRegion !== undefined) {
+        if (input.awsRegion === null) delete config.awsRegion;
+        else config.awsRegion = input.awsRegion;
+      }
+
+      let secretId = row.secretId;
+      if (provider === "bedrock") {
+        if (input.awsAccessKeyId || input.awsSecretAccessKey) {
+          const current = row.secretId
+            ? parseBedrockSecret(
+                await secrets.resolveSecretValue(row.companyId, row.secretId, "latest"),
+              )
+            : null;
+          const next: BedrockModelProviderSecret = {
+            accessKeyId: input.awsAccessKeyId?.trim() || current?.accessKeyId || "",
+            secretAccessKey: input.awsSecretAccessKey?.trim() || current?.secretAccessKey || "",
+          };
+          if (!next.accessKeyId || !next.secretAccessKey) {
+            throw unprocessable("Bedrock requires access key id and secret access key");
+          }
+          secretId = await storeProviderSecret(
+            row.companyId,
+            provider,
+            JSON.stringify(next),
+            actor,
+            row.secretId,
+          );
+        }
+      } else if (input.apiKey) {
+        secretId = await storeProviderSecret(
+          row.companyId,
+          provider,
+          input.apiKey,
+          actor,
+          row.secretId,
+        );
+      }
+
+      const [updated] = await db
+        .update(companyModelProviders)
+        .set({
+          ...(input.status ? { status: input.status } : {}),
+          config: config as Record<string, unknown>,
+          secretId,
+          updatedAt: new Date(),
+        })
+        .where(eq(companyModelProviders.id, id))
+        .returning();
+
+      return toPublic(updated!);
+    },
+
+    setDefault: async (id: string, actor: ModelProviderActor): Promise<CompanyModelProvider> => {
+      assertCanManage(actor);
+      const row = await db
+        .select()
+        .from(companyModelProviders)
+        .where(eq(companyModelProviders.id, id))
+        .then((rows) => rows[0] ?? null);
+      if (!row) throw notFound("Model provider not found");
+      if (row.status !== "connected" || !row.secretId) {
+        throw unprocessable("Only connected model providers can be set as default");
+      }
+      await clearDefault(row.companyId, row.id);
+      const [updated] = await db
+        .update(companyModelProviders)
+        .set({ isDefault: true, updatedAt: new Date() })
+        .where(eq(companyModelProviders.id, id))
+        .returning();
+      return toPublic(updated!);
+    },
+
+    disconnect: async (id: string, actor: ModelProviderActor): Promise<CompanyModelProvider> => {
+      assertCanManage(actor);
+      const row = await db
+        .select()
+        .from(companyModelProviders)
+        .where(eq(companyModelProviders.id, id))
+        .then((rows) => rows[0] ?? null);
+      if (!row) throw notFound("Model provider not found");
+
+      const [updated] = await db
+        .update(companyModelProviders)
+        .set({
+          status: "disconnected",
+          isDefault: false,
+          updatedAt: new Date(),
+        })
+        .where(eq(companyModelProviders.id, id))
+        .returning();
+
+      return toPublic(updated!);
+    },
+
+    resolveDefaultForConcierge: async (
+      companyId: string,
+    ): Promise<ResolvedModelProvider | null> => {
+      const row =
+        (await db
+          .select()
+          .from(companyModelProviders)
+          .where(
+            and(
+              eq(companyModelProviders.companyId, companyId),
+              eq(companyModelProviders.status, "connected"),
+              eq(companyModelProviders.isDefault, true),
+            ),
+          )
+          .then((rows) => rows[0] ?? null)) ??
+        (await db
+          .select()
+          .from(companyModelProviders)
+          .where(
+            and(
+              eq(companyModelProviders.companyId, companyId),
+              eq(companyModelProviders.status, "connected"),
+            ),
+          )
+          .orderBy(desc(companyModelProviders.updatedAt))
+          .then((rows) => rows[0] ?? null));
+
+      if (!row?.secretId || row.status !== "connected") return null;
+
+      const provider = assertKnownProvider(row.provider);
+      const config = asConfig(row.config as Record<string, unknown>);
+      const model = config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[provider];
+      const secretRaw = (await secrets.resolveSecretValue(companyId, row.secretId, "latest")).trim();
+      if (!secretRaw) return null;
+
+      if (provider === "bedrock") {
+        const creds = parseBedrockSecret(secretRaw);
+        const region = config.awsRegion?.trim();
+        if (!creds || !region) return null;
+        return {
+          row,
+          provider,
+          model,
+          bedrock: { region, ...creds },
+        };
+      }
+
+      const apiBaseUrl =
+        DEFAULT_API_BASE_BY_PROVIDER[provider] ?? DEFAULT_API_BASE_BY_PROVIDER.openai!;
+      return { row, provider, model, apiKey: secretRaw, apiBaseUrl };
+    },
+  };
+}

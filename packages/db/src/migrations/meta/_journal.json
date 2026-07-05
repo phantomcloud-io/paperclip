@@ -918,6 +918,13 @@
       "when": 1783200000000,
       "tag": "0130_conference_room_r2a_participants",
       "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1783300000000,
+      "tag": "0131_company_model_providers",
+      "breakpoints": true
     }
   ]
 }

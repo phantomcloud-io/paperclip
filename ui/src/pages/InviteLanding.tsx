@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AGENT_ADAPTER_TYPES } from "@paperclipai/shared";
+import { AGENT_ADAPTER_TYPES, consultantConferenceRoomPath } from "@paperclipai/shared";
 import type { AgentAdapterType, JoinRequest } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { CompanyPatternIcon } from "@/components/CompanyPatternIcon";
 import { useCompany } from "@/context/CompanyContext";
-import { Link, useNavigate, useParams } from "@/lib/router";
+import { Link, Navigate, useNavigate, useParams } from "@/lib/router";
 import { accessApi } from "../api/access";
 import { authApi } from "../api/auth";
 import { companiesListQueryOptions } from "../api/companies-query";
@@ -43,9 +43,12 @@ const panelClassName = "border border-zinc-800 bg-zinc-950/95 p-6";
 const modeButtonBaseClassName =
   "flex-1 border px-3 py-2 text-sm transition-colors";
 
-function formatHumanRole(role: string | null | undefined) {
-  if (!role) return null;
-  return role.charAt(0).toUpperCase() + role.slice(1);
+function consultantRedirectPath(issuePrefix: string | null | undefined) {
+  return consultantConferenceRoomPath(issuePrefix?.trim() || "");
+}
+
+function isConsultantInvite(invite: { inviteKind?: string | null; humanRole?: string | null }) {
+  return invite.inviteKind === "consultant" || invite.humanRole === "consultant";
 }
 
 function getAuthErrorCode(error: unknown) {
@@ -289,7 +292,12 @@ export function InviteLandingPage() {
   const companyBrandColor = invite?.companyBrandColor?.trim() || null;
   const invitedByUserName = invite?.invitedByUserName?.trim() || null;
   const inviteMessage = invite?.inviteMessage?.trim() || null;
-  const requestedHumanRole = formatHumanRole(invite?.humanRole);
+  const requestedHumanRole = invite?.humanRole === "consultant"
+    ? "Consultant"
+    : invite?.humanRole
+      ? invite.humanRole.charAt(0).toUpperCase() + invite.humanRole.slice(1)
+      : null;
+  const consultantInvite = invite ? isConsultantInvite(invite) : false;
   const inviteJoinRequestStatus = invite?.joinRequestStatus ?? null;
   const inviteJoinRequestType = invite?.joinRequestType ?? null;
   const canCompleteAcceptedHumanInvite =
@@ -356,7 +364,10 @@ export function InviteLandingPage() {
       await queryClient.invalidateQueries({ queryKey: queryKeys.companies.all });
       if (invite?.companyId && isApprovedHumanJoinPayload(payload, showsAgentForm)) {
         setSelectedCompanyId(invite.companyId, { source: "manual" });
-        navigate("/", { replace: true });
+        const destination = consultantInvite
+          ? consultantRedirectPath(invite.issuePrefix)
+          : "/";
+        navigate(destination, { replace: true });
       }
     },
     onError: (err) => {
@@ -414,7 +425,10 @@ export function InviteLandingPage() {
       if (invite?.companyId && freshCompanies.some((company) => company.id === invite.companyId)) {
         clearPendingInviteToken(token);
         setSelectedCompanyId(invite.companyId, { source: "manual" });
-        navigate("/", { replace: true });
+        navigate(
+          consultantInvite ? consultantRedirectPath(invite.issuePrefix) : "/",
+          { replace: true },
+        );
         return;
       }
 
@@ -479,7 +493,16 @@ export function InviteLandingPage() {
     inviteJoinRequestType === "human" &&
     isCurrentMember
   ) {
-    return <div className="mx-auto max-w-xl py-10 text-sm text-muted-foreground">Opening company...</div>;
+    if (invite.companyId) {
+      setSelectedCompanyId(invite.companyId, { source: "manual" });
+      clearPendingInviteToken(token);
+    }
+    return (
+      <Navigate
+        to={consultantInvite ? consultantRedirectPath(invite.issuePrefix) : "/"}
+        replace
+      />
+    );
   }
 
   if (inviteJoinRequestStatus === "pending_approval" && !canCompleteAcceptedHumanInvite) {
@@ -549,7 +572,9 @@ export function InviteLandingPage() {
             </div>
             <div className="mt-4">
               <Button asChild className="w-full rounded-none">
-                <Link to="/">Open board</Link>
+                <Link to={consultantInvite ? consultantRedirectPath(invite?.issuePrefix) : "/"}>
+                  {consultantInvite ? "Open Conference Room" : "Open board"}
+                </Link>
               </Button>
             </div>
           </div>
@@ -590,7 +615,9 @@ export function InviteLandingPage() {
                 <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-300">
                   {showsAgentForm
                     ? "Review the invite details, then submit the agent information below to start the join request."
-                    : requiresHumanAccount
+                    : consultantInvite
+                      ? "You were invited as a consultant. Create or sign in to your Paperclip account, then accept to join the Conference Room."
+                      : requiresHumanAccount
                       ? "Create your Paperclip account first. If you already have one, switch to sign in and continue the invite with the same email."
                       : "Your account is ready. Review the invite details, then accept it to continue."}
                 </p>
@@ -896,7 +923,10 @@ export function InviteLandingPage() {
                       if (isCurrentMember && invite.companyId) {
                         clearPendingInviteToken(token);
                         setSelectedCompanyId(invite.companyId, { source: "manual" });
-                        navigate("/", { replace: true });
+                        navigate(
+                          consultantInvite ? consultantRedirectPath(invite.issuePrefix) : "/",
+                          { replace: true },
+                        );
                         return;
                       }
                       acceptMutation.mutate();

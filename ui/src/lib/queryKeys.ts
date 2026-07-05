@@ -254,6 +254,9 @@ export const queryKeys = {
     grants: (companyId: string, integrationId: string) =>
       ["company-integrations", companyId, integrationId, "grants"] as const,
   },
+  modelProviders: {
+    list: (companyId: string) => ["model-providers", companyId] as const,
+  },
   companySearch: {
     search: (companyId: string, q: string, scope: string, limit: number, offset: number) =>
       ["company-search", companyId, q, scope, limit, offset] as const,

@@ -1,7 +1,7 @@
 import type { AgentAdapterType, JoinRequest, PermissionKey } from "@paperclipai/shared";
 import { api } from "./client";
 
-export type HumanCompanyRole = "owner" | "admin" | "operator" | "viewer";
+export type HumanCompanyRole = "owner" | "admin" | "operator" | "viewer" | "consultant";
 
 type InviteSummary = {
   id: string;
@@ -12,6 +12,8 @@ type InviteSummary = {
   inviteType: "company_join" | "bootstrap_ceo";
   allowedJoinTypes: "human" | "agent" | "both";
   humanRole?: HumanCompanyRole | null;
+  inviteKind?: "consultant" | null;
+  issuePrefix?: string | null;
   expiresAt: string;
   onboardingPath?: string;
   onboardingUrl?: string;
@@ -101,6 +103,8 @@ type CompanyInviteCreated = {
   onboardingTextPath?: string;
   onboardingTextUrl?: string;
   inviteMessage?: string | null;
+  inviteKind?: "consultant" | null;
+  issuePrefix?: string | null;
 };
 
 export type CompanyMemberGrant = {
@@ -271,6 +275,14 @@ export const accessApi = {
     } = {},
   ) =>
     api.post<CompanyInviteCreated>(`/companies/${companyId}/invites`, input),
+
+  createConsultantInvite: (
+    companyId: string,
+    input: {
+      agentMessage?: string | null;
+    } = {},
+  ) =>
+    api.post<CompanyInviteCreated>(`/companies/${companyId}/invites/consultant`, input),
 
   createOpenClawInvitePrompt: (
     companyId: string,

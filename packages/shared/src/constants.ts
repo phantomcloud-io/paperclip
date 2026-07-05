@@ -788,6 +788,7 @@ export const COMPANY_MEMBERSHIP_ROLES = [
   "admin",
   "operator",
   "viewer",
+  "consultant",
   "member",
 ] as const;
 export type CompanyMembershipRole = (typeof COMPANY_MEMBERSHIP_ROLES)[number];
@@ -797,6 +798,7 @@ export const HUMAN_COMPANY_MEMBERSHIP_ROLES = [
   "admin",
   "operator",
   "viewer",
+  "consultant",
 ] as const;
 export type HumanCompanyMembershipRole = (typeof HUMAN_COMPANY_MEMBERSHIP_ROLES)[number];
 
@@ -805,6 +807,7 @@ export const HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS: Record<HumanCompanyMembership
   admin: "Admin",
   operator: "Operator",
   viewer: "Viewer",
+  consultant: "Consultant",
 };
 
 export const ROOM_KINDS = ["conference", "executive", "engineering", "marketing", "sales", "rnd"] as const;

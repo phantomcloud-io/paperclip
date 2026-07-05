@@ -11,6 +11,8 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ChatComposer } from "../components/ChatComposer";
 import { ActivityFeed } from "../components/ActivityFeed";
 import { cn, formatDateTime } from "../lib/utils";
+import { copyTextToClipboard } from "../lib/clipboard";
+import { useToast } from "../context/ToastContext";
 import { UserPlus, CheckCircle2, Ban, Briefcase } from "lucide-react";
 
 function initialsForName(name: string) {
@@ -31,6 +33,7 @@ export function ConferenceRoomMultiplayer() {
   const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
   const queryClient = useQueryClient();
+  const { pushToast } = useToast();
   const [input, setInput] = useState("");
   const [proposalTitle, setProposalTitle] = useState("");
   const [proposalBody, setProposalBody] = useState("");
@@ -81,6 +84,13 @@ export function ConferenceRoomMultiplayer() {
     queryFn: () => accessApi.listUserDirectory(selectedCompanyId!),
     enabled: Boolean(selectedCompanyId),
   });
+
+  const membersAccessQuery = useQuery({
+    queryKey: ["company-members-access", selectedCompanyId],
+    queryFn: () => accessApi.listMembers(selectedCompanyId!),
+    enabled: Boolean(selectedCompanyId),
+  });
+  const canInviteConsultant = membersAccessQuery.data?.access.canInviteUsers === true;
 
   const invalidateRoom = useCallback(async () => {
     if (!roomId) return;
@@ -212,6 +222,27 @@ export function ConferenceRoomMultiplayer() {
     onError: (err: Error) => setErrorText(err.message),
   });
 
+  const createConsultantInvite = useMutation({
+    mutationFn: () => accessApi.createConsultantInvite(selectedCompanyId!),
+    onSuccess: async (invite) => {
+      try {
+        await copyTextToClipboard(invite.inviteUrl);
+        pushToast({
+          title: "Consultant invite created",
+          body: "Invite link copied to clipboard.",
+          tone: "success",
+        });
+      } catch {
+        pushToast({
+          title: "Consultant invite created",
+          body: "Copy the invite link below.",
+          tone: "success",
+        });
+      }
+    },
+    onError: (err: Error) => setErrorText(err.message),
+  });
+
   const createProposal = useMutation({
     mutationFn: () =>
       conferenceRoomsApi.createProposal(roomId!, {
@@ -330,6 +361,17 @@ export function ConferenceRoomMultiplayer() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {canInviteConsultant ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={createConsultantInvite.isPending}
+                onClick={() => createConsultantInvite.mutate()}
+              >
+                <Briefcase className="mr-1 h-3.5 w-3.5" />
+                Invite consultant
+              </Button>
+            ) : null}
             <select
               className="h-8 rounded-md border border-border bg-background px-2 text-xs"
               value={inviteUserId}

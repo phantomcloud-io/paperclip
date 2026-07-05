@@ -27,6 +27,7 @@ import { goalRoutes } from "./routes/goals.js";
 import { boardChatRoutes } from "./routes/board-chat.js";
 import { conferenceRoomRoutes } from "./routes/conference-rooms.js";
 import { companyIntegrationRoutes } from "./routes/company-integrations.js";
+import { modelProviderRoutes } from "./routes/model-providers.js";
 import { approvalRoutes } from "./routes/approvals.js";
 import { secretRoutes } from "./routes/secrets.js";
 import { costRoutes } from "./routes/costs.js";
@@ -249,6 +250,7 @@ export async function createApp(
   api.use(boardChatRoutes(db, { deploymentMode: opts.deploymentMode }));
   api.use(conferenceRoomRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(companyIntegrationRoutes(db));
+  api.use(modelProviderRoutes(db));
   api.use(approvalRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(secretRoutes(db));
   api.use(costRoutes(db, { pluginWorkerManager: workerManager }));

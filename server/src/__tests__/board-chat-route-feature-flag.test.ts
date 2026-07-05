@@ -10,11 +10,23 @@ const mockIssueService = vi.hoisted(() => ({
   addComment: vi.fn(),
   listComments: vi.fn(),
 }));
+const mockModelProviderService = vi.hoisted(() => ({
+  resolveDefaultForConcierge: vi.fn(),
+}));
+const mockStreamBoardChatLlm = vi.hoisted(() => vi.fn());
 const mockSpawn = vi.hoisted(() => vi.fn());
 
 vi.mock("../services/index.js", () => ({
   instanceSettingsService: () => ({ getExperimental: mockGetExperimental }),
   issueService: () => mockIssueService,
+}));
+
+vi.mock("../services/model-providers.js", () => ({
+  modelProviderService: () => mockModelProviderService,
+}));
+
+vi.mock("../services/board-chat-llm-stream.js", () => ({
+  streamBoardChatLlm: mockStreamBoardChatLlm,
 }));
 
 vi.mock("node:child_process", () => ({ spawn: mockSpawn }));
@@ -35,6 +47,7 @@ async function createApp(deploymentMode: "local_trusted" | "authenticated" = "lo
 describe("POST /api/board/chat/stream feature flag guard (PAP-137)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
   });
 
   it("returns 403 FEATURE_DISABLED when enableConferenceRoomChat is off", async () => {
@@ -50,34 +63,63 @@ describe("POST /api/board/chat/stream feature flag guard (PAP-137)", () => {
       error: "Conference Room Chat is not enabled",
       code: "FEATURE_DISABLED",
     });
-    // The guard must fire before anything is persisted.
     expect(mockIssueService.addComment).not.toHaveBeenCalled();
     expect(mockIssueService.create).not.toHaveBeenCalled();
   });
 
-  it("returns 403 DEPLOYMENT_MODE_UNSUPPORTED outside local_trusted even with the flag on", async () => {
+  it("returns 422 MODEL_PROVIDER_REQUIRED on authenticated when no provider is configured", async () => {
     mockGetExperimental.mockResolvedValue({ enableConferenceRoomChat: true });
+    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
     const app = await createApp("authenticated");
 
     const res = await request(app)
       .post("/api/board/chat/stream")
       .send({ companyId: "company-1", message: "hello" });
 
-    expect(res.status).toBe(403);
-    expect(res.body.code).toBe("DEPLOYMENT_MODE_UNSUPPORTED");
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe("MODEL_PROVIDER_REQUIRED");
     expect(mockIssueService.addComment).not.toHaveBeenCalled();
+    expect(mockSpawn).not.toHaveBeenCalled();
   });
 
   it("lets requests past the guard when the flag is on (400 on missing body, not 403)", async () => {
     mockGetExperimental.mockResolvedValue({ enableConferenceRoomChat: true });
     const app = await createApp();
 
-    // Omit the body so the request stops at validation — proves the guard
-    // admitted it without spawning the chat subprocess.
     const res = await request(app).post("/api/board/chat/stream").send({});
 
     expect(res.status).toBe(400);
     expect(res.body).toEqual({ error: "companyId and message are required" });
+  });
+
+  it("streams via model provider when configured on authenticated", async () => {
+    mockGetExperimental.mockResolvedValue({ enableConferenceRoomChat: true });
+    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue({
+      provider: "anthropic",
+      model: "claude-sonnet-4-20250514",
+      apiKey: "sk-test",
+      apiBaseUrl: "https://api.anthropic.com",
+    });
+    mockIssueService.list.mockResolvedValue([
+      { id: "issue-1", title: "Board Operations", status: "todo" },
+    ]);
+    mockIssueService.addComment.mockResolvedValue({ id: "comment-1" });
+    mockIssueService.listComments.mockResolvedValue([]);
+    mockStreamBoardChatLlm.mockImplementation(async ({ onChunk }) => {
+      onChunk("Hello");
+      return "Hello";
+    });
+
+    const app = await createApp("authenticated");
+    const res = await request(app)
+      .post("/api/board/chat/stream")
+      .send({ companyId: "company-1", message: "status update?" });
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('"type":"chunk"');
+    expect(res.text).toContain("Hello");
+    expect(mockStreamBoardChatLlm).toHaveBeenCalled();
+    expect(mockSpawn).not.toHaveBeenCalled();
   });
 });
 
@@ -95,6 +137,10 @@ describe("board-chat client disconnect", () => {
     return proc;
   }
 
+  beforeEach(() => {
+    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
+  });
+
   it("kills the spawned subprocess when the client disconnects mid-stream", async () => {
     mockGetExperimental.mockResolvedValue({ enableConferenceRoomChat: true });
     mockIssueService.list.mockResolvedValue([
@@ -109,7 +155,6 @@ describe("board-chat client disconnect", () => {
     const req = request(app)
       .post("/api/board/chat/stream")
       .send({ companyId: "company-1", message: "hello" });
-    // Start the request without awaiting the (never-ending) SSE response.
     const pending = req.then(
       () => undefined,
       () => undefined,
@@ -118,11 +163,9 @@ describe("board-chat client disconnect", () => {
     await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled());
     expect(fakeProc.kill).not.toHaveBeenCalled();
 
-    // Client walks away mid-stream.
     req.abort();
     await vi.waitFor(() => expect(fakeProc.kill).toHaveBeenCalledWith("SIGTERM"));
 
-    // Let the subprocess close handler run so the slot is released.
     fakeProc.exitCode = 143;
     fakeProc.emit("close", 143);
     await pending;
@@ -133,24 +176,13 @@ describe("board-chat history role classification", () => {
   it("treats only board-concierge comments as assistant turns", async () => {
     const { isConciergeReply } = await import("../routes/board-chat.js");
 
-    // The relay's own persisted replies.
     expect(
       isConciergeReply({ authorAgentId: null, authorUserId: "board-concierge" }),
     ).toBe(true);
-
-    // A human board user.
-    expect(isConciergeReply({ authorAgentId: null, authorUserId: "user-1" })).toBe(
-      false,
-    );
-
-    // An agent commenting on the standing issue is NOT this assistant — its
-    // words must not be serialized as the assistant's own prior turns.
+    expect(isConciergeReply({ authorAgentId: null, authorUserId: "user-1" })).toBe(false);
     expect(
       isConciergeReply({ authorAgentId: "agent-1", authorUserId: null }),
     ).toBe(false);
-
-    // Defensive: an agent comment can never impersonate the concierge even if
-    // both author fields are somehow set.
     expect(
       isConciergeReply({ authorAgentId: "agent-1", authorUserId: "board-concierge" }),
     ).toBe(false);

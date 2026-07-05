@@ -6,6 +6,7 @@ const HUMAN_COMPANY_MEMBERSHIP_ROLES: HumanCompanyMembershipRole[] = [
   "admin",
   "operator",
   "viewer",
+  "consultant",
 ];
 
 export function normalizeHumanRole(
@@ -46,6 +47,8 @@ export function grantsForHumanRole(
       ];
     case "operator":
       return [{ permissionKey: "tasks:assign", scope: null }];
+    case "consultant":
+      return [];
     case "viewer":
       return [];
   }
