@@ -115,7 +115,7 @@ if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
   echo "    Image: ${PAPERCLIP_IMAGE}"
   acr_login
   echo "==> Pulling image (may take several minutes)"
-  docker compose -f "$COMPOSE_FILE" pull paperclip --progress plain
+  docker pull "$PAPERCLIP_IMAGE"
   docker compose -f "$COMPOSE_FILE" up -d
 else
   echo "==> Legacy on-host build (${LEGACY_COMPOSE_FILE}) — prefer PAPERCLIP_IMAGE + ACR"

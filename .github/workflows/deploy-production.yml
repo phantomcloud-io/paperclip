@@ -244,17 +244,20 @@ jobs:
             '{PAPERCLIP_IMAGE: $image, ACR_REGISTRY: $registry, ACR_ACCESS_TOKEN: $token, PAPERCLIP_SKIP_GIT: "1"}' \
             | jq -r 'to_entries[] | "\(.key)=\(.value | @sh)"' \
             | base64 -w0)"
+          DEPLOY_SCRIPT_B64="$(base64 -w0 deploy/hosted/deploy-remote.sh)"
 
           START_PARAMS="$(jq -nc \
             --arg env_b64 "$ENV_B64" \
-            --arg script "$DEPLOY_SCRIPT" \
+            --arg deploy_script_b64 "$DEPLOY_SCRIPT_B64" \
             '{
               commands: [
                 "umask 077",
                 ("echo " + ($env_b64 | @sh) + " | base64 -d > /run/paperclip-deploy.env"),
                 "chmod 600 /run/paperclip-deploy.env",
+                ("echo " + ($deploy_script_b64 | @sh) + " | base64 -d > /run/paperclip-deploy-remote.sh"),
+                "chmod 750 /run/paperclip-deploy-remote.sh",
                 "rm -f /var/log/paperclip-deploy.log /run/paperclip-deploy.pid /run/paperclip-deploy.exit",
-                ("nohup sudo bash -c \"set -a; source /run/paperclip-deploy.env; set +a; bash " + ($script | @json) + "; echo \\$? > /run/paperclip-deploy.exit\" > /var/log/paperclip-deploy.log 2>&1 &"),
+                ("nohup sudo bash -c \"set -a; source /run/paperclip-deploy.env; set +a; bash /run/paperclip-deploy-remote.sh; echo \\$? > /run/paperclip-deploy.exit\" > /var/log/paperclip-deploy.log 2>&1 &"),
                 "echo $! > /run/paperclip-deploy.pid",
                 "echo deploy_started"
               ]
