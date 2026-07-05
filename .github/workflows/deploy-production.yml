@@ -178,21 +178,13 @@ jobs:
             exit 1
           fi
 
-          SSM_PARAMS="$(python3 - <<'PY'
-import json, os
-image = os.environ["PAPERCLIP_IMAGE"]
-registry = os.environ["ACR_REGISTRY"]
-token = os.environ["ACR_ACCESS_TOKEN"]
-script = os.environ["DEPLOY_SCRIPT"]
-cmd = (
-    f"export PAPERCLIP_IMAGE={image!r} "
-    f"ACR_REGISTRY={registry!r} "
-    f"ACR_ACCESS_TOKEN={token!r} && "
-    f"sudo -E bash {script!r}"
-)
-print(json.dumps({"commands": [cmd]}))
-PY
-)"
+          REMOTE_CMD="$(jq -rn \
+            --arg image "$PAPERCLIP_IMAGE" \
+            --arg registry "$ACR_REGISTRY" \
+            --arg token "$ACR_ACCESS_TOKEN" \
+            --arg script "$DEPLOY_SCRIPT" \
+            '"export PAPERCLIP_IMAGE=" + ($image | @sh) + " ACR_REGISTRY=" + ($registry | @sh) + " ACR_ACCESS_TOKEN=" + ($token | @sh) + " && sudo -E bash " + ($script | @sh)')"
+          SSM_PARAMS="$(jq -nc --arg cmd "$REMOTE_CMD" '{commands: [$cmd]}')"
           CMD_ID="$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
