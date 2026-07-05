@@ -68,6 +68,12 @@ export {
 } from "./productivity-review.js";
 export { classifyIssueGraphLiveness, type IssueLivenessFinding } from "./recovery/index.js";
 export { dashboardService } from "./dashboard.js";
+export {
+  companyStateService,
+  formatCompanyStateSnapshotMarkdown,
+  type CompanyStateSnapshot,
+  type CompanyStateSnapshotOptions,
+} from "./company-state.js";
 export { sidebarBadgeService } from "./sidebar-badges.js";
 export { sidebarPreferenceService } from "./sidebar-preferences.js";
 export { resourceMembershipService, type ResourceMembershipPolicyHook } from "./resource-memberships.js";

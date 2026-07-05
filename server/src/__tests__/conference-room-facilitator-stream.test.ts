@@ -28,5 +28,15 @@ describe("conference-room-facilitator-stream", () => {
   it("includes conference room context in the system prompt", () => {
     expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Conference Room context");
     expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Do not mention internal issue IDs");
+    expect(buildFacilitatorSystemPrompt("Conference Room")).not.toContain(
+      "Live company state (authoritative snapshot",
+    );
+  });
+
+  it("injects company state markdown into the system prompt", () => {
+    const prompt = buildFacilitatorSystemPrompt("Conference Room", "### Integrations\n- github: connected");
+    expect(prompt).toContain("Live company state (authoritative snapshot");
+    expect(prompt).toContain("github: connected");
+    expect(prompt).toContain("Do not ask humans to run curl");
   });
 });

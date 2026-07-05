@@ -15,6 +15,7 @@ import {
   type RoomPresenceParticipant,
 } from "@paperclipai/shared";
 import type { DeploymentMode } from "@paperclipai/shared";
+import { companyStateService } from "../services/company-state.js";
 import { conferenceRoomService } from "../services/conference-rooms.js";
 import { modelProviderService } from "../services/model-providers.js";
 import {
@@ -240,6 +241,7 @@ export function conferenceRoomRoutes(
     }
 
     const llmMessages = buildFacilitatorLlmMessages(history, ceoAgentId);
+    const companyStateMarkdown = await companyStateService(db).snapshotMarkdown(room.companyId);
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -315,7 +317,7 @@ export function conferenceRoomRoutes(
         apiKey: resolvedLlm.apiKey,
         apiBaseUrl: resolvedLlm.apiBaseUrl,
         bedrock: resolvedLlm.bedrock,
-        systemPrompt: buildFacilitatorSystemPrompt(room.title),
+        systemPrompt: buildFacilitatorSystemPrompt(room.title, companyStateMarkdown),
         messages: llmMessages,
         signal: abortController.signal,
         onChunk: writeChunk,

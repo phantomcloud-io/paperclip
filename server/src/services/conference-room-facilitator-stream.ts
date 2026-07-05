@@ -27,16 +27,31 @@ export function loadBoardConciergeSkill(): string {
   }
 }
 
-export function buildFacilitatorSystemPrompt(roomTitle: string): string {
-  return [
+export function buildFacilitatorSystemPrompt(
+  roomTitle: string,
+  companyStateMarkdown?: string,
+): string {
+  const parts = [
     loadBoardConciergeSkill(),
     "",
     "Conference Room context:",
     `- You are the default CEO facilitator in the "${roomTitle}" room.`,
     "- Humans post in the room transcript; your replies appear as CEO messages in that same thread.",
     "- Reply directly to the latest human message. Do not mention internal issue IDs, PHA-9, or standing issues.",
+    "- Answer company status, integration, blocker, and workload questions from Live company state when present.",
+    "- Do not ask humans to run curl or inspect APIs for facts already listed in Live company state.",
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
-  ].join("\n");
+  ];
+
+  if (companyStateMarkdown?.trim()) {
+    parts.push(
+      "",
+      "Live company state (authoritative snapshot — prefer this over chat memory):",
+      companyStateMarkdown.trim(),
+    );
+  }
+
+  return parts.join("\n");
 }
 
 export type RoomMessageForFacilitator = {
