@@ -14,7 +14,15 @@ import {
   updateProposalSchema,
   type RoomPresenceParticipant,
 } from "@paperclipai/shared";
+import type { DeploymentMode } from "@paperclipai/shared";
 import { conferenceRoomService } from "../services/conference-rooms.js";
+import { modelProviderService } from "../services/model-providers.js";
+import {
+  buildFacilitatorLlmMessages,
+  buildFacilitatorSystemPrompt,
+  stripFacilitatorActionSignals,
+} from "../services/conference-room-facilitator-stream.js";
+import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import { heartbeatService, type HeartbeatServiceOptions } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { subscribeRoomLiveEvents } from "../services/room-live-events.js";
@@ -123,7 +131,7 @@ async function loadDecision(db: Db, decisionId: string) {
 
 export function conferenceRoomRoutes(
   db: Db,
-  opts: HeartbeatServiceOptions = {},
+  opts: HeartbeatServiceOptions & { deploymentMode?: DeploymentMode } = {},
 ) {
   const router = Router();
   const heartbeat = heartbeatService(db, { pluginWorkerManager: opts.pluginWorkerManager });
@@ -184,6 +192,139 @@ export function conferenceRoomRoutes(
     const actor = resolveBoardActor(req, room.companyId);
     const message = await service.postMessage(roomId, body, actor);
     res.status(201).json(message);
+  });
+
+  const MAX_CONCURRENT_FACILITATOR_STREAMS = 3;
+  let liveFacilitatorStreams = 0;
+
+  router.post("/conference-rooms/:roomId/facilitator/stream", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = createRoomMessageSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+
+    const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(room.companyId);
+    if (!resolvedLlm && opts.deploymentMode !== "local_trusted") {
+      res.status(422).json({
+        error:
+          "Connect a Model Provider in Company Settings to use Conference Room chat on hosted Paperclip.",
+        code: "MODEL_PROVIDER_REQUIRED",
+      });
+      return;
+    }
+    if (!resolvedLlm) {
+      res.status(422).json({
+        error: "Model Provider is required for Conference Room facilitator streaming.",
+        code: "MODEL_PROVIDER_REQUIRED",
+      });
+      return;
+    }
+
+    if (liveFacilitatorStreams >= MAX_CONCURRENT_FACILITATOR_STREAMS) {
+      res.status(429).json({
+        error: "Too many concurrent facilitator streams — retry shortly",
+        code: "FACILITATOR_STREAM_BUSY",
+      });
+      return;
+    }
+
+    const userMessage = await service.postMessage(roomId, body, actor);
+    const history = await service.listMessages(roomId, actor, 40);
+    const ceoAgentId = (await service.getRoom(roomId, actor)).participants.find(
+      (participant) => participant.role === "facilitator" && participant.agentId,
+    )?.agentId;
+    if (!ceoAgentId) {
+      res.status(422).json({ error: "Conference Room has no CEO facilitator participant" });
+      return;
+    }
+
+    const llmMessages = buildFacilitatorLlmMessages(history, ceoAgentId);
+
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.flushHeaders?.();
+    res.write(
+      `data: ${JSON.stringify({ type: "start", userMessageId: userMessage.id, roomId })}\n\n`,
+    );
+    flushSseChunk(res);
+
+    liveFacilitatorStreams += 1;
+    let slotReleased = false;
+    const releaseSlot = () => {
+      if (slotReleased) return;
+      slotReleased = true;
+      liveFacilitatorStreams -= 1;
+    };
+
+    const abortController = new AbortController();
+    const llmTimeout = setTimeout(() => abortController.abort(), 120_000);
+    res.on("close", () => abortController.abort());
+
+    let fullResponse = "";
+    const writeChunk = (text: string) => {
+      fullResponse += text;
+      if (res.writable) {
+        res.write(`data: ${JSON.stringify({ type: "chunk", text })}\n\n`);
+        flushSseChunk(res);
+      }
+    };
+
+    const finalize = async (errorMessage?: string) => {
+      clearTimeout(llmTimeout);
+      releaseSlot();
+      const cleanedResponse = stripFacilitatorActionSignals(fullResponse);
+      let assistantMessageId: string | null = null;
+      if (cleanedResponse) {
+        try {
+          const assistantMessage = await service.postFacilitatorReply(
+            roomId,
+            { body: cleanedResponse, inReplyToRoomMessageId: userMessage.id },
+            actor,
+          );
+          assistantMessageId = assistantMessage.id;
+        } catch {
+          /* best effort */
+        }
+      }
+      if (res.writable) {
+        if (errorMessage) {
+          res.write(`data: ${JSON.stringify({ type: "error", message: errorMessage })}\n\n`);
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              type: "done",
+              userMessageId: userMessage.id,
+              assistantMessageId,
+              roomId,
+            })}\n\n`,
+          );
+        }
+        res.end();
+      }
+    };
+
+    try {
+      await streamBoardChatLlm({
+        provider: resolvedLlm.provider,
+        model: resolvedLlm.model,
+        apiKey: resolvedLlm.apiKey,
+        apiBaseUrl: resolvedLlm.apiBaseUrl,
+        bedrock: resolvedLlm.bedrock,
+        systemPrompt: buildFacilitatorSystemPrompt(room.title),
+        messages: llmMessages,
+        signal: abortController.signal,
+        onChunk: writeChunk,
+      });
+      await finalize();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Facilitator stream failed";
+      await finalize(message);
+    }
   });
 
   router.post("/conference-rooms/:roomId/agent-messages", async (req, res) => {

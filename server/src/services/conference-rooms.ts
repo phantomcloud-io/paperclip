@@ -463,6 +463,57 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     return ceo;
   }
 
+  async function persistAgentRoomMessage(
+    room: typeof rooms.$inferSelect,
+    agentId: string,
+    data: { body: string; inReplyToRoomMessageId?: string | null },
+    actor: ActorContext,
+  ) {
+    if (data.inReplyToRoomMessageId) {
+      const existing = await findAgentReplyToMessage(
+        room.id,
+        room.companyId,
+        data.inReplyToRoomMessageId,
+        agentId,
+      );
+      if (existing) return existing;
+    }
+
+    const metadata =
+      data.inReplyToRoomMessageId != null
+        ? { inReplyToRoomMessageId: data.inReplyToRoomMessageId }
+        : null;
+
+    const [message] = await db
+      .insert(roomMessages)
+      .values({
+        roomId: room.id,
+        companyId: room.companyId,
+        authorType: "agent",
+        authorAgentId: agentId,
+        body: data.body,
+        metadata,
+      })
+      .returning();
+
+    publishRoomLiveEvent({
+      roomId: room.id,
+      companyId: room.companyId,
+      type: "message.created",
+      payload: { message },
+    });
+    await logActivity(db, {
+      companyId: room.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room_message.created",
+      entityType: "room_message",
+      entityId: message.id,
+      details: { roomId: room.id, authorType: "agent" },
+    });
+    return message;
+  }
+
   return {
     listRooms: async (companyId: string, actor: ActorContext) => {
       let existing = await db
@@ -577,8 +628,31 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         entityId: message.id,
         details: { roomId },
       });
-      await wakeCeoForHumanMessage({ room, message, actor });
       return message;
+    },
+
+    /** Persist a CEO facilitator reply without waking the CEO agent (fast stream lane). */
+    postFacilitatorReply: async (
+      roomId: string,
+      data: { body: string; inReplyToRoomMessageId: string },
+      actor: ActorContext,
+    ) => {
+      const room = await assertRoomAccess(roomId, actor);
+      const ceo = await findCeoAgent(room.companyId);
+      await ensureCeoParticipant(room, actor);
+      return persistAgentRoomMessage(
+        room,
+        ceo.id,
+        { body: data.body, inReplyToRoomMessageId: data.inReplyToRoomMessageId },
+        {
+          actorType: "agent",
+          actorId: ceo.id,
+          userId: null,
+          agentId: ceo.id,
+          membershipRole: actor.membershipRole,
+          isLocalImplicit: actor.isLocalImplicit,
+        },
+      );
     },
 
     postAgentMessage: async (
@@ -603,49 +677,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         throw forbidden("Active room participant required");
       }
 
-      if (data.inReplyToRoomMessageId) {
-        const existing = await findAgentReplyToMessage(
-          roomId,
-          room.companyId,
-          data.inReplyToRoomMessageId,
-          actor.agentId,
-        );
-        if (existing) return existing;
-      }
-
-      const metadata =
-        data.inReplyToRoomMessageId != null
-          ? { inReplyToRoomMessageId: data.inReplyToRoomMessageId }
-          : null;
-
-      const [message] = await db
-        .insert(roomMessages)
-        .values({
-          roomId,
-          companyId: room.companyId,
-          authorType: "agent",
-          authorAgentId: actor.agentId,
-          body: data.body,
-          metadata,
-        })
-        .returning();
-
-      publishRoomLiveEvent({
-        roomId,
-        companyId: room.companyId,
-        type: "message.created",
-        payload: { message },
-      });
-      await logActivity(db, {
-        companyId: room.companyId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        action: "room_message.created",
-        entityType: "room_message",
-        entityId: message.id,
-        details: { roomId, authorType: "agent" },
-      });
-      return message;
+      return persistAgentRoomMessage(room, actor.agentId, data, actor);
     },
 
     createProposal: async (roomId: string, data: CreateProposal, actor: ActorContext) => {

@@ -1,0 +1,67 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { LlmChatMessage } from "./board-chat-llm-stream.js";
+
+export function stripFacilitatorActionSignals(response: string): string {
+  return response.replace(/%%ACTIONS%%[\s\S]*?%%\/ACTIONS%%/g, "").trim();
+}
+
+let boardSkillCache: string | null = null;
+
+export function loadBoardConciergeSkill(): string {
+  if (boardSkillCache) return boardSkillCache;
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const skillPath = path.resolve(here, "../../../skills/paperclip-board/SKILL.md");
+  try {
+    let content = fs.readFileSync(skillPath, "utf-8");
+    content = content.replace(/^---[\s\S]*?---\s*\n/, "");
+    boardSkillCache = content;
+    return content;
+  } catch {
+    return (
+      "You are the CEO facilitator in the company Conference Room — a live multiplayer " +
+      "governance space for humans and agents. Be conversational, strategic, and concise. " +
+      "Answer room chat directly; do not describe APIs or ask the user to run heartbeats."
+    );
+  }
+}
+
+export function buildFacilitatorSystemPrompt(roomTitle: string): string {
+  return [
+    loadBoardConciergeSkill(),
+    "",
+    "Conference Room context:",
+    `- You are the default CEO facilitator in the "${roomTitle}" room.`,
+    "- Humans post in the room transcript; your replies appear as CEO messages in that same thread.",
+    "- Reply directly to the latest human message. Do not mention internal issue IDs, PHA-9, or standing issues.",
+    "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
+  ].join("\n");
+}
+
+export type RoomMessageForFacilitator = {
+  authorType: string;
+  authorUserId: string | null;
+  authorAgentId: string | null;
+  body: string;
+};
+
+export function buildFacilitatorLlmMessages(
+  messages: RoomMessageForFacilitator[],
+  ceoAgentId: string,
+): LlmChatMessage[] {
+  return messages.map((message) => {
+    const isCeoReply =
+      message.authorType === "agent" && message.authorAgentId === ceoAgentId;
+    if (isCeoReply) {
+      return { role: "assistant", content: message.body };
+    }
+    const label =
+      message.authorType === "user"
+        ? message.authorUserId ?? "Human"
+        : message.authorType === "agent"
+          ? "Agent"
+          : message.authorType;
+    return { role: "user", content: `[${label}]: ${message.body}` };
+  });
+}

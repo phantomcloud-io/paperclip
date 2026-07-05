@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildFacilitatorLlmMessages,
+  buildFacilitatorSystemPrompt,
+} from "../services/conference-room-facilitator-stream.js";
+
+describe("conference-room-facilitator-stream", () => {
+  it("maps CEO agent messages to assistant turns", () => {
+    expect(
+      buildFacilitatorLlmMessages(
+        [
+          { authorType: "user", authorUserId: "user-1", authorAgentId: null, body: "status?" },
+          {
+            authorType: "agent",
+            authorUserId: null,
+            authorAgentId: "ceo-1",
+            body: "All clear.",
+          },
+        ],
+        "ceo-1",
+      ),
+    ).toEqual([
+      { role: "user", content: "[user-1]: status?" },
+      { role: "assistant", content: "All clear." },
+    ]);
+  });
+
+  it("includes conference room context in the system prompt", () => {
+    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Conference Room context");
+    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Do not mention internal issue IDs");
+  });
+});

@@ -5,11 +5,15 @@ import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { conferenceRoomsApi } from "../api/conferenceRooms";
 import { accessApi } from "../api/access";
+import { authApi } from "../api/auth";
 import { MarkdownBody } from "../components/MarkdownBody";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ChatComposer } from "../components/ChatComposer";
 import { ActivityFeed } from "../components/ActivityFeed";
+import { buildCompanyUserLabelMap } from "../lib/company-members";
+import { formatAssigneeUserLabel } from "../lib/assignees";
+import { queryKeys } from "../lib/queryKeys";
 import { cn, formatDateTime } from "../lib/utils";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { useToast } from "../context/ToastContext";
@@ -40,6 +44,9 @@ export function ConferenceRoomMultiplayer() {
   const [inviteUserId, setInviteUserId] = useState("");
   const [errorText, setErrorText] = useState("");
   const [statusText, setStatusText] = useState("");
+  const [optimisticMessage, setOptimisticMessage] = useState<string | null>(null);
+  const [streamingText, setStreamingText] = useState("");
+  const [sending, setSending] = useState(false);
   const [presentParticipants, setPresentParticipants] = useState<RoomPresenceParticipant[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const liveSourceRef = useRef<EventSource | null>(null);
@@ -84,6 +91,13 @@ export function ConferenceRoomMultiplayer() {
     queryFn: () => accessApi.listUserDirectory(selectedCompanyId!),
     enabled: Boolean(selectedCompanyId),
   });
+
+  const sessionQuery = useQuery({
+    queryKey: queryKeys.auth.session,
+    queryFn: () => authApi.getSession(),
+    retry: false,
+  });
+  const currentUserId = sessionQuery.data?.user?.id ?? sessionQuery.data?.session?.userId ?? null;
 
   const membersAccessQuery = useQuery({
     queryKey: ["company-members-access", selectedCompanyId],
@@ -202,13 +216,86 @@ export function ConferenceRoomMultiplayer() {
   }, [messagesQuery.data?.length]);
 
   const postMessage = useMutation({
-    mutationFn: (body: string) => conferenceRoomsApi.postMessage(roomId!, { body }),
+    mutationFn: async (body: string) => {
+      if (!roomId) throw new Error("Conference Room is not ready");
+      const controller = new AbortController();
+      const fetchTimeout = setTimeout(() => controller.abort(), 130_000);
+      const res = await fetch(`/api/conference-rooms/${encodeURIComponent(roomId)}/facilitator/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ body }),
+        signal: controller.signal,
+      });
+      clearTimeout(fetchTimeout);
+
+      if (!res.ok || !res.body) {
+        let message = "Conference Room stream not available";
+        try {
+          const payload = (await res.json()) as { error?: string };
+          if (payload.error) message = payload.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(message);
+      }
+
+      setStatusText("CEO is responding…");
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let accumulated = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const event = JSON.parse(line.slice(6)) as {
+            type?: string;
+            text?: string;
+            message?: string;
+          };
+          if (event.type === "chunk" && event.text) {
+            accumulated += event.text;
+            setStreamingText(accumulated);
+            setStatusText("");
+          } else if (event.type === "error") {
+            throw new Error(event.message || "CEO could not respond");
+          }
+        }
+      }
+
+      setStreamingText("");
+      setStatusText("");
+      return accumulated;
+    },
+    onMutate: (body: string) => {
+      setOptimisticMessage(body);
+      setSending(true);
+      setStreamingText("");
+      setErrorText("");
+      setStatusText("Connecting…");
+    },
     onSuccess: async () => {
+      setOptimisticMessage(null);
+      setSending(false);
       setInput("");
       setErrorText("");
       await invalidateRoom();
     },
-    onError: (err: Error) => setErrorText(err.message),
+    onError: (err: Error) => {
+      setOptimisticMessage(null);
+      setSending(false);
+      setStreamingText("");
+      setStatusText("");
+      setErrorText(err.message);
+    },
   });
 
   const inviteMember = useMutation({
@@ -301,6 +388,10 @@ export function ConferenceRoomMultiplayer() {
   const members = roomQuery.data?.members ?? [];
   const participants = roomQuery.data?.participants ?? [];
   const directoryUsers = directoryQuery.data?.users ?? [];
+  const userLabelMap = useMemo(
+    () => buildCompanyUserLabelMap(directoryUsers),
+    [directoryUsers],
+  );
 
   const authorLabelForMessage = useCallback(
     (message: RoomMessage) => {
@@ -309,9 +400,17 @@ export function ConferenceRoomMultiplayer() {
         if (participant?.role === "facilitator") return "CEO";
         return "Agent";
       }
-      return message.authorUserId ?? message.authorType;
+      return (
+        formatAssigneeUserLabel(message.authorUserId, currentUserId, userLabelMap) ??
+        message.authorType
+      );
     },
-    [participants],
+    [participants, currentUserId, userLabelMap],
+  );
+
+  const optimisticAuthorLabel = useMemo(
+    () => formatAssigneeUserLabel(currentUserId, currentUserId, userLabelMap) ?? "You",
+    [currentUserId, userLabelMap],
   );
 
   const inviteCandidates = useMemo(() => {
@@ -408,12 +507,13 @@ export function ConferenceRoomMultiplayer() {
               <p className="text-sm text-destructive">
                 {(messagesQuery.error as Error).message || "Failed to load conversation"}
               </p>
-            ) : messages.length === 0 ? (
+            ) : messages.length === 0 && !optimisticMessage ? (
               <p className="text-sm text-muted-foreground">
                 No messages yet. Invite a company member and start the discussion.
               </p>
             ) : (
-              messages.map((message) => (
+              <>
+              {messages.map((message) => (
                 <div key={message.id} className="flex justify-start">
                   <div
                     className={cn(
@@ -428,7 +528,28 @@ export function ConferenceRoomMultiplayer() {
                     <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
                   </div>
                 </div>
-              ))
+              ))}
+              {optimisticMessage ? (
+                <div className="flex justify-start">
+                  <div className="min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm">
+                    <div className="mb-1 text-xs text-muted-foreground">{optimisticAuthorLabel} · now</div>
+                    <MarkdownBody className={MARKDOWN_CLASS}>{optimisticMessage}</MarkdownBody>
+                  </div>
+                </div>
+              ) : null}
+              {streamingText || (sending && statusText) ? (
+                <div className="flex justify-start">
+                  <div className="min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm">
+                    <div className="mb-1 text-xs text-muted-foreground">CEO · responding</div>
+                    {streamingText ? (
+                      <MarkdownBody className={MARKDOWN_CLASS}>{streamingText}</MarkdownBody>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">{statusText || "CEO is responding…"}</p>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+              </>
             )}
             <div ref={messagesEndRef} />
           </div>
@@ -450,10 +571,10 @@ export function ConferenceRoomMultiplayer() {
             onChange={setInput}
             onSubmit={() => {
               const body = input.trim();
-              if (!body || !roomId || postMessage.isPending) return;
+              if (!body || !roomId || sending || postMessage.isPending) return;
               postMessage.mutate(body);
             }}
-            disabled={!roomId || postMessage.isPending}
+            disabled={!roomId || sending || postMessage.isPending}
             placeholder="Message the room…"
           />
         </div>

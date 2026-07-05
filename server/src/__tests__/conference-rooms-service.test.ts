@@ -285,7 +285,7 @@ describe("conferenceRoomService", () => {
     });
   });
 
-  it("wakes CEO after a human posts a room message", async () => {
+  it("does not wake CEO when a human posts a room message (fast stream lane)", async () => {
     const db = createMemoryDb();
     db._tables.rooms.push({
       id: "room-1",
@@ -311,12 +311,6 @@ describe("conferenceRoomService", () => {
       name: "CEO",
     });
 
-    mockIssueCreate.mockResolvedValueOnce({
-      id: "standing-issue-1",
-      identifier: "PHA-901",
-      title: "Conference Room facilitator",
-    });
-
     const { conferenceRoomService } = await import("../services/conference-rooms.js");
     const service = conferenceRoomService(db as any, { enqueueWakeup: mockEnqueueWakeup });
 
@@ -333,19 +327,7 @@ describe("conferenceRoomService", () => {
     );
 
     expect(message.authorType).toBe("user");
-    expect(mockEnqueueWakeup).toHaveBeenCalledWith(
-      "ceo-1",
-      expect.objectContaining({
-        source: "on_demand",
-        reason: "conference_room_message",
-        contextSnapshot: expect.objectContaining({
-          roomId: "room-1",
-          roomMessageId: message.id,
-          issueId: "standing-issue-1",
-        }),
-      }),
-    );
-    expect(db._tables.rooms[0]?.standingIssueId).toBe("standing-issue-1");
+    expect(mockEnqueueWakeup).not.toHaveBeenCalled();
   });
 
   it("persists agent replies with authorType agent and broadcasts SSE", async () => {

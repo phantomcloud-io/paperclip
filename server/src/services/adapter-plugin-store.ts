@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { resolvePaperclipHomeDir } from "../home-paths.js";
 
 // ---------------------------------------------------------------------------
@@ -63,19 +64,105 @@ let settingsCache: { path: string; settings: AdapterSettings } | null = null;
 // Store functions
 // ---------------------------------------------------------------------------
 
+interface ManagedAdapterPluginsPackageJson {
+  name: string;
+  version: string;
+  private: boolean;
+  description: string;
+  dependencies?: Record<string, string>;
+}
+
+const MANAGED_ADAPTER_PLUGINS_PACKAGE: ManagedAdapterPluginsPackageJson = {
+  name: "paperclip-adapter-plugins",
+  version: "0.0.0",
+  private: true,
+  description: "Managed directory for Paperclip external adapter plugins. Do not edit manually.",
+};
+
+function readManagedAdapterPluginsPackageJson(): ManagedAdapterPluginsPackageJson {
+  const { adapterPluginsDir } = adapterPluginPaths();
+  const pkgJsonPath = path.join(adapterPluginsDir, "package.json");
+  if (!fs.existsSync(pkgJsonPath)) {
+    return { ...MANAGED_ADAPTER_PLUGINS_PACKAGE };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8")) as Partial<ManagedAdapterPluginsPackageJson>;
+    return {
+      ...MANAGED_ADAPTER_PLUGINS_PACKAGE,
+      ...parsed,
+      dependencies:
+        parsed.dependencies && typeof parsed.dependencies === "object" && !Array.isArray(parsed.dependencies)
+          ? parsed.dependencies
+          : undefined,
+    };
+  } catch {
+    return { ...MANAGED_ADAPTER_PLUGINS_PACKAGE };
+  }
+}
+
+function writeManagedAdapterPluginsPackageJson(pkg: ManagedAdapterPluginsPackageJson): void {
+  const { adapterPluginsDir } = adapterPluginPaths();
+  fs.mkdirSync(adapterPluginsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(adapterPluginsDir, "package.json"),
+    `${JSON.stringify(pkg, null, 2)}\n`,
+    "utf-8",
+  );
+}
+
 function ensureDirs(): string {
   const { adapterPluginsDir } = adapterPluginPaths();
   fs.mkdirSync(adapterPluginsDir, { recursive: true });
   const pkgJsonPath = path.join(adapterPluginsDir, "package.json");
   if (!fs.existsSync(pkgJsonPath)) {
-    fs.writeFileSync(pkgJsonPath, JSON.stringify({
-      name: "paperclip-adapter-plugins",
-      version: "0.0.0",
-      private: true,
-      description: "Managed directory for Paperclip external adapter plugins. Do not edit manually.",
-    }, null, 2) + "\n");
+    writeManagedAdapterPluginsPackageJson({ ...MANAGED_ADAPTER_PLUGINS_PACKAGE });
   }
   return adapterPluginsDir;
+}
+
+/**
+ * Build an npm install spec. Reinstall/upgrade paths use `@latest` so stale
+ * direct dependencies (e.g. an old `@phantomagent/adapter-core` pin) cannot
+ * block transitive dependency updates.
+ */
+export function buildAdapterNpmInstallSpec(packageName: string, version?: string): string {
+  const trimmedVersion = version?.trim();
+  if (trimmedVersion && trimmedVersion !== "latest") {
+    return `${packageName}@${trimmedVersion}`;
+  }
+  return `${packageName}@latest`;
+}
+
+/**
+ * Keep adapter-plugins/package.json dependencies aligned with installed adapter
+ * records only. Removes orphaned direct deps (such as transitive packages
+ * installed manually) that can pin outdated nested versions.
+ */
+export function pruneAdapterPluginDependencies(): void {
+  const dir = ensureDirs();
+  const installedPackageNames = new Set(
+    readStore()
+      .filter((record) => !record.localPath)
+      .map((record) => record.packageName.trim())
+      .filter((name) => name.length > 0),
+  );
+
+  const pkg = readManagedAdapterPluginsPackageJson();
+  const nextDependencies: Record<string, string> = {};
+  for (const packageName of installedPackageNames) {
+    nextDependencies[packageName] = pkg.dependencies?.[packageName] ?? "latest";
+  }
+
+  writeManagedAdapterPluginsPackageJson({
+    ...pkg,
+    dependencies: Object.keys(nextDependencies).length > 0 ? nextDependencies : undefined,
+  });
+
+  if (Object.keys(nextDependencies).length === 0) {
+    return;
+  }
+
+  execFileSync("npm", ["install"], { cwd: dir, stdio: "pipe", timeout: 120_000 });
 }
 
 function readStore(): AdapterPluginRecord[] {

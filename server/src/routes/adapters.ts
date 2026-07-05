@@ -38,6 +38,8 @@ import {
   getAdapterPluginsDir,
   getDisabledAdapterTypes,
   setAdapterDisabled,
+  buildAdapterNpmInstallSpec,
+  pruneAdapterPluginDependencies,
 } from "../services/adapter-plugin-store.js";
 import type { AdapterPluginRecord } from "../services/adapter-plugin-store.js";
 import type { ServerAdapterModule, AdapterConfigSchema } from "../adapters/types.js";
@@ -259,7 +261,7 @@ export function adapterRoutes() {
       if (!isLocalPath) {
         // npm install into the managed directory
         const pluginsDir = getAdapterPluginsDir();
-        const spec = explicitVersion ? `${canonicalName}@${explicitVersion}` : canonicalName;
+        const spec = buildAdapterNpmInstallSpec(canonicalName, explicitVersion);
 
         logger.info({ spec, pluginsDir }, "Installing adapter package via npm");
 
@@ -324,6 +326,14 @@ export function adapterRoutes() {
         installedAt: new Date().toISOString(),
       };
       addAdapterPlugin(record);
+
+      if (!isLocalPath) {
+        try {
+          pruneAdapterPluginDependencies();
+        } catch (err) {
+          logger.warn({ err, type: adapterModule.type }, "Failed to prune adapter plugin dependencies after install");
+        }
+      }
 
       logger.info(
         { type: adapterModule.type, packageName: canonicalName },
@@ -499,6 +509,14 @@ export function adapterRoutes() {
     // Remove from the persistent store
     removeAdapterPlugin(adapterType);
 
+    if (externalRecord.packageName && !externalRecord.localPath) {
+      try {
+        pruneAdapterPluginDependencies();
+      } catch (err) {
+        logger.warn({ err, type: adapterType }, "Failed to prune adapter plugin dependencies after remove");
+      }
+    }
+
     logger.info({ type: adapterType }, "External adapter unregistered and removed");
 
     res.json({ type: adapterType, removed: true });
@@ -590,10 +608,17 @@ export function adapterRoutes() {
 
       logger.info({ type, packageName: record.packageName }, "Reinstalling adapter package via npm");
 
-      await execFileAsync("npm", ["install", "--no-save", record.packageName], {
+      const spec = buildAdapterNpmInstallSpec(record.packageName);
+      await execFileAsync("npm", ["install", "--no-save", spec], {
         cwd: pluginsDir,
         timeout: 120_000,
       });
+
+      try {
+        pruneAdapterPluginDependencies();
+      } catch (err) {
+        logger.warn({ err, type }, "Failed to prune adapter plugin dependencies after reinstall");
+      }
 
       // Reload the freshly installed adapter
       const newModule = await reloadExternalAdapter(type);
