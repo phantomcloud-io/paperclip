@@ -241,6 +241,12 @@ export function ModelProviders() {
 
               {isActive ? (
                 <div className="space-y-3 border-t border-border pt-3">
+                  {providerId === "cursor" ? (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      Cursor&apos;s public API does not support chat completions. Conference Room and
+                      Board chat use Anthropic, OpenAI, or Bedrock — set one of those as default.
+                    </p>
+                  ) : null}
                   {providerId === "bedrock" ? (
                     <>
                       <div>

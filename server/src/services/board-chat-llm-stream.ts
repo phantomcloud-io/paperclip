@@ -29,6 +29,11 @@ export async function streamBoardChatLlm(input: StreamBoardChatLlmInput): Promis
   if (input.provider === "anthropic") {
     return streamAnthropic(input);
   }
+  if (input.provider === "cursor") {
+    throw new Error(
+      "Cursor does not expose OpenAI-compatible chat streaming. Connect Anthropic, OpenAI, or Bedrock in Model Providers and set one as default.",
+    );
+  }
   return streamOpenAiCompatible(input);
 }
 
@@ -140,7 +145,7 @@ async function streamOpenAiCompatible(input: StreamBoardChatLlmInput): Promise<s
   if (!response.ok || !response.body) {
     const body = await response.text().catch(() => "");
     throw new Error(
-      `LLM API error (${response.status})${body ? `: ${body.slice(0, 300)}` : ""}`,
+      `LLM API error (${input.provider} ${base}/chat/completions, ${response.status})${body ? `: ${body.slice(0, 300)}` : ""}`,
     );
   }
 

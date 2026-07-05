@@ -1,4 +1,5 @@
 import type { ModelProviderId, ModelProviderStatus } from "../constants.js";
+import { CHAT_STREAM_MODEL_PROVIDER_IDS, type ChatStreamModelProviderId } from "../constants.js";
 import type { CredentialRef } from "./company-integrations.js";
 
 export interface ModelProviderConfig {
@@ -39,4 +40,10 @@ export function modelProviderDisplayName(provider: ModelProviderId | string): st
   if (provider === "bedrock") return "AWS Bedrock";
   if (provider === "cursor") return "Cursor";
   return provider;
+}
+
+export function isChatStreamModelProvider(
+  provider: ModelProviderId | string,
+): provider is ChatStreamModelProviderId {
+  return (CHAT_STREAM_MODEL_PROVIDER_IDS as readonly string[]).includes(provider);
 }

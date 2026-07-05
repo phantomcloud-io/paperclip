@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companyModelProviders, companySecrets } from "@paperclipai/db";
 import type {
@@ -10,6 +10,7 @@ import type {
   UpdateModelProviderInput,
 } from "@paperclipai/shared";
 import {
+  CHAT_STREAM_MODEL_PROVIDER_IDS,
   DEFAULT_API_BASE_BY_PROVIDER,
   DEFAULT_MODEL_BY_PROVIDER,
   MODEL_PROVIDER_IDS,
@@ -380,27 +381,26 @@ export function modelProviderService(db: Db) {
     resolveDefaultForConcierge: async (
       companyId: string,
     ): Promise<ResolvedModelProvider | null> => {
+      const chatProviderFilter = inArray(
+        companyModelProviders.provider,
+        [...CHAT_STREAM_MODEL_PROVIDER_IDS],
+      );
+      const connectedChatProvider = and(
+        eq(companyModelProviders.companyId, companyId),
+        eq(companyModelProviders.status, "connected"),
+        chatProviderFilter,
+      );
+
       const row =
         (await db
           .select()
           .from(companyModelProviders)
-          .where(
-            and(
-              eq(companyModelProviders.companyId, companyId),
-              eq(companyModelProviders.status, "connected"),
-              eq(companyModelProviders.isDefault, true),
-            ),
-          )
+          .where(and(connectedChatProvider, eq(companyModelProviders.isDefault, true)))
           .then((rows) => rows[0] ?? null)) ??
         (await db
           .select()
           .from(companyModelProviders)
-          .where(
-            and(
-              eq(companyModelProviders.companyId, companyId),
-              eq(companyModelProviders.status, "connected"),
-            ),
-          )
+          .where(connectedChatProvider)
           .orderBy(desc(companyModelProviders.updatedAt))
           .then((rows) => rows[0] ?? null));
 

@@ -1208,6 +1208,10 @@ export type GitHubContentsPermission = (typeof GITHUB_CONTENTS_PERMISSIONS)[numb
 export const MODEL_PROVIDER_IDS = ["anthropic", "openai", "bedrock", "cursor"] as const;
 export type ModelProviderId = (typeof MODEL_PROVIDER_IDS)[number];
 
+/** Providers that support direct chat streaming for Board chat and Conference Room. */
+export const CHAT_STREAM_MODEL_PROVIDER_IDS = ["anthropic", "openai", "bedrock"] as const;
+export type ChatStreamModelProviderId = (typeof CHAT_STREAM_MODEL_PROVIDER_IDS)[number];
+
 export const MODEL_PROVIDER_STATUSES = ["connected", "disconnected", "error"] as const;
 export type ModelProviderStatus = (typeof MODEL_PROVIDER_STATUSES)[number];
 
