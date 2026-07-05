@@ -1,4 +1,5 @@
 import express from "express";
+import { createHmac } from "node:crypto";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { companyIntegrationRoutes } from "../routes/company-integrations.js";
@@ -21,6 +22,7 @@ const mockService = vi.hoisted(() => ({
   configureGitHubManual: vi.fn(),
   startGoogleDriveOAuth: vi.fn(),
   completeGoogleDriveOAuthCallback: vi.fn(),
+  handleGitHubWebhook: vi.fn(),
 }));
 const mockLogActivity = vi.hoisted(() => vi.fn());
 
@@ -48,7 +50,13 @@ function createApp(
   },
 ) {
   const app = express();
-  app.use(express.json());
+  app.use(
+    express.json({
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    }),
+  );
   app.use((req, _res, next) => {
     (req as any).actor = actor;
     next();
@@ -479,5 +487,59 @@ describe("company integration routes", () => {
     expect(res.status).toBe(201);
     expect(res.body.authorizationUrl).toContain("accounts.google.com");
     expect(mockService.startGoogleDriveOAuth).toHaveBeenCalledOnce();
+  });
+
+  it("accepts signed GitHub App webhooks without board auth", async () => {
+    const payload = {
+      action: "opened",
+      installation: { id: 4213403, app_id: 1001 },
+      repository: { full_name: "PhantomOrganization/paperclip" },
+    };
+    const rawBody = Buffer.from(JSON.stringify(payload));
+    const signature = `sha256=${createHmac("sha256", "hook-secret").update(rawBody).digest("hex")}`;
+
+    mockService.handleGitHubWebhook.mockResolvedValue({
+      ok: true,
+      event: "issues",
+      integrationId,
+      companyId,
+      action: "opened",
+      deliveryId: "delivery-1",
+    });
+
+    const res = await request(createApp({ type: "none", source: "none" }))
+      .post("/api/integrations/github/webhook")
+      .set("x-github-event", "issues")
+      .set("x-github-delivery", "delivery-1")
+      .set("x-hub-signature-256", signature)
+      .set("Content-Type", "application/json")
+      .send(payload);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      ok: true,
+      event: "issues",
+      action: "opened",
+      integrationId,
+      companyId,
+    });
+    expect(mockService.handleGitHubWebhook).toHaveBeenCalledWith({
+      hubSignatureHeader: signature,
+      githubEvent: "issues",
+      deliveryId: "delivery-1",
+      rawBody: expect.any(Buffer),
+    });
+  });
+
+  it("returns 401 when GitHub webhook signature verification fails", async () => {
+    mockService.handleGitHubWebhook.mockRejectedValue(new HttpError(401, "Unauthorized"));
+
+    const res = await request(createApp({ type: "none", source: "none" }))
+      .post("/api/integrations/github/webhook")
+      .set("x-github-event", "ping")
+      .set("x-hub-signature-256", "sha256=invalid")
+      .send({ zen: "ping" });
+
+    expect(res.status).toBe(401);
   });
 });

@@ -23,6 +23,7 @@ import {
 import { logActivity } from "../services/activity-log.js";
 import { HttpError, forbidden, unauthorized } from "../errors.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+import { logger } from "../middleware/logger.js";
 
 type MembershipLike = {
   companyId: string;
@@ -101,6 +102,62 @@ async function integrationsSettingsPath(db: Db, companyId: string): Promise<stri
 export function companyIntegrationRoutes(db: Db) {
   const router = Router();
   const svc = companyIntegrationService(db);
+
+  /** Public GitHub App webhook ingress (signature verified in service layer). */
+  router.post("/integrations/github/webhook", async (req, res) => {
+    const rawBody = (req as { rawBody?: Buffer }).rawBody;
+    if (!rawBody || rawBody.length === 0) {
+      res.status(400).json({ error: "Missing webhook body" });
+      return;
+    }
+
+    try {
+      const result = await svc.handleGitHubWebhook({
+        hubSignatureHeader: req.header("x-hub-signature-256") ?? null,
+        githubEvent: req.header("x-github-event") ?? null,
+        deliveryId: req.header("x-github-delivery") ?? null,
+        rawBody,
+      });
+
+      logger.info(
+        {
+          event: result.event,
+          action: result.action ?? null,
+          integrationId: result.integrationId,
+          companyId: result.companyId,
+          deliveryId: result.deliveryId ?? null,
+        },
+        "Processed GitHub integration webhook",
+      );
+
+      await logActivity(db, {
+        companyId: result.companyId,
+        actorType: "system",
+        actorId: "github_webhook",
+        action: "company_integration.github_webhook_received",
+        entityType: "company_integration",
+        entityId: result.integrationId,
+        details: {
+          event: result.event,
+          action: result.action ?? null,
+          deliveryId: result.deliveryId ?? null,
+        },
+      });
+
+      res.status(200).json(result);
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 401) {
+        logger.warn(
+          {
+            githubEvent: req.header("x-github-event") ?? null,
+            deliveryId: req.header("x-github-delivery") ?? null,
+          },
+          "Rejected GitHub integration webhook",
+        );
+      }
+      throw err;
+    }
+  });
 
   router.get("/companies/:companyId/integrations", async (req, res) => {
     const companyId = req.params.companyId as string;

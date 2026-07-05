@@ -54,6 +54,7 @@ import type { GoogleDriveOAuthClientConfig } from "../auth/google-drive-oauth.js
 import {
   createGitHubInstallationAccessToken,
   parseGitHubAppSecretMaterial,
+  verifyGitHubWebhookSignature,
   type GitHubAppSecretMaterial,
 } from "./github-app-auth.js";
 import { gitHubApiBase, ghFetch } from "./github-fetch.js";
@@ -101,6 +102,22 @@ export type CredentialTokenIssueActor = {
   agentId: string;
   companyId: string;
   runId: string | null;
+};
+
+export type GitHubWebhookHandleInput = {
+  hubSignatureHeader: string | null;
+  githubEvent: string | null;
+  deliveryId?: string | null;
+  rawBody: Buffer;
+};
+
+export type GitHubWebhookHandleResult = {
+  ok: true;
+  event: string;
+  integrationId: string;
+  companyId: string;
+  action?: string;
+  deliveryId?: string | null;
 };
 
 function isRunActiveOrRecent(run: {
@@ -608,6 +625,98 @@ export function companyIntegrationService(
       actorRef,
     );
     return created.id;
+  }
+
+  async function loadGitHubAppMaterialForIntegration(
+    row: typeof companyIntegrations.$inferSelect,
+  ): Promise<GitHubAppSecretMaterial> {
+    if (!row.secretId) {
+      throw unprocessable("Integration secret material is unavailable");
+    }
+    let materialRaw: string;
+    try {
+      materialRaw = await secrets.resolveSecretValue(row.companyId, row.secretId, "latest");
+    } catch {
+      throw unprocessable("Integration secret material is unavailable");
+    }
+    const material = parseGitHubAppSecretMaterial(materialRaw);
+    if (!material) {
+      throw unprocessable("Integration secret material is invalid");
+    }
+    return material;
+  }
+
+  function extractGitHubWebhookAppId(payload: Record<string, unknown>): string | null {
+    const installation = payload.installation;
+    if (installation && typeof installation === "object" && !Array.isArray(installation)) {
+      const appId = (installation as { app_id?: unknown }).app_id;
+      if (typeof appId === "number" || typeof appId === "string") {
+        const normalized = String(appId).trim();
+        if (normalized) return normalized;
+      }
+    }
+    return null;
+  }
+
+  function extractGitHubWebhookInstallationId(payload: Record<string, unknown>): string | null {
+    const installation = payload.installation;
+    if (installation && typeof installation === "object" && !Array.isArray(installation)) {
+      const installationId = (installation as { id?: unknown }).id;
+      if (typeof installationId === "number" || typeof installationId === "string") {
+        const normalized = String(installationId).trim();
+        if (normalized) return normalized;
+      }
+    }
+    return null;
+  }
+
+  async function listConnectedGitHubIntegrations() {
+    return db
+      .select()
+      .from(companyIntegrations)
+      .where(
+        and(
+          eq(companyIntegrations.provider, GITHUB_PROVIDER),
+          eq(companyIntegrations.status, "connected"),
+        ),
+      )
+      .orderBy(desc(companyIntegrations.updatedAt));
+  }
+
+  async function resolveGitHubIntegrationForWebhook(
+    payload: Record<string, unknown>,
+    rawBody: Buffer,
+    hubSignatureHeader: string,
+  ): Promise<typeof companyIntegrations.$inferSelect> {
+    const appId = extractGitHubWebhookAppId(payload);
+    const installationId = extractGitHubWebhookInstallationId(payload);
+    const rows = await listConnectedGitHubIntegrations();
+
+    if (appId) {
+      const candidates = rows.filter((row) => asGitHubConfig(row).appId === appId);
+      const preferred =
+        installationId != null
+          ? candidates.find((row) => row.externalRef === installationId) ?? null
+          : null;
+      const ordered = preferred ? [preferred, ...candidates.filter((row) => row.id !== preferred.id)] : candidates;
+      for (const row of ordered) {
+        const material = await loadGitHubAppMaterialForIntegration(row);
+        if (!material.webhookSecret) continue;
+        if (verifyGitHubWebhookSignature(material.webhookSecret, rawBody, hubSignatureHeader)) {
+          return row;
+        }
+      }
+      throw unauthorized();
+    }
+
+    for (const row of rows) {
+      const material = await loadGitHubAppMaterialForIntegration(row);
+      if (!material.webhookSecret) continue;
+      if (verifyGitHubWebhookSignature(material.webhookSecret, rawBody, hubSignatureHeader)) {
+        return row;
+      }
+    }
+    throw unauthorized();
   }
 
   async function convertManifestCode(
@@ -1593,6 +1702,38 @@ export function companyIntegrationService(
 
       const result: GoogleDriveOAuthCallbackResult = {
         integration: toPublicIntegration(updated),
+      };
+      assertNoSecretLeak(result);
+      return result;
+    },
+
+    handleGitHubWebhook: async (input: GitHubWebhookHandleInput): Promise<GitHubWebhookHandleResult> => {
+      const hubSignatureHeader = input.hubSignatureHeader?.trim() ?? "";
+      if (!hubSignatureHeader) {
+        throw unauthorized();
+      }
+
+      let payload: Record<string, unknown>;
+      try {
+        payload = JSON.parse(input.rawBody.toString("utf8")) as Record<string, unknown>;
+      } catch {
+        throw unprocessable("Invalid GitHub webhook JSON payload");
+      }
+
+      const row = await resolveGitHubIntegrationForWebhook(payload, input.rawBody, hubSignatureHeader);
+      const event = input.githubEvent?.trim() || "unknown";
+      const action =
+        typeof payload.action === "string" && payload.action.trim().length > 0
+          ? payload.action.trim()
+          : undefined;
+
+      const result: GitHubWebhookHandleResult = {
+        ok: true,
+        event,
+        integrationId: row.id,
+        companyId: row.companyId,
+        action,
+        deliveryId: input.deliveryId ?? null,
       };
       assertNoSecretLeak(result);
       return result;

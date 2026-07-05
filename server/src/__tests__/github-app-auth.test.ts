@@ -1,15 +1,28 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createHmac, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   createGitHubAppJwt,
   createGitHubInstallationAccessToken,
   parseGitHubAppSecretMaterial,
+  verifyGitHubWebhookSignature,
 } from "../services/github-app-auth.js";
 
 const { privateKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
   privateKeyEncoding: { type: "pkcs1", format: "pem" },
   publicKeyEncoding: { type: "pkcs1", format: "pem" },
+});
+
+describe("verifyGitHubWebhookSignature", () => {
+  it("accepts valid X-Hub-Signature-256 values", () => {
+    const secret = "hook-secret";
+    const rawBody = Buffer.from(JSON.stringify({ zen: "ping" }));
+    const signature = `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`;
+
+    expect(verifyGitHubWebhookSignature(secret, rawBody, signature)).toBe(true);
+    expect(verifyGitHubWebhookSignature(secret, rawBody, "sha256=deadbeef")).toBe(false);
+    expect(verifyGitHubWebhookSignature("", rawBody, signature)).toBe(false);
+  });
 });
 
 describe("parseGitHubAppSecretMaterial", () => {
@@ -32,6 +45,20 @@ describe("parseGitHubAppSecretMaterial", () => {
     });
     expect(parseGitHubAppSecretMaterial(JSON.stringify({ type: "other" }))).toBeNull();
     expect(parseGitHubAppSecretMaterial("not-json")).toBeNull();
+  });
+});
+
+describe("verifyGitHubWebhookSignature", () => {
+  it("accepts valid sha256 signatures", () => {
+    const body = Buffer.from(JSON.stringify({ zen: "test" }));
+    const secret = "hook-secret";
+    const signature = `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+    expect(verifyGitHubWebhookSignature(secret, body, signature)).toBe(true);
+  });
+
+  it("rejects invalid signatures", () => {
+    const body = Buffer.from("{}");
+    expect(verifyGitHubWebhookSignature("hook-secret", body, "sha256=deadbeef")).toBe(false);
   });
 });
 

@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   agentIntegrationGrants,
@@ -468,6 +468,76 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
         operatorActor(),
       ),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("verifies GitHub webhook signatures and acknowledges ping/issues events", async () => {
+    const companyId = await seedCompany();
+    const webhookSecret = "super-secret-webhook";
+
+    await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "1001",
+        installationId: "4213403",
+        privateKey: SAMPLE_PEM,
+        webhookSecret,
+        repos: ["PhantomOrganization/paperclip"],
+      },
+      adminActor(),
+    );
+
+    const sign = (payload: Record<string, unknown>) => {
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const hubSignatureHeader = `sha256=${createHmac("sha256", webhookSecret).update(rawBody).digest("hex")}`;
+      return { rawBody, hubSignatureHeader };
+    };
+
+    const pingPayload = {
+      zen: "Design for failure.",
+      hook_id: 123,
+      installation: { id: 4213403, app_id: 1001 },
+    };
+    const ping = sign(pingPayload);
+    const pingResult = await svc.handleGitHubWebhook({
+      hubSignatureHeader: ping.hubSignatureHeader,
+      githubEvent: "ping",
+      deliveryId: "delivery-ping",
+      rawBody: ping.rawBody,
+    });
+    expect(pingResult).toMatchObject({
+      ok: true,
+      event: "ping",
+      companyId,
+    });
+
+    const issuesPayload = {
+      action: "opened",
+      installation: { id: 4213403, app_id: 1001 },
+      repository: { full_name: "PhantomOrganization/paperclip" },
+      issue: { number: 16, title: "B6 smoke" },
+    };
+    const issues = sign(issuesPayload);
+    const issuesResult = await svc.handleGitHubWebhook({
+      hubSignatureHeader: issues.hubSignatureHeader,
+      githubEvent: "issues",
+      deliveryId: "delivery-issues",
+      rawBody: issues.rawBody,
+    });
+    expect(issuesResult).toMatchObject({
+      ok: true,
+      event: "issues",
+      action: "opened",
+      companyId,
+      deliveryId: "delivery-issues",
+    });
+
+    await expect(
+      svc.handleGitHubWebhook({
+        hubSignatureHeader: "sha256=deadbeef",
+        githubEvent: "issues",
+        rawBody: issues.rawBody,
+      }),
+    ).rejects.toMatchObject({ status: 401 });
   });
 
   it("rejects reconnect while GitHub integration is already connected", async () => {

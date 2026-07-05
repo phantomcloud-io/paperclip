@@ -1,4 +1,4 @@
-import { createPrivateKey, createSign } from "node:crypto";
+import { createHmac, createPrivateKey, createSign, timingSafeEqual } from "node:crypto";
 import { gitHubApiBase } from "./github-fetch.js";
 
 export type GitHubAppSecretMaterial = {
@@ -13,6 +13,23 @@ export type GitHubAppSecretMaterial = {
 function base64url(input: Buffer | string): string {
   const buf = typeof input === "string" ? Buffer.from(input) : input;
   return buf.toString("base64url");
+}
+
+export function verifyGitHubWebhookSignature(
+  webhookSecret: string,
+  rawBody: Buffer,
+  hubSignatureHeader: string,
+): boolean {
+  const secret = webhookSecret.trim();
+  const provided = hubSignatureHeader.trim();
+  if (!secret || !provided) return false;
+
+  const expected = createHmac("sha256", secret).update(rawBody).digest("hex");
+  const normalized = provided.replace(/^sha256=/i, "");
+  const providedBuf = Buffer.from(normalized);
+  const expectedBuf = Buffer.from(expected);
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(providedBuf, expectedBuf);
 }
 
 export function parseGitHubAppSecretMaterial(raw: string): GitHubAppSecretMaterial | null {
@@ -75,6 +92,96 @@ const DEFAULT_INSTALL_TOKEN_TTL_MS = 60 * 60 * 1000;
  * Exchange App JWT + installation id for a short-lived installation access token.
  * Returns token + expiry metadata — callers must not persist the token into run metadata.
  */
+export type GitHubAppWebhookConfig = {
+  url: string;
+  contentType: string | null;
+};
+
+export type UpdateGitHubAppWebhookConfigOptions = {
+  githubHost?: string;
+  fetchFn?: typeof fetch;
+  /** When set, included in PATCH body so GitHub keeps verifying signatures. */
+  webhookSecret?: string | null;
+};
+
+/**
+ * Read the GitHub App webhook configuration (JWT auth).
+ */
+export async function getGitHubAppWebhookConfig(
+  material: Pick<GitHubAppSecretMaterial, "appId" | "privateKey">,
+  options: Pick<UpdateGitHubAppWebhookConfigOptions, "githubHost" | "fetchFn"> = {},
+): Promise<GitHubAppWebhookConfig | null> {
+  const githubHost = options.githubHost?.trim() || "github.com";
+  const fetchFn = options.fetchFn ?? fetch;
+  const jwt = createGitHubAppJwt(material.appId, material.privateKey);
+  const url = `${gitHubApiBase(githubHost)}/app/hook/config`;
+
+  const response = await fetchFn(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${jwt}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "paperclip-github-app-auth",
+    },
+  });
+
+  if (!response.ok) return null;
+
+  try {
+    const body = (await response.json()) as { url?: unknown; content_type?: unknown };
+    const hookUrl = typeof body.url === "string" ? body.url.trim() : "";
+    if (!hookUrl) return null;
+    const contentType =
+      typeof body.content_type === "string" && body.content_type.trim().length > 0
+        ? body.content_type.trim()
+        : null;
+    return { url: hookUrl, contentType };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Update the GitHub App webhook URL (JWT auth). Returns false when GitHub rejects the update.
+ */
+export async function updateGitHubAppWebhookConfig(
+  material: Pick<GitHubAppSecretMaterial, "appId" | "privateKey">,
+  webhookUrl: string,
+  options: UpdateGitHubAppWebhookConfigOptions = {},
+): Promise<boolean> {
+  const targetUrl = webhookUrl.trim();
+  if (!targetUrl) return false;
+
+  const githubHost = options.githubHost?.trim() || "github.com";
+  const fetchFn = options.fetchFn ?? fetch;
+  const jwt = createGitHubAppJwt(material.appId, material.privateKey);
+  const url = `${gitHubApiBase(githubHost)}/app/hook/config`;
+
+  const payload: Record<string, string> = {
+    url: targetUrl,
+    content_type: "json",
+    insecure_ssl: "0",
+  };
+  if (typeof options.webhookSecret === "string" && options.webhookSecret.trim().length > 0) {
+    payload.secret = options.webhookSecret.trim();
+  }
+
+  const response = await fetchFn(url, {
+    method: "PATCH",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${jwt}`,
+      "Content-Type": "application/json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "paperclip-github-app-auth",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  return response.ok;
+}
+
 export async function createGitHubInstallationAccessToken(
   material: Pick<GitHubAppSecretMaterial, "appId" | "privateKey">,
   installationId: string,
