@@ -105,6 +105,28 @@ acr_login() {
   echo "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
 }
 
+free_docker_disk() {
+  echo "==> Docker disk before cleanup"
+  df -h / | tail -1
+  docker system df || true
+  # Drop unused images/layers so pulls do not fail with "no space left on device".
+  docker image prune -af --filter "until=24h" 2>/dev/null || docker image prune -af || true
+  docker builder prune -af 2>/dev/null || true
+  if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
+    image_repo="${PAPERCLIP_IMAGE%:*}"
+    keep_tag="${PAPERCLIP_IMAGE##*:}"
+    while read -r stale_image; do
+      [[ -z "$stale_image" ]] && continue
+      stale_tag="${stale_image##*:}"
+      [[ "$stale_tag" == "$keep_tag" || "$stale_tag" == "production" ]] && continue
+      docker rmi "$stale_image" 2>/dev/null || true
+    done < <(docker images "$image_repo" --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
+  fi
+  echo "==> Docker disk after cleanup"
+  df -h / | tail -1
+  docker system df || true
+}
+
 ACTIVE_COMPOSE="$COMPOSE_FILE"
 if [[ -z "${PAPERCLIP_IMAGE:-}" ]]; then
   ACTIVE_COMPOSE="$LEGACY_COMPOSE_FILE"
@@ -114,9 +136,10 @@ if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
   echo "==> Pull deploy (${COMPOSE_FILE})"
   echo "    Image: ${PAPERCLIP_IMAGE}"
   acr_login
-  echo "==> Pulling image (may take several minutes)"
+  free_docker_disk
+  echo "==> Pulling image"
   docker pull "$PAPERCLIP_IMAGE"
-  docker compose -f "$COMPOSE_FILE" up -d
+  docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
 else
   echo "==> Legacy on-host build (${LEGACY_COMPOSE_FILE}) — prefer PAPERCLIP_IMAGE + ACR"
   export DOCKER_BUILDKIT=1

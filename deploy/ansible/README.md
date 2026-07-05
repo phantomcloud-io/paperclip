@@ -1,4 +1,4 @@
-# Paperclip AWS deployment (t4g.medium)
+# Paperclip AWS deployment (t4g.large Graviton)
 
 Ansible playbook for **initial** provision of Paperclip as a control-plane-only
 host on AWS: EC2 Graviton + SSM + Docker + Caddy + Postgres.

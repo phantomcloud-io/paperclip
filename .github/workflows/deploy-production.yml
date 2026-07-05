@@ -19,8 +19,9 @@ env:
 jobs:
   build-and-push:
     name: Build and push to ACR
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Native arm64 — matches Graviton EC2. Avoids QEMU cross-build on ubuntu-latest (~25 min → ~5–10 min).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     outputs:
       image: ${{ steps.image.outputs.ref }}
     steps:
@@ -67,10 +68,15 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/arm64
           push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          provenance: false
+          sbom: false
+          cache-from: |
+            type=gha
+            type=registry,ref=${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:buildcache
+          cache-to: |
+            type=gha,mode=max
+            type=registry,ref=${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:buildcache,mode=max
           tags: |
             ${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:${{ github.sha }}
             ${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:production
@@ -130,7 +136,7 @@ jobs:
       - name: Wait for SSM agent
         run: |
           set -euo pipefail
-          for _ in $(seq 1 30); do
+          for _ in $(seq 1 12); do
             STATUS="$(aws ssm describe-instance-information \
               --filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
               --query 'InstanceInformationList[0].PingStatus' \
@@ -139,36 +145,9 @@ jobs:
             if [ "$STATUS" = "Online" ]; then
               exit 0
             fi
-            sleep 5
+            sleep 2
           done
           echo "::error::SSM agent not Online on ${INSTANCE_ID}"
-          exit 1
-
-      - name: Prepare SSM agent
-        run: |
-          set -euo pipefail
-          PREP_PARAMS='{"commands":["systemctl restart snap.amazon-ssm-agent.amazon-ssm-agent.service 2>/dev/null || systemctl restart amazon-ssm-agent || true","sleep 3","echo ssm_restarted"]}'
-          PREP_ID="$(aws ssm send-command \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --comment "Pre-deploy SSM agent restart ${GITHUB_SHA}" \
-            --timeout-seconds 120 \
-            --parameters "$PREP_PARAMS" \
-            --query 'Command.CommandId' \
-            --output text)"
-          aws ssm wait command-executed --command-id "$PREP_ID" --instance-id "$INSTANCE_ID"
-          for _ in $(seq 1 30); do
-            STATUS="$(aws ssm describe-instance-information \
-              --filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
-              --query 'InstanceInformationList[0].PingStatus' \
-              --output text)"
-            echo "SSM ping status: ${STATUS:-Unknown}"
-            if [ "$STATUS" = "Online" ]; then
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::SSM agent not Online after restart"
           exit 1
 
       - name: Deploy via SSM
@@ -307,7 +286,7 @@ jobs:
 
             case "$POLL_OUT" in
               status=running*)
-                sleep 15
+                sleep 5
                 ;;
               status=finished*)
                 POLL_CODE="$(echo "$POLL_RESULT" | jq -r '.ResponseCode // 1')"

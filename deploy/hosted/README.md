@@ -5,10 +5,12 @@ Deploys `production` to the EC2 control plane at `paperclip.phantomagent.io`.
 ## How it works
 
 1. Push to `production` (or run **Actions → Deploy production → Run workflow**).
-2. **Job 1 — Build:** GHA builds `linux/arm64` Docker image and pushes to ACR:
-   `phantomagent.azurecr.io/paperclip:<sha>` and `:production`
+2. **Job 1 — Build:** GHA builds a native `linux/arm64` Docker image on `ubuntu-24.04-arm`
+   (matches Graviton EC2; avoids slow QEMU cross-builds on x86) and pushes to ACR:
+   `phantomagent.azurecr.io/paperclip:<sha>` and `:production` (~5–10 min warm cache).
+   Uses GHA + ACR layer cache and a split Dockerfile (agent CLIs cached separately).
 3. **Job 2 — Deploy:** GHA uses SSM to run `deploy/hosted/deploy-remote.sh` on the host with
-   `PAPERCLIP_IMAGE` set — **pull + restart only** (~2–5 min, no Vite build on EC2).
+   `PAPERCLIP_IMAGE` set — **pull + restart only** (~1–3 min; prunes stale images before pull).
 4. Workflow checks `https://paperclip.phantomagent.io/api/health`.
 
 Same pattern as `PhantomOrganization/orchestrator` (Azure login → ACR push → deploy hook).

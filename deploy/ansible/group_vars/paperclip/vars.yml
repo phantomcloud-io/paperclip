@@ -7,6 +7,7 @@ ec2_instance_type: t4g.large
 # 8 GB RAM + swap below keeps docker/Vite builds from OOM-killing the host.
 paperclip_swap_size_mb: 8192
 ec2_ami_owner: "099720109477"
+ec2_ami_architecture: arm64
 ec2_ami_name: "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*"
 # Optional launch keypair (instance still gets access via SSM-injected pubkey below).
 ec2_key_name: distributed-service-key

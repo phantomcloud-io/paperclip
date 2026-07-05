@@ -44,25 +44,31 @@ COPY packages/plugins/plugin-workspace-diff/package.json packages/plugins/plugin
 COPY patches/ patches/
 COPY scripts/link-plugin-dev-sdk.mjs scripts/
 
-RUN pnpm install --frozen-lockfile
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+  pnpm install --frozen-lockfile
 
 FROM base AS build
 WORKDIR /app
 ENV NODE_OPTIONS=--max-old-space-size=2048
 COPY --from=deps /app /app
 COPY . .
-RUN pnpm --filter @paperclipai/ui build
-RUN pnpm --filter @paperclipai/plugin-sdk build
-RUN pnpm --filter @paperclipai/server build
-RUN test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1)
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+  pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/server -r run build \
+  && test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1)
+
+# Cached separately from app builds — only rebuilds when CLI package list changes.
+FROM base AS agent-clis
+RUN --mount=type=cache,target=/root/.npm \
+  npm install --global --omit=dev @anthropic-ai/claude-code@latest @openai/codex@latest opencode-ai @google/gemini-cli@latest
 
 FROM base AS production
 ARG USER_UID=1000
 ARG USER_GID=1000
 WORKDIR /app
 COPY --chown=node:node --from=build /app /app
-RUN npm install --global --omit=dev @anthropic-ai/claude-code@latest @openai/codex@latest opencode-ai @google/gemini-cli@latest \
-  && apt-get update \
+COPY --from=agent-clis /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=agent-clis /usr/local/bin /usr/local/bin
+RUN apt-get update \
   && apt-get install -y --no-install-recommends openssh-client jq \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /paperclip \

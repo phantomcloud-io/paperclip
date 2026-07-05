@@ -17,13 +17,13 @@
     state: present
   when: paperclip_state == 'present'
 
-- name: Resolve Ubuntu 24.04 ARM64 AMI
+- name: Resolve Ubuntu 24.04 AMI
   amazon.aws.ec2_ami_info:
     region: "{{ aws_region }}"
     owners: ["{{ ec2_ami_owner }}"]
     filters:
       name: "{{ ec2_ami_name }}"
-      architecture: arm64
+      architecture: "{{ ec2_ami_architecture | default('x86_64') }}"
       state: available
   register: ami_info
   when: paperclip_state == 'present'
