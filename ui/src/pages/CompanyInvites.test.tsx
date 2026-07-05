@@ -10,6 +10,7 @@ import { queryKeys } from "@/lib/queryKeys";
 
 const listInvitesMock = vi.hoisted(() => vi.fn());
 const createCompanyInviteMock = vi.hoisted(() => vi.fn());
+const createConsultantInviteMock = vi.hoisted(() => vi.fn());
 const revokeInviteMock = vi.hoisted(() => vi.fn());
 const pushToastMock = vi.hoisted(() => vi.fn());
 const setBreadcrumbsMock = vi.hoisted(() => vi.fn());
@@ -20,6 +21,8 @@ vi.mock("@/api/access", () => ({
     listInvites: (companyId: string, options?: unknown) => listInvitesMock(companyId, options),
     createCompanyInvite: (companyId: string, input: unknown) =>
       createCompanyInviteMock(companyId, input),
+    createConsultantInvite: (companyId: string, input?: unknown) =>
+      createConsultantInviteMock(companyId, input),
     revokeInvite: (inviteId: string) => revokeInviteMock(inviteId),
   },
 }));
@@ -155,6 +158,7 @@ describe("CompanyInvites", () => {
     expect(container.textContent).not.toContain("OpenClaw shortcut");
 
     expect(container.textContent).toContain("Choose a role");
+    expect(container.textContent).toContain("Consultant");
     expect(container.textContent).toContain("Each invite link is single-use.");
     expect(container.textContent).toContain("Can create agents, invite users, assign tasks, and approve join requests.");
     expect(container.textContent).toContain("Everything in Admin, plus managing members.");
@@ -324,6 +328,57 @@ describe("CompanyInvites", () => {
         },
       ],
     });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("creates consultant invites through the consultant endpoint", async () => {
+    createConsultantInviteMock.mockResolvedValue({
+      token: "consultant-token",
+      inviteUrl: "https://paperclip.local/invite/consultant-token",
+      humanRole: "consultant",
+      allowedJoinTypes: "human",
+    });
+
+    const root = createRoot(container);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <CompanyInvites />
+          </QueryClientProvider>
+        </MemoryRouter>,
+      );
+    });
+    await flushReact();
+    await flushReact();
+
+    await act(async () => {
+      const consultantRadio = container.querySelector(
+        'input[type="radio"][value="consultant"]',
+      ) as HTMLInputElement | null;
+      consultantRadio?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      consultantRadio?.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    const createButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Create invite",
+    );
+
+    await act(async () => {
+      createButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flushReact();
+    await flushReact();
+
+    expect(createConsultantInviteMock).toHaveBeenCalledWith("company-1", undefined);
+    expect(createCompanyInviteMock).not.toHaveBeenCalled();
 
     await act(async () => {
       root.unmount();

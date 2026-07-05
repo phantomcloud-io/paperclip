@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, ExternalLink, MailPlus } from "lucide-react";
-import { accessApi } from "@/api/access";
+import { accessApi, type HumanCompanyRole } from "@/api/access";
 import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
@@ -16,6 +16,12 @@ const inviteRoleOptions = [
     label: "Viewer",
     description: "Can view company work and follow along.",
     gets: "View-only company membership.",
+  },
+  {
+    value: "consultant",
+    label: "Consultant",
+    description: "For external advisors who collaborate in the Conference Room without full company access.",
+    gets: "Conference Room access to chat, propose, and comment. Auto-joins the default room on accept.",
   },
   {
     value: "operator",
@@ -35,7 +41,12 @@ const inviteRoleOptions = [
     description: "Full company access, including membership management.",
     gets: "Everything in Admin, plus managing members.",
   },
-] as const;
+] as const satisfies ReadonlyArray<{
+  value: HumanCompanyRole;
+  label: string;
+  description: string;
+  gets: string;
+}>;
 
 const INVITE_HISTORY_PAGE_SIZE = 5;
 
@@ -49,7 +60,7 @@ export function CompanyInvites() {
   const { setBreadcrumbs } = useBreadcrumbs();
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
-  const [humanRole, setHumanRole] = useState<"owner" | "admin" | "operator" | "viewer">("operator");
+  const [humanRole, setHumanRole] = useState<HumanCompanyRole>("operator");
   const [latestInviteUrl, setLatestInviteUrl] = useState<string | null>(null);
   const [latestInviteCopied, setLatestInviteCopied] = useState(false);
   const latestInviteInputRef = useRef<HTMLInputElement | null>(null);
@@ -146,11 +157,13 @@ export function CompanyInvites() {
 
   const createInviteMutation = useMutation({
     mutationFn: () =>
-      accessApi.createCompanyInvite(selectedCompanyId!, {
-        allowedJoinTypes: "human",
-        humanRole,
-        agentMessage: null,
-      }),
+      humanRole === "consultant"
+        ? accessApi.createConsultantInvite(selectedCompanyId!)
+        : accessApi.createCompanyInvite(selectedCompanyId!, {
+            allowedJoinTypes: "human",
+            humanRole,
+            agentMessage: null,
+          }),
     onSuccess: async (invite) => {
       setLatestInviteUrl(invite.inviteUrl);
       setLatestInviteCopied(false);
@@ -425,7 +438,12 @@ function formatInviteState(state: "active" | "accepted" | "expired" | "revoked")
 }
 
 function formatInviteAudience(invite: Awaited<ReturnType<typeof accessApi.listInvites>>["invites"][number]) {
+  const roleLabel = invite.humanRole
+    ? invite.humanRole.charAt(0).toUpperCase() + invite.humanRole.slice(1)
+    : null;
   if (invite.allowedJoinTypes === "agent") return "Agent";
-  if (invite.allowedJoinTypes === "both") return invite.humanRole ? `Human or agent · ${invite.humanRole}` : "Human or agent";
-  return invite.humanRole ?? "Human";
+  if (invite.allowedJoinTypes === "both") {
+    return roleLabel ? `Human or agent · ${roleLabel}` : "Human or agent";
+  }
+  return roleLabel ?? "Human";
 }
