@@ -91,7 +91,7 @@ jobs:
       AWS_REGION: us-east-1
       INSTANCE_ID: ${{ vars.PAPERCLIP_DEPLOY_INSTANCE_ID || 'i-0084b5e08bf294cf5' }}
       DEPLOY_SCRIPT: /opt/paperclip/src/deploy/hosted/deploy-remote.sh
-      PAPERCLIP_IMAGE: ${{ needs.build-and-push.outputs.image }}
+      PAPERCLIP_IMAGE: ${{ secrets.REGISTRY_LOGIN_SERVER }}/paperclip:${{ github.sha }}
     steps:
       - name: Check deploy configuration
         env:
@@ -146,6 +146,9 @@ jobs:
 
       - name: Deploy via SSM
         id: deploy
+        env:
+          ACR_REGISTRY: ${{ steps.acr.outputs.registry }}
+          ACR_ACCESS_TOKEN: ${{ steps.acr.outputs.token }}
         run: |
           set -euo pipefail
 
@@ -163,7 +166,6 @@ jobs:
 
           STALE="$(aws ssm list-command-invocations \
             --instance-id "$INSTANCE_ID" \
-            --details false \
             --query "CommandInvocations[?Status=='Pending' || Status=='InProgress'].CommandId" \
             --output text || true)"
           for stale_id in $STALE; do
@@ -171,13 +173,32 @@ jobs:
             aws ssm cancel-command --command-id "$stale_id" || true
           done
 
-          REMOTE_CMD="export PAPERCLIP_IMAGE='${PAPERCLIP_IMAGE}' ACR_REGISTRY='${{ steps.acr.outputs.registry }}' ACR_ACCESS_TOKEN='${{ steps.acr.outputs.token }}' && sudo -E bash ${DEPLOY_SCRIPT}"
+          if [ -z "${PAPERCLIP_IMAGE:-}" ]; then
+            echo "::error::PAPERCLIP_IMAGE is empty"
+            exit 1
+          fi
+
+          SSM_PARAMS="$(python3 - <<'PY'
+import json, os
+image = os.environ["PAPERCLIP_IMAGE"]
+registry = os.environ["ACR_REGISTRY"]
+token = os.environ["ACR_ACCESS_TOKEN"]
+script = os.environ["DEPLOY_SCRIPT"]
+cmd = (
+    f"export PAPERCLIP_IMAGE={image!r} "
+    f"ACR_REGISTRY={registry!r} "
+    f"ACR_ACCESS_TOKEN={token!r} && "
+    f"sudo -E bash {script!r}"
+)
+print(json.dumps({"commands": [cmd]}))
+PY
+)"
           CMD_ID="$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
             --comment "GitHub Actions production deploy ${GITHUB_SHA}" \
             --timeout-seconds 900 \
-            --parameters commands="$REMOTE_CMD" \
+            --parameters "$SSM_PARAMS" \
             --query 'Command.CommandId' \
             --output text)"
           echo "command_id=${CMD_ID}" >> "$GITHUB_OUTPUT"
