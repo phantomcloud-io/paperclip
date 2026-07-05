@@ -677,3 +677,12 @@ export {
   type GitHubManualConfigure,
   type IssueIntegrationCredentialToken,
 } from "./company-integrations.js";
+
+export {
+  modelProviderConfigSchema,
+  connectModelProviderSchema,
+  updateModelProviderSchema,
+  type ConnectModelProviderInput,
+  type UpdateModelProviderInput,
+  type BedrockModelProviderSecret,
+} from "./model-providers.js";

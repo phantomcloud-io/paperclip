@@ -232,11 +232,22 @@ export {
   PLUGIN_UI_SLOT_ENTITY_TYPES,
   PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS,
   INTEGRATION_PROVIDERS,
+  INTEGRATION_DISPLAY_NAMES,
   INTEGRATION_STATUSES,
   CREDENTIAL_REF_KINDS,
   CREDENTIAL_REF_PURPOSES,
   CREDENTIAL_REF_ACCESS_LEVELS,
   GITHUB_CONTENTS_PERMISSIONS,
+  GOOGLE_DRIVE_FILE_SCOPE,
+  GOOGLE_DRIVE_ACCESS_LEVELS,
+  type GoogleDriveAccessLevel,
+  MODEL_PROVIDER_IDS,
+  MODEL_PROVIDER_STATUSES,
+  MODEL_PROVIDER_SECRET_KEYS,
+  DEFAULT_MODEL_BY_PROVIDER,
+  DEFAULT_API_BASE_BY_PROVIDER,
+  type ModelProviderId,
+  type ModelProviderStatus,
   PLUGIN_LAUNCHER_PLACEMENT_ZONES,
   PLUGIN_LAUNCHER_ACTIONS,
   PLUGIN_LAUNCHER_BOUNDS,
@@ -967,13 +978,21 @@ export type {
   GitHubManifestCallbackResult,
   GitHubInstallCompleteResult,
   GitHubManualConfigureResult,
+  GoogleDriveIntegrationConfig,
+  GoogleDriveOAuthStartResult,
+  GoogleDriveOAuthCallbackResult,
   IssuedCredentialToken,
+  CompanyModelProvider,
+  ModelProviderConfig,
 } from "./types/index.js";
 export {
   COMPANY_SEARCH_SCOPES,
   defaultCredentialRefKind,
   defaultCredentialRefPurpose,
+  integrationDisplayName,
   toCredentialRef,
+  toModelProviderCredentialRef,
+  modelProviderDisplayName,
 } from "./types/index.js";
 export {
   ISSUE_REFERENCE_IDENTIFIER_RE,
@@ -1108,6 +1127,8 @@ export {
   githubManifestCallbackSchema,
   githubInstallCompleteSchema,
   githubManualConfigureSchema,
+  googleDriveOAuthStartSchema,
+  googleDriveOAuthCallbackSchema,
   issueIntegrationCredentialTokenSchema,
   knownCredentialRefKindSchema,
   type CreateCompanyIntegration,
@@ -1117,8 +1138,19 @@ export {
   type GitHubManifestCallback,
   type GitHubInstallComplete,
   type GitHubManualConfigure,
+  type GoogleDriveOAuthStart,
+  type GoogleDriveOAuthCallback,
   type IssueIntegrationCredentialToken,
 } from "./validators/company-integrations.js";
+
+export {
+  modelProviderConfigSchema,
+  connectModelProviderSchema,
+  updateModelProviderSchema,
+  type ConnectModelProviderInput,
+  type UpdateModelProviderInput,
+  type BedrockModelProviderSecret,
+} from "./validators/model-providers.js";
 
 export {
   instanceSettingsSchema,

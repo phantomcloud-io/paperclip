@@ -1154,20 +1154,43 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "instance",
 ] as const;
 
-export const INTEGRATION_PROVIDERS = ["github", "google_drive"] as const;
+export const INTEGRATION_PROVIDERS = ["github", "google"] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
+
+/** Human-readable integration names for UI (provider id stays machine-oriented). */
+export const INTEGRATION_DISPLAY_NAMES: Record<IntegrationProvider, string> = {
+  github: "GitHub",
+  google: "Google Drive",
+};
+
+/** v1 Google Drive OAuth scope — app-created or user-opened files only. */
+export const GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+
+/** Company integration access level for Google Drive connect + token issue. */
+export const GOOGLE_DRIVE_ACCESS_LEVELS = ["read", "write"] as const;
+export type GoogleDriveAccessLevel = (typeof GOOGLE_DRIVE_ACCESS_LEVELS)[number];
 
 export const INTEGRATION_STATUSES = ["connected", "disconnected", "error"] as const;
 export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
 
-export const CREDENTIAL_REF_KINDS = ["github_app_installation", "oauth_connection"] as const;
+export const CREDENTIAL_REF_KINDS = [
+  "github_app_installation",
+  "oauth_connection",
+  "llm_api_key",
+] as const;
 export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
 
 /**
  * Credential-ref purpose for Path B resolve (business credentials).
  * GitHub install defaults to `git`; `api` is supported for GitHub REST/GraphQL use.
  */
-export const CREDENTIAL_REF_PURPOSES = ["git", "api"] as const;
+export const CREDENTIAL_REF_PURPOSES = [
+  "git",
+  "api",
+  "llm",
+  "drive_read",
+  "drive_write",
+] as const;
 export type CredentialRefPurpose = (typeof CREDENTIAL_REF_PURPOSES)[number];
 
 /** Access level requested when resolving a credentialRef (default: read / least privilege). */
@@ -1177,6 +1200,36 @@ export type CredentialRefAccessLevel = (typeof CREDENTIAL_REF_ACCESS_LEVELS)[num
 /** GitHub App `contents` permission requested at connect time. */
 export const GITHUB_CONTENTS_PERMISSIONS = ["read", "write"] as const;
 export type GitHubContentsPermission = (typeof GITHUB_CONTENTS_PERMISSIONS)[number];
+
+/** Built-in LLM vendors for Conference Room fast lane. */
+export const MODEL_PROVIDER_IDS = ["anthropic", "openai", "bedrock", "cursor"] as const;
+export type ModelProviderId = (typeof MODEL_PROVIDER_IDS)[number];
+
+export const MODEL_PROVIDER_STATUSES = ["connected", "disconnected", "error"] as const;
+export type ModelProviderStatus = (typeof MODEL_PROVIDER_STATUSES)[number];
+
+/** Fixed company secret keys for Model Provider credentials. */
+export const MODEL_PROVIDER_SECRET_KEYS: Record<ModelProviderId, string> = {
+  anthropic: "paperclip_llm_anthropic",
+  openai: "paperclip_llm_openai",
+  bedrock: "paperclip_llm_bedrock",
+  cursor: "paperclip_llm_cursor",
+};
+
+export const DEFAULT_MODEL_BY_PROVIDER: Record<ModelProviderId, string> = {
+  anthropic: "claude-sonnet-4-20250514",
+  openai: "gpt-4o",
+  bedrock: "anthropic.claude-3-5-sonnet-20241022-v2:0",
+  cursor: "gpt-4o",
+};
+
+/** Server-side API bases — not exposed in Company Settings UI. */
+export const DEFAULT_API_BASE_BY_PROVIDER: Partial<Record<ModelProviderId, string>> = {
+  anthropic: "https://api.anthropic.com",
+  openai: "https://api.openai.com/v1",
+  cursor: "https://api.cursor.com/v1",
+};
+
 export type PluginReservedCompanySettingsRouteSegment =
   (typeof PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS)[number];
 

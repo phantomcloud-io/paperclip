@@ -31,8 +31,9 @@ import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useToast } from "@/context/ToastContext";
 import { useLocation } from "@/lib/router";
-import { cn } from "@/lib/utils";
 import { queryKeys } from "@/lib/queryKeys";
+import { ConnectMethodCard } from "@/pages/CompanyIntegrationsConnectMethodCard";
+import { GoogleDriveIntegrationCard } from "@/components/GoogleDriveIntegrationCard";
 
 /** Phantom Agent mark used for GitHub App branding (upload in GitHub App settings). */
 const PHANTOM_AGENT_LOGO_SRC = "/brands/phantom-agent-logo.png";
@@ -127,6 +128,8 @@ export function CompanyIntegrations() {
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const githubConnectedNotice = searchParams.get("github") === "connected";
+  const googleConnectedNotice = searchParams.get("google") === "connected";
+  const googleErrorNotice = searchParams.get("google") === "error";
 
   useEffect(() => {
     if (!githubConnectedNotice) return;
@@ -140,6 +143,32 @@ export function CompanyIntegrations() {
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   }, [githubConnectedNotice, pushToast]);
 
+  useEffect(() => {
+    if (!googleConnectedNotice) return;
+    pushToast({
+      title: "Google Drive connected",
+      body: "Company Drive access is ready for granted agents.",
+      tone: "success",
+    });
+    const url = new URL(window.location.href);
+    url.searchParams.delete("google");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, [googleConnectedNotice, pushToast]);
+
+  useEffect(() => {
+    if (!googleErrorNotice) return;
+    const reason = searchParams.get("reason");
+    pushToast({
+      title: "Google Drive connection failed",
+      body: reason ? `Google returned: ${reason}` : "OAuth was cancelled or denied.",
+      tone: "error",
+    });
+    const url = new URL(window.location.href);
+    url.searchParams.delete("google");
+    url.searchParams.delete("reason");
+    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  }, [googleErrorNotice, pushToast, searchParams]);
+
   const integrationsQuery = useQuery({
     queryKey: selectedCompanyId
       ? queryKeys.companyIntegrations.list(selectedCompanyId)
@@ -150,6 +179,8 @@ export function CompanyIntegrations() {
 
   const githubIntegration =
     integrationsQuery.data?.find((item) => item.provider === "github") ?? null;
+  const googleIntegration =
+    integrationsQuery.data?.find((item) => item.provider === "google") ?? null;
   const githubConfig = asGitHubConfig(githubIntegration?.config);
   const status = githubStatusLabel(githubIntegration);
   const connected = isGitHubConnected(githubIntegration);
@@ -620,67 +651,12 @@ export function CompanyIntegrations() {
           </div>
         ) : null}
       </section>
-    </div>
-  );
-}
 
-function ConnectMethodCard({
-  selected,
-  icon: Icon,
-  title,
-  description,
-  recommended,
-  onSelect,
-}: {
-  selected: boolean;
-  icon: typeof Building2;
-  title: string;
-  description: string;
-  recommended?: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={selected}
-      onClick={onSelect}
-      className={cn(
-        "flex h-full flex-col gap-3 rounded-lg border p-4 text-left transition-colors",
-        "hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        selected
-          ? "border-foreground/30 bg-muted/30 shadow-sm"
-          : "border-border bg-background",
-      )}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div
-          className={cn(
-            "rounded-md border p-2",
-            selected ? "border-foreground/20 bg-background" : "border-border",
-          )}
-        >
-          <Icon className="h-4 w-4" aria-hidden />
-        </div>
-        {recommended ? (
-          <Badge variant="secondary" className="shrink-0 text-[10px] font-medium uppercase tracking-wide">
-            Recommended
-          </Badge>
-        ) : null}
-      </div>
-      <div className="space-y-1">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-medium">{title}</span>
-          <span
-            aria-hidden
-            className={cn(
-              "ml-auto h-3.5 w-3.5 shrink-0 rounded-full border",
-              selected ? "border-foreground bg-foreground" : "border-muted-foreground/40",
-            )}
-          />
-        </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
-      </div>
-    </button>
+      <GoogleDriveIntegrationCard
+        companyId={selectedCompanyId}
+        integration={googleIntegration}
+        onChanged={invalidateIntegrations}
+      />
+    </div>
   );
 }

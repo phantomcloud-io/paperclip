@@ -3,9 +3,11 @@ import type {
   CredentialRefKind,
   CredentialRefPurpose,
   GitHubContentsPermission,
+  GoogleDriveAccessLevel,
   IntegrationProvider,
   IntegrationStatus,
 } from "../constants.js";
+import { INTEGRATION_DISPLAY_NAMES } from "../constants.js";
 
 /**
  * Non-secret execution capability reference for Phantom run-task metadata.
@@ -54,11 +56,18 @@ export interface AgentIntegrationGrant {
   createdAt: Date | string;
 }
 
+export function integrationDisplayName(provider: IntegrationProvider | string): string {
+  if (provider in INTEGRATION_DISPLAY_NAMES) {
+    return INTEGRATION_DISPLAY_NAMES[provider as IntegrationProvider];
+  }
+  return provider;
+}
+
 export function defaultCredentialRefKind(
   provider: IntegrationProvider | string,
 ): CredentialRefKind | string {
   if (provider === "github") return "github_app_installation";
-  if (provider === "google_drive") return "oauth_connection";
+  if (provider === "google") return "oauth_connection";
   return "oauth_connection";
 }
 
@@ -67,6 +76,7 @@ export function defaultCredentialRefPurpose(
   provider: IntegrationProvider | string,
 ): CredentialRefPurpose | string {
   if (provider === "github") return "git";
+  if (provider === "google") return "drive_read";
   return "api";
 }
 
@@ -96,7 +106,10 @@ export interface IssuedCredentialToken {
   token: string;
   tokenType: string;
   expiresAt: string;
-  scopes: { contents: CredentialRefAccessLevel };
+  scopes: {
+    contents?: CredentialRefAccessLevel;
+    drive?: CredentialRefAccessLevel;
+  };
   provider: IntegrationProvider | string;
   integrationId: string;
   externalRef: string | null;
@@ -144,5 +157,31 @@ export interface GitHubInstallCompleteResult {
 }
 
 export interface GitHubManualConfigureResult {
+  integration: CompanyIntegration;
+}
+
+/** Non-secret Google Drive metadata stored in company_integrations.config. */
+export interface GoogleDriveIntegrationConfig {
+  phase?: "awaiting_oauth_callback" | "connected";
+  oauthState?: string;
+  connectedEmail?: string;
+  googleSubject?: string;
+  grantedScopes?: string[];
+  /** OAuth client id used for this company's Drive connection (non-secret). */
+  oauthClientId?: string;
+  /** Access level chosen at connect time. */
+  driveAccess?: GoogleDriveAccessLevel;
+  /** Optional team folder for agent-created content. */
+  rootFolderId?: string;
+}
+
+export interface GoogleDriveOAuthStartResult {
+  integration: CompanyIntegration;
+  /** Browser redirect target for Google OAuth consent. */
+  authorizationUrl: string;
+  state: string;
+}
+
+export interface GoogleDriveOAuthCallbackResult {
   integration: CompanyIntegration;
 }

@@ -20,14 +20,11 @@ function parseBooleanEnv(value: string | undefined): boolean | undefined {
   return undefined;
 }
 
-export function resolveGoogleOAuthProviderConfig(
-  input: ResolveGoogleOAuthConfigInput,
-): GoogleOAuthProviderConfig | null {
-  if (input.deploymentMode !== "authenticated") return null;
-
-  const enabledOverride = parseBooleanEnv(process.env.PAPERCLIP_GOOGLE_SSO_ENABLED);
-  if (enabledOverride === false) return null;
-
+/** Paperclip's Google OAuth application identity (platform-level, not per-company). */
+export function resolveGooglePlatformOAuthCredentials(): {
+  clientId: string;
+  clientSecret: string;
+} | null {
   const clientId =
     process.env.GOOGLE_CLIENT_ID?.trim() ||
     process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() ||
@@ -39,6 +36,20 @@ export function resolveGoogleOAuthProviderConfig(
 
   if (!clientId || !clientSecret) return null;
 
+  return { clientId, clientSecret };
+}
+
+export function resolveGoogleOAuthProviderConfig(
+  input: ResolveGoogleOAuthConfigInput,
+): GoogleOAuthProviderConfig | null {
+  if (input.deploymentMode !== "authenticated") return null;
+
+  const enabledOverride = parseBooleanEnv(process.env.PAPERCLIP_GOOGLE_SSO_ENABLED);
+  if (enabledOverride === false) return null;
+
+  const credentials = resolveGooglePlatformOAuthCredentials();
+  if (!credentials) return null;
+
   const hd =
     process.env.PAPERCLIP_GOOGLE_HD?.trim() ||
     input.googleHd?.trim() ||
@@ -48,8 +59,8 @@ export function resolveGoogleOAuthProviderConfig(
   // separately. Team Google SSO (with optional hd) should still allow first-time
   // Workspace users when public email signup is disabled.
   return {
-    clientId,
-    clientSecret,
+    clientId: credentials.clientId,
+    clientSecret: credentials.clientSecret,
     prompt: "select_account",
     ...(hd ? { hd } : {}),
   };

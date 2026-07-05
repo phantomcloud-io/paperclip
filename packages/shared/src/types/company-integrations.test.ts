@@ -10,8 +10,12 @@ describe("credentialRef helpers", () => {
     expect(defaultCredentialRefKind("github")).toBe("github_app_installation");
   });
 
-  it("maps google_drive to oauth_connection kind", () => {
-    expect(defaultCredentialRefKind("google_drive")).toBe("oauth_connection");
+  it("maps google to oauth_connection kind", () => {
+    expect(defaultCredentialRefKind("google")).toBe("oauth_connection");
+  });
+
+  it("defaults google purpose to drive_read", () => {
+    expect(defaultCredentialRefPurpose("google")).toBe("drive_read");
   });
 
   it("defaults github purpose to git", () => {

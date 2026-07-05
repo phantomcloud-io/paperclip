@@ -627,10 +627,22 @@ export type {
   GitHubManifestCallbackResult,
   GitHubInstallCompleteResult,
   GitHubManualConfigureResult,
+  GoogleDriveIntegrationConfig,
+  GoogleDriveOAuthStartResult,
+  GoogleDriveOAuthCallbackResult,
   IssuedCredentialToken,
 } from "./company-integrations.js";
+export type {
+  CompanyModelProvider,
+  ModelProviderConfig,
+} from "./model-providers.js";
 export {
   defaultCredentialRefKind,
   defaultCredentialRefPurpose,
+  integrationDisplayName,
   toCredentialRef,
 } from "./company-integrations.js";
+export {
+  toModelProviderCredentialRef,
+  modelProviderDisplayName,
+} from "./model-providers.js";
