@@ -39,17 +39,22 @@ fi
 
 export GIT_SSH_COMMAND="ssh -i ${GIT_KEY} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
 
-echo "==> Fetching ${BRANCH} in ${INSTALL_DIR}"
-cd "$INSTALL_DIR"
-if [[ ! -f "$GIT_KEY" ]]; then
-  echo "Missing git SSH key: $GIT_KEY" >&2
-  exit 1
+if [[ "${PAPERCLIP_SKIP_GIT:-}" == "1" ]]; then
+  echo "==> Skipping git fetch (PAPERCLIP_SKIP_GIT=1, ACR pull deploy)"
+  cd "$INSTALL_DIR"
+else
+  echo "==> Fetching ${BRANCH} in ${INSTALL_DIR}"
+  cd "$INSTALL_DIR"
+  if [[ ! -f "$GIT_KEY" ]]; then
+    echo "Missing git SSH key: $GIT_KEY" >&2
+    exit 1
+  fi
+  sudo -u "$DEPLOY_USER" --preserve-env=GIT_SSH_COMMAND \
+    git fetch origin "$BRANCH"
+  sudo -u "$DEPLOY_USER" --preserve-env=GIT_SSH_COMMAND \
+    git checkout -B "$BRANCH" "origin/${BRANCH}"
+  sudo -u "$DEPLOY_USER" git log -1 --oneline
 fi
-sudo -u "$DEPLOY_USER" --preserve-env=GIT_SSH_COMMAND \
-  git fetch origin "$BRANCH"
-sudo -u "$DEPLOY_USER" --preserve-env=GIT_SSH_COMMAND \
-  git checkout -B "$BRANCH" "origin/${BRANCH}"
-sudo -u "$DEPLOY_USER" git log -1 --oneline
 
 set -a
 # shellcheck disable=SC1090
@@ -88,7 +93,8 @@ if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
   echo "==> Pull deploy (${COMPOSE_FILE})"
   echo "    Image: ${PAPERCLIP_IMAGE}"
   acr_login
-  docker compose -f "$COMPOSE_FILE" pull paperclip
+  echo "==> Pulling image (may take several minutes)"
+  docker compose -f "$COMPOSE_FILE" pull paperclip --progress plain
   docker compose -f "$COMPOSE_FILE" up -d
 else
   echo "==> Legacy on-host build (${LEGACY_COMPOSE_FILE}) — prefer PAPERCLIP_IMAGE + ACR"

@@ -144,6 +144,33 @@ jobs:
           echo "::error::SSM agent not Online on ${INSTANCE_ID}"
           exit 1
 
+      - name: Prepare SSM agent
+        run: |
+          set -euo pipefail
+          PREP_PARAMS='{"commands":["systemctl restart snap.amazon-ssm-agent.amazon-ssm-agent.service 2>/dev/null || systemctl restart amazon-ssm-agent || true","sleep 3","echo ssm_restarted"]}'
+          PREP_ID="$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "Pre-deploy SSM agent restart ${GITHUB_SHA}" \
+            --timeout-seconds 120 \
+            --parameters "$PREP_PARAMS" \
+            --query 'Command.CommandId' \
+            --output text)"
+          aws ssm wait command-executed --command-id "$PREP_ID" --instance-id "$INSTANCE_ID"
+          for _ in $(seq 1 30); do
+            STATUS="$(aws ssm describe-instance-information \
+              --filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
+              --query 'InstanceInformationList[0].PingStatus' \
+              --output text)"
+            echo "SSM ping status: ${STATUS:-Unknown}"
+            if [ "$STATUS" = "Online" ]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::SSM agent not Online after restart"
+          exit 1
+
       - name: Deploy via SSM
         id: deploy
         env:
@@ -157,6 +184,37 @@ jobs:
               --filters "Key=InstanceIds,Values=${INSTANCE_ID}" \
               --query 'InstanceInformationList[0].PingStatus' \
               --output text
+          }
+
+          ssm_exec() {
+            local comment="$1"
+            local params="$2"
+            local timeout="${3:-120}"
+            local cmd_id status
+            cmd_id="$(aws ssm send-command \
+              --instance-ids "$INSTANCE_ID" \
+              --document-name AWS-RunShellScript \
+              --comment "$comment" \
+              --timeout-seconds "$timeout" \
+              --parameters "$params" \
+              --query 'Command.CommandId' \
+              --output text)"
+            deadline=$(( $(date +%s) + timeout + 30 ))
+            while [ "$(date +%s)" -lt "$deadline" ]; do
+              status="$(aws ssm get-command-invocation \
+                --command-id "$cmd_id" \
+                --instance-id "$INSTANCE_ID" \
+                --query 'Status' \
+                --output text 2>/dev/null || echo Pending)"
+              case "$status" in
+                Success|Failed|Cancelled|TimedOut|Cancelling) break ;;
+              esac
+              sleep 5
+            done
+            aws ssm get-command-invocation \
+              --command-id "$cmd_id" \
+              --instance-id "$INSTANCE_ID" \
+              --output json
           }
 
           if [ "$(ssm_ping)" != "Online" ]; then
@@ -178,89 +236,92 @@ jobs:
             exit 1
           fi
 
-          REMOTE_CMD="$(jq -rn \
+          ENV_B64="$(jq -nc \
             --arg image "$PAPERCLIP_IMAGE" \
             --arg registry "$ACR_REGISTRY" \
             --arg token "$ACR_ACCESS_TOKEN" \
-            --arg script "$DEPLOY_SCRIPT" \
-            '"export PAPERCLIP_IMAGE=" + ($image | @sh) + " ACR_REGISTRY=" + ($registry | @sh) + " ACR_ACCESS_TOKEN=" + ($token | @sh) + " && sudo -E bash " + ($script | @sh)')"
-          SSM_PARAMS="$(jq -nc --arg cmd "$REMOTE_CMD" '{commands: [$cmd]}')"
-          CMD_ID="$(aws ssm send-command \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --comment "GitHub Actions production deploy ${GITHUB_SHA}" \
-            --timeout-seconds 900 \
-            --parameters "$SSM_PARAMS" \
-            --query 'Command.CommandId' \
-            --output text)"
-          echo "command_id=${CMD_ID}" >> "$GITHUB_OUTPUT"
-          echo "SSM CommandId=${CMD_ID}"
-          echo "Image: ${PAPERCLIP_IMAGE}"
+            '{PAPERCLIP_IMAGE: $image, ACR_REGISTRY: $registry, ACR_ACCESS_TOKEN: $token, PAPERCLIP_SKIP_GIT: "1"}' \
+            | base64 -w0)"
 
+          START_PARAMS="$(jq -nc \
+            --arg env_b64 "$ENV_B64" \
+            --arg script "$DEPLOY_SCRIPT" \
+            '{
+              commands: [
+                "umask 077",
+                ("echo " + ($env_b64 | @sh) + " | base64 -d > /run/paperclip-deploy.env"),
+                "chmod 600 /run/paperclip-deploy.env",
+                "rm -f /var/log/paperclip-deploy.log /run/paperclip-deploy.pid /run/paperclip-deploy.exit",
+                ("nohup sudo bash -c \"set -a; source /run/paperclip-deploy.env; set +a; bash " + ($script | @json) + "; echo \\$? > /run/paperclip-deploy.exit\" > /var/log/paperclip-deploy.log 2>&1 &"),
+                "echo $! > /run/paperclip-deploy.pid",
+                "echo deploy_started"
+              ]
+            }')"
+
+          echo "Starting async deploy on ${INSTANCE_ID}"
+          echo "Image: ${PAPERCLIP_IMAGE}"
+          START_RESULT="$(ssm_exec "GitHub Actions production deploy start ${GITHUB_SHA}" "$START_PARAMS" 120)"
+          echo "$START_RESULT" | jq .
+          START_STATUS="$(echo "$START_RESULT" | jq -r '.Status')"
+          if [ "$START_STATUS" != "Success" ]; then
+            echo "::error::Failed to start deploy via SSM (${START_STATUS})"
+            exit 1
+          fi
+          echo "$START_RESULT" | jq -r '.StandardOutputContent'
+
+          POLL_SCRIPT='if [ ! -f /run/paperclip-deploy.pid ]; then echo status=unknown; exit 2; fi
+          PID=$(cat /run/paperclip-deploy.pid)
+          if kill -0 "$PID" 2>/dev/null; then echo status=running; tail -40 /var/log/paperclip-deploy.log 2>/dev/null || true; exit 0; fi
+          echo status=finished
+          cat /var/log/paperclip-deploy.log 2>/dev/null || true
+          exit $(cat /run/paperclip-deploy.exit 2>/dev/null || echo 1)'
+
+          POLL_PARAMS="$(jq -nc --arg script "$POLL_SCRIPT" '{commands: [$script]}')"
           deadline=$(( $(date +%s) + 840 ))
-          pending_since=""
           while [ "$(date +%s)" -lt "$deadline" ]; do
-            PING="$(ssm_ping)"
-            if [ "$PING" != "Online" ]; then
-              echo "::error::SSM agent lost connectivity during deploy (${PING})"
+            if [ "$(ssm_ping)" != "Online" ]; then
+              echo "::error::SSM agent lost connectivity during deploy ($(ssm_ping))"
               exit 1
             fi
 
-            STATUS="$(aws ssm get-command-invocation \
-              --command-id "$CMD_ID" \
-              --instance-id "$INSTANCE_ID" \
-              --query 'Status' \
-              --output text)"
-            echo "SSM status: ${STATUS} (agent: ${PING})"
-            case "$STATUS" in
-              Success)
-                break
+            POLL_RESULT="$(ssm_exec "GitHub Actions production deploy poll ${GITHUB_SHA}" "$POLL_PARAMS" 120)"
+            POLL_STATUS="$(echo "$POLL_RESULT" | jq -r '.Status')"
+            POLL_OUT="$(echo "$POLL_RESULT" | jq -r '.StandardOutputContent // empty')"
+            POLL_ERR="$(echo "$POLL_RESULT" | jq -r '.StandardErrorContent // empty')"
+            echo "::group::Deploy poll (SSM ${POLL_STATUS})"
+            echo "$POLL_OUT"
+            if [ -n "$POLL_ERR" ]; then
+              echo "$POLL_ERR" >&2
+            fi
+            echo "::endgroup::"
+
+            if [ "$POLL_STATUS" != "Success" ] && ! echo "$POLL_OUT" | grep -q '^status=finished'; then
+              echo "::error::Deploy poll command failed (${POLL_STATUS})"
+              exit 1
+            fi
+
+            case "$POLL_OUT" in
+              status=running*)
+                sleep 15
                 ;;
-              Failed|Cancelled|TimedOut|Cancelling)
-                echo "::error::SSM deploy command ended with status ${STATUS}"
-                aws ssm get-command-invocation \
-                  --command-id "$CMD_ID" \
-                  --instance-id "$INSTANCE_ID" \
-                  --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
-                  --output json
+              status=finished*)
+                POLL_CODE="$(echo "$POLL_RESULT" | jq -r '.ResponseCode // 1')"
+                if [ "${POLL_CODE:-1}" -eq 0 ]; then
+                  echo "Deploy finished successfully"
+                  exit 0
+                fi
+                echo "::error::Deploy script exited with code ${POLL_CODE}"
                 exit 1
                 ;;
-              Pending)
-                pending_since="${pending_since:-$(date +%s)}"
-                if [ $(( $(date +%s) - pending_since )) -gt 300 ]; then
-                  echo "::error::SSM command stuck Pending >5m"
-                  exit 1
-                fi
-                ;;
-              InProgress)
-                pending_since=""
+              *)
+                echo "::error::Unexpected deploy poll output"
+                exit 1
                 ;;
             esac
-            sleep 10
           done
 
-          FINAL_STATUS="$(aws ssm get-command-invocation \
-            --command-id "$CMD_ID" \
-            --instance-id "$INSTANCE_ID" \
-            --query 'Status' \
-            --output text)"
-          if [ "$FINAL_STATUS" != "Success" ]; then
-            echo "::error::SSM deploy timed out (last status: ${FINAL_STATUS})"
-            aws ssm get-command-invocation \
-              --command-id "$CMD_ID" \
-              --instance-id "$INSTANCE_ID" \
-              --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
-              --output json
-            exit 1
-          fi
-
-          echo "::group::SSM command output"
-          aws ssm get-command-invocation \
-            --command-id "$CMD_ID" \
-            --instance-id "$INSTANCE_ID" \
-            --query '{Status:Status,Stdout:StandardOutputContent,Stderr:StandardErrorContent}' \
-            --output json
-          echo "::endgroup::"
+          echo "::error::Deploy timed out after 14 minutes"
+          exit 1
 
       - name: Verify public health
         run: |

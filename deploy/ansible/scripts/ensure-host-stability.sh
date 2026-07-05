@@ -26,7 +26,6 @@ echo "==> Cancelling stuck SSM commands on ${INSTANCE_ID}"
 STALE="$(aws ssm list-command-invocations \
   --region "$REGION" \
   --instance-id "$INSTANCE_ID" \
-  --details false \
   --query "CommandInvocations[?Status=='Pending' || Status=='InProgress'].CommandId" \
   --output text 2>/dev/null || true)"
 for id in $STALE; do
