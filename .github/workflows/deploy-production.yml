@@ -236,11 +236,13 @@ jobs:
             exit 1
           fi
 
+          # Shell env format (source-able), not JSON — deploy-remote.sh runs `source /run/paperclip-deploy.env`.
           ENV_B64="$(jq -nc \
             --arg image "$PAPERCLIP_IMAGE" \
             --arg registry "$ACR_REGISTRY" \
             --arg token "$ACR_ACCESS_TOKEN" \
             '{PAPERCLIP_IMAGE: $image, ACR_REGISTRY: $registry, ACR_ACCESS_TOKEN: $token, PAPERCLIP_SKIP_GIT: "1"}' \
+            | jq -r 'to_entries[] | "\(.key)=\(.value | @sh)"' \
             | base64 -w0)"
 
           START_PARAMS="$(jq -nc \

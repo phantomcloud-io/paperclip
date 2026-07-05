@@ -56,6 +56,27 @@ else
   sudo -u "$DEPLOY_USER" git log -1 --oneline
 fi
 
+load_deploy_env_file() {
+  local deploy_env="${PAPERCLIP_DEPLOY_ENV_FILE:-/run/paperclip-deploy.env}"
+  [[ -f "$deploy_env" ]] || return 0
+  if grep -q '^{' "$deploy_env" 2>/dev/null; then
+    echo "==> Loading deploy env from ${deploy_env} (JSON)"
+    PAPERCLIP_IMAGE="${PAPERCLIP_IMAGE:-$(jq -r '.PAPERCLIP_IMAGE // empty' "$deploy_env")}"
+    ACR_REGISTRY="${ACR_REGISTRY:-$(jq -r '.ACR_REGISTRY // empty' "$deploy_env")}"
+    ACR_ACCESS_TOKEN="${ACR_ACCESS_TOKEN:-$(jq -r '.ACR_ACCESS_TOKEN // empty' "$deploy_env")}"
+    PAPERCLIP_SKIP_GIT="${PAPERCLIP_SKIP_GIT:-$(jq -r '.PAPERCLIP_SKIP_GIT // empty' "$deploy_env")}"
+    export PAPERCLIP_IMAGE ACR_REGISTRY ACR_ACCESS_TOKEN PAPERCLIP_SKIP_GIT
+    return 0
+  fi
+  echo "==> Loading deploy env from ${deploy_env}"
+  set -a
+  # shellcheck disable=SC1090
+  source "$deploy_env"
+  set +a
+}
+
+load_deploy_env_file
+
 set -a
 # shellcheck disable=SC1090
 source "$ENV_FILE"
