@@ -1,4 +1,4 @@
-import { GOOGLE_DRIVE_FILE_SCOPE } from "@paperclipai/shared";
+import { GOOGLE_DRIVE_OAUTH_SCOPE_STRING } from "@paperclipai/shared";
 import { resolveGooglePlatformOAuthCredentials } from "./google-oauth.js";
 
 export type GoogleDriveOAuthClientConfig = {
@@ -34,7 +34,7 @@ export function buildGoogleDriveAuthorizationUrl(input: {
     client_id: input.clientId,
     redirect_uri: input.redirectUri,
     response_type: "code",
-    scope: input.scope ?? GOOGLE_DRIVE_FILE_SCOPE,
+    scope: input.scope ?? GOOGLE_DRIVE_OAUTH_SCOPE_STRING,
     access_type: "offline",
     include_granted_scopes: "true",
     prompt: "consent",

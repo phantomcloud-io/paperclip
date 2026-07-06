@@ -32,7 +32,7 @@ describe("google-drive oauth config", () => {
     });
   });
 
-  it("builds authorization URL with drive.file scope", () => {
+  it("builds authorization URL with drive.file and identity scopes", () => {
     const url = buildGoogleDriveAuthorizationUrl({
       clientId: "client-id",
       redirectUri: "https://paperclip.test/api/companies/x/integrations/google/oauth/callback",
@@ -43,6 +43,8 @@ describe("google-drive oauth config", () => {
     expect(url).toContain("access_type=offline");
     expect(url).toContain("prompt=consent");
     expect(url).toContain(encodeURIComponent("https://www.googleapis.com/auth/drive.file"));
+    expect(url).toContain(encodeURIComponent("openid"));
+    expect(url).toContain(encodeURIComponent("email"));
   });
 
   it("builds redirect URI from public base URL", () => {

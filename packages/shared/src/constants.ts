@@ -1177,6 +1177,15 @@ export const INTEGRATION_DISPLAY_NAMES: Record<IntegrationProvider, string> = {
 /** v1 Google Drive OAuth scope — app-created or user-opened files only. */
 export const GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 
+/** OpenID scopes so the connect callback can load the connected account email. */
+export const GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES = ["openid", "email"] as const;
+
+/** Full OAuth scope string for company Google Drive connect. */
+export const GOOGLE_DRIVE_OAUTH_SCOPE_STRING = [
+  GOOGLE_DRIVE_FILE_SCOPE,
+  ...GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES,
+].join(" ");
+
 /** Company integration access level for Google Drive connect + token issue. */
 export const GOOGLE_DRIVE_ACCESS_LEVELS = ["read", "write"] as const;
 export type GoogleDriveAccessLevel = (typeof GOOGLE_DRIVE_ACCESS_LEVELS)[number];

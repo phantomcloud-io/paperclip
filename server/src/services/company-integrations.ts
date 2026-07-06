@@ -35,7 +35,7 @@ import type {
   SetAgentIntegrationGrants,
   UpdateCompanyIntegration,
 } from "@paperclipai/shared";
-import { GOOGLE_DRIVE_FILE_SCOPE, toCredentialRef } from "@paperclipai/shared";
+import { GOOGLE_DRIVE_OAUTH_SCOPE_STRING, toCredentialRef } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unauthorized, unprocessable } from "../errors.js";
 import {
   buildGoogleDriveAuthorizationUrl,
@@ -1538,7 +1538,7 @@ export function companyIntegrationService(
         oauthClientId: client.clientId,
         driveAccess,
         rootFolderId: input.rootFolderId?.trim() || undefined,
-        grantedScopes: [GOOGLE_DRIVE_FILE_SCOPE],
+        grantedScopes: GOOGLE_DRIVE_OAUTH_SCOPE_STRING.split(/\s+/).filter(Boolean),
       };
 
       let row: typeof companyIntegrations.$inferSelect;

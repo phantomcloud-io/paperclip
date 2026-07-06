@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Eye, HardDrive, Loader2, Pencil, Unplug } from "lucide-react";
+import { Copy, Eye, HardDrive, Loader2, Pencil, Unplug } from "lucide-react";
 import type { CompanyIntegration, GoogleDriveAccessLevel, GoogleDriveIntegrationConfig } from "@paperclipai/shared";
 import { integrationDisplayName } from "@paperclipai/shared";
 import { companyIntegrationsApi } from "@/api/companyIntegrations";
@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/context/ToastContext";
+import { CopyText } from "@/components/CopyText";
 import { ConnectMethodCard } from "@/pages/CompanyIntegrationsConnectMethodCard";
 
 function asGoogleConfig(config: Record<string, unknown> | undefined): GoogleDriveIntegrationConfig {
@@ -71,6 +72,8 @@ export function GoogleDriveIntegrationCard({
   const [showAdvanced, setShowAdvanced] = useState(
     Boolean(config.rootFolderId) || !connected,
   );
+
+  const redirectUri = `${window.location.origin}/api/companies/${companyId}/integrations/google/oauth/callback`;
 
   const connectMutation = useMutation({
     mutationFn: () => {
@@ -228,9 +231,19 @@ export function GoogleDriveIntegrationCard({
                     </a>
                     , enable the Google Drive API, and add this redirect URI:
                   </p>
-                  <p className="font-mono text-xs text-muted-foreground break-all">
-                    {`${window.location.origin}/api/companies/${companyId}/integrations/google/oauth/callback`}
-                  </p>
+                  <div className="flex items-start gap-2">
+                    <p className="min-w-0 flex-1 font-mono text-xs text-muted-foreground break-all">
+                      {redirectUri}
+                    </p>
+                    <CopyText
+                      text={redirectUri}
+                      ariaLabel="Copy redirect URI"
+                      className="mt-0.5 shrink-0 text-muted-foreground hover:text-foreground"
+                      copiedLabel="Redirect URI copied"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </CopyText>
+                  </div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="block space-y-1.5 text-sm">
