@@ -75,7 +75,10 @@ export function resolveRoomTranscriptSpeakerLabel(
   if (message.authorType === "user") {
     const userId = message.authorUserId;
     if (userId && userLabels) {
-      const label = userLabels instanceof Map ? userLabels.get(userId) : userLabels[userId];
+      const label =
+        userLabels instanceof Map
+          ? userLabels.get(userId)
+          : (userLabels as Record<string, string>)[userId];
       if (typeof label === "string" && label.trim()) return label.trim();
     }
     return userId ?? "Human";
