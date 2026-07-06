@@ -11,6 +11,7 @@ import {
   issues,
 } from "@paperclipai/db";
 import { trackInteractionResolved } from "@paperclipai/shared/telemetry";
+import { recordInteractionGovernanceEvent } from "../metrics/cogs-metrics-hooks.js";
 import type {
   AcceptIssueThreadInteraction,
   AskUserQuestionsAnswer,
@@ -349,6 +350,13 @@ async function emitInteractionResolvedTelemetry(
   if (!telemetryClient) return;
 
   try {
+    if (interaction.status === "accepted" || interaction.status === "rejected") {
+      recordInteractionGovernanceEvent({
+        companyId: interaction.companyId,
+        kind: interaction.kind,
+      });
+    }
+
     let roleByAgentId = args?.creatorRoleByAgentId ?? new Map<string, string | null>();
     if (!args?.creatorRoleByAgentId) {
       try {

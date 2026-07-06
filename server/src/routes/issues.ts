@@ -106,6 +106,7 @@ import {
 import type { TaskWatchdogServiceDeps, taskWatchdogService } from "../services/task-watchdogs.js";
 import { logger } from "../middleware/logger.js";
 import { conflict, forbidden, HttpError, notFound, unauthorized, unprocessable } from "../errors.js";
+import { recordExecutionStageGovernanceEvent } from "../metrics/cogs-metrics-hooks.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
@@ -6604,6 +6605,12 @@ export function issueRoutes(
       req.body.status !== undefined;
     const previousExecutionState = parseIssueExecutionState(existing.executionState);
     const nextExecutionState = parseIssueExecutionState(issue.executionState);
+    if (
+      nextExecutionState?.lastDecisionId &&
+      nextExecutionState.lastDecisionId !== previousExecutionState?.lastDecisionId
+    ) {
+      recordExecutionStageGovernanceEvent(issue.companyId);
+    }
     const executionStageWakeup = buildExecutionStageWakeup({
       issueId: issue.id,
       previousState: previousExecutionState,

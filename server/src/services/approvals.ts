@@ -6,6 +6,7 @@ import { redactCurrentUserText } from "../log-redaction.js";
 import { agentService } from "./agents.js";
 import { budgetService } from "./budgets.js";
 import { notifyHireApproved } from "./hire-hook.js";
+import { recordApprovalGovernanceEvent } from "../metrics/cogs-metrics-hooks.js";
 import { instanceSettingsService } from "./instance-settings.js";
 
 export function approvalService(db: Db) {
@@ -65,6 +66,7 @@ export function approvalService(db: Db) {
       .then((rows) => rows[0] ?? null);
 
     if (updated) {
+      recordApprovalGovernanceEvent(updated.companyId);
       return { approval: updated, applied: true };
     }
 
