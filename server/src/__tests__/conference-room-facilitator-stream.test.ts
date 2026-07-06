@@ -25,6 +25,18 @@ describe("conference-room-facilitator-stream", () => {
     ]);
   });
 
+  it("uses human-readable speaker labels when provided", () => {
+    expect(
+      buildFacilitatorLlmMessages(
+        [
+          { authorType: "user", authorUserId: "user-1", authorAgentId: null, body: "yes, accept" },
+        ],
+        "ceo-1",
+        new Map([["user-1", "Ben"]]),
+      ),
+    ).toEqual([{ role: "user", content: "[Ben]: yes, accept" }]);
+  });
+
   it("includes conference room context in the system prompt", () => {
     expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Conference Room context");
     expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Do not mention internal issue IDs");

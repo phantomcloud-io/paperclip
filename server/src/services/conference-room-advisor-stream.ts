@@ -1,5 +1,8 @@
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
-import type { RoomMessageForFacilitator } from "./conference-room-facilitator-stream.js";
+import {
+  resolveRoomTranscriptSpeakerLabel,
+  type RoomMessageForFacilitator,
+} from "./conference-room-facilitator-stream.js";
 
 export const ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS = 4_000;
 
@@ -67,6 +70,7 @@ export function buildAdvisorLlmMessages(
   messages: RoomMessageForFacilitator[],
   advisorAgentId: string,
   advisorName: string,
+  userLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
 ): LlmChatMessage[] {
   return messages.map((message) => {
     const isAdvisorReply =
@@ -77,7 +81,7 @@ export function buildAdvisorLlmMessages(
 
     let label: string;
     if (message.authorType === "user") {
-      label = message.authorUserId ?? "Human";
+      label = resolveRoomTranscriptSpeakerLabel(message, userLabels);
     } else if (message.authorType === "agent") {
       label = "Agent";
     } else {

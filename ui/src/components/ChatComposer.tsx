@@ -289,7 +289,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
           rows={1}
           wrap="soft"
           className={cn(
-            "block min-h-[24px] max-h-[120px] min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto border-0 bg-transparent py-2 text-sm leading-normal text-foreground outline-none placeholder:text-muted-foreground focus:outline-none focus:ring-0",
+            "block min-h-[24px] max-h-[120px] min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto border-0 bg-transparent py-2 text-base leading-normal text-foreground outline-none placeholder:text-muted-foreground focus:outline-none focus:ring-0 md:text-sm",
             textareaClassName,
           )}
         />
@@ -347,7 +347,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
         rows={1}
         wrap={singleLine ? "off" : "soft"}
         className={cn(
-          "block min-h-[22px] w-full resize-none border-0 bg-transparent p-0 text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground focus:outline-none focus:ring-0",
+          "block min-h-[22px] w-full resize-none border-0 bg-transparent p-0 text-base leading-6 text-foreground outline-none placeholder:text-muted-foreground focus:outline-none focus:ring-0 md:text-sm",
           singleLine
             ? "max-h-[22px] overflow-x-auto whitespace-nowrap"
             : "max-h-[200px] overflow-y-auto",

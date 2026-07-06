@@ -68,9 +68,26 @@ export type RoomMessageForFacilitator = {
   body: string;
 };
 
+export function resolveRoomTranscriptSpeakerLabel(
+  message: RoomMessageForFacilitator,
+  userLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
+): string {
+  if (message.authorType === "user") {
+    const userId = message.authorUserId;
+    if (userId && userLabels) {
+      const label = userLabels instanceof Map ? userLabels.get(userId) : userLabels[userId];
+      if (typeof label === "string" && label.trim()) return label.trim();
+    }
+    return userId ?? "Human";
+  }
+  if (message.authorType === "agent") return "Agent";
+  return message.authorType;
+}
+
 export function buildFacilitatorLlmMessages(
   messages: RoomMessageForFacilitator[],
   ceoAgentId: string,
+  userLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
 ): LlmChatMessage[] {
   return messages.map((message) => {
     const isCeoReply =
@@ -78,12 +95,7 @@ export function buildFacilitatorLlmMessages(
     if (isCeoReply) {
       return { role: "assistant", content: message.body };
     }
-    const label =
-      message.authorType === "user"
-        ? message.authorUserId ?? "Human"
-        : message.authorType === "agent"
-          ? "Agent"
-          : message.authorType;
+    const label = resolveRoomTranscriptSpeakerLabel(message, userLabels);
     return { role: "user", content: `[${label}]: ${message.body}` };
   });
 }

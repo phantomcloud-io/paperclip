@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { authUsers, decisions, proposals, rooms, agents, roomMessages } from "@paperclipai/db";
 import {
@@ -25,6 +25,7 @@ import {
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
   stripFacilitatorActionSignals,
+  type RoomMessageForFacilitator,
 } from "../services/conference-room-facilitator-stream.js";
 import {
   buildAdvisorLlmMessages,
@@ -55,6 +56,31 @@ type CompressionResponse = Response & {
 
 function flushSseChunk(res: Response) {
   (res as CompressionResponse).flush?.();
+}
+
+async function loadRoomUserLabels(
+  db: Db,
+  messages: RoomMessageForFacilitator[],
+): Promise<Map<string, string>> {
+  const userIds = [
+    ...new Set(
+      messages
+        .filter((message) => message.authorType === "user" && message.authorUserId)
+        .map((message) => message.authorUserId as string),
+    ),
+  ];
+  if (userIds.length === 0) return new Map();
+
+  const rows = await db
+    .select({ id: authUsers.id, name: authUsers.name, email: authUsers.email })
+    .from(authUsers)
+    .where(inArray(authUsers.id, userIds));
+
+  const labels = new Map<string, string>();
+  for (const row of rows) {
+    labels.set(row.id, row.name?.trim() || row.email?.trim() || row.id.slice(0, 8));
+  }
+  return labels;
 }
 
 type MembershipLike = {
@@ -285,7 +311,8 @@ export function conferenceRoomRoutes(
       return;
     }
 
-    const llmMessages = buildFacilitatorLlmMessages(history, ceoAgentId);
+    const userLabels = await loadRoomUserLabels(db, history);
+    const llmMessages = buildFacilitatorLlmMessages(history, ceoAgentId, userLabels);
     const companyStateMarkdown = await companyStateService(db).snapshotMarkdown(room.companyId);
 
     res.writeHead(200, {
@@ -431,7 +458,8 @@ export function conferenceRoomRoutes(
     }
 
     const history = await service.listMessages(roomId, actor, 40);
-    const llmMessages = buildAdvisorLlmMessages(history, agentId, advisor.name);
+    const userLabels = await loadRoomUserLabels(db, history);
+    const llmMessages = buildAdvisorLlmMessages(history, agentId, advisor.name, userLabels);
     const companyStateMarkdown = await companyStateService(db).snapshotMarkdown(room.companyId);
 
     let instructionExcerpt: string | null = null;

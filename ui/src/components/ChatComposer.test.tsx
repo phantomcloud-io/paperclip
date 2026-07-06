@@ -199,6 +199,17 @@ describe("ChatComposer", () => {
     act(() => root.unmount());
   });
 
+  it("uses 16px base font on mobile to avoid iOS input zoom", () => {
+    const root = createRoot(container);
+    act(() => {
+      root.render(<Harness layout="pill" />);
+    });
+    const el = input();
+    expect(el.className).toContain("text-base");
+    expect(el.className).toContain("md:text-sm");
+    act(() => root.unmount());
+  });
+
   it('defaults to the opaque "card" surface', () => {
     // PAP-131: surface is opt-in — existing adopters keep the bg-card box.
     const root = createRoot(container);

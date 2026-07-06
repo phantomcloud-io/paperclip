@@ -27,6 +27,19 @@ describe("conference-room-advisor-stream", () => {
     ]);
   });
 
+  it("uses human-readable speaker labels when provided", () => {
+    expect(
+      buildAdvisorLlmMessages(
+        [
+          { authorType: "user", authorUserId: "user-1", authorAgentId: null, body: "do you agree?" },
+        ],
+        "cmo-1",
+        "CMO",
+        new Map([["user-1", "Ben"]]),
+      ),
+    ).toEqual([{ role: "user", content: "[Ben]: do you agree?" }]);
+  });
+
   it("includes governance and company state in the advisor system prompt", () => {
     const prompt = buildAdvisorSystemPrompt({
       roomTitle: "Conference Room",

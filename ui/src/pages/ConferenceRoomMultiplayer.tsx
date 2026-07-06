@@ -505,6 +505,7 @@ function RoomAgentBubbleHeader({ name, icon }: { name: string; icon: string | nu
 function RoomMessageBubble({
   message,
   authorLabel,
+  currentUserDisplayName,
   agentIcon,
   isCurrentUser,
   recommendation,
@@ -514,6 +515,7 @@ function RoomMessageBubble({
 }: {
   message: RoomMessage;
   authorLabel: string;
+  currentUserDisplayName?: string;
   agentIcon: string | null;
   isCurrentUser: boolean;
   recommendation: RoomRecommendationRecord | null;
@@ -527,7 +529,9 @@ function RoomMessageBubble({
     return (
       <div className="flex w-full justify-end">
         <div className="flex w-fit max-w-[85%] flex-col items-end">
-          <div className="mb-1 px-1 text-xs text-muted-foreground">You</div>
+          <div className="mb-1 px-1 text-xs text-muted-foreground">
+            {currentUserDisplayName ?? "You"}
+          </div>
           <div
             className={cn(
               "w-fit max-w-full break-words px-4 py-2.5 text-sm leading-6",
@@ -1711,17 +1715,18 @@ export function ConferenceRoomMultiplayer() {
       setInFlightUserMessageId(null);
       return { accumulated, userMessageId, body, deferredToAdvisors: false as const };
     },
-    onMutate: () => {
+    onMutate: (body) => {
       setSending(true);
       setStreamingText("");
       setInFlightUserMessageId(null);
       setErrorText("");
+      setInput("");
+      return { previousInput: body };
     },
     onSuccess: async (result, body) => {
       setSending(false);
       setStreamingText("");
       setInFlightUserMessageId(null);
-      setInput("");
       setErrorText("");
       await invalidateRoom();
 
@@ -1761,12 +1766,15 @@ export function ConferenceRoomMultiplayer() {
         }),
       );
     },
-    onError: (err: Error) => {
+    onError: (err: Error, _body, context) => {
       setSending(false);
       setStreamingText("");
       setInFlightUserMessageId(null);
       setStatusText("");
       setErrorText(err.message);
+      if (typeof context?.previousInput === "string") {
+        setInput(context.previousInput);
+      }
     },
   });
 
@@ -2103,10 +2111,25 @@ export function ConferenceRoomMultiplayer() {
   );
 
   const directoryUsers = directoryQuery.data?.users ?? [];
-  const userLabelMap = useMemo(
-    () => buildCompanyUserLabelMap(directoryUsers),
-    [directoryUsers],
-  );
+  const sessionUser = sessionQuery.data?.user;
+  const userLabelMap = useMemo(() => {
+    const labels = buildCompanyUserLabelMap(directoryUsers);
+    if (currentUserId) {
+      const selfLabel = sessionUser?.name?.trim() || sessionUser?.email?.trim();
+      if (selfLabel) labels.set(currentUserId, selfLabel);
+    }
+    return labels;
+  }, [directoryUsers, currentUserId, sessionUser]);
+
+  const currentUserDisplayName = useMemo(() => {
+    if (!currentUserId) return "You";
+    return (
+      userLabelMap.get(currentUserId) ??
+      sessionUser?.name?.trim() ??
+      sessionUser?.email?.trim() ??
+      "You"
+    );
+  }, [currentUserId, userLabelMap, sessionUser]);
 
   const authorLabelForMessage = useCallback(
     (message: RoomMessage) => {
@@ -2213,11 +2236,11 @@ export function ConferenceRoomMultiplayer() {
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-col lg:flex-row",
-        compactLayout ? "-mx-4 -mt-4" : "-m-6 h-[calc(100%+3rem)]",
+        "flex min-h-0 w-full max-w-full flex-col overflow-x-clip lg:flex-row",
+        compactLayout ? (isMobile ? "-mt-4" : "-mx-4 -mt-4") : "-m-6 h-[calc(100%+3rem)]",
       )}
     >
-      <div className={cn("flex min-w-0 flex-1 flex-col", !compactLayout && "min-h-0")}>
+      <div className={cn("flex min-w-0 max-w-full flex-1 flex-col", !compactLayout && "min-h-0")}>
         <div className={cn("flex flex-col", !compactLayout && "relative min-h-0 flex-1")}>
         <div className={cn(!compactLayout && "relative min-h-0 flex-1")}>
         <div
@@ -2252,6 +2275,7 @@ export function ConferenceRoomMultiplayer() {
                       key={message.id}
                       message={message}
                       authorLabel={authorLabelForMessage(message)}
+                      currentUserDisplayName={currentUserDisplayName}
                       agentIcon={agentIconForMessage(message)}
                       isCurrentUser={isCurrentUser}
                       recommendation={recommendation}
@@ -2343,7 +2367,7 @@ export function ConferenceRoomMultiplayer() {
         <div
           ref={composerAreaRef}
           className={cn(
-            "shrink-0 lg:static lg:border-t lg:border-border lg:bg-background lg:px-4 lg:py-3",
+            "shrink-0 max-w-full lg:static lg:border-t lg:border-border lg:bg-background lg:px-4 lg:py-3",
             isMobile
               ? "sticky z-10 border-t-0 bg-transparent px-2 pt-2 pb-1.5 bottom-[calc(4rem+env(safe-area-inset-bottom))]"
               : "border-t border-border bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/85",
