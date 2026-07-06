@@ -91,6 +91,17 @@ export interface ChatComposerProps {
   textareaClassName?: string;
   /** test id for the textarea (defaults to "chat-composer-input"). */
   inputTestId?: string;
+  /**
+   * Send button treatment.
+   * - `"filled"`: solid foreground pill (default).
+   * - `"ghost"`: icon only, no background.
+   */
+  sendVariant?: "filled" | "ghost";
+  /**
+   * - `"default"`: textarea above a tool row.
+   * - `"pill"`: single rounded capsule with inline send (mobile chat).
+   */
+  layout?: "default" | "pill";
 }
 
 const MAX_TEXTAREA_HEIGHT_PX = 200;
@@ -132,6 +143,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     className,
     textareaClassName,
     inputTestId = "chat-composer-input",
+    sendVariant = "filled",
+    layout = "default",
   },
   forwardedRef,
 ) {
@@ -149,14 +162,14 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     focus: () => textareaRef.current?.focus(),
   }), []);
 
-  // Auto-grow the textarea up to a cap (multiline only). Single-line stays at
-  // one row and scrolls horizontally, matching the conference room today.
+  // Auto-grow the textarea up to a cap (multiline). Single-line stays at one row.
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el || singleLine) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, MAX_TEXTAREA_HEIGHT_PX)}px`;
-  }, [value, singleLine]);
+    const maxHeight = layout === "pill" ? 120 : MAX_TEXTAREA_HEIGHT_PX;
+    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+  }, [value, singleLine, layout]);
 
   function handleChange(evt: ChangeEvent<HTMLTextAreaElement>) {
     const next = singleLine ? evt.target.value.replace(/\r?\n/g, " ") : evt.target.value;
@@ -220,6 +233,69 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     resetDrag();
     const files = evt.dataTransfer?.files ? Array.from(evt.dataTransfer.files) : [];
     void emitFiles(files);
+  }
+
+  const sendButton = (
+    <button
+      type="button"
+      onClick={() => {
+        if (canSend) onSubmit();
+      }}
+      disabled={!canSend}
+      aria-label={sendLabel}
+      title={sendLabel}
+      className={cn(
+        "grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors duration-150 disabled:cursor-not-allowed",
+        sendVariant === "ghost"
+          ? canSend
+            ? "text-foreground hover:text-foreground/80"
+            : "text-muted-foreground/50"
+          : canSend
+            ? "rounded-md bg-foreground text-background hover:opacity-90"
+            : "rounded-md bg-accent text-muted-foreground",
+        sendVariant === "filled" && "h-7 w-7",
+      )}
+    >
+      {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+    </button>
+  );
+
+  if (layout === "pill") {
+    return (
+      <div
+        data-testid="chat-composer"
+        data-tone={tone}
+        data-surface={surface}
+        data-layout="pill"
+        className={cn(
+          "relative flex min-h-[44px] items-center gap-1.5 rounded-[22px] border border-border/70 bg-card/90 px-3 py-1.5 transition-colors duration-150 focus-within:border-muted-foreground/40",
+          isAsk &&
+            "border-sky-500/55 bg-sky-50/50 focus-within:border-sky-500/70 dark:border-sky-500/50 dark:bg-sky-500/[0.07]",
+          isPlanning &&
+            "border-amber-500/55 bg-amber-50/50 focus-within:border-amber-500/70 dark:border-amber-500/50 dark:bg-amber-500/[0.07]",
+          disabled && "opacity-60",
+          className,
+        )}
+      >
+        <textarea
+          ref={textareaRef}
+          data-testid={inputTestId}
+          value={value}
+          onChange={handleChange}
+          onKeyDown={handleKeyDown}
+          placeholder={placeholder}
+          disabled={disabled}
+          autoFocus={autoFocus}
+          rows={1}
+          wrap="soft"
+          className={cn(
+            "block min-h-[24px] max-h-[120px] min-w-0 flex-1 resize-none overflow-x-hidden overflow-y-auto border-0 bg-transparent py-2 text-sm leading-normal text-foreground outline-none placeholder:text-muted-foreground focus:outline-none focus:ring-0",
+            textareaClassName,
+          )}
+        />
+        <div className="shrink-0 self-center">{sendButton}</div>
+      </div>
+    );
   }
 
   return (
@@ -357,23 +433,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
 
         {trailingTools}
 
-        <button
-          type="button"
-          onClick={() => {
-            if (canSend) onSubmit();
-          }}
-          disabled={!canSend}
-          aria-label={sendLabel}
-          title={sendLabel}
-          className={cn(
-            "grid h-7 w-7 shrink-0 place-items-center rounded-md transition-colors duration-150 disabled:cursor-not-allowed",
-            canSend
-              ? "bg-foreground text-background hover:opacity-90"
-              : "bg-accent text-muted-foreground",
-          )}
-        >
-          {submitting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-        </button>
+        {sendButton}
       </div>
     </div>
   );

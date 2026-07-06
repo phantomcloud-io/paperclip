@@ -13,18 +13,20 @@ import {
   roomParticipants,
   rooms,
   issues as issuesTable,
+  projects,
 } from "@paperclipai/db";
 import type {
   AssignDecision,
   CreateAgentRoomMessage,
   CreateProposal,
   CreateRoomMessage,
+  InviteRoomAdvisor,
   InviteRoomMember,
   RecordDecision,
   SubmitProposalApproval,
   UpdateProposal,
 } from "@paperclipai/shared";
-import { CONFERENCE_ROOM_MESSAGE_WAKE_REASON } from "@paperclipai/shared";
+import { CONFERENCE_ROOM_MESSAGE_WAKE_REASON, MAX_ROOM_ADVISOR_PARTICIPANTS } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
@@ -34,6 +36,7 @@ import {
   type RoomRecommendationRecord,
 } from "./conference-room-recommendations.js";
 import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
+import { projectService } from "./projects.js";
 import { publishRoomLiveEvent } from "./room-live-events.js";
 
 type ConferenceRoomWakeup = (
@@ -84,6 +87,59 @@ function isOwnerOrAdmin(actor: ActorContext): boolean {
 
 export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = {}) {
   const issues = issueService(db);
+  const projectsSvc = projectService(db);
+
+  async function resolveRecommendationParentIssueId(
+    companyId: string,
+    parentIssueIdentifier?: string | null,
+  ): Promise<string | null> {
+    const identifier = parentIssueIdentifier?.trim();
+    if (!identifier) return null;
+    const parent = await db
+      .select({ id: issuesTable.id })
+      .from(issuesTable)
+      .where(
+        and(eq(issuesTable.companyId, companyId), eq(issuesTable.identifier, identifier)),
+      )
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    return parent?.id ?? null;
+  }
+
+  async function resolveRecommendationProjectId(
+    companyId: string,
+    recommendation: RoomRecommendationPayload,
+  ): Promise<string | null> {
+    const projectName = recommendation.projectName?.trim();
+    if (!projectName) return null;
+
+    const existing = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.companyId, companyId), ilike(projects.name, projectName)))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (existing) return existing.id;
+
+    const created = await projectsSvc.create(companyId, {
+      name: projectName,
+      description: recommendation.description ?? null,
+      status: "active",
+    });
+
+    const repoUrl = recommendation.repoUrl?.trim();
+    if (repoUrl) {
+      await projectsSvc.createWorkspace(created.id, {
+        name: "primary",
+        sourceType: "git_repo",
+        repoUrl,
+        repoRef: "main",
+        isPrimary: true,
+      });
+    }
+
+    return created.id;
+  }
 
   async function requireActiveCompanyMember(companyId: string, userId: string) {
     const membership = await db
@@ -159,6 +215,11 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .orderBy(asc(roomParticipants.joinedAt));
   }
 
+  async function listActiveAdvisorParticipants(roomId: string) {
+    const rows = await listActiveParticipants(roomId);
+    return rows.filter((row) => row.role === "advisor" && row.agentId);
+  }
+
   async function getActiveAgentParticipant(roomId: string, agentId: string) {
     return db
       .select()
@@ -172,6 +233,93 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         ),
       )
       .then((rows) => rows[0] ?? null);
+  }
+
+  async function ensureAdvisorParticipant(
+    room: typeof rooms.$inferSelect,
+    agentId: string,
+    actor: ActorContext,
+  ) {
+    const agent = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.id, agentId), eq(agents.companyId, room.companyId)))
+      .then((rows) => rows[0] ?? null);
+    if (!agent || agent.status === "terminated") {
+      throw unprocessable("Advisor agent is not active in this company");
+    }
+    if (agent.role === "ceo") {
+      throw unprocessable("CEO is the room facilitator — invite a domain advisor instead");
+    }
+
+    const existing = await getActiveAgentParticipant(room.id, agentId);
+    if (existing) {
+      if (existing.role !== "advisor") {
+        throw conflict("Agent is already seated with a different room role");
+      }
+      return existing;
+    }
+
+    const activeAdvisors = await listActiveAdvisorParticipants(room.id);
+    if (activeAdvisors.length >= MAX_ROOM_ADVISOR_PARTICANTS) {
+      throw unprocessable(
+        `At most ${MAX_ROOM_ADVISOR_PARTICIPANTS} advisors can be seated in this room`,
+      );
+    }
+
+    const prior = await db
+      .select()
+      .from(roomParticipants)
+      .where(and(eq(roomParticipants.roomId, room.id), eq(roomParticipants.agentId, agentId)))
+      .then((rows) => rows[0] ?? null);
+
+    if (prior) {
+      const [reactivated] = await db
+        .update(roomParticipants)
+        .set({ leftAt: null, joinedAt: new Date(), role: "advisor" })
+        .where(eq(roomParticipants.id, prior.id))
+        .returning();
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_advisor.invited",
+        entityType: "room",
+        entityId: room.id,
+        details: { agentId, reactivated: true },
+      });
+      return reactivated;
+    }
+
+    const [participant] = await db
+      .insert(roomParticipants)
+      .values({
+        roomId: room.id,
+        companyId: room.companyId,
+        participantType: "agent",
+        agentId,
+        role: "advisor",
+      })
+      .returning();
+
+    await logActivity(db, {
+      companyId: room.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room_advisor.invited",
+      entityType: "room",
+      entityId: room.id,
+      details: { agentId },
+    });
+    return participant;
+  }
+
+  async function getActiveAdvisorParticipantOrThrow(roomId: string, agentId: string) {
+    const participant = await getActiveAgentParticipant(roomId, agentId);
+    if (!participant || participant.role !== "advisor") {
+      throw forbidden("Agent is not an active advisor in this room");
+    }
+    return participant;
   }
 
   async function findAgentReplyToMessage(
@@ -750,6 +898,103 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       );
     },
 
+    inviteAdvisor: async (roomId: string, data: InviteRoomAdvisor, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can invite room advisors");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      return ensureAdvisorParticipant(room, data.agentId, actor);
+    },
+
+    removeAdvisor: async (roomId: string, agentId: string, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can remove room advisors");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const participant = await getActiveAdvisorParticipantOrThrow(roomId, agentId);
+      const [updated] = await db
+        .update(roomParticipants)
+        .set({ leftAt: new Date() })
+        .where(eq(roomParticipants.id, participant.id))
+        .returning();
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_advisor.removed",
+        entityType: "room",
+        entityId: roomId,
+        details: { agentId },
+      });
+      return updated;
+    },
+
+    listSeatedAdvisors: async (roomId: string, actor: ActorContext) => {
+      const room = await assertRoomAccess(roomId, actor);
+      const advisorRows = await listActiveAdvisorParticipants(room.id);
+      if (advisorRows.length === 0) return [];
+
+      const agentIds = advisorRows
+        .map((row) => row.agentId)
+        .filter((id): id is string => typeof id === "string");
+      if (agentIds.length === 0) return [];
+
+      const agentRows = await db
+        .select({ id: agents.id, name: agents.name, role: agents.role, title: agents.title })
+        .from(agents)
+        .where(and(eq(agents.companyId, room.companyId)));
+
+      return advisorRows
+        .map((participant) => {
+          const agent = agentRows.find((row) => row.id === participant.agentId);
+          if (!agent) return null;
+          return {
+            participant,
+            agentId: agent.id,
+            name: agent.name,
+            role: agent.role,
+            title: agent.title,
+          };
+        })
+        .filter((row): row is NonNullable<typeof row> => row != null);
+    },
+
+    /** Persist an advisor SSE reply without waking the worker agent. */
+    postAdvisorReply: async (
+      roomId: string,
+      agentId: string,
+      data: {
+        body: string;
+        inReplyToRoomMessageId: string;
+      },
+      actor: ActorContext,
+    ) => {
+      const room = await assertRoomAccess(roomId, actor);
+      await getActiveAdvisorParticipantOrThrow(roomId, agentId);
+      return persistAgentRoomMessage(
+        room,
+        agentId,
+        {
+          body: data.body,
+          inReplyToRoomMessageId: data.inReplyToRoomMessageId,
+          extraMetadata: { advisorStream: true },
+        },
+        {
+          actorType: "agent",
+          actorId: agentId,
+          userId: null,
+          agentId,
+          membershipRole: actor.membershipRole,
+          isLocalImplicit: actor.isLocalImplicit,
+        },
+      );
+    },
+
+    assertActiveAdvisorParticipant: async (roomId: string, agentId: string, actor: ActorContext) => {
+      await assertRoomAccess(roomId, actor);
+      return getActiveAdvisorParticipantOrThrow(roomId, agentId);
+    },
+
     postAgentMessage: async (
       roomId: string,
       data: CreateAgentRoomMessage,
@@ -922,6 +1167,53 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       return rejectProposal(proposalId, actor, note ?? null);
     },
 
+    deleteProposal: async (proposalId: string, actor: ActorContext) => {
+      const proposal = await getProposalOrThrow(proposalId);
+      if (proposal.roomId) await assertRoomAccess(proposal.roomId, actor);
+      if (!["draft", "open"].includes(proposal.status)) {
+        throw unprocessable("Only draft or open proposals can be deleted");
+      }
+
+      const existingDecision = await db
+        .select({ id: decisions.id })
+        .from(decisions)
+        .where(eq(decisions.proposalId, proposalId))
+        .then((rows) => rows[0] ?? null);
+      if (existingDecision) {
+        throw conflict("Decision already recorded for this proposal");
+      }
+
+      const canDelete =
+        isOwnerOrAdmin(actor) ||
+        (actor.userId != null && proposal.createdByUserId === actor.userId);
+      if (!canDelete) {
+        throw forbidden("Only the creator or Owner/Admin can delete this proposal");
+      }
+
+      await db.delete(proposals).where(eq(proposals.id, proposalId));
+
+      if (proposal.roomId) {
+        publishRoomLiveEvent({
+          roomId: proposal.roomId,
+          companyId: proposal.companyId,
+          type: "proposal.updated",
+          payload: { proposalId, deleted: true },
+        });
+      }
+
+      await logActivity(db, {
+        companyId: proposal.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "proposal.deleted",
+        entityType: "proposal",
+        entityId: proposalId,
+        details: { roomId: proposal.roomId },
+      });
+
+      return { id: proposalId };
+    },
+
     recordDecision: async (proposalId: string, data: RecordDecision, actor: ActorContext) => {
       if (!isOwnerOrAdmin(actor)) {
         throw forbidden("Only Owner/Admin can record decisions");
@@ -1083,6 +1375,11 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         recommendation,
         data.assigneeAgentId,
       );
+      const projectId = await resolveRecommendationProjectId(room.companyId, recommendation);
+      const parentId = await resolveRecommendationParentIssueId(
+        room.companyId,
+        recommendation.parentIssueIdentifier,
+      );
 
       const issue = await issues.create(room.companyId, {
         title,
@@ -1092,10 +1389,14 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           "## Origin",
           `- Conference Room recommendation accepted by ${actor.userId ?? "board"}`,
           `- Source message: ${message.id}`,
+          ...(projectId ? [`- Project: ${recommendation.projectName ?? projectId}`] : []),
+          ...(parentId ? [`- Parent: ${recommendation.parentIssueIdentifier ?? parentId}`] : []),
         ].join("\n"),
         status: "todo",
         priority: "high",
         assigneeAgentId,
+        projectId: projectId ?? undefined,
+        parentId: parentId ?? undefined,
         createdByUserId: actor.userId,
         originKind: "conference_room_recommendation",
         originId: message.id,

@@ -19,6 +19,15 @@ export const inviteRoomMemberSchema = z.object({
   role: z.enum(ROOM_MEMBER_ROLES).optional().default("member"),
 }).strict();
 
+export const inviteRoomAdvisorSchema = z.object({
+  agentId: z.string().uuid(),
+}).strict();
+
+export const advisorStreamRequestSchema = z.object({
+  /** Human message the advisor should respond to (must already exist in the room). */
+  inReplyToRoomMessageId: z.string().uuid(),
+}).strict();
+
 export const createProposalSchema = z.object({
   title: z.string().trim().min(1).max(500),
   body: z.string().trim().max(50_000).optional().default(""),
@@ -49,6 +58,8 @@ export const assignDecisionSchema = z.object({
 export type CreateRoomMessage = z.infer<typeof createRoomMessageSchema>;
 export type CreateAgentRoomMessage = z.infer<typeof createAgentRoomMessageSchema>;
 export type InviteRoomMember = z.infer<typeof inviteRoomMemberSchema>;
+export type InviteRoomAdvisor = z.infer<typeof inviteRoomAdvisorSchema>;
+export type AdvisorStreamRequest = z.infer<typeof advisorStreamRequestSchema>;
 export type CreateProposal = z.infer<typeof createProposalSchema>;
 export type UpdateProposal = z.infer<typeof updateProposalSchema>;
 export type SubmitProposalApproval = z.infer<typeof submitProposalApprovalSchema>;

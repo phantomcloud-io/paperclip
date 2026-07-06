@@ -43,9 +43,9 @@ export function buildFacilitatorSystemPrompt(
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
     "- When recommending executable work, append a single recommendation block (human Accept dispatches via workflow engine):",
     "  %%RECOMMENDATION%%",
-    '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer"}',
+    '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer","projectName":"Optional project","repoUrl":"https://github.com/org/repo.git","parentIssueIdentifier":"PHA-1015"}',
     "  %%/RECOMMENDATION%%",
-    "  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Only one block per reply. Do not assign in prose.",
+    "  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Optional: projectName (create/reuse), repoUrl (git workspace for new project), parentIssueIdentifier. Only one block per reply. Do not assign in prose.",
   ];
 
   if (companyStateMarkdown?.trim()) {

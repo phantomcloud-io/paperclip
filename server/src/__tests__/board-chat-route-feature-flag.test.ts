@@ -96,7 +96,7 @@ describe("POST /api/board/chat/stream feature flag guard (PAP-137)", () => {
     mockGetExperimental.mockResolvedValue({ enableConferenceRoomChat: true });
     mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue({
       provider: "anthropic",
-      model: "claude-sonnet-4-20250514",
+      model: "claude-sonnet-4-6",
       apiKey: "sk-test",
       apiBaseUrl: "https://api.anthropic.com",
     });

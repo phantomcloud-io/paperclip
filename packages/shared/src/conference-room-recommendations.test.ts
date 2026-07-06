@@ -51,6 +51,20 @@ describe("conference-room-recommendations", () => {
     });
   });
 
+  it("parses project and parent fields on recommendations", () => {
+    const raw = [
+      "%%RECOMMENDATION%%",
+      '{"title":"Mobile v1","assigneeAgentName":"Repository Engineer","projectName":"Conference Room Mobile","repoUrl":"https://github.com/PhantomOrganization/paperclip.git","parentIssueIdentifier":"PHA-1015"}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    const { recommendation } = parseRoomRecommendation(raw);
+    expect(recommendation).toMatchObject({
+      title: "Mobile v1",
+      projectName: "Conference Room Mobile",
+      parentIssueIdentifier: "PHA-1015",
+    });
+  });
+
   it("shows a parsed recommendation preview once the block closes during stream", () => {
     const complete = [
       "Here is my recommendation.",

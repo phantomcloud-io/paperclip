@@ -15,6 +15,7 @@ import {
   MODEL_PROVIDER_IDS,
   MODEL_PROVIDER_SECRET_KEYS,
   modelProviderSupportsChatStream,
+  normalizeModelForProvider,
   toModelProviderCredentialRef,
 } from "@paperclipai/shared";
 import { forbidden, notFound, unprocessable } from "../errors.js";
@@ -403,7 +404,10 @@ export function modelProviderService(db: Db) {
       const provider = assertKnownProvider(row.provider);
       if (!modelProviderSupportsChatStream(provider)) return null;
       const config = asConfig(row.config as Record<string, unknown>);
-      const model = config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[provider];
+      const model = normalizeModelForProvider(
+        provider,
+        config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[provider],
+      );
       const secretRaw = (await secrets.resolveSecretValue(companyId, row.secretId, "latest")).trim();
       if (!secretRaw) return null;
 

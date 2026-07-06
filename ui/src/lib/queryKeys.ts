@@ -63,6 +63,9 @@ export const queryKeys = {
       ["issues", companyId, "project", projectId, "plugin-operations", originKindPrefix] as const,
     listByParent: (companyId: string, parentId: string) =>
       ["issues", companyId, "parent", parentId] as const,
+    /** Alias for listByParent — used by Conference Room in-motion queries */
+    parent: (companyId: string, parentId: string) =>
+      ["issues", companyId, "parent", parentId] as const,
     listByDescendantRoot: (companyId: string, rootIssueId: string) =>
       ["issues", companyId, "descendants", rootIssueId] as const,
     listByExecutionWorkspace: (companyId: string, executionWorkspaceId: string) =>

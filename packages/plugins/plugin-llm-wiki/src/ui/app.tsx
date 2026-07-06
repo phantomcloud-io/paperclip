@@ -19,7 +19,7 @@ import {
   type PluginSettingsPageProps,
   type PluginSidebarProps,
 } from "@paperclipai/plugin-sdk/ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type CSSProperties, type ReactElement, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, Children, cloneElement, isValidElement, type AnchorHTMLAttributes, type CSSProperties, type ReactElement, type ReactNode } from "react";
 import { readIngestOperationIssueId, uploadIssueAttachmentFile } from "./issue-attachments.js";
 
 // ---------------------------------------------------------------------------
@@ -1116,6 +1116,12 @@ type LucideIconProps = { size?: number };
 
 function makeLucideIcon(paths: ReactNode) {
   return function LucideIcon({ size = 16 }: LucideIconProps) {
+    const keyedPaths = Children.map(paths, (child, index) => {
+      if (isValidElement(child) && child.key == null) {
+        return cloneElement(child, { key: index });
+      }
+      return child;
+    });
     return (
       <svg
         aria-hidden="true"
@@ -1127,7 +1133,7 @@ function makeLucideIcon(paths: ReactNode) {
         strokeLinejoin="round"
         style={{ width: size, height: size, display: "block" }}
       >
-        {paths}
+        {keyedPaths}
       </svg>
     );
   };

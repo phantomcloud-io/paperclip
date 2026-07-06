@@ -4,6 +4,12 @@ export type RoomRecommendationPayload = {
   assigneeAgentId?: string;
   assigneeAgentName?: string;
   assigneeRole?: string;
+  /** Create or reuse a company project on Accept. */
+  projectName?: string;
+  /** Git remote for new project primary workspace (optional). */
+  repoUrl?: string;
+  /** Parent issue identifier, e.g. PHA-1015. */
+  parentIssueIdentifier?: string;
 };
 
 export type RoomRecommendationRecord = RoomRecommendationPayload & {
@@ -53,6 +59,13 @@ export function parseRoomRecommendation(response: string): {
       typeof parsed.assigneeAgentName === "string" ? parsed.assigneeAgentName.trim() : undefined;
     const assigneeRole =
       typeof parsed.assigneeRole === "string" ? parsed.assigneeRole.trim() : undefined;
+    const projectName =
+      typeof parsed.projectName === "string" ? parsed.projectName.trim() : undefined;
+    const repoUrl = typeof parsed.repoUrl === "string" ? parsed.repoUrl.trim() : undefined;
+    const parentIssueIdentifier =
+      typeof parsed.parentIssueIdentifier === "string"
+        ? parsed.parentIssueIdentifier.trim()
+        : undefined;
 
     return {
       cleanedBody,
@@ -62,6 +75,9 @@ export function parseRoomRecommendation(response: string): {
         assigneeAgentId: assigneeAgentId || undefined,
         assigneeAgentName: assigneeAgentName || undefined,
         assigneeRole: assigneeRole || undefined,
+        projectName: projectName || undefined,
+        repoUrl: repoUrl || undefined,
+        parentIssueIdentifier: parentIssueIdentifier || undefined,
       },
     };
   } catch {
@@ -119,6 +135,10 @@ export function readRoomRecommendation(
     assigneeAgentName:
       typeof row.assigneeAgentName === "string" ? row.assigneeAgentName : undefined,
     assigneeRole: typeof row.assigneeRole === "string" ? row.assigneeRole : undefined,
+    projectName: typeof row.projectName === "string" ? row.projectName : undefined,
+    repoUrl: typeof row.repoUrl === "string" ? row.repoUrl : undefined,
+    parentIssueIdentifier:
+      typeof row.parentIssueIdentifier === "string" ? row.parentIssueIdentifier : undefined,
     status,
     issueId: typeof row.issueId === "string" ? row.issueId : undefined,
     issueIdentifier: typeof row.issueIdentifier === "string" ? row.issueIdentifier : undefined,

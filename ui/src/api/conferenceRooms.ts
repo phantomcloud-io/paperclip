@@ -4,12 +4,14 @@ import type {
   CreateRoomMessage,
   DecisionAssignment,
   DecisionDetail,
+  InviteRoomAdvisor,
   InviteRoomMember,
   Proposal,
   Room,
   RoomDetail,
   RoomMember,
   RoomMessage,
+  RoomParticipant,
   SubmitProposalApproval,
 } from "@paperclipai/shared";
 import { api } from "./client";
@@ -36,6 +38,23 @@ export const conferenceRoomsApi = {
   inviteMember: (roomId: string, body: InviteRoomMember) =>
     api.post<RoomMember>(`/conference-rooms/${roomId}/members`, body),
 
+  inviteAdvisor: (roomId: string, body: InviteRoomAdvisor) =>
+    api.post<RoomParticipant>(`/conference-rooms/${roomId}/advisors`, body),
+
+  removeAdvisor: (roomId: string, agentId: string) =>
+    api.delete<RoomParticipant>(`/conference-rooms/${roomId}/advisors/${agentId}`),
+
+  listAdvisors: (roomId: string) =>
+    api.get<
+      Array<{
+        participant: RoomParticipant;
+        agentId: string;
+        name: string;
+        role: string;
+        title: string | null;
+      }>
+    >(`/conference-rooms/${roomId}/advisors`),
+
   removeMember: (roomId: string, userId: string) =>
     api.delete<RoomMember>(`/conference-rooms/${roomId}/members/${userId}`),
 
@@ -56,6 +75,9 @@ export const conferenceRoomsApi = {
 
   rejectProposal: (proposalId: string, note?: string) =>
     api.post<{ proposal: Proposal }>(`/proposals/${proposalId}/reject`, { note }),
+
+  deleteProposal: (proposalId: string) =>
+    api.delete<{ id: string }>(`/proposals/${proposalId}`),
 
   getDecision: (decisionId: string) =>
     api.get<DecisionDetail>(`/decisions/${decisionId}`),

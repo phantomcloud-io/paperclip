@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useEffect } from "react";
 import { NavLink, useLocation } from "@/lib/router";
 import {
   House,
@@ -6,12 +6,17 @@ import {
   SquarePen,
   Users,
   Inbox,
+  MessagesSquare,
+  LayoutGrid,
 } from "lucide-react";
 import { useCompany } from "../context/CompanyContext";
 import { useDialogActions } from "../context/DialogContext";
+import { useSidebar } from "../context/SidebarContext";
 import { SIDEBAR_SCROLL_RESET_STATE } from "../lib/navigation-scroll";
 import { cn } from "../lib/utils";
 import { useInboxBadge } from "../hooks/useInboxBadge";
+import { useConferenceRoomMultiplayerEnabled } from "../hooks/useConferenceRoomMultiplayerEnabled";
+import { useMobileAdminNavigation } from "../hooks/useMobileAdminNavigation";
 
 interface MobileBottomNavProps {
   visible: boolean;
@@ -30,31 +35,55 @@ interface MobileNavActionItem {
   label: string;
   icon: typeof SquarePen;
   onClick: () => void;
+  active?: boolean;
 }
 
-type MobileNavItem = MobileNavLinkItem | MobileNavActionItem;
+interface MobileNavMenuItem {
+  type: "menu";
+  label: string;
+  icon: typeof LayoutGrid;
+}
+
+type MobileNavItem = MobileNavLinkItem | MobileNavActionItem | MobileNavMenuItem;
 
 export function MobileBottomNav({ visible }: MobileBottomNavProps) {
   const location = useLocation();
   const { selectedCompanyId } = useCompany();
   const { openNewIssue } = useDialogActions();
+  const { sidebarOpen, setSidebarOpen } = useSidebar();
   const inboxBadge = useInboxBadge(selectedCompanyId);
+  const multiplayer = useConferenceRoomMultiplayerEnabled();
+  const { canOpenMobileSidebar } = useMobileAdminNavigation();
+
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [location.pathname, setSidebarOpen]);
 
   const items = useMemo<MobileNavItem[]>(
-    () => [
-      { type: "link", to: "/dashboard", label: "Home", icon: House },
-      { type: "link", to: "/issues", label: "Tasks", icon: CircleDot },
-      { type: "action", label: "Create", icon: SquarePen, onClick: () => openNewIssue() },
-      { type: "link", to: "/agents/all", label: "Agents", icon: Users },
-      {
-        type: "link",
-        to: "/inbox",
-        label: "Inbox",
-        icon: Inbox,
-        badge: inboxBadge.inbox,
-      },
-    ],
-    [openNewIssue, inboxBadge.inbox],
+    () => {
+      const centerSlot: MobileNavItem = multiplayer.enabled
+        ? { type: "link", to: "/board-chat", label: "Room", icon: MessagesSquare }
+        : { type: "action", label: "Create", icon: SquarePen, onClick: () => openNewIssue() };
+
+      const leadingSlot: MobileNavItem = canOpenMobileSidebar
+        ? { type: "menu", label: "Menu", icon: LayoutGrid }
+        : { type: "link", to: "/dashboard", label: "Home", icon: House };
+
+      return [
+        leadingSlot,
+        { type: "link", to: "/issues", label: "Tasks", icon: CircleDot },
+        centerSlot,
+        { type: "link", to: "/agents/all", label: "Agents", icon: Users },
+        {
+          type: "link",
+          to: "/inbox",
+          label: "Inbox",
+          icon: Inbox,
+          badge: inboxBadge.inbox,
+        },
+      ];
+    },
+    [openNewIssue, inboxBadge.inbox, multiplayer.enabled, canOpenMobileSidebar],
   );
 
   return (
@@ -67,9 +96,32 @@ export function MobileBottomNav({ visible }: MobileBottomNavProps) {
     >
       <div className="grid h-16 grid-cols-5 px-1">
         {items.map((item) => {
+          if (item.type === "menu") {
+            const Icon = item.icon;
+            const active = sidebarOpen;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => setSidebarOpen(!sidebarOpen)}
+                aria-label="Open menu"
+                aria-expanded={sidebarOpen}
+                className={cn(
+                  "relative flex min-w-0 flex-col items-center justify-center gap-1 rounded-md text-[10px] font-medium transition-colors",
+                  active
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <Icon className={cn("h-[18px] w-[18px]", active && "stroke-[2.3]")} />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          }
+
           if (item.type === "action") {
             const Icon = item.icon;
-            const active = /\/issues\/new(?:\/|$)/.test(location.pathname);
+            const active = item.active ?? /\/issues\/new(?:\/|$)/.test(location.pathname);
             return (
               <button
                 key={item.label}

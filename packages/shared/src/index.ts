@@ -210,6 +210,9 @@ export {
   ROOM_MEMBER_ROLES,
   ROOM_PARTICIPANT_TYPES,
   ROOM_PARTICIPANT_ROLES,
+  MAX_ROOM_ADVISOR_PARTICIPANTS,
+  MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
+  MAX_CONCURRENT_CONFERENCE_ROOM_STREAMS_GLOBAL,
   CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
   ROOM_MESSAGE_AUTHOR_TYPES,
   PROPOSAL_STATUSES,
@@ -248,6 +251,8 @@ export {
   MODEL_PROVIDER_STREAM_PROTOCOLS,
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_API_BASE_BY_PROVIDER,
+  RETIRED_MODEL_ALIASES,
+  normalizeModelForProvider,
   type ModelProviderId,
   type ModelProviderStreamProtocol,
   type ModelProviderStatus,
@@ -1109,6 +1114,8 @@ export {
   createRoomMessageSchema,
   createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
+  inviteRoomAdvisorSchema,
+  advisorStreamRequestSchema,
   createProposalSchema,
   updateProposalSchema,
   submitProposalApprovalSchema,
@@ -1117,6 +1124,8 @@ export {
   type CreateRoomMessage,
   type CreateAgentRoomMessage,
   type InviteRoomMember,
+  type InviteRoomAdvisor,
+  type AdvisorStreamRequest,
   type CreateProposal,
   type UpdateProposal,
   type SubmitProposalApproval,
@@ -1132,6 +1141,11 @@ export {
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
 } from "./conference-room-recommendations.js";
+
+export {
+  resolveSeatedAdvisorMentions,
+  type SeatedRoomAdvisor,
+} from "./conference-room-advisor-mentions.js";
 
 export {
   credentialRefSchema,

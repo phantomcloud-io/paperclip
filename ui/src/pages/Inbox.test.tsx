@@ -93,7 +93,12 @@ vi.mock("../context/CompanyContext", () => ({
 }));
 
 vi.mock("../context/BreadcrumbContext", () => ({
-  useBreadcrumbs: () => ({ setBreadcrumbs: vi.fn() }),
+  useBreadcrumbs: () => ({
+    setBreadcrumbs: vi.fn(),
+    setMobileToolbar: vi.fn(),
+    setMobileToolbarRender: vi.fn(),
+    touchMobileToolbar: vi.fn(),
+  }),
 }));
 
 vi.mock("../context/DialogContext", () => ({

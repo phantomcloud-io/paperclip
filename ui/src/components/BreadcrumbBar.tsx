@@ -1,9 +1,7 @@
 import { Link } from "@/lib/router";
-import { Menu } from "lucide-react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useSidebar } from "../context/SidebarContext";
 import { useCompany } from "../context/CompanyContext";
-import { Button } from "@/components/ui/button";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -34,8 +32,9 @@ function GlobalToolbar({ context }: { context: GlobalToolbarContext }) {
 }
 
 export function BreadcrumbBar() {
-  const { breadcrumbs, mobileToolbar } = useBreadcrumbs();
-  const { toggleSidebar, isMobile } = useSidebar();
+  const { breadcrumbs, mobileToolbar, mobileToolbarRender, mobileToolbarRevision } = useBreadcrumbs();
+  const { isMobile } = useSidebar();
+  void mobileToolbarRevision;
   const { selectedCompanyId, selectedCompany } = useCompany();
 
   const globalToolbarSlotContext = useMemo(
@@ -48,10 +47,10 @@ export function BreadcrumbBar() {
 
   const globalToolbarSlots = <GlobalToolbar context={globalToolbarSlotContext} />;
 
-  if (isMobile && mobileToolbar) {
+  if (isMobile && (mobileToolbarRender || mobileToolbar)) {
     return (
-      <div className="border-b border-border px-2 h-12 shrink-0 flex items-center">
-        {mobileToolbar}
+      <div className="border-b border-border px-2 py-2 min-h-12 shrink-0 flex items-center">
+        {mobileToolbarRender ? mobileToolbarRender() : mobileToolbar}
       </div>
     );
   }
@@ -64,23 +63,10 @@ export function BreadcrumbBar() {
     );
   }
 
-  const menuButton = isMobile && (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      className="mr-2 shrink-0"
-      onClick={toggleSidebar}
-      aria-label="Open sidebar"
-    >
-      <Menu className="h-5 w-5" />
-    </Button>
-  );
-
   // Single breadcrumb = page title (uppercase)
   if (breadcrumbs.length === 1) {
     return (
       <div className="border-b border-border px-4 md:px-6 h-12 shrink-0 flex items-center">
-        {menuButton}
         <div className="min-w-0 overflow-hidden flex-1">
           {breadcrumbs[0].leading ? (
             <h1 className="flex items-center gap-1.5 text-sm font-semibold uppercase tracking-wider">
@@ -101,7 +87,6 @@ export function BreadcrumbBar() {
   // Multiple breadcrumbs = breadcrumb trail
   return (
     <div className="border-b border-border px-4 md:px-6 h-12 shrink-0 flex items-center">
-      {menuButton}
       <div className="min-w-0 overflow-hidden flex-1">
         <Breadcrumb className="min-w-0 overflow-hidden">
           <BreadcrumbList className="flex-nowrap">

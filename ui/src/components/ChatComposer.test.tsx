@@ -251,4 +251,18 @@ describe("ChatComposer", () => {
     expect(container.querySelector('[data-testid="chat-composer-drop-overlay"]')).toBeTruthy();
     act(() => root.unmount());
   });
+
+  it('layout="pill" with sendVariant="ghost" renders an inline rounded capsule and icon-only send', () => {
+    const root = createRoot(container);
+    act(() => {
+      root.render(<Harness layout="pill" sendVariant="ghost" initial="hi" />);
+    });
+    const box = container.querySelector('[data-testid="chat-composer"]')!;
+    expect(box.getAttribute("data-layout")).toBe("pill");
+    expect(box.className).toContain("rounded-[22px]");
+    const send = sendButton();
+    expect(send.className).not.toContain("bg-foreground");
+    expect(send.className).toContain("text-foreground");
+    act(() => root.unmount());
+  });
 });

@@ -826,6 +826,13 @@ export type RoomParticipantType = (typeof ROOM_PARTICIPANT_TYPES)[number];
 export const ROOM_PARTICIPANT_ROLES = ["facilitator", "advisor"] as const;
 export type RoomParticipantRole = (typeof ROOM_PARTICIPANT_ROLES)[number];
 
+/** Max seated advisor agents per room (presence); streaming is capped separately. */
+export const MAX_ROOM_ADVISOR_PARTICIPANTS = 4;
+/** Max simultaneous advisor SSE streams per room (Phase D thin slice). */
+export const MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM = 2;
+/** Global cap for facilitator + advisor SSE streams across all companies/rooms. */
+export const MAX_CONCURRENT_CONFERENCE_ROOM_STREAMS_GLOBAL = 50;
+
 export const CONFERENCE_ROOM_MESSAGE_WAKE_REASON = "conference_room_message" as const;
 
 export const ROOM_MESSAGE_AUTHOR_TYPES = ["user", "agent", "system"] as const;
@@ -1237,10 +1244,22 @@ export const MODEL_PROVIDER_SECRET_KEYS: Record<ModelProviderId, string> = {
 };
 
 export const DEFAULT_MODEL_BY_PROVIDER: Record<ModelProviderId, string> = {
-  anthropic: "claude-sonnet-4-20250514",
+  anthropic: "claude-sonnet-4-6",
   openai: "gpt-4o",
   bedrock: "anthropic.claude-3-5-sonnet-20241022-v2:0",
 };
+
+/** Retired provider model ids → current API aliases (Conference Room / Model Provider). */
+export const RETIRED_MODEL_ALIASES: Partial<Record<ModelProviderId, Record<string, string>>> = {
+  anthropic: {
+    "claude-sonnet-4-20250514": "claude-sonnet-4-6",
+  },
+};
+
+export function normalizeModelForProvider(provider: ModelProviderId, model: string): string {
+  const alias = RETIRED_MODEL_ALIASES[provider]?.[model];
+  return alias ?? model;
+}
 
 /** Server-side API bases — not exposed in Company Settings UI. */
 export const DEFAULT_API_BASE_BY_PROVIDER: Partial<Record<ModelProviderId, string>> = {

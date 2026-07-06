@@ -2,28 +2,60 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   readRoomRecommendation,
+  resolveSeatedAdvisorMentions,
   splitStreamingFacilitatorContent,
+  MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   type Proposal,
   type RoomMessage,
   type RoomPresenceParticipant,
+  type RoomRecommendationRecord,
+  type RoomRecommendationPayload,
 } from "@paperclipai/shared";
 import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
+import { useSidebar } from "../context/SidebarContext";
+import { useMobileAdminNavigation } from "../hooks/useMobileAdminNavigation";
 import { conferenceRoomsApi } from "../api/conferenceRooms";
+import { agentsApi } from "../api/agents";
 import { accessApi } from "../api/access";
 import { authApi } from "../api/auth";
+import { issuesApi } from "../api/issues";
+import { heartbeatsApi } from "../api/heartbeats";
+import type { Issue } from "@paperclipai/shared";
 import { MarkdownBody } from "../components/MarkdownBody";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ChatComposer } from "../components/ChatComposer";
-import { ActivityFeed } from "../components/ActivityFeed";
+import { StatusIcon } from "../components/StatusIcon";
 import { buildCompanyUserLabelMap } from "../lib/company-members";
 import { formatAssigneeUserLabel } from "../lib/assignees";
+import { createIssueDetailPath } from "../lib/issueDetailBreadcrumb";
+import { Link } from "@/lib/router";
 import { queryKeys } from "../lib/queryKeys";
 import { cn, formatDateTime } from "../lib/utils";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { useToast } from "../context/ToastContext";
-import { UserPlus, CheckCircle2, Ban, Briefcase, Copy, Check } from "lucide-react";
+import {
+  AgentBubbleActionRow,
+  agentBubbleDateLabel,
+} from "../components/AgentBubbleActionRow";
+import { AgentIcon } from "../components/AgentIconPicker";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { ArrowDown, Ban, Briefcase, CheckCircle2, ChevronLeft, CircleDot, PanelRight } from "lucide-react";
 
 function initialsForName(name: string) {
   const parts = name.trim().split(/\s+/);
@@ -36,46 +68,398 @@ function presenceLabel(participant: RoomPresenceParticipant) {
 
 type ProposalWithDecision = Proposal & { decisionId?: string | null };
 
+type RoomTopicSummary = {
+  headline: string;
+  detail?: string;
+  source: "proposal" | "conversation" | "empty";
+};
+
+function stripRoomMessageExcerpt(body: string, maxChars = 220): string {
+  const withoutRecommendations = body
+    .replace(/%%RECOMMENDATION%%[\s\S]*?%%\/RECOMMENDATION%%/g, "")
+    .trim();
+  const lines = withoutRecommendations
+    .replace(/^#{1,6}\s+/gm, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        !line.startsWith("---") &&
+        !line.startsWith("|") &&
+        !line.startsWith("```") &&
+        !/^[-*>]/.test(line) &&
+        !/^\d+\./.test(line),
+    );
+  const excerpt: string[] = [];
+  let chars = 0;
+  for (const line of lines) {
+    if (excerpt.length >= 3 || chars + line.length > maxChars) break;
+    excerpt.push(line);
+    chars += line.length;
+  }
+  return excerpt.join(" ").trim();
+}
+
+function deriveRoomTopicSummary(
+  messages: RoomMessage[],
+  proposals: ProposalWithDecision[],
+): RoomTopicSummary {
+  const openProposal = proposals
+    .filter((proposal) => proposal.status === "open" || proposal.status === "in_approval")
+    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))[0];
+
+  if (openProposal) {
+    const detail = openProposal.body ? stripRoomMessageExcerpt(openProposal.body, 180) : undefined;
+    return {
+      headline: openProposal.title,
+      detail: detail || "Open proposal awaiting approval.",
+      source: "proposal",
+    };
+  }
+
+  let latestHuman: RoomMessage | null = null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.authorType === "user" || message.authorType === "human") {
+      const excerpt = stripRoomMessageExcerpt(message.body);
+      if (excerpt.length >= 12) {
+        latestHuman = message;
+        break;
+      }
+    }
+  }
+
+  if (latestHuman) {
+    const headline = stripRoomMessageExcerpt(latestHuman.body, 120);
+    let detail: string | undefined;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]!;
+      if (message.authorType !== "user" && message.authorType !== "human") {
+        const excerpt = stripRoomMessageExcerpt(message.body, 180);
+        if (excerpt.length >= 20) {
+          detail = excerpt;
+          break;
+        }
+      }
+    }
+    return {
+      headline: headline || "Recent discussion",
+      detail,
+      source: "conversation",
+    };
+  }
+
+  return {
+    headline: "No topic yet",
+    detail: "Start chatting — this updates from the latest discussion or an open proposal.",
+    source: "empty",
+  };
+}
+
 const MARKDOWN_CLASS =
   "max-w-full overflow-visible [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto";
 
-function RoomMessageCopyButton({
-  text,
-  onCopyError,
-}: {
-  text: string;
-  onCopyError: (message: string) => void;
-}) {
-  const [copied, setCopied] = useState(false);
+const ROOM_BUBBLE_SHELL =
+  "min-w-0 max-w-[85%] break-words px-4 py-2.5 text-sm leading-6 overflow-x-auto overflow-y-visible";
 
+const COMPACT_ROOM_LAYOUT_MAX_WIDTH = 1023;
+
+function ConferenceRoomMobileToolbar({
+  title,
+  subtitle,
+  roomDetailsOpen,
+  onRoomDetailsOpenChange,
+  showAdminChrome,
+}: {
+  title: string;
+  subtitle: string;
+  roomDetailsOpen: boolean;
+  onRoomDetailsOpenChange: (open: boolean) => void;
+  showAdminChrome: boolean;
+}) {
   return (
-    <button
-      type="button"
-      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
-      title="Copy message"
-      aria-label="Copy message"
-      onClick={() => {
-        void copyTextToClipboard(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        }).catch((error) => {
-          onCopyError(error instanceof Error ? error.message : "Unable to copy message");
-        });
-      }}
-    >
-      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-    </button>
+    <div className="flex w-full items-center gap-1">
+      <span className="h-8 w-8 shrink-0" aria-hidden />
+      <div className="min-w-0 flex-1 px-1 text-center">
+        <h1 className="truncate text-sm font-semibold">{title}</h1>
+        {showAdminChrome ? (
+          <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+        ) : null}
+      </div>
+      {showAdminChrome ? (
+        <Button
+          variant={roomDetailsOpen ? "secondary" : "ghost"}
+          size="icon-sm"
+          className="shrink-0"
+          onClick={() => onRoomDetailsOpenChange(!roomDetailsOpen)}
+          aria-label="Room details"
+          aria-expanded={roomDetailsOpen}
+        >
+          <PanelRight className="h-5 w-5" />
+        </Button>
+      ) : (
+        <span className="h-8 w-8 shrink-0" aria-hidden />
+      )}
+    </div>
   );
 }
 
-type RoomRecommendationView = {
-  title: string;
-  description?: string;
-  assigneeAgentName?: string;
-  assigneeRole?: string;
-  status: "pending" | "accepted" | "dismissed";
-  issueIdentifier?: string;
+type InviteCandidate = { principalId: string; label: string };
+type AdvisorCandidate = { id: string; name: string };
+
+type ConferenceRoomInviteMenuProps = {
+  canInviteConsultant: boolean;
+  onInviteConsultant: () => void;
+  consultantPending: boolean;
+  memberCandidates: InviteCandidate[];
+  onInviteMember: (userId: string) => void;
+  memberPending: boolean;
+  advisorCandidates: AdvisorCandidate[];
+  onSeatAdvisor: (agentId: string) => void;
+  advisorPending: boolean;
 };
+
+function ConferenceRoomInviteMenu({
+  canInviteConsultant,
+  onInviteConsultant,
+  consultantPending,
+  memberCandidates,
+  onInviteMember,
+  memberPending,
+  advisorCandidates,
+  onSeatAdvisor,
+  advisorPending,
+}: ConferenceRoomInviteMenuProps) {
+  const hasMembers = memberCandidates.length > 0;
+  const hasAdvisors = advisorCandidates.length > 0;
+  if (!canInviteConsultant && !hasMembers && !hasAdvisors) return null;
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={memberPending || advisorPending}
+          className="h-auto shrink-0 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground"
+        >
+          Invite
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        {canInviteConsultant ? (
+          <>
+            <DropdownMenuItem
+              disabled={consultantPending}
+              onClick={onInviteConsultant}
+            >
+              <Briefcase className="h-3.5 w-3.5" />
+              Invite consultant
+            </DropdownMenuItem>
+            {(hasMembers || hasAdvisors) ? <DropdownMenuSeparator /> : null}
+          </>
+        ) : null}
+        {hasMembers ? (
+          <>
+            <DropdownMenuLabel>Company members</DropdownMenuLabel>
+            {memberCandidates.map((entry) => (
+              <DropdownMenuItem
+                key={entry.principalId}
+                disabled={memberPending}
+                onClick={() => onInviteMember(entry.principalId)}
+              >
+                {entry.label}
+              </DropdownMenuItem>
+            ))}
+          </>
+        ) : null}
+        {hasMembers && hasAdvisors ? <DropdownMenuSeparator /> : null}
+        {hasAdvisors ? (
+          <>
+            <DropdownMenuLabel>Seat advisor</DropdownMenuLabel>
+            {advisorCandidates.map((agent) => (
+              <DropdownMenuItem
+                key={agent.id}
+                disabled={advisorPending}
+                onClick={() => onSeatAdvisor(agent.id)}
+              >
+                {agent.name}
+              </DropdownMenuItem>
+            ))}
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function RoomAgentBubbleHeader({ name, icon }: { name: string; icon: string | null }) {
+  return (
+    <div className="mb-1 flex items-center gap-1.5 pl-1">
+      <Avatar size="sm" className="shrink-0">
+        <AvatarFallback>
+          {icon ? (
+            <AgentIcon icon={icon} className="h-3.5 w-3.5" />
+          ) : (
+            initialsForName(name)
+          )}
+        </AvatarFallback>
+      </Avatar>
+      <span className="text-sm font-medium text-foreground">{name}</span>
+    </div>
+  );
+}
+
+function RoomMessageBubble({
+  message,
+  authorLabel,
+  agentIcon,
+  isCurrentUser,
+  recommendation,
+  recommendationBusy,
+  onAcceptRecommendation,
+  onDismissRecommendation,
+}: {
+  message: RoomMessage;
+  authorLabel: string;
+  agentIcon: string | null;
+  isCurrentUser: boolean;
+  recommendation: RoomRecommendationRecord | null;
+  recommendationBusy?: boolean;
+  onAcceptRecommendation?: () => void;
+  onDismissRecommendation?: () => void;
+}) {
+  const isAgent = message.authorType === "agent";
+
+  if (isCurrentUser) {
+    return (
+      <div className="flex justify-end">
+        <div className="flex min-w-0 max-w-[85%] flex-col items-end">
+          <div className="mb-1 px-1 text-xs text-muted-foreground">You</div>
+          <div
+            className={cn(
+              ROOM_BUBBLE_SHELL,
+              "rounded-[20px] rounded-br-md bg-[#2563EB] text-white",
+            )}
+          >
+            <MarkdownBody className={cn(MARKDOWN_CLASS, "paperclip-markdown-on-accent")}>
+              {message.body}
+            </MarkdownBody>
+          </div>
+          <div className="mt-1 px-1 text-[11px] text-muted-foreground">
+            {formatDateTime(message.createdAt)}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isAgent) {
+    return (
+      <div className="flex flex-col items-start">
+        <RoomAgentBubbleHeader name={authorLabel} icon={agentIcon} />
+        <div
+          className={cn(
+            ROOM_BUBBLE_SHELL,
+            "rounded-[20px] rounded-bl-md bg-muted text-foreground",
+          )}
+        >
+          <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
+          {recommendation ? (
+            <RoomRecommendationCard
+              recommendation={recommendation}
+              busy={recommendationBusy}
+              onAccept={onAcceptRecommendation}
+              onDismiss={onDismissRecommendation}
+            />
+          ) : null}
+        </div>
+        <AgentBubbleActionRow
+          copyText={message.body}
+          dateLabel={agentBubbleDateLabel(message.createdAt)}
+          dateTitle={formatDateTime(message.createdAt)}
+          className="pl-1"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-start">
+      <div className="mb-1 px-1 text-sm font-medium text-foreground">{authorLabel}</div>
+      <div
+        className={cn(
+          ROOM_BUBBLE_SHELL,
+          "rounded-[20px] rounded-bl-md bg-muted text-foreground",
+        )}
+      >
+        <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
+      </div>
+      <div className="mt-1 px-1 text-[11px] text-muted-foreground">
+        {formatDateTime(message.createdAt)}
+      </div>
+    </div>
+  );
+}
+
+function RoomAgentStreamingBubble({
+  authorLabel,
+  agentIcon,
+  statusLabel,
+  body,
+  copyText,
+  recommendationLoading,
+  streamingRecommendation,
+}: {
+  authorLabel: string;
+  agentIcon: string | null;
+  statusLabel: string;
+  body?: string;
+  copyText?: string;
+  recommendationLoading?: boolean;
+  streamingRecommendation?: RoomRecommendationPayload | null;
+}) {
+  return (
+    <div className="flex flex-col items-start">
+      <RoomAgentBubbleHeader name={authorLabel} icon={agentIcon} />
+      <div
+        className={cn(
+          ROOM_BUBBLE_SHELL,
+          "rounded-[20px] rounded-bl-md bg-muted text-foreground",
+        )}
+      >
+        {body ? (
+          <MarkdownBody className={MARKDOWN_CLASS}>{body}</MarkdownBody>
+        ) : (
+          <CeoTypingDots />
+        )}
+        {recommendationLoading ? <RoomRecommendationLoadingCard /> : null}
+        {streamingRecommendation ? (
+          <RoomRecommendationCard
+            preview
+            recommendation={{
+              ...streamingRecommendation,
+              status: "pending",
+            }}
+          />
+        ) : null}
+      </div>
+      {copyText ? (
+        <AgentBubbleActionRow
+          copyText={copyText}
+          dateLabel={statusLabel}
+          className="pl-1"
+        />
+      ) : (
+        <div className="mt-1 pl-1 text-[11px] text-muted-foreground">{statusLabel}</div>
+      )}
+    </div>
+  );
+}
+
+type RoomRecommendationView = RoomRecommendationRecord;
 
 function RoomRecommendationCard({
   recommendation,
@@ -121,11 +505,22 @@ function RoomRecommendationCard({
         </div>
       ) : null}
       {preview ? null : (
-        <div className="mt-2 flex flex-wrap gap-2">
-          <Button size="sm" disabled={busy} onClick={onAccept}>
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <Button
+            size="sm"
+            className="min-h-11 w-full sm:w-auto"
+            disabled={busy}
+            onClick={onAccept}
+          >
             Accept
           </Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={onDismiss}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="min-h-11 w-full sm:w-auto"
+            disabled={busy}
+            onClick={onDismiss}
+          >
             Dismiss
           </Button>
         </div>
@@ -146,6 +541,556 @@ function RoomRecommendationLoadingCard() {
         <div className="h-3 w-full animate-pulse rounded bg-muted/80" />
         <div className="h-3 w-4/5 animate-pulse rounded bg-muted/80" />
       </div>
+    </div>
+  );
+}
+
+function advisorReplyForUserMessage(
+  messages: RoomMessage[],
+  userMessageId: string | null,
+  advisorAgentId: string,
+): RoomMessage | null {
+  if (!userMessageId) return null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.authorType !== "agent" || message.authorAgentId !== advisorAgentId) continue;
+    const inReplyTo = (message.metadata as { inReplyToRoomMessageId?: string } | null)?.inReplyToRoomMessageId;
+    if (inReplyTo === userMessageId) return message;
+  }
+  return null;
+}
+
+function ConferenceRoomTopicCard({
+  topic,
+}: {
+  topic: RoomTopicSummary;
+}) {
+  return (
+    <div className="border-b border-border px-4 py-3">
+      <h2 className="text-sm font-semibold">Now discussing</h2>
+      <p className="mt-1 text-sm font-medium leading-snug text-foreground">{topic.headline}</p>
+      {topic.detail ? (
+        <p className="mt-1 line-clamp-3 text-xs leading-relaxed text-muted-foreground">{topic.detail}</p>
+      ) : null}
+      {topic.source === "proposal" ? (
+        <p className="mt-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">From open proposal</p>
+      ) : null}
+    </div>
+  );
+}
+
+function ConferenceRoomInMotionList({
+  issues,
+  loading,
+  liveIssueIds,
+  compact,
+}: {
+  issues: Issue[];
+  loading: boolean;
+  liveIssueIds: Set<string>;
+  compact?: boolean;
+}) {
+  return (
+    <div className="mt-auto shrink-0 border-t border-border">
+      <div className="shrink-0 px-4 py-2">
+        <h2 className="text-sm font-semibold">In motion</h2>
+        <p className="text-xs text-muted-foreground">Active work under room focus</p>
+      </div>
+      <div className="max-h-[min(28vh,200px)] overflow-y-auto px-4 pb-4">
+        {loading ? (
+          <p className="text-xs text-muted-foreground">Loading work…</p>
+        ) : issues.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No active sub-tasks under room focus.</p>
+        ) : (
+          <ul className="space-y-1">
+            {issues.map((issue) => {
+              const isLive = liveIssueIds.has(issue.id);
+              return (
+                <li key={issue.id}>
+                  <Link
+                    to={createIssueDetailPath(issue.identifier ?? issue.id)}
+                    className={cn(
+                      "flex items-center gap-2 rounded-md px-2 py-2 text-inherit no-underline transition-colors hover:bg-accent/50",
+                      compact && "min-h-11",
+                    )}
+                  >
+                    <StatusIcon status={issue.status} blockerAttention={issue.blockerAttention} className="shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm">{issue.title}</span>
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {issue.identifier ?? issue.id.slice(0, 8)}
+                      </span>
+                    </span>
+                    {isLive ? (
+                      <CircleDot className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-label="Live run" />
+                    ) : null}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ConferenceRoomProposalCard({
+  proposal,
+  compact,
+  onOpen,
+}: {
+  proposal: ProposalWithDecision;
+  compact?: boolean;
+  onOpen: (proposalId: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "w-full rounded-lg border border-border bg-card p-3 text-left transition-colors hover:bg-accent/30",
+        compact && "min-h-11",
+      )}
+      onClick={() => onOpen(proposal.id)}
+    >
+      <div className="mb-1 flex items-start justify-between gap-2">
+        <h3 className="text-sm font-medium">{proposal.title}</h3>
+        <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
+          {proposal.status}
+        </span>
+      </div>
+      {proposal.body ? (
+        <div className="line-clamp-2 text-xs text-muted-foreground">{proposal.body}</div>
+      ) : (
+        <p className="text-xs text-muted-foreground">No details yet.</p>
+      )}
+    </button>
+  );
+}
+
+function formatProposalStatus(status: string) {
+  return status.replace(/_/g, " ");
+}
+
+function ConferenceRoomProposalDetail({
+  proposal,
+  compact,
+  actionButtonClass,
+  approveProposalPending,
+  rejectProposalPending,
+  assignToCeoPending,
+  deleteProposalPending,
+  createdByLabel,
+  onBack,
+  onApproveProposal,
+  onRejectProposal,
+  onAssignToCeo,
+  onDeleteProposal,
+}: {
+  proposal: ProposalWithDecision;
+  compact?: boolean;
+  actionButtonClass: string | undefined;
+  approveProposalPending: boolean;
+  rejectProposalPending: boolean;
+  assignToCeoPending: boolean;
+  deleteProposalPending: boolean;
+  createdByLabel: string;
+  onBack: () => void;
+  onApproveProposal: (proposalId: string) => void;
+  onRejectProposal: (proposalId: string) => void;
+  onAssignToCeo: (decisionId: string) => void;
+  onDeleteProposal: (proposalId: string) => void;
+}) {
+  const canDelete = proposal.status === "open" || proposal.status === "draft";
+  const hasPrimaryActions =
+    ["open", "in_approval"].includes(proposal.status) ||
+    (proposal.status === "approved" && Boolean(proposal.decisionId));
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0"
+          onClick={onBack}
+          aria-label="Back to proposals"
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <h2 className="line-clamp-2 text-sm font-semibold">{proposal.title}</h2>
+        </div>
+      </div>
+
+      <div className="shrink-0 space-y-2 border-b border-border px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            {formatProposalStatus(proposal.status)}
+          </span>
+          {proposal.decisionId ? (
+            <span className="font-mono text-[10px] text-muted-foreground">
+              Decision {proposal.decisionId.slice(0, 8)}…
+            </span>
+          ) : null}
+        </div>
+        <dl className="space-y-1 text-xs text-muted-foreground">
+          <div className="flex flex-wrap gap-x-1">
+            <dt className="font-medium text-foreground/80">Created</dt>
+            <dd>
+              {formatDateTime(proposal.createdAt)} by {createdByLabel}
+            </dd>
+          </div>
+          <div className="flex flex-wrap gap-x-1">
+            <dt className="font-medium text-foreground/80">Updated</dt>
+            <dd>{formatDateTime(proposal.updatedAt)}</dd>
+          </div>
+          <div className="flex flex-wrap gap-x-1">
+            <dt className="font-medium text-foreground/80">Source</dt>
+            <dd>{formatProposalStatus(proposal.source)}</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Details</h3>
+        {proposal.body ? (
+          <MarkdownBody className={cn("text-sm leading-relaxed", MARKDOWN_CLASS)}>{proposal.body}</MarkdownBody>
+        ) : (
+          <p className="text-sm text-muted-foreground">No additional details in the proposal body.</p>
+        )}
+      </div>
+
+      {hasPrimaryActions || canDelete ? (
+        <div className="shrink-0 border-t border-border p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
+              {["open", "in_approval"].includes(proposal.status) ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={actionButtonClass}
+                    disabled={approveProposalPending || rejectProposalPending}
+                    onClick={() => onApproveProposal(proposal.id)}
+                  >
+                    <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
+                    Approve
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className={actionButtonClass}
+                    disabled={approveProposalPending || rejectProposalPending}
+                    onClick={() => onRejectProposal(proposal.id)}
+                  >
+                    <Ban className="mr-1 h-3.5 w-3.5" />
+                    Reject
+                  </Button>
+                </>
+              ) : null}
+              {proposal.status === "approved" && proposal.decisionId ? (
+                <Button
+                  size="sm"
+                  className={actionButtonClass}
+                  disabled={assignToCeoPending}
+                  onClick={() => onAssignToCeo(proposal.decisionId!)}
+                >
+                  <Briefcase className="mr-1 h-3.5 w-3.5" />
+                  Assign to CEO
+                </Button>
+              ) : null}
+            </div>
+            {canDelete ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className={cn("shrink-0 text-destructive hover:text-destructive", actionButtonClass)}
+                disabled={deleteProposalPending}
+                onClick={() => {
+                  if (!window.confirm("Delete this proposal? This cannot be undone.")) return;
+                  onDeleteProposal(proposal.id);
+                }}
+              >
+                {deleteProposalPending ? "Deleting…" : "Delete"}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ConferenceRoomSideRail({
+  presentParticipants,
+  proposals,
+  proposalTitle,
+  proposalBody,
+  roomId,
+  compact,
+  proposalComposeOpen,
+  onProposalComposeOpenChange,
+  selectedProposalId,
+  onSelectedProposalIdChange,
+  roomTopic,
+  inMotionIssues,
+  inMotionLoading,
+  liveIssueIds,
+  onProposalTitleChange,
+  onProposalBodyChange,
+  onCreateProposal,
+  createProposalPending,
+  onApproveProposal,
+  onRejectProposal,
+  approveProposalPending,
+  rejectProposalPending,
+  onAssignToCeo,
+  assignToCeoPending,
+  onDeleteProposal,
+  deleteProposalPending,
+  userLabelMap,
+  currentUserId,
+  invite,
+}: {
+  presentParticipants: RoomPresenceParticipant[];
+  proposals: ProposalWithDecision[];
+  proposalTitle: string;
+  proposalBody: string;
+  roomId: string | null;
+  compact?: boolean;
+  proposalComposeOpen: boolean;
+  onProposalComposeOpenChange: (open: boolean) => void;
+  selectedProposalId: string | null;
+  onSelectedProposalIdChange: (proposalId: string | null) => void;
+  roomTopic: RoomTopicSummary;
+  inMotionIssues: Issue[];
+  inMotionLoading: boolean;
+  liveIssueIds: Set<string>;
+  onProposalTitleChange: (value: string) => void;
+  onProposalBodyChange: (value: string) => void;
+  onCreateProposal: () => void;
+  createProposalPending: boolean;
+  onApproveProposal: (proposalId: string) => void;
+  onRejectProposal: (proposalId: string) => void;
+  approveProposalPending: boolean;
+  rejectProposalPending: boolean;
+  onAssignToCeo: (decisionId: string) => void;
+  assignToCeoPending: boolean;
+  onDeleteProposal: (proposalId: string) => void;
+  deleteProposalPending: boolean;
+  userLabelMap: Map<string, string>;
+  currentUserId: string | null;
+  invite?: ConferenceRoomInviteMenuProps | null;
+}) {
+  const openProposalCount = proposals.filter((proposal) =>
+    proposal.status === "open" || proposal.status === "in_approval",
+  ).length;
+  const actionButtonClass = compact ? "min-h-11" : undefined;
+  const actionLayoutClass = compact ? "flex flex-col gap-2 sm:flex-row sm:flex-wrap" : "flex flex-wrap gap-2";
+  const composeInputClass = compact
+    ? "h-11 w-full rounded-md border border-border bg-background px-3 text-sm"
+    : "h-9 w-full rounded-md border border-border bg-background px-3 text-sm";
+  const selectedProposal = selectedProposalId
+    ? proposals.find((proposal) => proposal.id === selectedProposalId) ?? null
+    : null;
+
+  if (selectedProposal) {
+    const createdByLabel =
+      formatAssigneeUserLabel(selectedProposal.createdByUserId, currentUserId, userLabelMap) ??
+      (selectedProposal.createdByUserId ? selectedProposal.createdByUserId.slice(0, 8) : "Unknown");
+
+    return (
+      <ConferenceRoomProposalDetail
+        proposal={selectedProposal}
+        compact={compact}
+        actionButtonClass={actionButtonClass}
+        approveProposalPending={approveProposalPending}
+        rejectProposalPending={rejectProposalPending}
+        assignToCeoPending={assignToCeoPending}
+        deleteProposalPending={deleteProposalPending}
+        createdByLabel={createdByLabel}
+        onBack={() => onSelectedProposalIdChange(null)}
+        onApproveProposal={onApproveProposal}
+        onRejectProposal={onRejectProposal}
+        onAssignToCeo={onAssignToCeo}
+        onDeleteProposal={onDeleteProposal}
+      />
+    );
+  }
+
+  if (proposalComposeOpen) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-3">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="shrink-0"
+            onClick={() => onProposalComposeOpenChange(false)}
+            aria-label="Back to room details"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </Button>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold">New proposal</h2>
+            <p className="text-xs text-muted-foreground">Approve → decision → assign to CEO</p>
+          </div>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+          <label className="space-y-1.5">
+            <span className="text-xs font-medium text-muted-foreground">Title</span>
+            <input
+              className={composeInputClass}
+              placeholder="What are we deciding?"
+              value={proposalTitle}
+              onChange={(event) => onProposalTitleChange(event.target.value)}
+              autoFocus
+            />
+          </label>
+          <label className="flex min-h-0 flex-1 flex-col gap-1.5">
+            <span className="shrink-0 text-xs font-medium text-muted-foreground">Details</span>
+            <textarea
+              className={cn(
+                "min-h-0 w-full flex-1 resize-none rounded-md border border-border bg-background px-3 py-2 text-sm leading-relaxed",
+                compact ? "min-h-[200px]" : "min-h-[240px]",
+              )}
+              placeholder="Proposal body (markdown)"
+              value={proposalBody}
+              onChange={(event) => onProposalBodyChange(event.target.value)}
+            />
+          </label>
+          <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
+            <Button
+              type="button"
+              variant="outline"
+              className={cn("flex-1", actionButtonClass)}
+              onClick={() => onProposalComposeOpenChange(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              className={cn("flex-1", actionButtonClass)}
+              disabled={!proposalTitle.trim() || createProposalPending || !roomId}
+              onClick={onCreateProposal}
+            >
+              {createProposalPending ? "Creating…" : "Create proposal"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="border-b border-border px-4 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold">In this room</h2>
+          {invite ? <ConferenceRoomInviteMenu {...invite} /> : null}
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {presentParticipants.length > 0
+            ? `${presentParticipants.length} here now`
+            : "No one connected yet"}
+        </p>
+        <div
+          className="mt-2 flex flex-wrap items-center gap-1.5"
+          aria-label="Currently in the room"
+        >
+          {presentParticipants.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Open the room on another account to see presence.
+            </p>
+          ) : (
+            presentParticipants.map((participant) => {
+              const label = presenceLabel(participant);
+              return (
+                <div
+                  key={participant.userId}
+                  className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
+                  title={label}
+                >
+                  <Avatar size="sm" className="size-5">
+                    {participant.image ? (
+                      <AvatarImage src={participant.image} alt={label} />
+                    ) : null}
+                    <AvatarFallback className="text-[10px]">
+                      {initialsForName(label)}
+                    </AvatarFallback>
+                  </Avatar>
+                  <span className="max-w-[8rem] truncate text-xs text-foreground">
+                    {label}
+                  </span>
+                  <span
+                    className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+                    aria-hidden
+                  />
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      <ConferenceRoomTopicCard topic={roomTopic} />
+
+      <section className="flex min-h-0 flex-1 flex-col border-b border-border">
+        <div className="flex shrink-0 items-start justify-between gap-2 px-4 py-3">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">
+              Proposals
+              {openProposalCount > 0 ? (
+                <span className="ml-1.5 font-normal text-muted-foreground">({openProposalCount} open)</span>
+              ) : null}
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Decision-first governance for this room.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={cn("shrink-0", actionButtonClass)}
+            disabled={!roomId}
+            onClick={() => {
+              onSelectedProposalIdChange(null);
+              onProposalComposeOpenChange(true);
+            }}
+          >
+            New proposal
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-4">
+          {proposals.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No proposals yet.</p>
+          ) : (
+            proposals.map((proposal) => (
+              <ConferenceRoomProposalCard
+                key={proposal.id}
+                proposal={proposal}
+                compact={compact}
+                onOpen={(proposalId) => {
+                  onProposalComposeOpenChange(false);
+                  onSelectedProposalIdChange(proposalId);
+                }}
+              />
+            ))
+          )}
+        </div>
+      </section>
+
+      <ConferenceRoomInMotionList
+        issues={inMotionIssues}
+        loading={inMotionLoading}
+        liveIssueIds={liveIssueIds}
+        compact={compact}
+      />
     </div>
   );
 }
@@ -173,13 +1118,23 @@ function ceoReplyForUserMessage(messages: RoomMessage[], userMessageId: string |
 
 export function ConferenceRoomMultiplayer() {
   const { selectedCompanyId } = useCompany();
-  const { setBreadcrumbs } = useBreadcrumbs();
+  const { setBreadcrumbs, setMobileToolbar } = useBreadcrumbs();
+  const { isMobile } = useSidebar();
+  const { canOpenMobileSidebar } = useMobileAdminNavigation();
+  const [compactLayout, setCompactLayout] = useState(
+    () => typeof window !== "undefined" && window.innerWidth <= COMPACT_ROOM_LAYOUT_MAX_WIDTH,
+  );
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
   const [input, setInput] = useState("");
+  const [mobileSideOpen, setMobileSideOpen] = useState(false);
   const [proposalTitle, setProposalTitle] = useState("");
   const [proposalBody, setProposalBody] = useState("");
-  const [inviteUserId, setInviteUserId] = useState("");
+  const [proposalComposeOpen, setProposalComposeOpen] = useState(false);
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [advisorStreaming, setAdvisorStreaming] = useState<
+    Record<string, { text: string; name: string; inReplyToRoomMessageId: string }>
+  >({});
   const [errorText, setErrorText] = useState("");
   const [statusText, setStatusText] = useState("");
   const [streamingText, setStreamingText] = useState("");
@@ -187,7 +1142,41 @@ export function ConferenceRoomMultiplayer() {
   const [inFlightUserMessageId, setInFlightUserMessageId] = useState<string | null>(null);
   const [presentParticipants, setPresentParticipants] = useState<RoomPresenceParticipant[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
+  const composerAreaRef = useRef<HTMLDivElement>(null);
+  const hasRestoredScrollRef = useRef(false);
+  const wasNearBottomRef = useRef(true);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const liveSourceRef = useRef<EventSource | null>(null);
+
+  const scrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
+    messagesEndRef.current?.scrollIntoView({ behavior, block: "end" });
+    wasNearBottomRef.current = true;
+    setShowJumpToLatest(false);
+  }, []);
+
+  const updateJumpVisibility = useCallback(() => {
+    const end = messagesEndRef.current;
+    const composer = composerAreaRef.current;
+    if (!end || !composer) {
+      setShowJumpToLatest(false);
+      return;
+    }
+
+    const endRect = end.getBoundingClientRect();
+    const composerRect = composer.getBoundingClientRect();
+    const near = endRect.bottom <= composerRect.top + 48;
+    wasNearBottomRef.current = near;
+    setShowJumpToLatest(!near);
+  }, []);
+
+  useEffect(() => {
+    const mql = window.matchMedia(`(max-width: ${COMPACT_ROOM_LAYOUT_MAX_WIDTH}px)`);
+    const update = () => setCompactLayout(mql.matches);
+    update();
+    mql.addEventListener("change", update);
+    return () => mql.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     setBreadcrumbs([{ label: "Conference Room" }]);
@@ -206,6 +1195,30 @@ export function ConferenceRoomMultiplayer() {
     queryKey: ["conference-room", roomId],
     queryFn: () => conferenceRoomsApi.get(roomId!),
     enabled: roomReady,
+  });
+
+  const standingIssueId = roomQuery.data?.standingIssueId ?? null;
+
+  const inMotionIssuesQuery = useQuery({
+    queryKey:
+      selectedCompanyId && standingIssueId
+        ? queryKeys.issues.listByParent(selectedCompanyId, standingIssueId)
+        : ["conference-room", "in-motion", "disabled"],
+    queryFn: () =>
+      issuesApi.list(selectedCompanyId!, {
+        parentId: standingIssueId!,
+        limit: 8,
+        sortField: "updated",
+        sortDir: "desc",
+      }),
+    enabled: Boolean(selectedCompanyId && standingIssueId),
+  });
+
+  const liveRunsQuery = useQuery({
+    queryKey: queryKeys.liveRuns(selectedCompanyId!),
+    queryFn: () => heartbeatsApi.liveRunsForCompany(selectedCompanyId!),
+    enabled: Boolean(selectedCompanyId),
+    refetchInterval: 5000,
   });
 
   // Resolve room membership (getRoom) before loading history so the first
@@ -230,6 +1243,18 @@ export function ConferenceRoomMultiplayer() {
     enabled: Boolean(selectedCompanyId),
   });
 
+  const agentsQuery = useQuery({
+    queryKey: queryKeys.agents.list(selectedCompanyId!),
+    queryFn: () => agentsApi.list(selectedCompanyId!),
+    enabled: Boolean(selectedCompanyId),
+  });
+
+  const seatedAdvisorsQuery = useQuery({
+    queryKey: ["conference-room-advisors", roomId],
+    queryFn: () => conferenceRoomsApi.listAdvisors(roomId!),
+    enabled: roomAccessReady,
+  });
+
   const sessionQuery = useQuery({
     queryKey: queryKeys.auth.session,
     queryFn: () => authApi.getSession(),
@@ -250,8 +1275,93 @@ export function ConferenceRoomMultiplayer() {
       queryClient.invalidateQueries({ queryKey: ["conference-room", roomId], refetchType: "active" }),
       queryClient.invalidateQueries({ queryKey: ["conference-room-messages", roomId], refetchType: "active" }),
       queryClient.invalidateQueries({ queryKey: ["conference-room-proposals", roomId], refetchType: "active" }),
+      queryClient.invalidateQueries({ queryKey: ["conference-room-advisors", roomId], refetchType: "active" }),
     ]);
   }, [queryClient, roomId]);
+
+  const streamAdvisorReply = useCallback(
+    async (input: { agentId: string; agentName: string; inReplyToRoomMessageId: string }) => {
+      if (!roomId) return;
+      setAdvisorStreaming((current) => ({
+        ...current,
+        [input.agentId]: {
+          text: "",
+          name: input.agentName,
+          inReplyToRoomMessageId: input.inReplyToRoomMessageId,
+        },
+      }));
+
+      const controller = new AbortController();
+      const fetchTimeout = setTimeout(() => controller.abort(), 130_000);
+      try {
+        const res = await fetch(
+          `/api/conference-rooms/${encodeURIComponent(roomId)}/advisors/${encodeURIComponent(input.agentId)}/stream`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ inReplyToRoomMessageId: input.inReplyToRoomMessageId }),
+            signal: controller.signal,
+          },
+        );
+        clearTimeout(fetchTimeout);
+
+        if (!res.ok || !res.body) {
+          let message = "Advisor stream not available";
+          try {
+            const payload = (await res.json()) as { error?: string };
+            if (payload.error) message = payload.error;
+          } catch {
+            // ignore
+          }
+          throw new Error(message);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let accumulated = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.startsWith("data: ")) continue;
+            const event = JSON.parse(line.slice(6)) as {
+              type?: string;
+              text?: string;
+              message?: string;
+            };
+            if (event.type === "chunk" && event.text) {
+              accumulated += event.text;
+              setAdvisorStreaming((current) => {
+                const prior = current[input.agentId];
+                if (!prior) return current;
+                return {
+                  ...current,
+                  [input.agentId]: { ...prior, text: accumulated },
+                };
+              });
+            } else if (event.type === "error") {
+              throw new Error(event.message || "Advisor could not respond");
+            }
+          }
+        }
+      } finally {
+        clearTimeout(fetchTimeout);
+        setAdvisorStreaming((current) => {
+          const next = { ...current };
+          delete next[input.agentId];
+          return next;
+        });
+        await invalidateRoom();
+      }
+    },
+    [invalidateRoom, roomId],
+  );
 
   const upsertLiveMessage = useCallback(
     (message: RoomMessage) => {
@@ -349,10 +1459,6 @@ export function ConferenceRoomMultiplayer() {
     };
   }, [roomId, invalidateRoom, upsertLiveMessage]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messagesQuery.data?.length, streamingText, sending]);
-
   const postMessage = useMutation({
     mutationFn: async (body: string) => {
       if (!roomId) throw new Error("Conference Room is not ready");
@@ -383,6 +1489,7 @@ export function ConferenceRoomMultiplayer() {
       const decoder = new TextDecoder();
       let buffer = "";
       let accumulated = "";
+      let userMessageId: string | null = null;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -401,6 +1508,7 @@ export function ConferenceRoomMultiplayer() {
             userMessageId?: string;
           };
           if (event.type === "start" && event.userMessageId) {
+            userMessageId = event.userMessageId;
             setInFlightUserMessageId(event.userMessageId);
           } else if (event.type === "chunk" && event.text) {
             accumulated += event.text;
@@ -416,7 +1524,7 @@ export function ConferenceRoomMultiplayer() {
       setStreamingText("");
       setSending(false);
       setInFlightUserMessageId(null);
-      return accumulated;
+      return { accumulated, userMessageId, body };
     },
     onMutate: () => {
       setSending(true);
@@ -424,13 +1532,50 @@ export function ConferenceRoomMultiplayer() {
       setInFlightUserMessageId(null);
       setErrorText("");
     },
-    onSuccess: async () => {
+    onSuccess: async (result, body) => {
       setSending(false);
       setStreamingText("");
       setInFlightUserMessageId(null);
       setInput("");
       setErrorText("");
       await invalidateRoom();
+
+      const advisors =
+        roomId != null
+          ? await queryClient.fetchQuery({
+              queryKey: ["conference-room-advisors", roomId],
+              queryFn: () => conferenceRoomsApi.listAdvisors(roomId),
+            })
+          : [];
+      const mentionTargets = resolveSeatedAdvisorMentions(
+        body,
+        advisors.map((advisor) => ({ agentId: advisor.agentId, name: advisor.name })),
+      );
+      const triggerMessageId = result.userMessageId;
+      if (!triggerMessageId || mentionTargets.length === 0) return;
+
+      const limitedTargets = mentionTargets.slice(0, MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM);
+      if (mentionTargets.length > limitedTargets.length) {
+        setStatusText(
+          `Only ${MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM} advisor streams run at once — ask remaining advisors separately`,
+        );
+      }
+
+      await Promise.all(
+        limitedTargets.map(async (agentId) => {
+          const advisor = advisors.find((row) => row.agentId === agentId);
+          if (!advisor) return;
+          try {
+            await streamAdvisorReply({
+              agentId,
+              agentName: advisor.name,
+              inReplyToRoomMessageId: triggerMessageId,
+            });
+          } catch (err) {
+            setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
+          }
+        }),
+      );
     },
     onError: (err: Error) => {
       setSending(false);
@@ -444,8 +1589,17 @@ export function ConferenceRoomMultiplayer() {
   const inviteMember = useMutation({
     mutationFn: (userId: string) => conferenceRoomsApi.inviteMember(roomId!, { userId }),
     onSuccess: async () => {
-      setInviteUserId("");
       setStatusText("Member invited");
+      setErrorText("");
+      await invalidateRoom();
+    },
+    onError: (err: Error) => setErrorText(err.message),
+  });
+
+  const inviteAdvisor = useMutation({
+    mutationFn: (agentId: string) => conferenceRoomsApi.inviteAdvisor(roomId!, { agentId }),
+    onSuccess: async () => {
+      setStatusText("Advisor invited");
       setErrorText("");
       await invalidateRoom();
     },
@@ -482,6 +1636,7 @@ export function ConferenceRoomMultiplayer() {
     onSuccess: async () => {
       setProposalTitle("");
       setProposalBody("");
+      setProposalComposeOpen(false);
       setStatusText("Proposal created");
       setErrorText("");
       await invalidateRoom();
@@ -508,6 +1663,17 @@ export function ConferenceRoomMultiplayer() {
     mutationFn: (proposalId: string) => conferenceRoomsApi.rejectProposal(proposalId),
     onSuccess: async () => {
       setStatusText("Proposal rejected");
+      setErrorText("");
+      await invalidateRoom();
+    },
+    onError: (err: Error) => setErrorText(err.message),
+  });
+
+  const deleteProposal = useMutation({
+    mutationFn: (proposalId: string) => conferenceRoomsApi.deleteProposal(proposalId),
+    onSuccess: async () => {
+      setSelectedProposalId(null);
+      setStatusText("Proposal deleted");
       setErrorText("");
       await invalidateRoom();
     },
@@ -555,8 +1721,150 @@ export function ConferenceRoomMultiplayer() {
 
   const messages: RoomMessage[] = messagesQuery.data ?? [];
   const proposals: ProposalWithDecision[] = proposalsQuery.data ?? [];
+
+  const roomTopic = useMemo(
+    () => deriveRoomTopicSummary(messages, proposals),
+    [messages, proposals],
+  );
+
+  const inMotionIssues = useMemo(() => {
+    const terminal = new Set(["done", "cancelled"]);
+    return (inMotionIssuesQuery.data ?? []).filter((issue) => !terminal.has(issue.status));
+  }, [inMotionIssuesQuery.data]);
+
+  const liveIssueIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const run of liveRunsQuery.data ?? []) {
+      if (run.issueId) ids.add(run.issueId);
+    }
+    return ids;
+  }, [liveRunsQuery.data]);
+
+  useEffect(() => {
+    if (!messagesScrollRef.current || hasRestoredScrollRef.current) return;
+    if (messagesQuery.isPending) return;
+    scrollToLatest("auto");
+    hasRestoredScrollRef.current = true;
+  }, [messagesQuery.isPending, scrollToLatest]);
+
+  useEffect(() => {
+    if (!hasRestoredScrollRef.current) return;
+    if (sending && inFlightUserMessageId) {
+      scrollToLatest("smooth");
+      return;
+    }
+    if (wasNearBottomRef.current) {
+      scrollToLatest("smooth");
+    } else {
+      setShowJumpToLatest(true);
+    }
+  }, [
+    messages.length,
+    streamingText,
+    sending,
+    inFlightUserMessageId,
+    Object.keys(advisorStreaming).length,
+    scrollToLatest,
+  ]);
+
+  useEffect(() => {
+    const container = messagesScrollRef.current;
+    updateJumpVisibility();
+    container?.addEventListener("scroll", updateJumpVisibility, { passive: true });
+    window.addEventListener("scroll", updateJumpVisibility, { passive: true });
+    window.addEventListener("resize", updateJumpVisibility);
+    return () => {
+      container?.removeEventListener("scroll", updateJumpVisibility);
+      window.removeEventListener("scroll", updateJumpVisibility);
+      window.removeEventListener("resize", updateJumpVisibility);
+    };
+  }, [messages.length, messagesQuery.isPending, updateJumpVisibility]);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(updateJumpVisibility);
+    return () => cancelAnimationFrame(id);
+  }, [messages.length, streamingText, sending, updateJumpVisibility]);
+
+  useEffect(() => {
+    const composer = composerAreaRef.current;
+    if (!composer) return;
+    const observer = new ResizeObserver(updateJumpVisibility);
+    observer.observe(composer);
+    return () => observer.disconnect();
+  }, [updateJumpVisibility]);
+
   const members = roomQuery.data?.members ?? [];
   const participants = roomQuery.data?.participants ?? [];
+  const seatedAdvisors = seatedAdvisorsQuery.data ?? [];
+  const companyAgents = agentsQuery.data ?? [];
+  const agentNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const agent of companyAgents) map.set(agent.id, agent.name);
+    for (const advisor of seatedAdvisors) map.set(advisor.agentId, advisor.name);
+    return map;
+  }, [companyAgents, seatedAdvisors]);
+  const agentIconById = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const agent of companyAgents) map.set(agent.id, agent.icon ?? null);
+    return map;
+  }, [companyAgents]);
+  const facilitatorAgentId = useMemo(
+    () =>
+      participants.find((row) => row.role === "facilitator" && row.agentId)?.agentId ?? null,
+    [participants],
+  );
+  const facilitatorAgentIcon = facilitatorAgentId
+    ? agentIconById.get(facilitatorAgentId) ?? null
+    : null;
+  const roomTitle = roomQuery.data?.title ?? "Conference Room";
+  const roomSubtitle = useMemo(() => {
+    const parts = [`${members.length} member${members.length === 1 ? "" : "s"}`];
+    if (presentParticipants.length > 0) {
+      parts.push(`${presentParticipants.length} here`);
+    }
+    return parts.join(" · ");
+  }, [members.length, presentParticipants.length]);
+
+  useEffect(() => {
+    if (!compactLayout) {
+      setMobileToolbar(null);
+      return;
+    }
+    setMobileToolbar(
+      <ConferenceRoomMobileToolbar
+        title={roomTitle}
+        subtitle={roomSubtitle}
+        roomDetailsOpen={mobileSideOpen}
+        onRoomDetailsOpenChange={setMobileSideOpen}
+        showAdminChrome={canOpenMobileSidebar}
+      />,
+    );
+    return () => setMobileToolbar(null);
+  }, [
+    compactLayout,
+    roomTitle,
+    roomSubtitle,
+    mobileSideOpen,
+    canOpenMobileSidebar,
+    setMobileToolbar,
+  ]);
+
+  useEffect(() => {
+    if (!canOpenMobileSidebar && mobileSideOpen) {
+      setMobileSideOpen(false);
+    }
+  }, [canOpenMobileSidebar, mobileSideOpen]);
+
+  const agentIconForMessage = useCallback(
+    (message: RoomMessage) => {
+      if (message.authorType !== "agent" || !message.authorAgentId) return null;
+      const participant = participants.find((row) => row.agentId === message.authorAgentId);
+      if (participant?.role === "facilitator") return facilitatorAgentIcon;
+      return agentIconById.get(message.authorAgentId) ?? null;
+    },
+    [participants, facilitatorAgentIcon, agentIconById],
+  );
+
   const directoryUsers = directoryQuery.data?.users ?? [];
   const userLabelMap = useMemo(
     () => buildCompanyUserLabelMap(directoryUsers),
@@ -568,20 +1876,39 @@ export function ConferenceRoomMultiplayer() {
       if (message.authorType === "agent" && message.authorAgentId) {
         const participant = participants.find((row) => row.agentId === message.authorAgentId);
         if (participant?.role === "facilitator") return "CEO";
-        return "Agent";
+        return agentNameById.get(message.authorAgentId) ?? "Agent";
       }
       return (
         formatAssigneeUserLabel(message.authorUserId, currentUserId, userLabelMap) ??
         message.authorType
       );
     },
-    [participants, currentUserId, userLabelMap],
+    [participants, currentUserId, userLabelMap, agentNameById],
   );
 
   const inviteCandidates = useMemo(() => {
     const inRoom = new Set(members.map((member) => member.userId));
-    return directoryUsers.filter((entry) => entry.principalId && !inRoom.has(entry.principalId));
+    return directoryUsers
+      .filter((entry) => entry.principalId && !inRoom.has(entry.principalId))
+      .map((entry) => ({
+        principalId: entry.principalId!,
+        label: entry.user?.name || entry.user?.email || entry.principalId!,
+      }));
   }, [directoryUsers, members]);
+
+  const advisorInviteCandidates = useMemo(() => {
+    const seated = new Set(seatedAdvisors.map((advisor) => advisor.agentId));
+    const facilitatorIds = new Set(
+      participants.filter((row) => row.role === "facilitator" && row.agentId).map((row) => row.agentId!),
+    );
+    return companyAgents.filter(
+      (agent) =>
+        agent.status !== "terminated" &&
+        agent.role !== "ceo" &&
+        !seated.has(agent.id) &&
+        !facilitatorIds.has(agent.id),
+    );
+  }, [companyAgents, participants, seatedAdvisors]);
 
   const persistedCeoReply = useMemo(
     () => ceoReplyForUserMessage(messages, inFlightUserMessageId),
@@ -628,63 +1955,45 @@ export function ConferenceRoomMultiplayer() {
     );
   }
 
-  return (
-    <div className="flex h-full min-h-0">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-          <div className="min-w-0">
-            <h1 className="text-sm font-semibold">
-              {roomQuery.data?.title ?? "Conference Room"}
-            </h1>
-            <p className="text-xs text-muted-foreground">
-              {members.length} member{members.length === 1 ? "" : "s"} · multiplayer
-              {presentParticipants.length > 0
-                ? ` · ${presentParticipants.length} here now`
-                : null}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {canInviteConsultant ? (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={createConsultantInvite.isPending}
-                onClick={() => createConsultantInvite.mutate()}
-              >
-                <Briefcase className="mr-1 h-3.5 w-3.5" />
-                Invite consultant
-              </Button>
-            ) : null}
-            <select
-              className="h-8 rounded-md border border-border bg-background px-2 text-xs"
-              value={inviteUserId}
-              onChange={(event) => setInviteUserId(event.target.value)}
-              aria-label="Invite company member"
-            >
-              <option value="">Invite member…</option>
-              {inviteCandidates.map((entry) => {
-                const label = entry.user?.name || entry.user?.email || entry.principalId;
-                return (
-                  <option key={entry.principalId} value={entry.principalId}>
-                    {label}
-                  </option>
-                );
-              })}
-            </select>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!inviteUserId || inviteMember.isPending}
-              onClick={() => inviteMember.mutate(inviteUserId)}
-            >
-              <UserPlus className="mr-1 h-3.5 w-3.5" />
-              Invite
-            </Button>
-          </div>
-        </header>
+  const inviteMenuProps: ConferenceRoomInviteMenuProps | null =
+    canInviteConsultant || inviteCandidates.length > 0 || advisorInviteCandidates.length > 0
+      ? {
+          canInviteConsultant,
+          onInviteConsultant: () => createConsultantInvite.mutate(),
+          consultantPending: createConsultantInvite.isPending,
+          memberCandidates: inviteCandidates,
+          onInviteMember: (userId) => inviteMember.mutate(userId),
+          memberPending: inviteMember.isPending,
+          advisorCandidates: advisorInviteCandidates.map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+          })),
+          onSeatAdvisor: (agentId) => inviteAdvisor.mutate(agentId),
+          advisorPending: inviteAdvisor.isPending,
+        }
+      : null;
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          <div className="mx-auto flex max-w-3xl flex-col gap-3">
+  return (
+    <div
+      className={cn(
+        "flex min-h-0 flex-col lg:flex-row",
+        compactLayout ? "-mx-4 -mt-4" : "-m-6 h-[calc(100%+3rem)]",
+      )}
+    >
+      <div className={cn("flex min-w-0 flex-1 flex-col", !compactLayout && "min-h-0")}>
+        <div className={cn("flex flex-col", !compactLayout && "relative min-h-0 flex-1")}>
+        <div className={cn(!compactLayout && "relative min-h-0 flex-1")}>
+        <div
+          ref={messagesScrollRef}
+          className={cn(
+            "px-4 pb-2",
+            isMobile ? "pt-4" : "py-4",
+            compactLayout
+              ? undefined
+              : "scrollbar-auto-hide absolute inset-0 overflow-x-hidden overflow-y-auto",
+          )}
+        >
+          <div className="mx-auto flex w-full max-w-none flex-col gap-4 lg:max-w-3xl">
             {messagesQuery.isPending ? (
               <p className="text-sm text-muted-foreground">Loading conversation…</p>
             ) : messagesQuery.isError ? (
@@ -697,88 +2006,92 @@ export function ConferenceRoomMultiplayer() {
               </p>
             ) : (
               <>
-              {messages.map((message) => {
-                const recommendation = readRoomRecommendation(message.metadata);
-                return (
-                <div key={message.id} className="flex justify-start">
-                  <div
-                    className={cn(
-                      "group min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm",
-                    )}
-                  >
-                    <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="min-w-0 truncate">
-                        {authorLabelForMessage(message)}
-                        {" · "}
-                        {formatDateTime(message.createdAt)}
-                      </span>
-                      <RoomMessageCopyButton
-                        text={message.body}
-                        onCopyError={(body) =>
-                          pushToast({ title: "Copy failed", body, tone: "error" })
-                        }
-                      />
-                    </div>
-                    <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
-                    {recommendation ? (
-                      <RoomRecommendationCard
-                        recommendation={recommendation}
-                        busy={recommendationBusy}
-                        onAccept={() => acceptRecommendation.mutate(message.id)}
-                        onDismiss={() => dismissRecommendation.mutate(message.id)}
-                      />
-                    ) : null}
-                  </div>
-                </div>
-              );
-              })}
-              {showStreamingCeoBubble ? (
-                <div className="flex justify-start">
-                  <div className="group min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm">
-                    <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                      <span className="min-w-0 truncate">
-                        CEO · {streamingText ? "now" : "responding"}
-                      </span>
-                      {streamingText ? (
-                        <RoomMessageCopyButton
-                          text={streamingFacilitatorContent.displayBody}
-                          onCopyError={(body) =>
-                            pushToast({ title: "Copy failed", body, tone: "error" })
-                          }
-                        />
-                      ) : null}
-                    </div>
-                    {streamingText ? (
-                      <>
-                        {streamingFacilitatorContent.displayBody ? (
-                          <MarkdownBody className={MARKDOWN_CLASS}>
-                            {streamingFacilitatorContent.displayBody}
-                          </MarkdownBody>
-                        ) : null}
-                        {streamingFacilitatorContent.recommendationLoading ? (
-                          <RoomRecommendationLoadingCard />
-                        ) : null}
-                        {streamingFacilitatorContent.streamingRecommendation ? (
-                          <RoomRecommendationCard
-                            preview
-                            recommendation={{
-                              ...streamingFacilitatorContent.streamingRecommendation,
-                              status: "pending",
-                            }}
-                          />
-                        ) : null}
-                      </>
-                    ) : (
-                      <CeoTypingDots />
-                    )}
-                  </div>
-                </div>
-              ) : null}
+                {messages.map((message) => {
+                  const recommendation = readRoomRecommendation(message.metadata);
+                  const isCurrentUser =
+                    Boolean(currentUserId) && message.authorUserId === currentUserId;
+                  return (
+                    <RoomMessageBubble
+                      key={message.id}
+                      message={message}
+                      authorLabel={authorLabelForMessage(message)}
+                      agentIcon={agentIconForMessage(message)}
+                      isCurrentUser={isCurrentUser}
+                      recommendation={recommendation}
+                      recommendationBusy={recommendationBusy}
+                      onAcceptRecommendation={() => acceptRecommendation.mutate(message.id)}
+                      onDismissRecommendation={() => dismissRecommendation.mutate(message.id)}
+                    />
+                  );
+                })}
+                {showStreamingCeoBubble ? (
+                  <RoomAgentStreamingBubble
+                    authorLabel="CEO"
+                    agentIcon={facilitatorAgentIcon}
+                    statusLabel={streamingText ? "now" : "responding"}
+                    body={streamingFacilitatorContent.displayBody || undefined}
+                    copyText={
+                      streamingFacilitatorContent.displayBody
+                        ? streamingFacilitatorContent.displayBody
+                        : undefined
+                    }
+                    recommendationLoading={streamingFacilitatorContent.recommendationLoading}
+                    streamingRecommendation={
+                      streamingFacilitatorContent.streamingRecommendation
+                    }
+                  />
+                ) : null}
+                {Object.entries(advisorStreaming).map(([agentId, stream]) => {
+                  const persistedReply = advisorReplyForUserMessage(
+                    messages,
+                    stream.inReplyToRoomMessageId,
+                    agentId,
+                  );
+                  if (persistedReply) return null;
+                  return (
+                    <RoomAgentStreamingBubble
+                      key={agentId}
+                      authorLabel={stream.name}
+                      agentIcon={agentIconById.get(agentId) ?? null}
+                      statusLabel={stream.text ? "now" : "responding"}
+                      body={stream.text || undefined}
+                    />
+                  );
+                })}
               </>
             )}
+            {showJumpToLatest && !compactLayout ? (
+              <div className="pointer-events-none sticky bottom-3 z-10 flex justify-end pb-1">
+                <button
+                  type="button"
+                  onClick={() => scrollToLatest("smooth")}
+                  aria-label="Jump to present"
+                  className="pointer-events-auto grid h-9 w-9 place-items-center rounded-full border border-border bg-card text-foreground shadow-md transition-colors duration-150 hover:border-muted-foreground/30 hover:bg-accent"
+                >
+                  <ArrowDown className="h-4 w-4" />
+                </button>
+              </div>
+            ) : null}
             <div ref={messagesEndRef} />
           </div>
         </div>
+        </div>
+
+        {showJumpToLatest && compactLayout ? (
+          <button
+            type="button"
+            onClick={() => scrollToLatest("smooth")}
+            aria-label="Jump to present"
+            className={cn(
+              "fixed right-4 z-30 grid h-9 w-9 place-items-center rounded-full border border-border bg-card text-foreground shadow-md transition-colors duration-150 hover:border-muted-foreground/30 hover:bg-accent",
+              isMobile
+                ? "bottom-[calc(4rem+4.5rem+env(safe-area-inset-bottom))]"
+                : "bottom-24",
+            )}
+          >
+            <ArrowDown className="h-4 w-4" />
+          </button>
+        ) : null}
 
         {errorText || (statusText && !sending && !streamingText) ? (
           <div className="border-t border-border px-4 py-2 text-xs">
@@ -790,7 +2103,15 @@ export function ConferenceRoomMultiplayer() {
           </div>
         ) : null}
 
-        <div className="border-t border-border p-3">
+        <div
+          ref={composerAreaRef}
+          className={cn(
+            "shrink-0 lg:static lg:border-t lg:border-border lg:bg-background lg:px-4 lg:py-3",
+            isMobile
+              ? "sticky z-10 border-t-0 bg-transparent px-2 pt-2 pb-1.5 bottom-[calc(4rem+env(safe-area-inset-bottom))]"
+              : "border-t border-border bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/85",
+          )}
+        >
           <ChatComposer
             value={input}
             onChange={setInput}
@@ -802,147 +2123,91 @@ export function ConferenceRoomMultiplayer() {
             submitKey="enter"
             submitting={sending || postMessage.isPending}
             disabled={!roomId || sending || postMessage.isPending}
-            placeholder="Message the room…"
+            placeholder={isMobile ? "Message the room…" : "Message the room… (@Finance to ask a seated advisor)"}
+            layout={isMobile ? "pill" : "default"}
+            sendVariant={isMobile ? "ghost" : "filled"}
+            className={isMobile ? "border-border/50 bg-background/55 backdrop-blur-sm" : undefined}
           />
+        </div>
         </div>
       </div>
 
-      {/* Right rail: people in room (presence) + proposals + compact activity.
-          Conversation stays full-height on the left; activity does not need much vertical space. */}
-      <aside className="flex w-[360px] shrink-0 flex-col border-l border-border">
-        <div className="border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">In this room</h2>
-          <p className="text-xs text-muted-foreground">
-            {presentParticipants.length > 0
-              ? `${presentParticipants.length} here now`
-              : "No one connected yet"}
-          </p>
-          <div
-            className="mt-2 flex flex-wrap items-center gap-1.5"
-            aria-label="Currently in the room"
-          >
-            {presentParticipants.length === 0 ? (
-              <p className="text-xs text-muted-foreground">Open the room on another account to see presence.</p>
-            ) : (
-              presentParticipants.map((participant) => {
-                const label = presenceLabel(participant);
-                return (
-                  <div
-                    key={participant.userId}
-                    className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
-                    title={label}
-                  >
-                    <Avatar size="sm" className="size-5">
-                      {participant.image ? (
-                        <AvatarImage src={participant.image} alt={label} />
-                      ) : null}
-                      <AvatarFallback className="text-[10px]">
-                        {initialsForName(label)}
-                      </AvatarFallback>
-                    </Avatar>
-                    <span className="max-w-[8rem] truncate text-xs text-foreground">
-                      {label}
-                    </span>
-                    <span
-                      className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-                      aria-hidden
-                    />
-                  </div>
-                );
-              })
-            )}
+      {compactLayout && canOpenMobileSidebar ? (
+        <Sheet open={mobileSideOpen} onOpenChange={setMobileSideOpen}>
+          <SheetContent side="right" className="flex w-full max-w-sm flex-col gap-0 p-0 lg:hidden">
+          <SheetHeader className="border-b border-border px-4 py-4 text-left">
+            <SheetTitle>Room details</SheetTitle>
+            <SheetDescription>{roomSubtitle}</SheetDescription>
+          </SheetHeader>
+          <div className="flex min-h-0 flex-1 flex-col pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+            <ConferenceRoomSideRail
+              compact
+              presentParticipants={presentParticipants}
+              proposals={proposals}
+              proposalTitle={proposalTitle}
+              proposalBody={proposalBody}
+              roomId={roomId}
+              proposalComposeOpen={proposalComposeOpen}
+              onProposalComposeOpenChange={setProposalComposeOpen}
+              selectedProposalId={selectedProposalId}
+              onSelectedProposalIdChange={setSelectedProposalId}
+              roomTopic={roomTopic}
+              inMotionIssues={inMotionIssues}
+              inMotionLoading={inMotionIssuesQuery.isPending && Boolean(standingIssueId)}
+              liveIssueIds={liveIssueIds}
+              onProposalTitleChange={setProposalTitle}
+              onProposalBodyChange={setProposalBody}
+              onCreateProposal={() => createProposal.mutate()}
+              createProposalPending={createProposal.isPending}
+              onApproveProposal={(id) => approveProposal.mutate(id)}
+              onRejectProposal={(id) => rejectProposal.mutate(id)}
+              approveProposalPending={approveProposal.isPending}
+              rejectProposalPending={rejectProposal.isPending}
+              onAssignToCeo={(id) => assignToCeo.mutate(id)}
+              assignToCeoPending={assignToCeo.isPending}
+              onDeleteProposal={(id) => deleteProposal.mutate(id)}
+              deleteProposalPending={deleteProposal.isPending}
+              userLabelMap={userLabelMap}
+              currentUserId={currentUserId}
+              invite={inviteMenuProps}
+            />
           </div>
-        </div>
+          </SheetContent>
+        </Sheet>
+      ) : null}
 
-        <div className="border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold">Proposals</h2>
-          <p className="text-xs text-muted-foreground">
-            Decision-first: approve creates an immutable decision, then assign to CEO.
-          </p>
-        </div>
-
-        <div className="space-y-3 border-b border-border p-4">
-          <input
-            className="h-8 w-full rounded-md border border-border bg-background px-2 text-sm"
-            placeholder="Proposal title"
-            value={proposalTitle}
-            onChange={(event) => setProposalTitle(event.target.value)}
-          />
-          <textarea
-            className="min-h-[72px] w-full rounded-md border border-border bg-background px-2 py-1 text-sm"
-            placeholder="Proposal body (markdown)"
-            value={proposalBody}
-            onChange={(event) => setProposalBody(event.target.value)}
-          />
-          <Button
-            size="sm"
-            disabled={!proposalTitle.trim() || createProposal.isPending || !roomId}
-            onClick={() => createProposal.mutate()}
-          >
-            New proposal
-          </Button>
-        </div>
-
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-          {proposals.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No proposals yet.</p>
-          ) : (
-            proposals.map((proposal) => (
-              <div key={proposal.id} className="rounded-lg border border-border bg-card p-3">
-                <div className="mb-1 flex items-start justify-between gap-2">
-                  <h3 className="text-sm font-medium">{proposal.title}</h3>
-                  <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                    {proposal.status}
-                  </span>
-                </div>
-                {proposal.body ? (
-                  <div className="mb-2 line-clamp-3 text-xs text-muted-foreground">
-                    {proposal.body}
-                  </div>
-                ) : null}
-                <div className="flex flex-wrap gap-2">
-                  {["open", "in_approval"].includes(proposal.status) ? (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={approveProposal.isPending || rejectProposal.isPending}
-                        onClick={() => approveProposal.mutate(proposal.id)}
-                      >
-                        <CheckCircle2 className="mr-1 h-3.5 w-3.5" />
-                        Approve
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={approveProposal.isPending || rejectProposal.isPending}
-                        onClick={() => rejectProposal.mutate(proposal.id)}
-                      >
-                        <Ban className="mr-1 h-3.5 w-3.5" />
-                        Reject
-                      </Button>
-                    </>
-                  ) : null}
-                  {proposal.status === "approved" && proposal.decisionId ? (
-                    <Button
-                      size="sm"
-                      disabled={assignToCeo.isPending}
-                      onClick={() => assignToCeo.mutate(proposal.decisionId!)}
-                    >
-                      <Briefcase className="mr-1 h-3.5 w-3.5" />
-                      Assign to CEO
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="max-h-36 shrink-0 overflow-y-auto border-t border-border">
-          <div className="px-4 py-2 text-xs font-medium text-muted-foreground">Agent feed</div>
-          <ActivityFeed />
-        </div>
+      {/* Desktop right rail */}
+      <aside className="hidden h-full min-h-0 w-[min(360px,30vw)] shrink-0 flex-col border-l border-border lg:flex">
+        <ConferenceRoomSideRail
+          presentParticipants={presentParticipants}
+          proposals={proposals}
+          proposalTitle={proposalTitle}
+          proposalBody={proposalBody}
+          roomId={roomId}
+          proposalComposeOpen={proposalComposeOpen}
+          onProposalComposeOpenChange={setProposalComposeOpen}
+          selectedProposalId={selectedProposalId}
+          onSelectedProposalIdChange={setSelectedProposalId}
+          roomTopic={roomTopic}
+          inMotionIssues={inMotionIssues}
+          inMotionLoading={inMotionIssuesQuery.isPending && Boolean(standingIssueId)}
+          liveIssueIds={liveIssueIds}
+          onProposalTitleChange={setProposalTitle}
+          onProposalBodyChange={setProposalBody}
+          onCreateProposal={() => createProposal.mutate()}
+          createProposalPending={createProposal.isPending}
+          onApproveProposal={(id) => approveProposal.mutate(id)}
+          onRejectProposal={(id) => rejectProposal.mutate(id)}
+          approveProposalPending={approveProposal.isPending}
+          rejectProposalPending={rejectProposal.isPending}
+          onAssignToCeo={(id) => assignToCeo.mutate(id)}
+          assignToCeoPending={assignToCeo.isPending}
+          onDeleteProposal={(id) => deleteProposal.mutate(id)}
+          deleteProposalPending={deleteProposal.isPending}
+          userLabelMap={userLabelMap}
+          currentUserId={currentUserId}
+          invite={inviteMenuProps}
+        />
       </aside>
     </div>
   );

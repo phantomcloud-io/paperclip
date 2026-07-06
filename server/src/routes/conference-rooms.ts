@@ -2,13 +2,15 @@ import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { authUsers, decisions, proposals, rooms } from "@paperclipai/db";
+import { authUsers, decisions, proposals, rooms, agents, roomMessages } from "@paperclipai/db";
 import {
   assignDecisionSchema,
   createAgentRoomMessageSchema,
   createProposalSchema,
   createRoomMessageSchema,
   inviteRoomMemberSchema,
+  inviteRoomAdvisorSchema,
+  advisorStreamRequestSchema,
   recordDecisionSchema,
   submitProposalApprovalSchema,
   updateProposalSchema,
@@ -24,6 +26,13 @@ import {
   buildFacilitatorSystemPrompt,
   stripFacilitatorActionSignals,
 } from "../services/conference-room-facilitator-stream.js";
+import {
+  buildAdvisorLlmMessages,
+  buildAdvisorSystemPrompt,
+  truncateInstructionExcerpt,
+} from "../services/conference-room-advisor-stream.js";
+import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-stream-limits.js";
+import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import { heartbeatService, type HeartbeatServiceOptions } from "../services/heartbeat.js";
@@ -183,6 +192,35 @@ export function conferenceRoomRoutes(
     res.json(member);
   });
 
+  router.post("/conference-rooms/:roomId/advisors", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = inviteRoomAdvisorSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    const participant = await service.inviteAdvisor(roomId, body, actor);
+    res.status(201).json(participant);
+  });
+
+  router.delete("/conference-rooms/:roomId/advisors/:agentId", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const agentId = req.params.agentId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    const participant = await service.removeAdvisor(roomId, agentId, actor);
+    res.json(participant);
+  });
+
+  router.get("/conference-rooms/:roomId/advisors", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    const advisors = await service.listSeatedAdvisors(roomId, actor);
+    res.json(advisors);
+  });
+
   router.get("/conference-rooms/:roomId/messages", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
@@ -203,8 +241,6 @@ export function conferenceRoomRoutes(
     res.status(201).json(message);
   });
 
-  const MAX_CONCURRENT_FACILITATOR_STREAMS = 3;
-  let liveFacilitatorStreams = 0;
 
   router.post("/conference-rooms/:roomId/facilitator/stream", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
@@ -230,10 +266,11 @@ export function conferenceRoomRoutes(
       return;
     }
 
-    if (liveFacilitatorStreams >= MAX_CONCURRENT_FACILITATOR_STREAMS) {
+    const streamSlot = tryAcquireConferenceRoomStreamSlot("facilitator");
+    if (!streamSlot.ok) {
       res.status(429).json({
-        error: "Too many concurrent facilitator streams — retry shortly",
-        code: "FACILITATOR_STREAM_BUSY",
+        error: streamSlot.error,
+        code: streamSlot.code,
       });
       return;
     }
@@ -263,12 +300,12 @@ export function conferenceRoomRoutes(
     );
     flushSseChunk(res);
 
-    liveFacilitatorStreams += 1;
+    const releaseSlot = streamSlot.release;
     let slotReleased = false;
-    const releaseSlot = () => {
+    const releaseStreamSlot = () => {
       if (slotReleased) return;
       slotReleased = true;
-      liveFacilitatorStreams -= 1;
+      releaseSlot();
     };
 
     const abortController = new AbortController();
@@ -286,7 +323,7 @@ export function conferenceRoomRoutes(
 
     const finalize = async (errorMessage?: string) => {
       clearTimeout(llmTimeout);
-      releaseSlot();
+      releaseStreamSlot();
       const strippedActions = stripFacilitatorActionSignals(fullResponse);
       const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
       const cleanedResponse = cleanedBody;
@@ -339,6 +376,172 @@ export function conferenceRoomRoutes(
       await finalize();
     } catch (err) {
       const message = err instanceof Error ? err.message : "Facilitator stream failed";
+      await finalize(message);
+    }
+  });
+
+  router.post("/conference-rooms/:roomId/advisors/:agentId/stream", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const agentId = req.params.agentId as string;
+    const body = advisorStreamRequestSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+
+    await service.assertActiveAdvisorParticipant(roomId, agentId, actor);
+
+    const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(room.companyId);
+    if (!resolvedLlm) {
+      res.status(422).json({
+        error: "Connect a Model Provider in Company Settings to use Conference Room chat.",
+        code: "MODEL_PROVIDER_REQUIRED",
+      });
+      return;
+    }
+
+    const streamSlot = tryAcquireConferenceRoomStreamSlot("advisor", roomId);
+    if (!streamSlot.ok) {
+      res.status(429).json({
+        error: streamSlot.error,
+        code: streamSlot.code,
+      });
+      return;
+    }
+
+    const triggerMessage = await db
+      .select()
+      .from(roomMessages)
+      .where(eq(roomMessages.id, body.inReplyToRoomMessageId))
+      .then((rows) => rows[0] ?? null);
+    if (!triggerMessage || triggerMessage.roomId !== roomId || triggerMessage.authorType !== "user") {
+      streamSlot.release();
+      res.status(422).json({ error: "Advisor stream requires a human room message trigger" });
+      return;
+    }
+
+    const advisor = await db
+      .select()
+      .from(agents)
+      .where(eq(agents.id, agentId))
+      .then((rows) => rows[0] ?? null);
+    if (!advisor || advisor.companyId !== room.companyId) {
+      streamSlot.release();
+      res.status(422).json({ error: "Advisor agent not found in this company" });
+      return;
+    }
+
+    const history = await service.listMessages(roomId, actor, 40);
+    const llmMessages = buildAdvisorLlmMessages(history, agentId, advisor.name);
+    const companyStateMarkdown = await companyStateService(db).snapshotMarkdown(room.companyId);
+
+    let instructionExcerpt: string | null = null;
+    try {
+      const instructions = agentInstructionsService();
+      const bundle = await instructions.getBundle(advisor);
+      const entry = await instructions.readFile(advisor, bundle.entryFile);
+      instructionExcerpt = truncateInstructionExcerpt(entry.content);
+    } catch {
+      instructionExcerpt = null;
+    }
+
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.flushHeaders?.();
+    res.write(
+      `data: ${JSON.stringify({
+        type: "start",
+        agentId,
+        inReplyToRoomMessageId: body.inReplyToRoomMessageId,
+        roomId,
+      })}\n\n`,
+    );
+    flushSseChunk(res);
+
+    let slotReleased = false;
+    const releaseStreamSlot = () => {
+      if (slotReleased) return;
+      slotReleased = true;
+      streamSlot.release();
+    };
+
+    const abortController = new AbortController();
+    const llmTimeout = setTimeout(() => abortController.abort(), 120_000);
+    res.on("close", () => abortController.abort());
+
+    let fullResponse = "";
+    const writeChunk = (text: string) => {
+      fullResponse += text;
+      if (res.writable) {
+        res.write(`data: ${JSON.stringify({ type: "chunk", text })}\n\n`);
+        flushSseChunk(res);
+      }
+    };
+
+    const finalize = async (errorMessage?: string) => {
+      clearTimeout(llmTimeout);
+      releaseStreamSlot();
+      const cleanedResponse = stripFacilitatorActionSignals(fullResponse).trim();
+      let assistantMessageId: string | null = null;
+      if (cleanedResponse) {
+        try {
+          const assistantMessage = await service.postAdvisorReply(
+            roomId,
+            agentId,
+            {
+              body: cleanedResponse,
+              inReplyToRoomMessageId: body.inReplyToRoomMessageId,
+            },
+            actor,
+          );
+          assistantMessageId = assistantMessage.id;
+        } catch {
+          /* best effort */
+        }
+      }
+      if (res.writable) {
+        if (errorMessage) {
+          res.write(`data: ${JSON.stringify({ type: "error", message: errorMessage })}\n\n`);
+        } else {
+          res.write(
+            `data: ${JSON.stringify({
+              type: "done",
+              agentId,
+              inReplyToRoomMessageId: body.inReplyToRoomMessageId,
+              assistantMessageId,
+              roomId,
+            })}\n\n`,
+          );
+        }
+        res.end();
+      }
+    };
+
+    try {
+      await streamBoardChatLlm({
+        provider: resolvedLlm.provider,
+        model: resolvedLlm.model,
+        apiKey: resolvedLlm.apiKey,
+        apiBaseUrl: resolvedLlm.apiBaseUrl,
+        bedrock: resolvedLlm.bedrock,
+        systemPrompt: buildAdvisorSystemPrompt({
+          roomTitle: room.title,
+          advisorName: advisor.name,
+          advisorTitle: advisor.title,
+          advisorRole: advisor.role,
+          instructionExcerpt,
+          companyStateMarkdown,
+        }),
+        messages: llmMessages,
+        signal: abortController.signal,
+        onChunk: writeChunk,
+      });
+      await finalize();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Advisor stream failed";
       await finalize(message);
     }
   });
@@ -475,6 +678,15 @@ export function conferenceRoomRoutes(
     const proposal = await loadProposal(db, proposalId);
     const actor = resolveBoardActor(req, proposal.companyId);
     const result = await service.rejectProposal(proposalId, actor, note);
+    res.json(result);
+  });
+
+  router.delete("/proposals/:proposalId", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const proposalId = req.params.proposalId as string;
+    const proposal = await loadProposal(db, proposalId);
+    const actor = resolveBoardActor(req, proposal.companyId);
+    const result = await service.deleteProposal(proposalId, actor);
     res.json(result);
   });
 

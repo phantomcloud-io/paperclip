@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "@/lib/router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { INBOX_MINE_ISSUE_STATUS_FILTER } from "@paperclipai/shared";
@@ -96,6 +96,7 @@ import {
   Inbox as InboxIcon,
   AlertTriangle,
   Check,
+  CheckCheck,
   ChevronRight,
   ArrowUpDown,
   Layers,
@@ -240,6 +241,239 @@ export function formatJoinRequestInboxLabel(
 
 
 type NonIssueUnreadState = "visible" | "fading" | "hidden" | null;
+
+const EMPTY_EXECUTION_WORKSPACES: { id: string; name: string; mode: string }[] = [];
+const EMPTY_ISSUES: Issue[] = [];
+const EMPTY_JOIN_REQUESTS: JoinRequest[] = [];
+const EMPTY_ISSUE_SEARCH_RESULTS: Issue[] = [];
+
+type InboxListMobileToolbarProps = {
+  tab: InboxTab;
+  showGeneralIssueToolbarControls: boolean;
+  issueFilters: IssueFilterState;
+  updateIssueFilters: (patch: Partial<IssueFilterState>) => void;
+  activeIssueFilterCount: number;
+  agents: { id: string; name: string }[] | undefined;
+  creatorOptions: CreatorOption[];
+  projects: { id: string; name: string }[] | undefined;
+  labels: { id: string; name: string; color: string }[] | undefined;
+  currentUserId: string | null;
+  externalObjectsEnabled: boolean;
+  isolatedWorkspacesEnabled: boolean;
+  executionWorkspaces: { id: string; name: string; mode: string }[];
+  blockedGroupBy: BlockedInboxGroupBy;
+  setBlockedGroupBy: (value: BlockedInboxGroupBy) => void;
+  blockedSortBy: BlockedInboxSort;
+  setBlockedSortBy: (value: BlockedInboxSort) => void;
+  availableIssueColumns: InboxIssueColumn[];
+  visibleIssueColumnSet: Set<InboxIssueColumn>;
+  toggleIssueColumn: (column: InboxIssueColumn, enabled: boolean) => void;
+  setIssueColumns: (columns: InboxIssueColumn[]) => void;
+  groupBy: InboxWorkItemGroupBy;
+  updateGroupBy: (value: InboxWorkItemGroupBy) => void;
+  canMarkAllRead: boolean;
+  markAllReadPending: boolean;
+  onMarkAllReadClick: () => void;
+};
+
+function InboxListMobileToolbar({
+  tab,
+  showGeneralIssueToolbarControls,
+  issueFilters,
+  updateIssueFilters,
+  activeIssueFilterCount,
+  agents,
+  creatorOptions,
+  projects,
+  labels,
+  currentUserId,
+  externalObjectsEnabled,
+  isolatedWorkspacesEnabled,
+  executionWorkspaces,
+  blockedGroupBy,
+  setBlockedGroupBy,
+  blockedSortBy,
+  setBlockedSortBy,
+  availableIssueColumns,
+  visibleIssueColumnSet,
+  toggleIssueColumn,
+  setIssueColumns,
+  groupBy,
+  updateGroupBy,
+  canMarkAllRead,
+  markAllReadPending,
+  onMarkAllReadClick,
+}: InboxListMobileToolbarProps) {
+  const filterWorkspaces = isolatedWorkspacesEnabled
+    ? executionWorkspaces.filter((w) => w.mode === "isolated_workspace").map((w) => ({ id: w.id, name: w.name }))
+    : undefined;
+
+  return (
+    <div className="flex w-full items-center gap-2">
+      <h1 className="shrink-0 text-sm font-semibold">Inbox</h1>
+      <div className="ml-auto flex min-w-0 items-center gap-0.5">
+        {tab === "blocked" ? (
+          <>
+            <IssueFiltersPopover
+              state={issueFilters}
+              onChange={updateIssueFilters}
+              activeFilterCount={activeIssueFilterCount}
+              agents={agents}
+              creators={creatorOptions}
+              projects={projects}
+              labels={labels}
+              currentUserId={currentUserId}
+              enableExternalObjectFilters={externalObjectsEnabled}
+              enableRoutineVisibilityFilter
+              buttonVariant="ghost"
+              iconOnly
+              workspaces={filterWorkspaces}
+            />
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className={cn(blockedGroupBy !== "none" && "bg-accent")}
+                  aria-label="Group blocked items"
+                >
+                  <Layers className="h-5 w-5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-44 p-0">
+                <div className="space-y-0.5 p-2">
+                  {BLOCKED_GROUP_OPTIONS.map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-sm",
+                        blockedGroupBy === value ? "bg-accent/50 text-foreground" : "text-muted-foreground hover:bg-accent/50",
+                      )}
+                      onClick={() => setBlockedGroupBy(value)}
+                    >
+                      <span>{label}</span>
+                      {blockedGroupBy === value ? <Check className="h-3.5 w-3.5" /> : null}
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+            <IssueColumnPicker
+              availableColumns={availableIssueColumns}
+              visibleColumnSet={visibleIssueColumnSet}
+              onToggleColumn={toggleIssueColumn}
+              onResetColumns={() => setIssueColumns(DEFAULT_INBOX_ISSUE_COLUMNS)}
+              title="Choose which inbox columns stay visible"
+              iconOnly
+            />
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label="Sort blocked items">
+                  <ArrowUpDown className="h-5 w-5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-48 p-0">
+                <div className="space-y-0.5 p-2">
+                  {BLOCKED_SORT_OPTIONS.map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-sm",
+                        blockedSortBy === value ? "bg-accent/50 text-foreground" : "text-muted-foreground hover:bg-accent/50",
+                      )}
+                      onClick={() => setBlockedSortBy(value)}
+                    >
+                      <span>{label}</span>
+                      {blockedSortBy === value ? <Check className="h-3.5 w-3.5" /> : null}
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+          </>
+        ) : showGeneralIssueToolbarControls ? (
+          <>
+            <IssueFiltersPopover
+              state={issueFilters}
+              onChange={updateIssueFilters}
+              activeFilterCount={activeIssueFilterCount}
+              agents={agents}
+              creators={creatorOptions}
+              projects={projects}
+              labels={labels}
+              currentUserId={currentUserId}
+              enableExternalObjectFilters={externalObjectsEnabled}
+              enableRoutineVisibilityFilter
+              buttonVariant="ghost"
+              iconOnly
+              workspaces={filterWorkspaces}
+            />
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  className={cn(groupBy !== "none" && "bg-accent")}
+                  aria-label="Group inbox items"
+                >
+                  <Layers className="h-5 w-5" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-40 p-2">
+                <div className="space-y-0.5">
+                  {([
+                    ["none", "None"],
+                    ["type", "Type"],
+                    ["assignee", "Assignee"],
+                    ["project", "Project"],
+                    ...(isolatedWorkspacesEnabled ? ([["workspace", "Workspace"]] as const) : []),
+                  ] as const).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-sm px-2 py-1.5 text-sm",
+                        groupBy === value ? "bg-accent/50 text-foreground" : "text-muted-foreground hover:bg-accent/50",
+                      )}
+                      onClick={() => updateGroupBy(value)}
+                    >
+                      <span>{label}</span>
+                      {groupBy === value ? <Check className="h-3.5 w-3.5" /> : null}
+                    </button>
+                  ))}
+                </div>
+              </PopoverContent>
+            </Popover>
+            <IssueColumnPicker
+              availableColumns={availableIssueColumns}
+              visibleColumnSet={visibleIssueColumnSet}
+              onToggleColumn={toggleIssueColumn}
+              onResetColumns={() => setIssueColumns(DEFAULT_INBOX_ISSUE_COLUMNS)}
+              title="Choose which inbox columns stay visible"
+              iconOnly
+            />
+            {canMarkAllRead ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onMarkAllReadClick}
+                disabled={markAllReadPending}
+                aria-label="Mark all as read"
+              >
+                <CheckCheck className="h-5 w-5" />
+              </Button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 export function FailedRunInboxRow({
   run,
@@ -668,7 +902,7 @@ function JoinRequestInboxRow({
 
 export function Inbox() {
   const { selectedCompanyId } = useCompany();
-  const { setBreadcrumbs } = useBreadcrumbs();
+  const { setBreadcrumbs, setMobileToolbarRender, touchMobileToolbar } = useBreadcrumbs();
   const { openNewIssue } = useDialogActions();
   const { isMobile } = useSidebar();
   const navigate = useNavigate();
@@ -739,13 +973,14 @@ export function Inbox() {
   });
   const isolatedWorkspacesEnabled = experimentalSettings?.enableIsolatedWorkspaces === true;
   const externalObjectsEnabled = experimentalSettings?.enableExternalObjects === true;
-  const { data: executionWorkspaces = [] } = useQuery({
+  const { data: executionWorkspacesData } = useQuery({
     queryKey: selectedCompanyId
       ? queryKeys.executionWorkspaces.summaryList(selectedCompanyId)
       : ["execution-workspaces", "__disabled__"],
     queryFn: () => executionWorkspacesApi.listSummaries(selectedCompanyId!),
     enabled: !!selectedCompanyId && isolatedWorkspacesEnabled,
   });
+  const executionWorkspaces = executionWorkspacesData ?? EMPTY_EXECUTION_WORKSPACES;
 
   useEffect(() => {
     setBreadcrumbs([{ label: "Inbox" }]);
@@ -777,7 +1012,7 @@ export function Inbox() {
   });
 
   const {
-    data: joinRequests = [],
+    data: joinRequestsData,
     isLoading: isJoinRequestsLoading,
   } = useQuery({
     queryKey: queryKeys.access.joinRequests(selectedCompanyId!),
@@ -794,6 +1029,7 @@ export function Inbox() {
     enabled: !!selectedCompanyId,
     retry: false,
   });
+  const joinRequests = joinRequestsData ?? EMPTY_JOIN_REQUESTS;
 
   const { data: dashboard, isLoading: isDashboardLoading } = useQuery({
     queryKey: queryKeys.dashboard(selectedCompanyId!),
@@ -814,7 +1050,7 @@ export function Inbox() {
     staleTime: INBOX_HOT_PATH_STALE_MS,
   });
   const {
-    data: mineIssuesRaw = [],
+    data: mineIssuesRawData,
     isLoading: isMineIssuesLoading,
   } = useQuery({
     queryKey: [...queryKeys.issues.listMineByMe(selectedCompanyId!), "with-routine-executions", "live-descendant-summary"],
@@ -831,8 +1067,9 @@ export function Inbox() {
     refetchOnWindowFocus: false,
     staleTime: INBOX_HOT_PATH_STALE_MS,
   });
+  const mineIssuesRaw = mineIssuesRawData ?? EMPTY_ISSUES;
   const {
-    data: touchedIssuesRaw = [],
+    data: touchedIssuesRawData,
     isLoading: isTouchedIssuesLoading,
   } = useQuery({
     queryKey: [...queryKeys.issues.listTouchedByMe(selectedCompanyId!), "with-routine-executions", "live-descendant-summary"],
@@ -848,6 +1085,7 @@ export function Inbox() {
     refetchOnWindowFocus: false,
     staleTime: INBOX_HOT_PATH_STALE_MS,
   });
+  const touchedIssuesRaw = touchedIssuesRawData ?? EMPTY_ISSUES;
 
   const { data: heartbeatRuns, isLoading: isRunsLoading } = useQuery({
     queryKey: [...queryKeys.heartbeats(selectedCompanyId!), "limit", INBOX_HEARTBEAT_RUN_LIMIT],
@@ -884,7 +1122,7 @@ export function Inbox() {
   const shouldUseIssueSearchSupplement =
     !!selectedCompanyId
     && normalizedSearchQuery.length > 0;
-  const { data: remoteIssueSearchResults = [] } = useQuery({
+  const { data: remoteIssueSearchResultsData } = useQuery({
     queryKey: [
       ...queryKeys.issues.search(selectedCompanyId!, normalizedSearchQuery, undefined, 25),
       "inbox-supplement",
@@ -900,6 +1138,7 @@ export function Inbox() {
     enabled: shouldUseIssueSearchSupplement,
     placeholderData: (previousData) => previousData,
   });
+  const remoteIssueSearchResults = remoteIssueSearchResultsData ?? EMPTY_ISSUE_SEARCH_RESULTS;
   const inboxIssueIdsForExternalObjectSummaries = useMemo(() => {
     const issueIds = new Set<string>();
     for (const issue of mineIssues) issueIds.add(issue.id);
@@ -1935,6 +2174,122 @@ export function Inbox() {
     if (row) row.scrollIntoView({ block: "nearest" });
   }, [selectedIndex]);
 
+  const activeIssueFilterCount = useMemo(
+    () => countActiveIssueFilters(issueFilters, true),
+    [issueFilters],
+  );
+  const unreadIssueIdsForMarkAll = useMemo(() => {
+    const source = tab === "mine" ? visibleMineIssues : unreadTouchedIssues;
+    return source
+      .filter((issue) => issue.isUnreadForMe && !fadingOutIssues.has(issue.id) && !archivingIssueIds.has(issue.id))
+      .map((issue) => issue.id);
+  }, [tab, visibleMineIssues, unreadTouchedIssues, fadingOutIssues, archivingIssueIds]);
+  const canMarkAllRead = unreadIssueIdsForMarkAll.length > 0;
+  const showGeneralIssueToolbarControls = tab !== "blocked";
+  const toolbarProjects = useMemo(
+    () => projects?.map((project) => ({ id: project.id, name: project.name })),
+    [projects],
+  );
+  const toolbarLabels = useMemo(
+    () => labels?.map((label) => ({ id: label.id, name: label.name, color: label.color })),
+    [labels],
+  );
+  const handleMarkAllReadClick = useCallback(() => {
+    setShowMarkAllReadConfirm(true);
+  }, []);
+  const inboxMobileToolbarPropsRef = useRef<InboxListMobileToolbarProps | null>(null);
+  const renderInboxMobileToolbar = useCallback(() => {
+    const props = inboxMobileToolbarPropsRef.current;
+    if (!props) return null;
+    return <InboxListMobileToolbar {...props} />;
+  }, []);
+  inboxMobileToolbarPropsRef.current = isMobile && selectedCompanyId
+    ? {
+        tab,
+        showGeneralIssueToolbarControls,
+        issueFilters,
+        updateIssueFilters,
+        activeIssueFilterCount,
+        agents,
+        creatorOptions,
+        projects: toolbarProjects,
+        labels: toolbarLabels,
+        currentUserId,
+        externalObjectsEnabled,
+        isolatedWorkspacesEnabled,
+        executionWorkspaces,
+        blockedGroupBy,
+        setBlockedGroupBy,
+        blockedSortBy,
+        setBlockedSortBy,
+        availableIssueColumns,
+        visibleIssueColumnSet,
+        toggleIssueColumn,
+        setIssueColumns,
+        groupBy,
+        updateGroupBy,
+        canMarkAllRead,
+        markAllReadPending: markAllReadMutation.isPending,
+        onMarkAllReadClick: handleMarkAllReadClick,
+      }
+    : null;
+  const inboxToolbarSyncKey = useMemo(
+    () => [
+      tab,
+      showGeneralIssueToolbarControls,
+      activeIssueFilterCount,
+      blockedGroupBy,
+      blockedSortBy,
+      groupBy,
+      canMarkAllRead,
+      markAllReadMutation.isPending,
+      externalObjectsEnabled,
+      isolatedWorkspacesEnabled,
+      currentUserId,
+      visibleIssueColumns.join(","),
+      JSON.stringify(issueFilters),
+      agents?.map((agent) => agent.id).join(",") ?? "",
+      toolbarProjects?.map((project) => project.id).join(",") ?? "",
+      toolbarLabels?.map((label) => label.id).join(",") ?? "",
+      creatorOptions.map((option) => option.id).join(","),
+      executionWorkspaces.map((workspace) => workspace.id).join(","),
+    ].join("\0"),
+    [
+      tab,
+      showGeneralIssueToolbarControls,
+      activeIssueFilterCount,
+      blockedGroupBy,
+      blockedSortBy,
+      groupBy,
+      canMarkAllRead,
+      markAllReadMutation.isPending,
+      externalObjectsEnabled,
+      isolatedWorkspacesEnabled,
+      currentUserId,
+      visibleIssueColumns,
+      issueFilters,
+      agents,
+      toolbarProjects,
+      toolbarLabels,
+      creatorOptions,
+      executionWorkspaces,
+    ],
+  );
+
+  useEffect(() => {
+    if (!isMobile || !selectedCompanyId) {
+      setMobileToolbarRender(null);
+      return;
+    }
+    setMobileToolbarRender(() => renderInboxMobileToolbar);
+    return () => setMobileToolbarRender(null);
+  }, [isMobile, selectedCompanyId, renderInboxMobileToolbar, setMobileToolbarRender]);
+
+  useLayoutEffect(() => {
+    if (!isMobile || !selectedCompanyId) return;
+    touchMobileToolbar();
+  }, [inboxToolbarSyncKey, isMobile, selectedCompanyId, touchMobileToolbar]);
+
   if (!selectedCompanyId) {
     return <EmptyState icon={InboxIcon} message="Select a company to view inbox." />;
   }
@@ -1979,13 +2334,6 @@ export function Inbox() {
     !isRunsLoading;
 
   const showSeparatorBefore = (key: SectionKey) => visibleSections.indexOf(key) > 0;
-  const markAllReadIssues = (tab === "mine" ? visibleMineIssues : unreadTouchedIssues)
-    .filter((issue) => issue.isUnreadForMe && !fadingOutIssues.has(issue.id) && !archivingIssueIds.has(issue.id));
-  const unreadIssueIds = markAllReadIssues
-    .map((issue) => issue.id);
-  const canMarkAllRead = unreadIssueIds.length > 0;
-  const activeIssueFilterCount = countActiveIssueFilters(issueFilters, true);
-  const showGeneralIssueToolbarControls = tab !== "blocked";
   return (
     <div className="space-y-6">
       <div className="space-y-2">
@@ -2037,7 +2385,7 @@ export function Inbox() {
           />
         </Tabs>
 
-        <div className="flex items-center gap-2">
+        <div className="hidden items-center gap-2 sm:flex">
           <div className="relative hidden sm:block">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -2227,47 +2575,46 @@ export function Inbox() {
                 iconOnly
               />
               {canMarkAllRead && (
-                <>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 shrink-0"
-                    onClick={() => setShowMarkAllReadConfirm(true)}
-                    disabled={markAllReadMutation.isPending}
-                  >
-                    {markAllReadMutation.isPending ? "Marking…" : "Mark all as read"}
-                  </Button>
-                  <Dialog open={showMarkAllReadConfirm} onOpenChange={setShowMarkAllReadConfirm}>
-                    <DialogContent className="sm:max-w-md">
-                      <DialogHeader>
-                        <DialogTitle>Mark all as read?</DialogTitle>
-                        <DialogDescription>
-                          This will mark {unreadIssueIds.length} unread {unreadIssueIds.length === 1 ? "item" : "items"} as read.
-                        </DialogDescription>
-                      </DialogHeader>
-                      <DialogFooter>
-                        <Button variant="outline" onClick={() => setShowMarkAllReadConfirm(false)}>
-                          Cancel
-                        </Button>
-                        <Button
-                          onClick={() => {
-                            setShowMarkAllReadConfirm(false);
-                            markAllReadMutation.mutate(unreadIssueIds);
-                          }}
-                        >
-                          Mark all as read
-                        </Button>
-                      </DialogFooter>
-                    </DialogContent>
-                  </Dialog>
-                </>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 shrink-0"
+                  onClick={() => setShowMarkAllReadConfirm(true)}
+                  disabled={markAllReadMutation.isPending}
+                >
+                  {markAllReadMutation.isPending ? "Marking…" : "Mark all as read"}
+                </Button>
               )}
             </>
           ) : null}
         </div>
         </div>
       </div>
+
+      <Dialog open={showMarkAllReadConfirm} onOpenChange={setShowMarkAllReadConfirm}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Mark all as read?</DialogTitle>
+            <DialogDescription>
+              This will mark {unreadIssueIdsForMarkAll.length} unread {unreadIssueIdsForMarkAll.length === 1 ? "item" : "items"} as read.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowMarkAllReadConfirm(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                setShowMarkAllReadConfirm(false);
+                markAllReadMutation.mutate(unreadIssueIdsForMarkAll);
+              }}
+            >
+              Mark all as read
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {tab === "all" && (
         <div className="flex flex-wrap items-center gap-2">

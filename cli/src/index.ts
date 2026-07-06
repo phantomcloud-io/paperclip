@@ -133,7 +133,7 @@ const run = program
   .option("--no-repair", "Disable automatic repairs during doctor")
   .option(
     "--ngrok",
-    "Start ngrok and set PAPERCLIP_PUBLIC_URL / PAPERCLIP_GITHUB_WEBHOOK_URL for local GitHub App webhooks",
+    "Start ngrok, sync GitHub App webhooks + allowed hostname for local dev, and set PAPERCLIP_PUBLIC_URL / PAPERCLIP_API_URL",
   )
   .action(runCommand);
 

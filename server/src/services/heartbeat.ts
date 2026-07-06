@@ -179,6 +179,7 @@ import {
   DIRECT_NON_INVOKABLE_STATUSES,
   type AgentOrgRow,
 } from "./agent-invokability.js";
+import { resolvePhantomWorkerAdapter } from "./phantom-execution-policy.js";
 import {
   redactQuarantinedBodyForHigherTrust,
   sanitizeQuarantinedCommentForHigherTrust,
@@ -9633,7 +9634,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     activeRunExecutions.add(run.id);
 
     try {
-    const agent = await getAgent(run.agentId);
+    let agent = await getAgent(run.agentId);
     if (!agent) {
       await setRunStatus(runId, "failed", {
         error: "Agent not found",
@@ -9647,6 +9648,29 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const failedRun = await getRun(runId);
       if (failedRun) await releaseIssueExecutionAndPromote(failedRun);
       return;
+    }
+
+    const phantomAdapterResolution = await resolvePhantomWorkerAdapter(db, {
+      adapterType: agent.adapterType,
+      role: agent.role,
+    });
+    if (!phantomAdapterResolution.ok) {
+      throw new ConfigurationIncompleteFailure(
+        phantomAdapterResolution.message,
+        phantomAdapterResolution.resultJson,
+      );
+    }
+    if (phantomAdapterResolution.remappedFrom) {
+      logger.info(
+        {
+          agentId: agent.id,
+          from: phantomAdapterResolution.remappedFrom,
+          to: phantomAdapterResolution.adapterType,
+          runId: run.id,
+        },
+        "remapped local adapter to phantom facade for heartbeat execution",
+      );
+      agent = { ...agent, adapterType: phantomAdapterResolution.adapterType };
     }
 
     const runtime = await ensureRuntimeState(agent);

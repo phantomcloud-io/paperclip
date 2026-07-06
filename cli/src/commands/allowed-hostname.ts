@@ -2,6 +2,7 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import { normalizeHostnameInput } from "../config/hostnames.js";
 import { readConfig, resolveConfigPath, writeConfig } from "../config/store.js";
+import { ensureAllowedHostnameInConfig } from "../lib/ngrok-dev-sync.js";
 
 export async function addAllowedHostname(host: string, opts: { config?: string }): Promise<void> {
   const configPath = resolveConfigPath(opts.config);
@@ -13,16 +14,12 @@ export async function addAllowedHostname(host: string, opts: { config?: string }
   }
 
   const normalized = normalizeHostnameInput(host);
-  const current = new Set((config.server.allowedHostnames ?? []).map((value) => value.trim().toLowerCase()).filter(Boolean));
-  const existed = current.has(normalized);
-  current.add(normalized);
-
-  config.server.allowedHostnames = Array.from(current).sort();
+  const { added } = ensureAllowedHostnameInConfig(config, host);
   config.$meta.updatedAt = new Date().toISOString();
   config.$meta.source = "configure";
   writeConfig(config, opts.config);
 
-  if (existed) {
+  if (!added) {
     p.log.info(`Hostname ${pc.cyan(normalized)} is already allowed.`);
   } else {
     p.log.success(`Added allowed hostname: ${pc.cyan(normalized)}`);

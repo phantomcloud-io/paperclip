@@ -18,6 +18,10 @@ interface BreadcrumbContextValue {
   setBreadcrumbs: (crumbs: Breadcrumb[]) => void;
   mobileToolbar: ReactNode | null;
   setMobileToolbar: (node: ReactNode | null) => void;
+  mobileToolbarRender: (() => ReactNode) | null;
+  setMobileToolbarRender: (render: (() => ReactNode) | null) => void;
+  mobileToolbarRevision: number;
+  touchMobileToolbar: () => void;
 }
 
 interface BreadcrumbProviderProps {
@@ -54,13 +58,25 @@ export function buildDocumentTitle(breadcrumbs: Breadcrumb[], companyName?: stri
 export function BreadcrumbProvider({ children, companyName }: BreadcrumbProviderProps) {
   const [breadcrumbs, setBreadcrumbsState] = useState<Breadcrumb[]>([]);
   const [mobileToolbar, setMobileToolbarState] = useState<ReactNode | null>(null);
+  const [mobileToolbarRender, setMobileToolbarRenderState] = useState<(() => ReactNode) | null>(null);
+  const [mobileToolbarRevision, setMobileToolbarRevision] = useState(0);
 
   const setBreadcrumbs = useCallback((crumbs: Breadcrumb[]) => {
     setBreadcrumbsState((current) => (breadcrumbsEqual(current, crumbs) ? current : crumbs));
   }, []);
 
   const setMobileToolbar = useCallback((node: ReactNode | null) => {
-    setMobileToolbarState(node);
+    setMobileToolbarRenderState(null);
+    setMobileToolbarState((current) => (current === node ? current : node));
+  }, []);
+
+  const setMobileToolbarRender = useCallback((render: (() => ReactNode) | null) => {
+    setMobileToolbarState(null);
+    setMobileToolbarRenderState(render);
+  }, []);
+
+  const touchMobileToolbar = useCallback(() => {
+    setMobileToolbarRevision((revision) => revision + 1);
   }, []);
 
   useEffect(() => {
@@ -68,7 +84,18 @@ export function BreadcrumbProvider({ children, companyName }: BreadcrumbProvider
   }, [breadcrumbs, companyName]);
 
   return (
-    <BreadcrumbContext.Provider value={{ breadcrumbs, setBreadcrumbs, mobileToolbar, setMobileToolbar }}>
+    <BreadcrumbContext.Provider
+      value={{
+        breadcrumbs,
+        setBreadcrumbs,
+        mobileToolbar,
+        setMobileToolbar,
+        mobileToolbarRender,
+        setMobileToolbarRender,
+        mobileToolbarRevision,
+        touchMobileToolbar,
+      }}
+    >
       {children}
     </BreadcrumbContext.Provider>
   );

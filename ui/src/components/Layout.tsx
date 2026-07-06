@@ -14,6 +14,7 @@ import { NewAgentDialog } from "./NewAgentDialog";
 import { KeyboardShortcutsCheatsheet } from "./KeyboardShortcutsCheatsheet";
 import { ToastViewport } from "./ToastViewport";
 import { MobileBottomNav } from "./MobileBottomNav";
+import { MobileNavGridMenu } from "./MobileNavGridMenu";
 import { WorktreeBanner } from "./WorktreeBanner";
 import { DevRestartBanner } from "./DevRestartBanner";
 import { StandaloneBrowserControls } from "./StandaloneBrowserControls";
@@ -27,6 +28,7 @@ import { usePanel } from "../context/PanelContext";
 import { useCompany } from "../context/CompanyContext";
 import { useSidebar } from "../context/SidebarContext";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
+import { useMobileAdminNavigation } from "../hooks/useMobileAdminNavigation";
 import { useCompanyPageMemory } from "../hooks/useCompanyPageMemory";
 import { healthApi } from "../api/health";
 import { instanceSettingsApi } from "../api/instanceSettings";
@@ -64,6 +66,7 @@ export function Layout() {
     isMobile,
     setForceCollapsed,
   } = useSidebar();
+  const { canOpenMobileSidebar } = useMobileAdminNavigation();
   const { openNewIssue, openOnboarding } = useDialogActions();
   const { togglePanelVisible } = usePanel();
   const {
@@ -104,6 +107,7 @@ export function Layout() {
     () => matchedPluginRoutePath?.toLowerCase() ?? getCompanyRouteSegment(location.pathname, companyPrefix),
     [companyPrefix, location.pathname, matchedPluginRoutePath],
   );
+  const isConferenceRoomRoute = pluginRoutePath === "board-chat";
   const routeSidebarCompanyId = matchedCompany?.id ?? null;
   const routeSidebarCompanyPrefix = matchedCompany?.issuePrefix ?? null;
   const { slots: routeSidebarSlots } = usePluginSlots({
@@ -218,11 +222,11 @@ export function Layout() {
   // toggling the off-canvas drawer.
   const toggleCollapse = useCallback(() => {
     if (isMobile) {
-      toggleSidebar();
+      if (canOpenMobileSidebar) toggleSidebar();
     } else {
       toggleCollapsed();
     }
-  }, [isMobile, toggleSidebar, toggleCollapsed]);
+  }, [isMobile, canOpenMobileSidebar, toggleSidebar, toggleCollapsed]);
   const openSearch = useCallback(() => {
     document.dispatchEvent(new KeyboardEvent("keydown", {
       key: "k",
@@ -349,9 +353,15 @@ export function Layout() {
     setMobileNavVisible(true);
   }, [isMobile]);
 
-  // Swipe gesture to open/close sidebar on mobile
   useEffect(() => {
-    if (!isMobile) return;
+    if (isMobile && !canOpenMobileSidebar && sidebarOpen) {
+      setSidebarOpen(false);
+    }
+  }, [isMobile, canOpenMobileSidebar, sidebarOpen, setSidebarOpen]);
+
+  // Swipe gesture to open/close sidebar on mobile (admin only)
+  useEffect(() => {
+    if (!isMobile || !canOpenMobileSidebar) return;
 
     const EDGE_ZONE = 30; // px from left edge to start open-swipe
     const MIN_DISTANCE = 50; // minimum horizontal swipe distance
@@ -392,7 +402,7 @@ export function Layout() {
       document.removeEventListener("touchstart", onTouchStart);
       document.removeEventListener("touchend", onTouchEnd);
     };
-  }, [isMobile, sidebarOpen, setSidebarOpen]);
+  }, [isMobile, canOpenMobileSidebar, sidebarOpen, setSidebarOpen]);
 
   const updateMobileNavVisibility = useCallback((currentTop: number) => {
     const delta = currentTop - lastMainScrollTop.current;
@@ -416,6 +426,10 @@ export function Layout() {
     }
 
     const onScroll = () => {
+      if (isConferenceRoomRoute) {
+        setMobileNavVisible(true);
+        return;
+      }
       updateMobileNavVisibility(window.scrollY || document.documentElement.scrollTop || 0);
     };
 
@@ -425,7 +439,13 @@ export function Layout() {
     return () => {
       window.removeEventListener("scroll", onScroll);
     };
-  }, [isMobile, updateMobileNavVisibility]);
+  }, [isMobile, isConferenceRoomRoute, updateMobileNavVisibility]);
+
+  useEffect(() => {
+    if (isMobile && isConferenceRoomRoute) {
+      setMobileNavVisible(true);
+    }
+  }, [isMobile, isConferenceRoomRoute]);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -515,33 +535,11 @@ export function Layout() {
       <WorktreeBanner />
       <DevRestartBanner devServer={health?.devServer} />
       <div className={cn("min-h-0 flex-1", isMobile ? "w-full" : "flex overflow-clip")}>
-        {isMobile && sidebarOpen && (
-          <button
-            type="button"
-            className="fixed inset-0 z-40 bg-black/50"
-            onClick={() => setSidebarOpen(false)}
-            aria-label="Close sidebar"
-          />
-        )}
+        {isMobile && canOpenMobileSidebar ? (
+          <MobileNavGridMenu open={sidebarOpen} onOpenChange={setSidebarOpen} />
+        ) : null}
 
-        {isMobile ? (
-          <div
-            className={cn(
-              "fixed inset-y-0 left-0 z-50 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] transition-transform duration-100 ease-out",
-              sidebarOpen ? "translate-x-0" : "-translate-x-full"
-            )}
-          >
-            <div className="flex flex-1 min-h-0 overflow-hidden">
-              <div className="w-60 shrink-0 overflow-hidden">
-                {hasSecondarySidebar ? secondarySidebar : <Sidebar />}
-              </div>
-            </div>
-            <SidebarAccountMenu
-              deploymentMode={health?.deploymentMode}
-              version={health?.version}
-            />
-          </div>
-        ) : (
+        {!isMobile ? (
           <SidebarShell
             open={sidebarOpen}
             collapsed={collapsed}
@@ -560,7 +558,7 @@ export function Layout() {
               version={health?.version}
             />
           </SidebarShell>
-        )}
+        ) : null}
 
         {!isMobile && hasSecondarySidebar ? (
           <SecondarySidebar>{secondarySidebar}</SecondarySidebar>

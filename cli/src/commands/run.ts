@@ -92,16 +92,24 @@ export async function runCommand(opts: RunOptions): Promise<void> {
     p.log.step(`Starting ngrok tunnel to port ${listenPort}...`);
     try {
       const { startNgrokTunnel } = await import("./ngrok-tunnel.js");
+      const { applyNgrokDevEnvironment, formatNgrokDevSyncSummary, syncNgrokDevTargets } = await import(
+        "../lib/ngrok-dev-sync.js"
+      );
       const tunnel = await startNgrokTunnel(listenPort);
-      process.env.PAPERCLIP_PUBLIC_URL = tunnel.publicUrl;
-      process.env.PAPERCLIP_GITHUB_WEBHOOK_URL = tunnel.publicUrl;
-      // Remote adapters (cursor_phantom_agent) inject PAPERCLIP_API_URL into workers.
-      // Prefer the public tunnel over loopback PAPERCLIP_RUNTIME_API_URL (PHA-805).
-      process.env.PAPERCLIP_API_URL = tunnel.publicUrl;
+      applyNgrokDevEnvironment(tunnel.publicUrl);
       p.log.success(`ngrok public URL: ${pc.cyan(tunnel.publicUrl)}`);
       p.log.message(
         pc.dim("GitHub App manifest will use this URL for redirect + webhook callbacks."),
       );
+
+      const preSync = await syncNgrokDevTargets({
+        publicUrl: tunnel.publicUrl,
+        configPath,
+        log: (message) => p.log.message(pc.dim(message)),
+      });
+      if (preSync.hostnameAdded) {
+        p.log.message(pc.dim("Restart will apply the new allowed hostname after the server boots."));
+      }
 
       const stopTunnel = () => tunnel.stop();
       process.once("exit", stopTunnel);
@@ -113,6 +121,34 @@ export async function runCommand(opts: RunOptions): Promise<void> {
         stopTunnel();
         process.exit(0);
       });
+
+      p.log.step("Starting Paperclip server...");
+      const startedServer = await importServerEntry();
+
+      const postSync = await syncNgrokDevTargets({
+        publicUrl: tunnel.publicUrl,
+        configPath,
+        log: (message) => p.log.message(pc.dim(message)),
+      });
+      for (const line of formatNgrokDevSyncSummary(postSync)) {
+        if (line.startsWith("github: Updated")) {
+          p.log.success(line);
+        } else if (line.startsWith("github:") && postSync.github.failures > 0) {
+          p.log.warn(line);
+        } else {
+          p.log.message(pc.dim(line));
+        }
+      }
+
+      if (shouldGenerateBootstrapInviteAfterStart(config)) {
+        p.log.step("Generating bootstrap CEO invite");
+        await bootstrapCeoInvite({
+          config: configPath,
+          dbUrl: startedServer.databaseUrl,
+          baseUrl: resolveBootstrapInviteBaseUrl(config, startedServer),
+        });
+      }
+      return;
     } catch (err) {
       p.log.error(formatError(err));
       process.exit(1);

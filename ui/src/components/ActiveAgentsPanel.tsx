@@ -125,7 +125,7 @@ export function ActiveAgentsPanel({
           <p className="text-sm text-muted-foreground">{emptyMessage}</p>
         </div>
       ) : (
-        <div className={cn("grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4", gridClassName)}>
+        <div className={cn("grid grid-cols-2 gap-2 sm:gap-4 xl:grid-cols-4", gridClassName)}>
           {visibleRuns.map((run) => (
             <AgentRunCard
               key={run.id}
@@ -135,7 +135,7 @@ export function ActiveAgentsPanel({
               transcript={transcriptByRun.get(run.id) ?? EMPTY_TRANSCRIPT}
               hasOutput={hasOutputForRun(run.id)}
               isActive={isRunActive(run)}
-              className={cardClassName}
+              className={cn("h-[200px] sm:h-[280px] xl:h-[320px]", cardClassName)}
             />
           ))}
         </div>
@@ -170,13 +170,13 @@ const AgentRunCard = memo(function AgentRunCard({
 }) {
   return (
     <div className={cn(
-      "flex h-[320px] flex-col overflow-hidden rounded-xl border shadow-sm",
+      "flex flex-col overflow-hidden rounded-xl border shadow-sm",
       isActive
         ? "border-cyan-500/25 bg-cyan-500/[0.04] shadow-[0_16px_40px_rgba(6,182,212,0.08)]"
         : "border-border bg-background/70",
       className,
     )}>
-      <div className="border-b border-border/60 px-3 py-3">
+      <div className="border-b border-border/60 px-2.5 py-2 sm:px-3 sm:py-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -204,7 +204,7 @@ const AgentRunCard = memo(function AgentRunCard({
         </div>
 
         {run.issueId && (
-          <div className="mt-3 rounded-lg border border-border/60 bg-background/60 px-2.5 py-2 text-xs">
+          <div className="mt-2 rounded-lg border border-border/60 bg-background/60 px-2 py-1.5 text-xs sm:mt-3 sm:px-2.5 sm:py-2">
             <Link
               to={`/issues/${issue?.identifier ?? run.issueId}`}
               className={cn(
@@ -225,7 +225,7 @@ const AgentRunCard = memo(function AgentRunCard({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="hidden min-h-0 flex-1 overflow-y-auto p-2 sm:block sm:p-3">
         <RunChatSurface
           run={run}
           transcript={transcript}
