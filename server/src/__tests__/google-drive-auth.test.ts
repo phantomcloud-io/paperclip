@@ -32,7 +32,7 @@ describe("google-drive oauth config", () => {
     });
   });
 
-  it("builds authorization URL with drive.file and identity scopes", () => {
+  it("builds authorization URL with drive and identity scopes", () => {
     const url = buildGoogleDriveAuthorizationUrl({
       clientId: "client-id",
       redirectUri: "https://paperclip.test/api/companies/x/integrations/google/oauth/callback",
@@ -42,7 +42,7 @@ describe("google-drive oauth config", () => {
     expect(url).toContain("client_id=client-id");
     expect(url).toContain("access_type=offline");
     expect(url).toContain("prompt=consent");
-    expect(url).toContain(encodeURIComponent("https://www.googleapis.com/auth/drive.file"));
+    expect(url).toContain(encodeURIComponent("https://www.googleapis.com/auth/drive"));
     expect(url).toContain(encodeURIComponent("openid"));
     expect(url).toContain(encodeURIComponent("email"));
   });
@@ -84,7 +84,7 @@ describe("google-drive auth helpers", () => {
         access_token: "access-123",
         expires_in: 3600,
         refresh_token: "refresh-123",
-        scope: "https://www.googleapis.com/auth/drive.file",
+        scope: "https://www.googleapis.com/auth/drive",
       }),
     );
 
@@ -105,7 +105,7 @@ describe("google-drive auth helpers", () => {
       Response.json({
         access_token: "access-456",
         expires_in: 3600,
-        scope: "https://www.googleapis.com/auth/drive.file",
+        scope: "https://www.googleapis.com/auth/drive",
       }),
     );
 

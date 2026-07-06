@@ -1,4 +1,4 @@
-import { GOOGLE_DRIVE_FILE_SCOPE } from "@paperclipai/shared";
+import { GOOGLE_DRIVE_SCOPE } from "@paperclipai/shared";
 import type { GoogleDriveOAuthClientConfig } from "../auth/google-drive-oauth.js";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -108,7 +108,7 @@ export async function exchangeGoogleDriveAuthorizationCode(input: {
     accessToken: token.access_token,
     refreshToken: token.refresh_token?.trim() ?? null,
     expiresIn: token.expires_in,
-    scope: token.scope ?? GOOGLE_DRIVE_FILE_SCOPE,
+    scope: token.scope ?? GOOGLE_DRIVE_SCOPE,
   };
 }
 
@@ -134,7 +134,7 @@ export async function refreshGoogleDriveAccessToken(input: {
   return {
     accessToken: token.access_token,
     expiresIn: token.expires_in,
-    scope: token.scope ?? GOOGLE_DRIVE_FILE_SCOPE,
+    scope: token.scope ?? GOOGLE_DRIVE_SCOPE,
   };
 }
 

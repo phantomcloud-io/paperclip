@@ -1174,15 +1174,18 @@ export const INTEGRATION_DISPLAY_NAMES: Record<IntegrationProvider, string> = {
   google: "Google Drive",
 };
 
-/** v1 Google Drive OAuth scope — app-created or user-opened files only. */
+/** Per-file Drive scope (legacy v1 — superseded by {@link GOOGLE_DRIVE_SCOPE} for company connect). */
 export const GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+
+/** Full Google Drive scope — read/write shared drives and My Drive (company connect). */
+export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
 
 /** OpenID scopes so the connect callback can load the connected account email. */
 export const GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES = ["openid", "email"] as const;
 
 /** Full OAuth scope string for company Google Drive connect. */
 export const GOOGLE_DRIVE_OAUTH_SCOPE_STRING = [
-  GOOGLE_DRIVE_FILE_SCOPE,
+  GOOGLE_DRIVE_SCOPE,
   ...GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES,
 ].join(" ");
 

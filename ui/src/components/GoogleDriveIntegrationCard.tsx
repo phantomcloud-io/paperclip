@@ -181,8 +181,8 @@ export function GoogleDriveIntegrationCard({
             <div className="space-y-1">
               <h3 className="text-sm font-medium">Drive access level</h3>
               <p className="text-sm text-muted-foreground">
-                Uses <span className="font-mono">drive.file</span> — files the app creates or you
-                open with Paperclip.
+                Uses full <span className="font-mono">drive</span> scope — agents can access shared
+                drives and company folders (e.g. Marketing, Sales) for the connected account.
               </p>
             </div>
             <div
@@ -194,7 +194,7 @@ export function GoogleDriveIntegrationCard({
                 selected={driveAccess === "read"}
                 icon={Eye}
                 title="Read only"
-                description="Agents can read files Paperclip already has access to."
+                description="Agents can read files in the connected account's Drive and shared drives."
                 recommended
                 onSelect={() => setDriveAccess("read")}
               />
@@ -202,7 +202,7 @@ export function GoogleDriveIntegrationCard({
                 selected={driveAccess === "write"}
                 icon={Pencil}
                 title="Read & write"
-                description="Agents can create and update planning docs and artifacts in Drive."
+                description="Agents can read, create, and update files in Drive and shared drives."
                 onSelect={() => setDriveAccess("write")}
               />
             </div>
