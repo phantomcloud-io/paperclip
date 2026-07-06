@@ -59,6 +59,7 @@ import {
   workspaceOperations,
 } from "@paperclipai/db";
 import { conflict, HttpError, notFound } from "../errors.js";
+import { recordTerminalHeartbeatRunCogsMetric } from "../metrics/cogs-metrics-hooks.js";
 import { logger } from "../middleware/logger.js";
 import { publishLiveEvent } from "./live-events.js";
 import { getRunLogStore, type RunLogHandle } from "./run-log-store.js";
@@ -6228,6 +6229,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     if (updated) {
       if (isHeartbeatRunTerminalStatus(updated.status)) {
         clearHeartbeatRunRuntimeStatus(updated.id);
+        recordTerminalHeartbeatRunCogsMetric(updated);
       }
       publishLiveEvent({
         companyId: updated.companyId,
@@ -6265,6 +6267,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     if (updated) {
       if (isHeartbeatRunTerminalStatus(updated.status)) {
         clearHeartbeatRunRuntimeStatus(updated.id);
+        recordTerminalHeartbeatRunCogsMetric(updated);
       }
       publishLiveEvent({
         companyId: updated.companyId,
