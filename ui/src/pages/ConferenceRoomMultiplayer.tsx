@@ -525,12 +525,12 @@ function RoomMessageBubble({
 
   if (isCurrentUser) {
     return (
-      <div className="flex justify-end">
-        <div className="flex min-w-0 max-w-[85%] flex-col items-end">
+      <div className="flex w-full justify-end">
+        <div className="flex w-fit max-w-[85%] flex-col items-end">
           <div className="mb-1 px-1 text-xs text-muted-foreground">You</div>
           <div
             className={cn(
-              ROOM_BUBBLE_SHELL,
+              "w-fit max-w-full break-words px-4 py-2.5 text-sm leading-6",
               "rounded-[20px] rounded-br-md bg-[#2563EB] text-white",
             )}
           >
@@ -1629,6 +1629,24 @@ export function ConferenceRoomMultiplayer() {
   const postMessage = useMutation({
     mutationFn: async (body: string) => {
       if (!roomId) throw new Error("Conference Room is not ready");
+
+      const advisors = await conferenceRoomsApi.listAdvisors(roomId);
+      const mentionTargets = resolveSeatedAdvisorMentions(
+        body,
+        advisors.map((advisor) => ({ agentId: advisor.agentId, name: advisor.name })),
+      );
+
+      // @mentioned seated advisors get the fast stream lane — CEO should not answer for them.
+      if (mentionTargets.length > 0) {
+        const userMessage = await conferenceRoomsApi.postMessage(roomId, { body });
+        return {
+          accumulated: "",
+          userMessageId: userMessage.id,
+          body,
+          deferredToAdvisors: true as const,
+        };
+      }
+
       const controller = new AbortController();
       const fetchTimeout = setTimeout(() => controller.abort(), 130_000);
       const res = await fetch(`/api/conference-rooms/${encodeURIComponent(roomId)}/facilitator/stream`, {
@@ -1691,7 +1709,7 @@ export function ConferenceRoomMultiplayer() {
       setStreamingText("");
       setSending(false);
       setInFlightUserMessageId(null);
-      return { accumulated, userMessageId, body };
+      return { accumulated, userMessageId, body, deferredToAdvisors: false as const };
     },
     onMutate: () => {
       setSending(true);
@@ -1707,19 +1725,18 @@ export function ConferenceRoomMultiplayer() {
       setErrorText("");
       await invalidateRoom();
 
-      const advisors =
-        roomId != null
-          ? await queryClient.fetchQuery({
-              queryKey: ["conference-room-advisors", roomId],
-              queryFn: () => conferenceRoomsApi.listAdvisors(roomId),
-            })
-          : [];
+      const triggerMessageId = result.userMessageId;
+      if (!triggerMessageId || !roomId) return;
+
+      const advisors = await queryClient.fetchQuery({
+        queryKey: ["conference-room-advisors", roomId],
+        queryFn: () => conferenceRoomsApi.listAdvisors(roomId),
+      });
       const mentionTargets = resolveSeatedAdvisorMentions(
         body,
         advisors.map((advisor) => ({ agentId: advisor.agentId, name: advisor.name })),
       );
-      const triggerMessageId = result.userMessageId;
-      if (!triggerMessageId || mentionTargets.length === 0) return;
+      if (mentionTargets.length === 0) return;
 
       const limitedTargets = mentionTargets.slice(0, MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM);
       if (mentionTargets.length > limitedTargets.length) {

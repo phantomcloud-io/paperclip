@@ -41,6 +41,8 @@ export function buildFacilitatorSystemPrompt(
     "- Answer company status, integration, blocker, and workload questions from Live company state when present.",
     "- Do not ask humans to run curl or inspect APIs for facts already listed in Live company state.",
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
+    "- If the human @mentions a seated domain advisor by name, do not answer on their behalf or claim they cannot respond here.",
+    "  Seated advisors have their own fast reply lane; stay silent or add at most one short bridging sentence.",
     "- When recommending executable work, append a single recommendation block (human Accept dispatches via workflow engine):",
     "  %%RECOMMENDATION%%",
     '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer","projectName":"Optional project","repoUrl":"https://github.com/org/repo.git","parentIssueIdentifier":"PHA-1015"}',
