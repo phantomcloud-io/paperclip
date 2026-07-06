@@ -55,7 +55,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { ArrowDown, Ban, Briefcase, CheckCircle2, ChevronLeft, CircleDot, PanelRight } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ArrowDown, AtSign, Ban, Briefcase, CheckCircle2, ChevronLeft, CircleDot, PanelRight } from "lucide-react";
+
+type SeatedRoomAgent = {
+  agentId: string;
+  name: string;
+  title: string | null;
+  role: string;
+  icon: string | null;
+  kind: "facilitator" | "advisor";
+};
 
 function initialsForName(name: string) {
   const parts = name.trim().split(/\s+/);
@@ -292,6 +302,186 @@ function ConferenceRoomInviteMenu({
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function ConferenceRoomHumanPresenceChip({
+  participant,
+}: {
+  participant: RoomPresenceParticipant;
+}) {
+  const label = presenceLabel(participant);
+  return (
+    <div
+      className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
+      title={label}
+    >
+      <Avatar size="sm" className="size-5">
+        {participant.image ? <AvatarImage src={participant.image} alt={label} /> : null}
+        <AvatarFallback className="text-[10px]">{initialsForName(label)}</AvatarFallback>
+      </Avatar>
+      <span className="max-w-[8rem] truncate text-xs text-foreground">{label}</span>
+      <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+    </div>
+  );
+}
+
+function ConferenceRoomSeatedAgentChip({
+  agent,
+  compact,
+  canManage,
+  removePending,
+  onMention,
+  onRemove,
+}: {
+  agent: SeatedRoomAgent;
+  compact?: boolean;
+  canManage: boolean;
+  removePending: boolean;
+  onMention: (name: string) => void;
+  onRemove: (agentId: string) => void;
+}) {
+  const label = agent.kind === "facilitator" ? "CEO" : agent.name;
+  const profile = [agent.title, agent.role !== "ceo" ? agent.role : null].filter(Boolean).join(" · ");
+
+  if (agent.kind === "facilitator") {
+    return (
+      <div
+        className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
+        title="CEO facilitator — always seated"
+      >
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-background">
+          <AgentIcon icon={agent.icon} className="size-3.5 text-muted-foreground" />
+        </span>
+        <span className="max-w-[8rem] truncate text-xs font-medium text-foreground">{label}</span>
+      </div>
+    );
+  }
+
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2 text-left transition-colors hover:bg-accent/50",
+            compact && "min-h-9",
+          )}
+          aria-label={`${agent.name} advisor options`}
+        >
+          <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-background">
+            <AgentIcon icon={agent.icon} className="size-3.5 text-muted-foreground" />
+          </span>
+          <span className="max-w-[8rem] truncate text-xs text-foreground">{agent.name}</span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-64 p-3">
+        <div className="space-y-3">
+          <div>
+            <p className="text-sm font-medium">{agent.name}</p>
+            {profile ? <p className="text-xs text-muted-foreground">{profile}</p> : null}
+            <p className="mt-1 text-xs text-muted-foreground">Seated advisor — mention to ask for input.</p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={cn("w-full justify-start", compact && "min-h-11")}
+            onClick={() => onMention(agent.name)}
+          >
+            <AtSign className="mr-1.5 h-3.5 w-3.5" />
+            Mention in chat
+          </Button>
+          {canManage ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={cn(
+                "w-full justify-start text-destructive hover:text-destructive",
+                compact && "min-h-11",
+              )}
+              disabled={removePending}
+              onClick={() => {
+                if (!window.confirm(`Remove ${agent.name} from this room?`)) return;
+                onRemove(agent.agentId);
+              }}
+            >
+              {removePending ? "Removing…" : "Remove from room"}
+            </Button>
+          ) : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function ConferenceRoomInThisRoomSection({
+  presentParticipants,
+  seatedAgents,
+  compact,
+  canManageAdvisors,
+  removeAdvisorPending,
+  removingAdvisorId,
+  invite,
+  onMentionAdvisor,
+  onRemoveAdvisor,
+}: {
+  presentParticipants: RoomPresenceParticipant[];
+  seatedAgents: SeatedRoomAgent[];
+  compact?: boolean;
+  canManageAdvisors: boolean;
+  removeAdvisorPending: boolean;
+  removingAdvisorId: string | null;
+  invite?: ConferenceRoomInviteMenuProps | null;
+  onMentionAdvisor: (name: string) => void;
+  onRemoveAdvisor: (agentId: string) => void;
+}) {
+  const advisorCount = seatedAgents.filter((agent) => agent.kind === "advisor").length;
+  const hasFacilitator = seatedAgents.some((agent) => agent.kind === "facilitator");
+  const presenceSummary = [
+    presentParticipants.length > 0
+      ? `${presentParticipants.length} here now`
+      : "No humans connected",
+    hasFacilitator || advisorCount > 0
+      ? [
+          hasFacilitator ? "CEO seated" : null,
+          advisorCount > 0 ? `${advisorCount} advisor${advisorCount === 1 ? "" : "s"}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <div className="border-b border-border px-4 py-3">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-sm font-semibold">In this room</h2>
+        {invite ? <ConferenceRoomInviteMenu {...invite} /> : null}
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">{presenceSummary}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="People and agents in this room">
+        {presentParticipants.map((participant) => (
+          <ConferenceRoomHumanPresenceChip key={participant.userId} participant={participant} />
+        ))}
+        {seatedAgents.map((agent) => (
+          <ConferenceRoomSeatedAgentChip
+            key={agent.agentId}
+            agent={agent}
+            compact={compact}
+            canManage={canManageAdvisors}
+            removePending={removeAdvisorPending && removingAdvisorId === agent.agentId}
+            onMention={onMentionAdvisor}
+            onRemove={onRemoveAdvisor}
+          />
+        ))}
+        {presentParticipants.length === 0 && seatedAgents.length === 0 ? (
+          <p className="text-xs text-muted-foreground">Open the room on another account to see presence.</p>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
@@ -826,6 +1016,12 @@ function ConferenceRoomProposalDetail({
 
 function ConferenceRoomSideRail({
   presentParticipants,
+  seatedAgents,
+  canManageAdvisors,
+  removeAdvisorPending,
+  removingAdvisorId,
+  onMentionAdvisor,
+  onRemoveAdvisor,
   proposals,
   proposalTitle,
   proposalBody,
@@ -856,6 +1052,12 @@ function ConferenceRoomSideRail({
   invite,
 }: {
   presentParticipants: RoomPresenceParticipant[];
+  seatedAgents: SeatedRoomAgent[];
+  canManageAdvisors: boolean;
+  removeAdvisorPending: boolean;
+  removingAdvisorId: string | null;
+  onMentionAdvisor: (name: string) => void;
+  onRemoveAdvisor: (agentId: string) => void;
   proposals: ProposalWithDecision[];
   proposalTitle: string;
   proposalBody: string;
@@ -988,54 +1190,17 @@ function ConferenceRoomSideRail({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="border-b border-border px-4 py-3">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold">In this room</h2>
-          {invite ? <ConferenceRoomInviteMenu {...invite} /> : null}
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {presentParticipants.length > 0
-            ? `${presentParticipants.length} here now`
-            : "No one connected yet"}
-        </p>
-        <div
-          className="mt-2 flex flex-wrap items-center gap-1.5"
-          aria-label="Currently in the room"
-        >
-          {presentParticipants.length === 0 ? (
-            <p className="text-xs text-muted-foreground">
-              Open the room on another account to see presence.
-            </p>
-          ) : (
-            presentParticipants.map((participant) => {
-              const label = presenceLabel(participant);
-              return (
-                <div
-                  key={participant.userId}
-                  className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
-                  title={label}
-                >
-                  <Avatar size="sm" className="size-5">
-                    {participant.image ? (
-                      <AvatarImage src={participant.image} alt={label} />
-                    ) : null}
-                    <AvatarFallback className="text-[10px]">
-                      {initialsForName(label)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <span className="max-w-[8rem] truncate text-xs text-foreground">
-                    {label}
-                  </span>
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-                    aria-hidden
-                  />
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
+      <ConferenceRoomInThisRoomSection
+        presentParticipants={presentParticipants}
+        seatedAgents={seatedAgents}
+        compact={compact}
+        canManageAdvisors={canManageAdvisors}
+        removeAdvisorPending={removeAdvisorPending}
+        removingAdvisorId={removingAdvisorId}
+        invite={invite}
+        onMentionAdvisor={onMentionAdvisor}
+        onRemoveAdvisor={onRemoveAdvisor}
+      />
 
       <ConferenceRoomTopicCard topic={roomTopic} />
 
@@ -1268,6 +1433,8 @@ export function ConferenceRoomMultiplayer() {
     enabled: Boolean(selectedCompanyId),
   });
   const canInviteConsultant = membersAccessQuery.data?.access.canInviteUsers === true;
+  const canManageAdvisors = membersAccessQuery.data?.access.canManageMembers === true;
+  const [removingAdvisorId, setRemovingAdvisorId] = useState<string | null>(null);
 
   const invalidateRoom = useCallback(async () => {
     if (!roomId) return;
@@ -1606,6 +1773,27 @@ export function ConferenceRoomMultiplayer() {
     onError: (err: Error) => setErrorText(err.message),
   });
 
+  const removeAdvisor = useMutation({
+    mutationFn: (agentId: string) => conferenceRoomsApi.removeAdvisor(roomId!, agentId),
+    onMutate: (agentId) => {
+      setRemovingAdvisorId(agentId);
+    },
+    onSuccess: async () => {
+      setStatusText("Advisor removed from room");
+      setErrorText("");
+      await invalidateRoom();
+    },
+    onError: (err: Error) => setErrorText(err.message),
+    onSettled: () => {
+      setRemovingAdvisorId(null);
+    },
+  });
+
+  const mentionAdvisorInComposer = useCallback((name: string) => {
+    const token = `@${name.trim()} `;
+    setInput((current) => (current.trim() ? `${current.trimEnd()} ${token}` : token));
+  }, []);
+
   const createConsultantInvite = useMutation({
     mutationFn: () => accessApi.createConsultantInvite(selectedCompanyId!),
     onSuccess: async (invite) => {
@@ -1816,6 +2004,38 @@ export function ConferenceRoomMultiplayer() {
   const facilitatorAgentIcon = facilitatorAgentId
     ? agentIconById.get(facilitatorAgentId) ?? null
     : null;
+  const seatedRoomAgents = useMemo(() => {
+    const agents: SeatedRoomAgent[] = [];
+    if (facilitatorAgentId) {
+      const facilitator = companyAgents.find((agent) => agent.id === facilitatorAgentId);
+      agents.push({
+        agentId: facilitatorAgentId,
+        name: facilitator?.name ?? agentNameById.get(facilitatorAgentId) ?? "CEO",
+        title: facilitator?.title ?? null,
+        role: facilitator?.role ?? "ceo",
+        icon: facilitatorAgentIcon,
+        kind: "facilitator",
+      });
+    }
+    for (const advisor of seatedAdvisors) {
+      agents.push({
+        agentId: advisor.agentId,
+        name: advisor.name,
+        title: advisor.title,
+        role: advisor.role,
+        icon: agentIconById.get(advisor.agentId) ?? null,
+        kind: "advisor",
+      });
+    }
+    return agents;
+  }, [
+    facilitatorAgentId,
+    facilitatorAgentIcon,
+    companyAgents,
+    agentNameById,
+    seatedAdvisors,
+    agentIconById,
+  ]);
   const roomTitle = roomQuery.data?.title ?? "Conference Room";
   const roomSubtitle = useMemo(() => {
     const parts = [`${members.length} member${members.length === 1 ? "" : "s"}`];
@@ -2143,6 +2363,12 @@ export function ConferenceRoomMultiplayer() {
             <ConferenceRoomSideRail
               compact
               presentParticipants={presentParticipants}
+              seatedAgents={seatedRoomAgents}
+              canManageAdvisors={canManageAdvisors}
+              removeAdvisorPending={removeAdvisor.isPending}
+              removingAdvisorId={removingAdvisorId}
+              onMentionAdvisor={mentionAdvisorInComposer}
+              onRemoveAdvisor={(agentId) => removeAdvisor.mutate(agentId)}
               proposals={proposals}
               proposalTitle={proposalTitle}
               proposalBody={proposalBody}
@@ -2180,6 +2406,12 @@ export function ConferenceRoomMultiplayer() {
       <aside className="hidden h-full min-h-0 w-[min(360px,30vw)] shrink-0 flex-col border-l border-border lg:flex">
         <ConferenceRoomSideRail
           presentParticipants={presentParticipants}
+          seatedAgents={seatedRoomAgents}
+          canManageAdvisors={canManageAdvisors}
+          removeAdvisorPending={removeAdvisor.isPending}
+          removingAdvisorId={removingAdvisorId}
+          onMentionAdvisor={mentionAdvisorInComposer}
+          onRemoveAdvisor={(agentId) => removeAdvisor.mutate(agentId)}
           proposals={proposals}
           proposalTitle={proposalTitle}
           proposalBody={proposalBody}
