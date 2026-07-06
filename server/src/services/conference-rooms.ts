@@ -261,7 +261,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     }
 
     const activeAdvisors = await listActiveAdvisorParticipants(room.id);
-    if (activeAdvisors.length >= MAX_ROOM_ADVISOR_PARTICANTS) {
+    if (activeAdvisors.length >= MAX_ROOM_ADVISOR_PARTICIPANTS) {
       throw unprocessable(
         `At most ${MAX_ROOM_ADVISOR_PARTICIPANTS} advisors can be seated in this room`,
       );
