@@ -1125,6 +1125,15 @@ export {
 } from "./validators/conference-room.js";
 
 export {
+  parseRoomRecommendation,
+  readRoomRecommendation,
+  splitStreamingFacilitatorContent,
+  stripFacilitatorActionSignals,
+  type RoomRecommendationPayload,
+  type RoomRecommendationRecord,
+} from "./conference-room-recommendations.js";
+
+export {
   credentialRefSchema,
   createCompanyIntegrationSchema,
   updateCompanyIntegrationSchema,

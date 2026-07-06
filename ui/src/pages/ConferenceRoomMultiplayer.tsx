@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { Proposal, RoomMessage, RoomPresenceParticipant } from "@paperclipai/shared";
+import {
+  readRoomRecommendation,
+  splitStreamingFacilitatorContent,
+  type Proposal,
+  type RoomMessage,
+  type RoomPresenceParticipant,
+} from "@paperclipai/shared";
 import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { conferenceRoomsApi } from "../api/conferenceRooms";
@@ -17,7 +23,7 @@ import { queryKeys } from "../lib/queryKeys";
 import { cn, formatDateTime } from "../lib/utils";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { useToast } from "../context/ToastContext";
-import { UserPlus, CheckCircle2, Ban, Briefcase } from "lucide-react";
+import { UserPlus, CheckCircle2, Ban, Briefcase, Copy, Check } from "lucide-react";
 
 function initialsForName(name: string) {
   const parts = name.trim().split(/\s+/);
@@ -33,6 +39,138 @@ type ProposalWithDecision = Proposal & { decisionId?: string | null };
 const MARKDOWN_CLASS =
   "max-w-full overflow-visible [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_pre]:max-w-full [&_pre]:overflow-x-auto";
 
+function RoomMessageCopyButton({
+  text,
+  onCopyError,
+}: {
+  text: string;
+  onCopyError: (message: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <button
+      type="button"
+      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+      title="Copy message"
+      aria-label="Copy message"
+      onClick={() => {
+        void copyTextToClipboard(text).then(() => {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2000);
+        }).catch((error) => {
+          onCopyError(error instanceof Error ? error.message : "Unable to copy message");
+        });
+      }}
+    >
+      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+    </button>
+  );
+}
+
+type RoomRecommendationView = {
+  title: string;
+  description?: string;
+  assigneeAgentName?: string;
+  assigneeRole?: string;
+  status: "pending" | "accepted" | "dismissed";
+  issueIdentifier?: string;
+};
+
+function RoomRecommendationCard({
+  recommendation,
+  onAccept,
+  onDismiss,
+  busy,
+  preview = false,
+}: {
+  recommendation: RoomRecommendationView;
+  onAccept?: () => void;
+  onDismiss?: () => void;
+  busy?: boolean;
+  preview?: boolean;
+}) {
+  if (recommendation.status === "accepted") {
+    return (
+      <div className="mt-2 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
+        <div className="font-medium text-emerald-700 dark:text-emerald-400">Accepted</div>
+        {recommendation.issueIdentifier ? (
+          <div className="text-muted-foreground">→ {recommendation.issueIdentifier}</div>
+        ) : null}
+      </div>
+    );
+  }
+  if (recommendation.status === "dismissed") {
+    return (
+      <div className="mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+        Recommendation dismissed
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-2 rounded-md border border-primary/25 bg-primary/5 px-3 py-2">
+      <div className="mb-1 text-xs font-medium">Recommendation</div>
+      <div className="text-sm font-medium">{recommendation.title}</div>
+      {recommendation.description ? (
+        <div className="mt-1 text-xs text-muted-foreground">{recommendation.description}</div>
+      ) : null}
+      {recommendation.assigneeAgentName ? (
+        <div className="mt-1 text-xs text-muted-foreground">
+          Suggested: {recommendation.assigneeAgentName}
+        </div>
+      ) : null}
+      {preview ? null : (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Button size="sm" disabled={busy} onClick={onAccept}>
+            Accept
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={onDismiss}>
+            Dismiss
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RoomRecommendationLoadingCard() {
+  return (
+    <div
+      className="mt-2 rounded-md border border-primary/25 bg-primary/5 px-3 py-2"
+      aria-label="Preparing recommendation"
+    >
+      <div className="mb-2 text-xs font-medium text-muted-foreground">Recommendation</div>
+      <div className="space-y-2">
+        <div className="h-3.5 w-2/3 animate-pulse rounded bg-muted" />
+        <div className="h-3 w-full animate-pulse rounded bg-muted/80" />
+        <div className="h-3 w-4/5 animate-pulse rounded bg-muted/80" />
+      </div>
+    </div>
+  );
+}
+
+function CeoTypingDots() {
+  return (
+    <span className="typing-dots" aria-label="CEO is responding">
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+function ceoReplyForUserMessage(messages: RoomMessage[], userMessageId: string | null): RoomMessage | null {
+  if (!userMessageId) return null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.authorType !== "agent") continue;
+    const inReplyTo = (message.metadata as { inReplyToRoomMessageId?: string } | null)?.inReplyToRoomMessageId;
+    if (inReplyTo === userMessageId) return message;
+  }
+  return null;
+}
+
 export function ConferenceRoomMultiplayer() {
   const { selectedCompanyId } = useCompany();
   const { setBreadcrumbs } = useBreadcrumbs();
@@ -44,9 +182,9 @@ export function ConferenceRoomMultiplayer() {
   const [inviteUserId, setInviteUserId] = useState("");
   const [errorText, setErrorText] = useState("");
   const [statusText, setStatusText] = useState("");
-  const [optimisticMessage, setOptimisticMessage] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState("");
   const [sending, setSending] = useState(false);
+  const [inFlightUserMessageId, setInFlightUserMessageId] = useState<string | null>(null);
   const [presentParticipants, setPresentParticipants] = useState<RoomPresenceParticipant[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const liveSourceRef = useRef<EventSource | null>(null);
@@ -213,7 +351,7 @@ export function ConferenceRoomMultiplayer() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messagesQuery.data?.length]);
+  }, [messagesQuery.data?.length, streamingText, sending]);
 
   const postMessage = useMutation({
     mutationFn: async (body: string) => {
@@ -240,7 +378,7 @@ export function ConferenceRoomMultiplayer() {
         throw new Error(message);
       }
 
-      setStatusText("CEO is responding…");
+      setSending(true);
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
@@ -260,11 +398,15 @@ export function ConferenceRoomMultiplayer() {
             type?: string;
             text?: string;
             message?: string;
+            userMessageId?: string;
           };
-          if (event.type === "chunk" && event.text) {
+          if (event.type === "start" && event.userMessageId) {
+            setInFlightUserMessageId(event.userMessageId);
+          } else if (event.type === "chunk" && event.text) {
             accumulated += event.text;
             setStreamingText(accumulated);
-            setStatusText("");
+          } else if (event.type === "done") {
+            setSending(false);
           } else if (event.type === "error") {
             throw new Error(event.message || "CEO could not respond");
           }
@@ -272,27 +414,28 @@ export function ConferenceRoomMultiplayer() {
       }
 
       setStreamingText("");
-      setStatusText("");
+      setSending(false);
+      setInFlightUserMessageId(null);
       return accumulated;
     },
-    onMutate: (body: string) => {
-      setOptimisticMessage(body);
+    onMutate: () => {
       setSending(true);
       setStreamingText("");
+      setInFlightUserMessageId(null);
       setErrorText("");
-      setStatusText("Connecting…");
     },
     onSuccess: async () => {
-      setOptimisticMessage(null);
       setSending(false);
+      setStreamingText("");
+      setInFlightUserMessageId(null);
       setInput("");
       setErrorText("");
       await invalidateRoom();
     },
     onError: (err: Error) => {
-      setOptimisticMessage(null);
       setSending(false);
       setStreamingText("");
+      setInFlightUserMessageId(null);
       setStatusText("");
       setErrorText(err.message);
     },
@@ -383,6 +526,33 @@ export function ConferenceRoomMultiplayer() {
     onError: (err: Error) => setErrorText(err.message),
   });
 
+  const acceptRecommendation = useMutation({
+    mutationFn: (messageId: string) =>
+      conferenceRoomsApi.acceptRecommendation(roomId!, messageId),
+    onSuccess: async (result) => {
+      setStatusText(
+        `Accepted → ${result.issue.identifier ?? result.issue.id.slice(0, 8)} (agent waking)`,
+      );
+      setErrorText("");
+      await invalidateRoom();
+    },
+    onError: (err: Error) => setErrorText(err.message),
+  });
+
+  const dismissRecommendation = useMutation({
+    mutationFn: (messageId: string) =>
+      conferenceRoomsApi.dismissRecommendation(roomId!, messageId),
+    onSuccess: async () => {
+      setStatusText("Recommendation dismissed");
+      setErrorText("");
+      await invalidateRoom();
+    },
+    onError: (err: Error) => setErrorText(err.message),
+  });
+
+  const recommendationBusy =
+    acceptRecommendation.isPending || dismissRecommendation.isPending;
+
   const messages: RoomMessage[] = messagesQuery.data ?? [];
   const proposals: ProposalWithDecision[] = proposalsQuery.data ?? [];
   const members = roomQuery.data?.members ?? [];
@@ -408,15 +578,29 @@ export function ConferenceRoomMultiplayer() {
     [participants, currentUserId, userLabelMap],
   );
 
-  const optimisticAuthorLabel = useMemo(
-    () => formatAssigneeUserLabel(currentUserId, currentUserId, userLabelMap) ?? "You",
-    [currentUserId, userLabelMap],
-  );
-
   const inviteCandidates = useMemo(() => {
     const inRoom = new Set(members.map((member) => member.userId));
     return directoryUsers.filter((entry) => entry.principalId && !inRoom.has(entry.principalId));
   }, [directoryUsers, members]);
+
+  const persistedCeoReply = useMemo(
+    () => ceoReplyForUserMessage(messages, inFlightUserMessageId),
+    [messages, inFlightUserMessageId],
+  );
+
+  const showStreamingCeoBubble =
+    !persistedCeoReply && (sending || streamingText.length > 0);
+
+  const streamingFacilitatorContent = useMemo(
+    () => splitStreamingFacilitatorContent(streamingText),
+    [streamingText],
+  );
+
+  useEffect(() => {
+    if (!persistedCeoReply) return;
+    setStreamingText("");
+    setInFlightUserMessageId(null);
+  }, [persistedCeoReply]);
 
   if (!selectedCompanyId) {
     return (
@@ -507,44 +691,85 @@ export function ConferenceRoomMultiplayer() {
               <p className="text-sm text-destructive">
                 {(messagesQuery.error as Error).message || "Failed to load conversation"}
               </p>
-            ) : messages.length === 0 && !optimisticMessage ? (
+            ) : messages.length === 0 && !sending ? (
               <p className="text-sm text-muted-foreground">
                 No messages yet. Invite a company member and start the discussion.
               </p>
             ) : (
               <>
-              {messages.map((message) => (
+              {messages.map((message) => {
+                const recommendation = readRoomRecommendation(message.metadata);
+                return (
                 <div key={message.id} className="flex justify-start">
                   <div
                     className={cn(
-                      "min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm",
+                      "group min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm",
                     )}
                   >
-                    <div className="mb-1 text-xs text-muted-foreground">
-                      {authorLabelForMessage(message)}
-                      {" · "}
-                      {formatDateTime(message.createdAt)}
+                    <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="min-w-0 truncate">
+                        {authorLabelForMessage(message)}
+                        {" · "}
+                        {formatDateTime(message.createdAt)}
+                      </span>
+                      <RoomMessageCopyButton
+                        text={message.body}
+                        onCopyError={(body) =>
+                          pushToast({ title: "Copy failed", body, tone: "error" })
+                        }
+                      />
                     </div>
                     <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
+                    {recommendation ? (
+                      <RoomRecommendationCard
+                        recommendation={recommendation}
+                        busy={recommendationBusy}
+                        onAccept={() => acceptRecommendation.mutate(message.id)}
+                        onDismiss={() => dismissRecommendation.mutate(message.id)}
+                      />
+                    ) : null}
                   </div>
                 </div>
-              ))}
-              {optimisticMessage ? (
+              );
+              })}
+              {showStreamingCeoBubble ? (
                 <div className="flex justify-start">
-                  <div className="min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm">
-                    <div className="mb-1 text-xs text-muted-foreground">{optimisticAuthorLabel} · now</div>
-                    <MarkdownBody className={MARKDOWN_CLASS}>{optimisticMessage}</MarkdownBody>
-                  </div>
-                </div>
-              ) : null}
-              {streamingText || (sending && statusText) ? (
-                <div className="flex justify-start">
-                  <div className="min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm">
-                    <div className="mb-1 text-xs text-muted-foreground">CEO · responding</div>
+                  <div className="group min-w-0 max-w-[85%] break-words rounded-2xl border border-border bg-card px-3 py-2 text-sm">
+                    <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="min-w-0 truncate">
+                        CEO · {streamingText ? "now" : "responding"}
+                      </span>
+                      {streamingText ? (
+                        <RoomMessageCopyButton
+                          text={streamingFacilitatorContent.displayBody}
+                          onCopyError={(body) =>
+                            pushToast({ title: "Copy failed", body, tone: "error" })
+                          }
+                        />
+                      ) : null}
+                    </div>
                     {streamingText ? (
-                      <MarkdownBody className={MARKDOWN_CLASS}>{streamingText}</MarkdownBody>
+                      <>
+                        {streamingFacilitatorContent.displayBody ? (
+                          <MarkdownBody className={MARKDOWN_CLASS}>
+                            {streamingFacilitatorContent.displayBody}
+                          </MarkdownBody>
+                        ) : null}
+                        {streamingFacilitatorContent.recommendationLoading ? (
+                          <RoomRecommendationLoadingCard />
+                        ) : null}
+                        {streamingFacilitatorContent.streamingRecommendation ? (
+                          <RoomRecommendationCard
+                            preview
+                            recommendation={{
+                              ...streamingFacilitatorContent.streamingRecommendation,
+                              status: "pending",
+                            }}
+                          />
+                        ) : null}
+                      </>
                     ) : (
-                      <p className="text-sm text-muted-foreground">{statusText || "CEO is responding…"}</p>
+                      <CeoTypingDots />
                     )}
                   </div>
                 </div>
@@ -555,7 +780,7 @@ export function ConferenceRoomMultiplayer() {
           </div>
         </div>
 
-        {(errorText || statusText) && (
+        {errorText || (statusText && !sending && !streamingText) ? (
           <div className="border-t border-border px-4 py-2 text-xs">
             {errorText ? (
               <span className="text-destructive">{errorText}</span>
@@ -563,7 +788,7 @@ export function ConferenceRoomMultiplayer() {
               <span className="text-muted-foreground">{statusText}</span>
             )}
           </div>
-        )}
+        ) : null}
 
         <div className="border-t border-border p-3">
           <ChatComposer
@@ -574,6 +799,8 @@ export function ConferenceRoomMultiplayer() {
               if (!body || !roomId || sending || postMessage.isPending) return;
               postMessage.mutate(body);
             }}
+            submitKey="enter"
+            submitting={sending || postMessage.isPending}
             disabled={!roomId || sending || postMessage.isPending}
             placeholder="Message the room…"
           />

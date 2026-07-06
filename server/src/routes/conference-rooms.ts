@@ -13,8 +13,9 @@ import {
   submitProposalApprovalSchema,
   updateProposalSchema,
   type RoomPresenceParticipant,
+  type DeploymentMode,
 } from "@paperclipai/shared";
-import type { DeploymentMode } from "@paperclipai/shared";
+import { z } from "zod";
 import { companyStateService } from "../services/company-state.js";
 import { conferenceRoomService } from "../services/conference-rooms.js";
 import { modelProviderService } from "../services/model-providers.js";
@@ -23,6 +24,7 @@ import {
   buildFacilitatorSystemPrompt,
   stripFacilitatorActionSignals,
 } from "../services/conference-room-facilitator-stream.js";
+import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import { heartbeatService, type HeartbeatServiceOptions } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -31,6 +33,12 @@ import { joinRoomPresence, leaveRoomPresence } from "../services/room-presence.j
 import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { notFound } from "../errors.js";
 import type { Response } from "express";
+
+const acceptRoomRecommendationSchema = z.object({
+  title: z.string().trim().min(1).optional(),
+  description: z.string().trim().optional(),
+  assigneeAgentId: z.string().uuid().optional(),
+});
 
 type CompressionResponse = Response & {
   flush?: () => void;
@@ -279,13 +287,19 @@ export function conferenceRoomRoutes(
     const finalize = async (errorMessage?: string) => {
       clearTimeout(llmTimeout);
       releaseSlot();
-      const cleanedResponse = stripFacilitatorActionSignals(fullResponse);
+      const strippedActions = stripFacilitatorActionSignals(fullResponse);
+      const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
+      const cleanedResponse = cleanedBody;
       let assistantMessageId: string | null = null;
-      if (cleanedResponse) {
+      if (cleanedResponse || recommendation) {
         try {
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
-            { body: cleanedResponse, inReplyToRoomMessageId: userMessage.id },
+            {
+              body: cleanedResponse || recommendation?.title || "",
+              inReplyToRoomMessageId: userMessage.id,
+              recommendation,
+            },
             actor,
           );
           assistantMessageId = assistantMessage.id;
@@ -327,6 +341,27 @@ export function conferenceRoomRoutes(
       const message = err instanceof Error ? err.message : "Facilitator stream failed";
       await finalize(message);
     }
+  });
+
+  router.post("/conference-rooms/:roomId/messages/:messageId/recommendation/accept", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const messageId = req.params.messageId as string;
+    const body = acceptRoomRecommendationSchema.parse(req.body ?? {});
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    const result = await service.acceptRoomRecommendation(roomId, messageId, body, actor);
+    res.json(result);
+  });
+
+  router.post("/conference-rooms/:roomId/messages/:messageId/recommendation/dismiss", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const messageId = req.params.messageId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    const result = await service.dismissRoomRecommendation(roomId, messageId, actor);
+    res.json(result);
   });
 
   router.post("/conference-rooms/:roomId/agent-messages", async (req, res) => {

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, isNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -28,6 +28,12 @@ import { CONFERENCE_ROOM_MESSAGE_WAKE_REASON } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
+import {
+  readRoomRecommendation,
+  type RoomRecommendationPayload,
+  type RoomRecommendationRecord,
+} from "./conference-room-recommendations.js";
+import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
 import { publishRoomLiveEvent } from "./room-live-events.js";
 
 type ConferenceRoomWakeup = (
@@ -463,10 +469,80 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     return ceo;
   }
 
+  async function resolveRecommendationAssignee(
+    companyId: string,
+    recommendation: RoomRecommendationPayload,
+    overrideAssigneeAgentId?: string | null,
+  ) {
+    if (overrideAssigneeAgentId) {
+      const agent = await db
+        .select({ id: agents.id, companyId: agents.companyId, status: agents.status })
+        .from(agents)
+        .where(eq(agents.id, overrideAssigneeAgentId))
+        .then((rows) => rows[0] ?? null);
+      if (agent && agent.companyId === companyId && agent.status !== "terminated") {
+        return agent.id;
+      }
+      throw unprocessable("Assignee agent is not active in this company");
+    }
+
+    if (recommendation.assigneeAgentId) {
+      const agent = await db
+        .select({ id: agents.id, companyId: agents.companyId, status: agents.status })
+        .from(agents)
+        .where(eq(agents.id, recommendation.assigneeAgentId))
+        .then((rows) => rows[0] ?? null);
+      if (agent && agent.companyId === companyId && agent.status !== "terminated") {
+        return agent.id;
+      }
+    }
+
+    if (recommendation.assigneeAgentName) {
+      const byName = await db
+        .select({ id: agents.id })
+        .from(agents)
+        .where(
+          and(
+            eq(agents.companyId, companyId),
+            ilike(agents.name, recommendation.assigneeAgentName),
+          ),
+        )
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+      if (byName) return byName.id;
+    }
+
+    if (recommendation.assigneeRole) {
+      const byRole = await db
+        .select({ id: agents.id })
+        .from(agents)
+        .where(and(eq(agents.companyId, companyId), eq(agents.role, recommendation.assigneeRole)))
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+      if (byRole) return byRole.id;
+    }
+
+    const engineer = await db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(and(eq(agents.companyId, companyId), eq(agents.role, "engineer")))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (engineer) return engineer.id;
+
+    throw unprocessable(
+      "Recommendation has no resolvable assignee — specify assigneeAgentId or assigneeAgentName",
+    );
+  }
+
   async function persistAgentRoomMessage(
     room: typeof rooms.$inferSelect,
     agentId: string,
-    data: { body: string; inReplyToRoomMessageId?: string | null },
+    data: {
+      body: string;
+      inReplyToRoomMessageId?: string | null;
+      extraMetadata?: Record<string, unknown> | null;
+    },
     actor: ActorContext,
   ) {
     if (data.inReplyToRoomMessageId) {
@@ -479,10 +555,12 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       if (existing) return existing;
     }
 
-    const metadata =
-      data.inReplyToRoomMessageId != null
+    const metadata: Record<string, unknown> = {
+      ...(data.inReplyToRoomMessageId != null
         ? { inReplyToRoomMessageId: data.inReplyToRoomMessageId }
-        : null;
+        : {}),
+      ...(data.extraMetadata ?? {}),
+    };
 
     const [message] = await db
       .insert(roomMessages)
@@ -492,7 +570,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         authorType: "agent",
         authorAgentId: agentId,
         body: data.body,
-        metadata,
+        metadata: Object.keys(metadata).length > 0 ? metadata : null,
       })
       .returning();
 
@@ -634,16 +712,33 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     /** Persist a CEO facilitator reply without waking the CEO agent (fast stream lane). */
     postFacilitatorReply: async (
       roomId: string,
-      data: { body: string; inReplyToRoomMessageId: string },
+      data: {
+        body: string;
+        inReplyToRoomMessageId: string;
+        recommendation?: RoomRecommendationPayload | null;
+      },
       actor: ActorContext,
     ) => {
       const room = await assertRoomAccess(roomId, actor);
       const ceo = await findCeoAgent(room.companyId);
       await ensureCeoParticipant(room, actor);
+      const extraMetadata =
+        data.recommendation != null
+          ? {
+              recommendation: {
+                ...data.recommendation,
+                status: "pending" as const,
+              },
+            }
+          : null;
       return persistAgentRoomMessage(
         room,
         ceo.id,
-        { body: data.body, inReplyToRoomMessageId: data.inReplyToRoomMessageId },
+        {
+          body: data.body,
+          inReplyToRoomMessageId: data.inReplyToRoomMessageId,
+          extraMetadata,
+        },
         {
           actorType: "agent",
           actorId: ceo.id,
@@ -945,6 +1040,178 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       });
 
       return { assignment, issue, decision };
+    },
+
+    acceptRoomRecommendation: async (
+      roomId: string,
+      messageId: string,
+      data: {
+        title?: string;
+        description?: string;
+        assigneeAgentId?: string;
+      },
+      actor: ActorContext,
+    ) => {
+      if (!actor.userId && !actor.isLocalImplicit) {
+        throw forbidden("Board user required");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const message = await db
+        .select()
+        .from(roomMessages)
+        .where(and(eq(roomMessages.id, messageId), eq(roomMessages.roomId, roomId)))
+        .then((rows) => rows[0] ?? null);
+      if (!message) throw notFound("Room message not found");
+
+      const recommendation = readRoomRecommendation(
+        message.metadata as Record<string, unknown> | null,
+      );
+      if (!recommendation) {
+        throw unprocessable("Message has no pending recommendation");
+      }
+      if (recommendation.status !== "pending") {
+        throw conflict("Recommendation already decided", {
+          status: recommendation.status,
+          issueId: recommendation.issueId ?? null,
+        });
+      }
+
+      const title = data.title?.trim() || recommendation.title;
+      const description = data.description?.trim() || recommendation.description || title;
+      const assigneeAgentId = await resolveRecommendationAssignee(
+        room.companyId,
+        recommendation,
+        data.assigneeAgentId,
+      );
+
+      const issue = await issues.create(room.companyId, {
+        title,
+        description: [
+          description,
+          "",
+          "## Origin",
+          `- Conference Room recommendation accepted by ${actor.userId ?? "board"}`,
+          `- Source message: ${message.id}`,
+        ].join("\n"),
+        status: "todo",
+        priority: "high",
+        assigneeAgentId,
+        createdByUserId: actor.userId,
+        originKind: "conference_room_recommendation",
+        originId: message.id,
+      });
+
+      const updatedRecommendation: RoomRecommendationRecord = {
+        ...recommendation,
+        title,
+        description,
+        assigneeAgentId,
+        status: "accepted",
+        issueId: issue.id,
+        issueIdentifier: issue.identifier ?? undefined,
+        decidedAt: new Date().toISOString(),
+      };
+
+      const [updatedMessage] = await db
+        .update(roomMessages)
+        .set({
+          metadata: {
+            ...(message.metadata as Record<string, unknown> | null),
+            recommendation: updatedRecommendation,
+          },
+        })
+        .where(eq(roomMessages.id, message.id))
+        .returning();
+
+      if (deps.enqueueWakeup) {
+        await queueIssueAssignmentWakeup({
+          heartbeat: { wakeup: deps.enqueueWakeup },
+          issue: { id: issue.id, assigneeAgentId, status: issue.status },
+          reason: "issue_assigned",
+          mutation: "recommendation_accept",
+          contextSource: "conference_room.recommendation.accept",
+          requestedByActorType: actor.actorType,
+          requestedByActorId: actor.actorId,
+        });
+      }
+
+      publishRoomLiveEvent({
+        roomId: room.id,
+        companyId: room.companyId,
+        type: "message.created",
+        payload: { message: updatedMessage },
+      });
+
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_recommendation.accepted",
+        entityType: "room_message",
+        entityId: message.id,
+        details: { issueId: issue.id, assigneeAgentId },
+      });
+
+      return { message: updatedMessage, issue, recommendation: updatedRecommendation };
+    },
+
+    dismissRoomRecommendation: async (roomId: string, messageId: string, actor: ActorContext) => {
+      if (!actor.userId && !actor.isLocalImplicit) {
+        throw forbidden("Board user required");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const message = await db
+        .select()
+        .from(roomMessages)
+        .where(and(eq(roomMessages.id, messageId), eq(roomMessages.roomId, roomId)))
+        .then((rows) => rows[0] ?? null);
+      if (!message) throw notFound("Room message not found");
+
+      const recommendation = readRoomRecommendation(
+        message.metadata as Record<string, unknown> | null,
+      );
+      if (!recommendation) {
+        throw unprocessable("Message has no pending recommendation");
+      }
+      if (recommendation.status !== "pending") {
+        throw conflict("Recommendation already decided", { status: recommendation.status });
+      }
+
+      const updatedRecommendation: RoomRecommendationRecord = {
+        ...recommendation,
+        status: "dismissed",
+        decidedAt: new Date().toISOString(),
+      };
+
+      const [updatedMessage] = await db
+        .update(roomMessages)
+        .set({
+          metadata: {
+            ...(message.metadata as Record<string, unknown> | null),
+            recommendation: updatedRecommendation,
+          },
+        })
+        .where(eq(roomMessages.id, message.id))
+        .returning();
+
+      publishRoomLiveEvent({
+        roomId: room.id,
+        companyId: room.companyId,
+        type: "message.created",
+        payload: { message: updatedMessage },
+      });
+
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_recommendation.dismissed",
+        entityType: "room_message",
+        entityId: message.id,
+        details: {},
+      });
+
+      return { message: updatedMessage, recommendation: updatedRecommendation };
     },
 
     listRoomProposals: async (roomId: string, actor: ActorContext) => {

@@ -63,5 +63,21 @@ export const conferenceRoomsApi = {
   assignToCeo: (decisionId: string, body: AssignDecision = {}) =>
     api.post<AssignToCeoResult>(`/decisions/${decisionId}/assign`, body),
 
+  acceptRecommendation: (
+    roomId: string,
+    messageId: string,
+    body: { title?: string; description?: string; assigneeAgentId?: string } = {},
+  ) =>
+    api.post<{
+      message: RoomMessage;
+      issue: { id: string; identifier: string | null; title: string };
+    }>(`/conference-rooms/${roomId}/messages/${messageId}/recommendation/accept`, body),
+
+  dismissRecommendation: (roomId: string, messageId: string) =>
+    api.post<{ message: RoomMessage }>(
+      `/conference-rooms/${roomId}/messages/${messageId}/recommendation/dismiss`,
+      {},
+    ),
+
   liveUrl: (roomId: string) => `/api/conference-rooms/${roomId}/live`,
 };

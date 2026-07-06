@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import {
+  parseRoomRecommendation,
+  readRoomRecommendation,
+  splitStreamingFacilitatorContent,
+} from "./conference-room-recommendations.js";
+
+describe("conference-room-recommendations", () => {
+  it("parses and strips a recommendation block", () => {
+    const raw = [
+      "I recommend verifying the integration.",
+      "",
+      "%%RECOMMENDATION%%",
+      '{"title":"Verify GitHub integration","description":"Check status API","assigneeAgentName":"Repository Engineer"}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+
+    const { cleanedBody, recommendation } = parseRoomRecommendation(raw);
+    expect(cleanedBody).toBe("I recommend verifying the integration.");
+    expect(recommendation).toEqual({
+      title: "Verify GitHub integration",
+      description: "Check status API",
+      assigneeAgentName: "Repository Engineer",
+    });
+  });
+
+  it("reads recommendation status from message metadata", () => {
+    const rec = readRoomRecommendation({
+      recommendation: {
+        title: "Verify GitHub",
+        status: "accepted",
+        issueIdentifier: "PHA-1015",
+      },
+    });
+    expect(rec?.status).toBe("accepted");
+    expect(rec?.issueIdentifier).toBe("PHA-1015");
+  });
+
+  it("hides an incomplete recommendation block while streaming", () => {
+    const partial = [
+      "Here is my recommendation.",
+      "",
+      "%%RECOMMENDATION%%",
+      '{"title":"Verify C7","description":"Still typing',
+    ].join("\n");
+
+    expect(splitStreamingFacilitatorContent(partial)).toEqual({
+      displayBody: "Here is my recommendation.",
+      streamingRecommendation: null,
+      recommendationLoading: true,
+    });
+  });
+
+  it("shows a parsed recommendation preview once the block closes during stream", () => {
+    const complete = [
+      "Here is my recommendation.",
+      "",
+      "%%RECOMMENDATION%%",
+      '{"title":"Verify C7","assigneeAgentName":"Repository Engineer"}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+
+    expect(splitStreamingFacilitatorContent(complete)).toEqual({
+      displayBody: "Here is my recommendation.",
+      streamingRecommendation: {
+        title: "Verify C7",
+        assigneeAgentName: "Repository Engineer",
+      },
+      recommendationLoading: false,
+    });
+  });
+});

@@ -41,6 +41,11 @@ export function buildFacilitatorSystemPrompt(
     "- Answer company status, integration, blocker, and workload questions from Live company state when present.",
     "- Do not ask humans to run curl or inspect APIs for facts already listed in Live company state.",
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
+    "- When recommending executable work, append a single recommendation block (human Accept dispatches via workflow engine):",
+    "  %%RECOMMENDATION%%",
+    '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer"}',
+    "  %%/RECOMMENDATION%%",
+    "  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Only one block per reply. Do not assign in prose.",
   ];
 
   if (companyStateMarkdown?.trim()) {
