@@ -17,8 +17,39 @@ env:
   APP_NAME: paperclip
 
 jobs:
+  verify-build:
+    name: Verify production build
+    # Fail fast on TypeScript/build errors before the slower ACR image build (~5–10 min).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build (same targets as production Docker image)
+        env:
+          NODE_OPTIONS: --max-old-space-size=2048
+        run: |
+          pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/server -r run build
+          test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1)
+
   build-and-push:
     name: Build and push to ACR
+    needs: verify-build
     # Native arm64 — matches Graviton EC2. Avoids QEMU cross-build on ubuntu-latest (~25 min → ~5–10 min).
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45

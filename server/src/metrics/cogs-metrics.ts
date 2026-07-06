@@ -194,7 +194,7 @@ export function createCogsMetricsCollector(db: Db) {
       FROM agents t GROUP BY company_id
     `);
 
-    for (const row of rows.rows as Array<{
+    for (const row of Array.from(rows) as Array<{
       company_id: string;
       table_name: string;
       byte_estimate: string | number;
@@ -216,7 +216,7 @@ export function createCogsMetricsCollector(db: Db) {
       GROUP BY company_id, split_part(object_key, '/', 2)
     `);
 
-    for (const row of rows.rows as Array<{
+    for (const row of Array.from(rows) as Array<{
       company_id: string;
       bucket_prefix: string;
       byte_total: string | number;
@@ -239,7 +239,7 @@ export function createCogsMetricsCollector(db: Db) {
       GROUP BY company_id, status
     `);
 
-    for (const row of rows.rows as Array<{
+    for (const row of Array.from(rows) as Array<{
       company_id: string;
       status: string;
       slot_count: string | number;
@@ -279,7 +279,7 @@ export function createCogsMetricsCollector(db: Db) {
       return blank;
     };
 
-    for (const row of activeRows.rows as Array<{
+    for (const row of Array.from(activeRows) as Array<{
       company_id: string;
       source_issue_id: string | null;
       active_count: string | number;
