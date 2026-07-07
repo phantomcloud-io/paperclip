@@ -1651,6 +1651,7 @@ type ConferenceRoomSseEvent = {
   message?: string;
   userMessageId?: string;
   assistantMessageId?: string | null;
+  replyToAgentMessageId?: string;
   followUp?: ConferenceRoomStreamFollowUp | null;
   reason?: string;
 };
@@ -1993,6 +1994,8 @@ export function ConferenceRoomMultiplayer() {
       let accumulated = "";
       let assistantMessageId: string | null = null;
       let followUp: ConferenceRoomStreamFollowUp | null = null;
+      let facilitatorHandoffText = "";
+      let serverRanFacilitatorHandoff = false;
       try {
         const res = await fetch(
           `/api/conference-rooms/${encodeURIComponent(roomId)}/advisors/${encodeURIComponent(input.agentId)}/stream`,
@@ -2031,6 +2034,29 @@ export function ConferenceRoomMultiplayer() {
           } else if (event.type === "done") {
             if (event.assistantMessageId) assistantMessageId = event.assistantMessageId;
             if (event.followUp) followUp = event.followUp;
+          } else if (event.type === "facilitator_handoff_start") {
+            serverRanFacilitatorHandoff = true;
+            facilitatorHandoffText = "";
+            setSending(true);
+            setStreamingText("");
+            if (event.replyToAgentMessageId) {
+              lastStreamUserMessageIdRef.current = event.replyToAgentMessageId;
+              setInFlightUserMessageId(event.replyToAgentMessageId);
+            }
+          } else if (event.type === "facilitator_handoff_chunk" && event.text) {
+            facilitatorHandoffText += event.text;
+            setStreamingText(facilitatorHandoffText);
+          } else if (event.type === "facilitator_handoff_done") {
+            setSending(false);
+            setStreamingText("");
+            setInFlightUserMessageId(null);
+            if (event.assistantMessageId) assistantMessageId = event.assistantMessageId;
+            if (event.followUp) followUp = event.followUp;
+          } else if (event.type === "facilitator_handoff_error") {
+            setSending(false);
+            setStreamingText("");
+            setInFlightUserMessageId(null);
+            setErrorText(event.message || "CEO could not respond");
           } else if (event.type === "aborted" && event.reason === "force_stop") {
             throw new ConferenceRoomStreamForceStoppedError({
               accumulated,
@@ -2067,9 +2093,11 @@ export function ConferenceRoomMultiplayer() {
 
       const chainDepth = input.chainDepth ?? 0;
       if (chainDepth < MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH) {
-        if (followUp) {
+        if (followUp?.kind === "advisors") {
           await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1);
-        } else if (accumulated.trim()) {
+        } else if (followUp?.kind === "facilitator" && !serverRanFacilitatorHandoff) {
+          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1);
+        } else if (!followUp && accumulated.trim()) {
           const triggerMessageId = assistantMessageId ?? input.inReplyToRoomMessageId;
           await chainAgentFollowUpsRef.current?.({
             replyBody: accumulated,

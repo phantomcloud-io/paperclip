@@ -47,6 +47,7 @@ import {
 } from "../services/conference-room-advisor-stream.js";
 import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-stream-limits.js";
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
+import { runFacilitatorHandoffStream } from "../services/conference-room-facilitator-handoff.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
@@ -955,6 +956,73 @@ export function conferenceRoomRoutes(
               roomId,
             })}\n\n`,
           );
+          flushSseChunk(res);
+
+          if (
+            streamFollowUp?.kind === "facilitator" &&
+            ceoAgentId &&
+            !abortController.signal.aborted &&
+            res.writable
+          ) {
+            res.write(
+              `data: ${JSON.stringify({
+                type: "facilitator_handoff_start",
+                replyToAgentMessageId: streamFollowUp.replyToAgentMessageId,
+                roomId,
+              })}\n\n`,
+            );
+            flushSseChunk(res);
+
+            const handoff = await runFacilitatorHandoffStream({
+              db,
+              service,
+              roomId,
+              replyToAgentMessageId: streamFollowUp.replyToAgentMessageId,
+              actor,
+              seatedAdvisors: seatedAdvisors.map((advisorRow) => ({
+                agentId: advisorRow.agentId,
+                name: advisorRow.name,
+              })),
+              ceoAgentId,
+              ceoName: ceoAgentRow?.name ?? "CEO",
+              resolvedLlm,
+              loadUserLabels: (messages) => loadRoomUserLabels(db, messages),
+              loadAgentLabels: (agentIds) => loadRoomAgentLabels(db, agentIds),
+              parentSignal: abortController.signal,
+              onStart: () => {
+                /* client shows CEO typing from handoff events */
+              },
+              onChunk: (text) => {
+                if (res.writable) {
+                  res.write(
+                    `data: ${JSON.stringify({ type: "facilitator_handoff_chunk", text })}\n\n`,
+                  );
+                  flushSseChunk(res);
+                }
+              },
+            });
+
+            if (res.writable) {
+              if (handoff.forceStopped) {
+                res.write(`data: ${JSON.stringify({ type: "aborted", reason: "force_stop" })}\n\n`);
+              } else if (handoff.errorMessage) {
+                res.write(
+                  `data: ${JSON.stringify({ type: "facilitator_handoff_error", message: handoff.errorMessage })}\n\n`,
+                );
+              } else {
+                res.write(
+                  `data: ${JSON.stringify({
+                    type: "facilitator_handoff_done",
+                    replyToAgentMessageId: streamFollowUp.replyToAgentMessageId,
+                    assistantMessageId: handoff.assistantMessageId,
+                    followUp: handoff.followUp,
+                    roomId,
+                  })}\n\n`,
+                );
+              }
+              flushSseChunk(res);
+            }
+          }
         }
         res.end();
       }
