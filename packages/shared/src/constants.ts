@@ -829,7 +829,7 @@ export type RoomParticipantRole = (typeof ROOM_PARTICIPANT_ROLES)[number];
 /** Max seated advisor agents per room (presence); streaming is capped separately. */
 export const MAX_ROOM_ADVISOR_PARTICIPANTS = 4;
 /** Max simultaneous advisor SSE streams per room (Phase D thin slice). */
-export const MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM = 2;
+export const MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM = 1;
 /** Max chained agent @mention follow-ups after a single human message (CEO ↔ advisor ping-pong). */
 export const MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH = 6;
 /** Global cap for facilitator + advisor SSE streams across all companies/rooms. */

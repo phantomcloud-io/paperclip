@@ -2484,23 +2484,21 @@ export function ConferenceRoomMultiplayer() {
             `Only ${MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM} advisor streams run at once — ask remaining advisors separately`,
           );
         }
-        await Promise.all(
-          limitedTargets.map(async (agentId) => {
-            const advisor = advisors.find((row) => row.agentId === agentId);
-            if (!advisor) return;
-            try {
-              await streamAdvisorReply({
-                agentId,
-                agentName: advisor.name,
-                inReplyToRoomMessageId: triggerMessageId,
-                chainDepth: 0,
-                speakerTriggerKind: humanDirectAdvisorSpeakerTrigger(),
-              });
-            } catch (err) {
-              setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
-            }
-          }),
-        );
+        for (const agentId of limitedTargets) {
+          const advisor = advisors.find((row) => row.agentId === agentId);
+          if (!advisor) continue;
+          try {
+            await streamAdvisorReply({
+              agentId,
+              agentName: advisor.name,
+              inReplyToRoomMessageId: triggerMessageId,
+              chainDepth: 0,
+              speakerTriggerKind: humanDirectAdvisorSpeakerTrigger(),
+            });
+          } catch (err) {
+            setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
+          }
+        }
         return;
       }
 
@@ -2687,23 +2685,21 @@ export function ConferenceRoomMultiplayer() {
         );
       }
 
-      await Promise.all(
-        limitedTargets.map(async (agentId) => {
-          const advisor = advisors.find((row) => row.agentId === agentId);
-          if (!advisor) return;
-          try {
-            await streamAdvisorReply({
-              agentId,
-              agentName: advisor.name,
-              inReplyToRoomMessageId: triggerMessageId,
-              chainDepth: 0,
-              speakerTriggerKind: humanDirectAdvisorSpeakerTrigger(),
-            });
-          } catch (err) {
-            setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
-          }
-        }),
-      );
+      for (const agentId of limitedTargets) {
+        const advisor = advisors.find((row) => row.agentId === agentId);
+        if (!advisor) continue;
+        try {
+          await streamAdvisorReply({
+            agentId,
+            agentName: advisor.name,
+            inReplyToRoomMessageId: triggerMessageId,
+            chainDepth: 0,
+            speakerTriggerKind: humanDirectAdvisorSpeakerTrigger(),
+          });
+        } catch (err) {
+          setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
+        }
+      }
     },
     onError: (err: Error, _body, context) => {
       setSending(false);

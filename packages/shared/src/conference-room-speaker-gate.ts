@@ -1,5 +1,5 @@
 /** How long a pending agent turn stays active before it expires (no approve). */
-export const CONFERENCE_ROOM_SPEAKER_REQUEST_TTL_MS = 10_000;
+export const CONFERENCE_ROOM_SPEAKER_REQUEST_TTL_MS = 12_000;
 
 export type ConferenceRoomSpeakerTriggerKind = "human_message" | "agent_chain" | "system";
 

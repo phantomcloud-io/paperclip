@@ -2022,33 +2022,56 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
             ]
           : [];
 
-      const issue = await issues.create(room.companyId, {
-        title,
-        description: [
-          description,
-          "",
-          "## Origin",
-          `- Conference Room ${
-            recommendation.kind === "knowledge_update"
-              ? "knowledge update"
-              : recommendation.kind === "brainstorm_summary"
-                ? "brainstorm summary"
-                : "recommendation"
-          } accepted by ${actor.userId ?? "board"}`,
-          `- Source message: ${message.id}`,
-          ...(projectId ? [`- Project: ${recommendation.projectName ?? projectId}`] : []),
-          ...(parentId ? [`- Parent: ${recommendation.parentIssueIdentifier ?? parentId}`] : []),
-          ...knowledgeCaptureLines,
-        ].join("\n"),
-        status: "todo",
-        priority: "high",
-        assigneeAgentId,
-        projectId: projectId ?? undefined,
-        parentId: parentId ?? undefined,
-        createdByUserId: actor.userId,
-        originKind: "conference_room_recommendation",
-        originId: message.id,
-      });
+      let issue: NonNullable<Awaited<ReturnType<typeof issues.getById>>>;
+      const existingIssueIdentifier = recommendation.existingIssueIdentifier?.trim();
+      if (existingIssueIdentifier) {
+        const existingRow = await issues.getByIdentifier(existingIssueIdentifier);
+        if (!existingRow || existingRow.companyId !== room.companyId) {
+          throw unprocessable(`Issue ${existingIssueIdentifier} was not found in this company`);
+        }
+        const nextAssigneeAgentId = assigneeAgentId ?? existingRow.assigneeAgentId ?? null;
+        if (nextAssigneeAgentId && nextAssigneeAgentId !== existingRow.assigneeAgentId) {
+          await issues.update(existingRow.id, {
+            assigneeAgentId: nextAssigneeAgentId,
+          });
+        }
+        if (existingRow.status === "backlog") {
+          await issues.update(existingRow.id, { status: "todo" });
+        }
+        const refreshed = await issues.getById(existingRow.id);
+        if (!refreshed) {
+          throw unprocessable(`Issue ${existingIssueIdentifier} was not found in this company`);
+        }
+        issue = refreshed;
+      } else {
+        issue = await issues.create(room.companyId, {
+          title,
+          description: [
+            description,
+            "",
+            "## Origin",
+            `- Conference Room ${
+              recommendation.kind === "knowledge_update"
+                ? "knowledge update"
+                : recommendation.kind === "brainstorm_summary"
+                  ? "brainstorm summary"
+                  : "recommendation"
+            } accepted by ${actor.userId ?? "board"}`,
+            `- Source message: ${message.id}`,
+            ...(projectId ? [`- Project: ${recommendation.projectName ?? projectId}`] : []),
+            ...(parentId ? [`- Parent: ${recommendation.parentIssueIdentifier ?? parentId}`] : []),
+            ...knowledgeCaptureLines,
+          ].join("\n"),
+          status: "todo",
+          priority: "high",
+          assigneeAgentId,
+          projectId: projectId ?? undefined,
+          parentId: parentId ?? undefined,
+          createdByUserId: actor.userId,
+          originKind: "conference_room_recommendation",
+          originId: message.id,
+        });
+      }
 
       const updatedRecommendation: RoomRecommendationRecord = {
         ...recommendation,
@@ -2072,10 +2095,10 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         .where(eq(roomMessages.id, message.id))
         .returning();
 
-      if (deps.enqueueWakeup) {
+      if (deps.enqueueWakeup && issue.assigneeAgentId) {
         await queueIssueAssignmentWakeup({
           heartbeat: { wakeup: deps.enqueueWakeup },
-          issue: { id: issue.id, assigneeAgentId, status: issue.status },
+          issue: { id: issue.id, assigneeAgentId: issue.assigneeAgentId, status: issue.status },
           reason: "issue_assigned",
           mutation: "recommendation_accept",
           contextSource: "conference_room.recommendation.accept",

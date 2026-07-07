@@ -10,19 +10,16 @@ describe("conference-room-stream-limits", () => {
     resetConferenceRoomStreamLimitsForTests();
   });
 
-  it("caps advisor streams per room at two", () => {
+  it("caps advisor streams per room at one", () => {
     const roomId = "room-1";
     const first = tryAcquireConferenceRoomStreamSlot("advisor", roomId);
     const second = tryAcquireConferenceRoomStreamSlot("advisor", roomId);
-    const third = tryAcquireConferenceRoomStreamSlot("advisor", roomId);
     expect(first.ok).toBe(true);
-    expect(second.ok).toBe(true);
-    expect(third.ok).toBe(false);
-    if (third.ok === false) {
-      expect(third.code).toBe("ADVISOR_STREAM_BUSY");
+    expect(second.ok).toBe(false);
+    if (second.ok === false) {
+      expect(second.code).toBe("ADVISOR_STREAM_BUSY");
     }
     if (first.ok) first.release();
-    if (second.ok) second.release();
     expect(getLiveAdvisorStreamCount(roomId)).toBe(0);
   });
 });

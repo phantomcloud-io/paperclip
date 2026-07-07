@@ -20,6 +20,8 @@ export type RoomRecommendationPayload = {
   repoUrl?: string;
   /** Parent issue identifier, e.g. PHA-1015. */
   parentIssueIdentifier?: string;
+  /** Wake/re-assign an existing issue instead of creating a new task on Accept. */
+  existingIssueIdentifier?: string;
 };
 
 export function isKnowledgeUpdateRecommendation(
@@ -121,6 +123,10 @@ export function parseRoomRecommendation(response: string): {
       typeof parsed.parentIssueIdentifier === "string"
         ? parsed.parentIssueIdentifier.trim()
         : undefined;
+    const existingIssueIdentifier =
+      typeof parsed.existingIssueIdentifier === "string"
+        ? parsed.existingIssueIdentifier.trim()
+        : undefined;
     const kind =
       parsed.kind === "knowledge_update" ||
       parsed.kind === "brainstorm_summary" ||
@@ -153,6 +159,7 @@ export function parseRoomRecommendation(response: string): {
         projectName: projectName || undefined,
         repoUrl: repoUrl || undefined,
         parentIssueIdentifier: parentIssueIdentifier || undefined,
+        existingIssueIdentifier: existingIssueIdentifier || undefined,
       },
     };
   } catch {
@@ -232,6 +239,8 @@ export function readRoomRecommendation(
     repoUrl: typeof row.repoUrl === "string" ? row.repoUrl : undefined,
     parentIssueIdentifier:
       typeof row.parentIssueIdentifier === "string" ? row.parentIssueIdentifier : undefined,
+    existingIssueIdentifier:
+      typeof row.existingIssueIdentifier === "string" ? row.existingIssueIdentifier : undefined,
     status,
     issueId: typeof row.issueId === "string" ? row.issueId : undefined,
     issueIdentifier: typeof row.issueIdentifier === "string" ? row.issueIdentifier : undefined,

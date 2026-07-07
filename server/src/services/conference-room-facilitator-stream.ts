@@ -36,6 +36,7 @@ export function stripFacilitatorActionSignals(response: string): string {
 }
 
 let boardSkillCache: string | null = null;
+let conferenceRoomFacilitatorSkillCache: string | null = null;
 
 export function loadBoardConciergeSkill(): string {
   if (boardSkillCache) return boardSkillCache;
@@ -53,6 +54,24 @@ export function loadBoardConciergeSkill(): string {
       "Answer room chat directly; do not describe APIs or ask the user to run heartbeats."
     );
   }
+}
+
+/** Conference Room facilitator — no curl/API board tooling; dispatch via recommendation Accept. */
+export function loadConferenceRoomFacilitatorSkill(): string {
+  if (conferenceRoomFacilitatorSkillCache) return conferenceRoomFacilitatorSkillCache;
+  conferenceRoomFacilitatorSkillCache = [
+    "You are the CEO facilitator in the company Conference Room — a live governance space for humans and seated domain advisors.",
+    "Be conversational, strategic, and concise. Answer in the room transcript; never redirect humans to Board Chat for work you can dispatch here.",
+    "",
+    "Conference Room dispatch (no shell, curl, or API tools in this chat):",
+    "- New work: append ONE %%RECOMMENDATION%% task block; the human Accept button creates the issue and wakes the assignee.",
+    "- Existing issue (e.g. PHA-1046): append ONE recommendation with existingIssueIdentifier and assigneeAgentName; Accept re-assigns/wakes that issue.",
+    "- Knowledge capture: knowledge_update recommendation → Wiki Maintainer on Accept.",
+    "- Seated advisors (@CTO, @Finance, …) have their own reply lane when @mentioned; do not speak for them or claim they must use Board Chat.",
+    "",
+    "Never tell humans to run curl, fetch URLs, open Board Chat, or call APIs for operations covered by recommendations or @mentions.",
+  ].join("\n");
+  return conferenceRoomFacilitatorSkillCache;
 }
 
 export type FacilitatorPromptOptions = {
@@ -134,14 +153,15 @@ export function buildFacilitatorSystemPrompt(
   const isBrainstorm = mode === "brainstorm" || opts.endingBrainstorm;
 
   const parts = [
-    loadBoardConciergeSkill(),
+    loadConferenceRoomFacilitatorSkill(),
     "",
     "Conference Room context:",
     `- You are the default CEO facilitator in the "${roomTitle}" room.`,
     "- Humans post in the room transcript; your replies appear as CEO messages in that same thread.",
-    "- Reply directly to the latest human message. Do not mention internal issue IDs, PHA-9, or standing issues.",
+    "- Reply directly to the latest human message.",
     "- You have no shell, curl, HTTP clients, or API tools in Conference Room chat.",
-    "  Never tell humans to run curl, fetch URLs, or open the issue API themselves.",
+    "  Dispatch work only through %%RECOMMENDATION%% blocks (human Accept runs the workflow engine).",
+    "  Never tell humans to use Board Chat, curl, or manual API steps for work you can recommend here.",
     "- Answer company status, integration, blocker, and workload questions from Live company state when present.",
     "- Do not ask humans to run curl or inspect APIs for facts already listed in Live company state or Completed task sections.",
     "- When Relevant Company Knowledge is present, use it for wiki/docs facts and cite the `path` (e.g. wiki/...).",
@@ -176,7 +196,10 @@ export function buildFacilitatorSystemPrompt(
       "  %%RECOMMENDATION%%",
       '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer","projectName":"Optional project","repoUrl":"https://github.com/org/repo.git","parentIssueIdentifier":"PHA-1015"}',
       "  %%/RECOMMENDATION%%",
-      '  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Optional: projectName (create/reuse), repoUrl (git workspace for new project), parentIssueIdentifier. Only one block per reply. Do not assign in prose.',
+      '  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Optional: projectName, repoUrl, parentIssueIdentifier (new subtask).',
+      '  To wake or re-trigger an existing issue, use existingIssueIdentifier instead of creating duplicate work:',
+      '  {"title":"Run PHA-1046","description":"Resume platform reliability work","assigneeAgentName":"Platform Reliability Engineer","existingIssueIdentifier":"PHA-1046"}',
+      "  Only one block per reply. Do not assign in prose.",
       "- When durable company knowledge should be recorded (decision, runbook, architecture) and is missing from Relevant Company Knowledge:",
       "  Say briefly it is worth capturing — do not draft the full wiki page in chat.",
       "  Append one knowledge_update recommendation (human Accept creates a Wiki Maintainer task):",

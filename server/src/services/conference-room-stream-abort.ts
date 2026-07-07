@@ -1,4 +1,5 @@
 import { CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON } from "@paperclipai/shared";
+import { forceReleaseConferenceRoomFloor } from "./conference-room-floor.js";
 
 const abortControllersByRoom = new Map<string, Set<AbortController>>();
 
@@ -23,6 +24,7 @@ export function registerConferenceRoomStreamAbort(
 }
 
 export function abortConferenceRoomStreams(roomId: string): number {
+  forceReleaseConferenceRoomFloor(roomId);
   const set = abortControllersByRoom.get(roomId);
   if (!set || set.size === 0) return 0;
   for (const controller of set) {

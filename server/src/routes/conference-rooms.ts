@@ -47,6 +47,7 @@ import {
   truncateInstructionExcerpt,
 } from "../services/conference-room-advisor-stream.js";
 import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-stream-limits.js";
+import { tryAcquireConferenceRoomFloor } from "../services/conference-room-floor.js";
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
@@ -615,6 +616,16 @@ export function conferenceRoomRoutes(
       return;
     }
 
+    const roomFloor = tryAcquireConferenceRoomFloor(roomId, "facilitator", ceoAgentId);
+    if (!roomFloor.ok) {
+      streamSlot.release();
+      res.status(429).json({
+        error: roomFloor.error,
+        code: roomFloor.code,
+      });
+      return;
+    }
+
     const userLabels = await loadRoomUserLabels(db, history);
     const agentLabelIds = [
       ceoAgentId,
@@ -752,6 +763,13 @@ export function conferenceRoomRoutes(
       slotReleased = true;
       releaseSlot();
     };
+    const releaseFloor = roomFloor.release;
+    let floorReleased = false;
+    const releaseRoomFloor = () => {
+      if (floorReleased) return;
+      floorReleased = true;
+      releaseFloor();
+    };
 
     const abortController = new AbortController();
     const unregisterStreamAbort = registerConferenceRoomStreamAbort(roomId, abortController);
@@ -774,6 +792,7 @@ export function conferenceRoomRoutes(
       clearTimeout(llmTimeout);
       unregisterStreamAbort();
       releaseStreamSlot();
+      releaseRoomFloor();
       const forceStopped = options?.forceStopped === true || isConferenceRoomForceStopAbort(abortController.signal);
       const strippedActions = stripFacilitatorActionSignals(fullResponse);
       const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
@@ -935,6 +954,16 @@ export function conferenceRoomRoutes(
       return;
     }
 
+    const roomFloor = tryAcquireConferenceRoomFloor(roomId, "advisor", agentId);
+    if (!roomFloor.ok) {
+      streamSlot.release();
+      res.status(429).json({
+        error: roomFloor.error,
+        code: roomFloor.code,
+      });
+      return;
+    }
+
     const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
     const ceoAgentId = (await service.getRoom(roomId, actor)).participants.find(
       (participant) => participant.role === "facilitator" && participant.agentId,
@@ -998,6 +1027,13 @@ export function conferenceRoomRoutes(
       slotReleased = true;
       streamSlot.release();
     };
+    const releaseFloor = roomFloor.release;
+    let floorReleased = false;
+    const releaseRoomFloor = () => {
+      if (floorReleased) return;
+      floorReleased = true;
+      releaseFloor();
+    };
 
     const abortController = new AbortController();
     const unregisterStreamAbort = registerConferenceRoomStreamAbort(roomId, abortController);
@@ -1020,6 +1056,7 @@ export function conferenceRoomRoutes(
       clearTimeout(llmTimeout);
       unregisterStreamAbort();
       releaseStreamSlot();
+      releaseRoomFloor();
       const forceStopped = options?.forceStopped === true || isConferenceRoomForceStopAbort(abortController.signal);
       const cleanedResponse = stripFacilitatorActionSignals(fullResponse).trim();
       let assistantMessageId: string | null = null;

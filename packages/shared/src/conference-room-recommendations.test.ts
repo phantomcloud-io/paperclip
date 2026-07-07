@@ -51,6 +51,19 @@ describe("conference-room-recommendations", () => {
     });
   });
 
+  it("parses existingIssueIdentifier for wake-existing recommendations", () => {
+    const raw = [
+      "%%RECOMMENDATION%%",
+      '{"title":"Run PHA-1046","assigneeAgentName":"Platform Reliability Engineer","existingIssueIdentifier":"PHA-1046"}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    const { recommendation } = parseRoomRecommendation(raw);
+    expect(recommendation).toMatchObject({
+      title: "Run PHA-1046",
+      existingIssueIdentifier: "PHA-1046",
+    });
+  });
+
   it("parses project and parent fields on recommendations", () => {
     const raw = [
       "%%RECOMMENDATION%%",

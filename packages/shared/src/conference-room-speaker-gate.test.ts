@@ -26,7 +26,7 @@ describe("conference-room-speaker-gate", () => {
   });
 
   it("uses a short TTL", () => {
-    expect(CONFERENCE_ROOM_SPEAKER_REQUEST_TTL_MS).toBe(10_000);
+    expect(CONFERENCE_ROOM_SPEAKER_REQUEST_TTL_MS).toBe(12_000);
   });
 
   it("computes countdown progress for the underline bar", () => {

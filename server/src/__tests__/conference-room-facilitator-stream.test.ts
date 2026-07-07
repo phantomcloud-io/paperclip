@@ -43,7 +43,8 @@ describe("conference-room-facilitator-stream", () => {
 
   it("includes conference room context in the system prompt", () => {
     expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Conference Room context");
-    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Do not mention internal issue IDs");
+    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Never tell humans to use Board Chat");
+    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("existingIssueIdentifier");
     expect(buildFacilitatorSystemPrompt("Conference Room")).not.toContain(
       "Live company state (authoritative snapshot",
     );
