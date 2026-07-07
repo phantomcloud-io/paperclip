@@ -126,7 +126,6 @@ const AGENT_GOVERNANCE_PERMISSION_KEYS = new Set<PermissionKey>([
 ]);
 
 function isAgentGovernanceAction(action: AuthorizationAction): boolean {
-  if (action === "tasks:assign") return true;
   const permissionKey = permissionForAction(action);
   return permissionKey !== null && AGENT_GOVERNANCE_PERMISSION_KEYS.has(permissionKey);
 }
@@ -154,12 +153,6 @@ function decideAgentOrganizationalAuthority(input: {
     return denyAgentOrganizationalAuthority(
       input.action,
       "AI agents cannot wake peer agents; only the workflow engine may dispatch heartbeats.",
-    );
-  }
-  if (input.action === "tasks:assign") {
-    return denyAgentOrganizationalAuthority(
-      input.action,
-      "AI agents cannot assign tasks; humans accept recommendations and the workflow engine dispatches.",
     );
   }
   if (isAgentGovernanceAction(input.action)) {
@@ -1446,6 +1439,36 @@ export function authorizationService(db: Db) {
         action: input.action,
         reason: "allow_self",
         explanation: "Allowed because the actor is waking itself.",
+      });
+    }
+
+    if (input.action === "tasks:assign") {
+      if (!isSimpleAssignableAgentStatus(actorAgent.status)) {
+        return deny({
+          action: input.action,
+          reason: "deny_missing_membership",
+          explanation: "Actor agent is not active for simple mode task assignment.",
+        });
+      }
+      if (!(await assignmentTargetIsInCompany(input.resource))) {
+        return deny({
+          action: input.action,
+          reason: "deny_company_boundary",
+          explanation: "Task assignment target agent is not active in the target company.",
+        });
+      }
+      const policyEffect = await assignmentPolicyEffect(input.resource);
+      const policyDeny = await denyForAssignmentPolicyIfNeeded(policyEffect);
+      if (policyDeny) return policyDeny;
+      if (policyEffect.kind === "restricted") {
+        const grantDecision = await decideWithTaskAssignmentGrants("agent", actorAgentId);
+        if (grantDecision.allowed) return grantDecision;
+        return denyRestrictedAssignmentPolicy(policyEffect);
+      }
+      return allow({
+        action: input.action,
+        reason: "allow_simple_company_member",
+        explanation: "Allowed by simple mode company-wide task assignment default.",
       });
     }
 

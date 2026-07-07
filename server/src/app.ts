@@ -27,6 +27,7 @@ import { executionWorkspaceRoutes } from "./routes/execution-workspaces.js";
 import { goalRoutes } from "./routes/goals.js";
 import { boardChatRoutes } from "./routes/board-chat.js";
 import { conferenceRoomRoutes } from "./routes/conference-rooms.js";
+import { registerConferenceRoomLifecycleHooks } from "./features/conference-room/register-lifecycle-hooks.js";
 import { companyIntegrationRoutes } from "./routes/company-integrations.js";
 import { companyKnowledgeRoutes } from "./routes/company-knowledge.js";
 import { modelProviderRoutes } from "./routes/model-providers.js";
@@ -163,6 +164,7 @@ export async function createApp(
     resolveSession?: (req: ExpressRequest) => Promise<BetterAuthSessionResult | null>;
   },
 ) {
+  registerConferenceRoomLifecycleHooks();
   const app = express();
   const captureRawBody = (req: express.Request, _res: express.Response, buf: Buffer) => {
     (req as unknown as { rawBody: Buffer }).rawBody = buf;

@@ -45,5 +45,6 @@ Nothing assigns work or writes wiki until human **Accept** in the Proposals rail
 
 ## Related
 
+- [[wiki/concepts/fork-core-extension-hooks]] — keep CR logic out of core heartbeat/issues for upstream merges
 - [[wiki/concepts/conference-session-controller]] — meeting runtime (planned P2)
 - Knowledge Base retrieve is mode-aware; brainstorm exploration should not auto-poison indexed memory

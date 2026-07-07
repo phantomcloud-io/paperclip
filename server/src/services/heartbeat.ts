@@ -9,7 +9,6 @@ import {
   AGENT_DEFAULT_MAX_CONCURRENT_RUNS,
   ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY,
   MODEL_PROFILE_KEYS,
-  CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
   envBindingSchema,
   isEnvironmentDriverSupportedForAdapter,
   type BillingType,
@@ -54,12 +53,13 @@ import {
   routineRevisions,
   routineRuns,
   routines,
-  roomMessages,
-  rooms,
   workspaceOperations,
 } from "@paperclipai/db";
 import { conflict, HttpError, notFound } from "../errors.js";
+import { registerConferenceRoomLifecycleHooks } from "../features/conference-room/register-lifecycle-hooks.js";
+import type { ConferenceRoomWakeContext } from "../features/conference-room/wake-context.js";
 import { recordTerminalHeartbeatRunCogsMetric } from "../metrics/cogs-metrics-hooks.js";
+import { runWakeContextEnrichers } from "./lifecycle-hooks/wake-context-enrichers.js";
 import { logger } from "../middleware/logger.js";
 import {
   buildAgentKnowledgeQuery,
@@ -236,6 +236,8 @@ import {
   type EffectiveRunConfigSecretManifestEntry,
 } from "./effective-run-config-fingerprints.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
+
+registerConferenceRoomLifecycleHooks();
 
 const MAX_LIVE_LOG_CHUNK_BYTES = 8 * 1024;
 const MAX_PERSISTED_LOG_CHUNK_CHARS = 64 * 1024;
@@ -3669,89 +3671,6 @@ export function mergeCoalescedContextSnapshot(
   return merged;
 }
 
-async function buildConferenceRoomWakeContext(input: {
-  db: Db;
-  companyId: string;
-  contextSnapshot: Record<string, unknown>;
-}) {
-  const wakeReason = readNonEmptyString(input.contextSnapshot.wakeReason);
-  if (wakeReason !== CONFERENCE_ROOM_MESSAGE_WAKE_REASON) return null;
-
-  const roomId = readNonEmptyString(input.contextSnapshot.roomId);
-  const roomMessageId = readNonEmptyString(input.contextSnapshot.roomMessageId);
-  if (!roomId || !roomMessageId) return null;
-
-  const room = await input.db
-    .select({ id: rooms.id, title: rooms.title, standingIssueId: rooms.standingIssueId })
-    .from(rooms)
-    .where(and(eq(rooms.id, roomId), eq(rooms.companyId, input.companyId)))
-    .then((rows) => rows[0] ?? null);
-  if (!room) return null;
-
-  const triggerMessage = await input.db
-    .select({
-      id: roomMessages.id,
-      body: roomMessages.body,
-      authorType: roomMessages.authorType,
-      authorUserId: roomMessages.authorUserId,
-      authorAgentId: roomMessages.authorAgentId,
-      createdAt: roomMessages.createdAt,
-    })
-    .from(roomMessages)
-    .where(
-      and(
-        eq(roomMessages.id, roomMessageId),
-        eq(roomMessages.roomId, roomId),
-        eq(roomMessages.companyId, input.companyId),
-      ),
-    )
-    .then((rows) => rows[0] ?? null);
-  if (!triggerMessage) return null;
-
-  const recentMessages = await input.db
-    .select({
-      id: roomMessages.id,
-      body: roomMessages.body,
-      authorType: roomMessages.authorType,
-      authorUserId: roomMessages.authorUserId,
-      authorAgentId: roomMessages.authorAgentId,
-      createdAt: roomMessages.createdAt,
-    })
-    .from(roomMessages)
-    .where(and(eq(roomMessages.roomId, roomId), eq(roomMessages.companyId, input.companyId)))
-    .orderBy(desc(roomMessages.createdAt))
-    .limit(10);
-
-  return {
-    roomId: room.id,
-    roomTitle: room.title,
-    standingIssueId: room.standingIssueId,
-    triggerMessage: {
-      id: triggerMessage.id,
-      body:
-        triggerMessage.body.length > 4_000
-          ? triggerMessage.body.slice(0, 4_000)
-          : triggerMessage.body,
-      bodyTruncated: triggerMessage.body.length > 4_000,
-      authorType: triggerMessage.authorType,
-      authorUserId: triggerMessage.authorUserId,
-      authorAgentId: triggerMessage.authorAgentId,
-      createdAt: triggerMessage.createdAt.toISOString(),
-    },
-    recentMessages: recentMessages
-      .reverse()
-      .map((message) => ({
-        id: message.id,
-        body: message.body.length > 1_000 ? message.body.slice(0, 1_000) : message.body,
-        bodyTruncated: message.body.length > 1_000,
-        authorType: message.authorType,
-        authorUserId: message.authorUserId,
-        authorAgentId: message.authorAgentId,
-        createdAt: message.createdAt.toISOString(),
-      })),
-  };
-}
-
 export async function buildPaperclipWakePayload(input: {
   db: Db;
   companyId: string;
@@ -3959,11 +3878,13 @@ export async function buildPaperclipWakePayload(input: {
     })
     : null;
   const payloadTruncated = truncated || planReviewContext?.truncated === true;
-  const conferenceRoom = await buildConferenceRoomWakeContext({
+  const wakeContextEnrichment = await runWakeContextEnrichers({
     db: input.db,
     companyId: input.companyId,
     contextSnapshot: input.contextSnapshot,
   });
+  const conferenceRoom =
+    (wakeContextEnrichment.conferenceRoom as ConferenceRoomWakeContext | undefined) ?? null;
 
   return {
     reason: readNonEmptyString(input.contextSnapshot.wakeReason),

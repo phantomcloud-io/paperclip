@@ -97,7 +97,7 @@ import {
   routineService,
   workProductService,
 } from "../services/index.js";
-import { conferenceRoomService } from "../services/conference-rooms.js";
+import { runIssueTerminalHooks } from "../services/lifecycle-hooks/issue-terminal-hooks.js";
 import { buildPlanReviewContext } from "../services/plan-review-context.js";
 import {
   TASK_WATCHDOG_ORIGIN_KIND,
@@ -6779,8 +6779,9 @@ export function issueRoutes(
             },
           });
         }
-        void conferenceRoomService(db)
-          .notifyRecommendationIssueCompleted({
+        runIssueTerminalHooks({
+          db,
+          issue: {
             id: issue.id,
             companyId: issue.companyId,
             identifier: issue.identifier ?? null,
@@ -6788,10 +6789,8 @@ export function issueRoutes(
             originKind: issue.originKind ?? null,
             originId: issue.originId ?? null,
             assigneeAgentId: issue.assigneeAgentId ?? null,
-          })
-          .catch((err) => {
-            logger.warn({ err, issueId: issue.id }, "conference room completion notify failed");
-          });
+          },
+        });
       }
 
       const becameTerminal =
@@ -8190,8 +8189,9 @@ export function issueRoutes(
             },
           });
         }
-        void conferenceRoomService(db)
-          .notifyRecommendationIssueCompleted({
+        runIssueTerminalHooks({
+          db,
+          issue: {
             id: currentIssue.id,
             companyId: currentIssue.companyId,
             identifier: currentIssue.identifier ?? null,
@@ -8199,10 +8199,8 @@ export function issueRoutes(
             originKind: currentIssue.originKind ?? null,
             originId: currentIssue.originId ?? null,
             assigneeAgentId: currentIssue.assigneeAgentId ?? null,
-          })
-          .catch((err) => {
-            logger.warn({ err, issueId: currentIssue.id }, "conference room completion notify failed");
-          });
+          },
+        });
       }
 
       const becameTerminal =
