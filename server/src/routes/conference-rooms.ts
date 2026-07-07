@@ -21,16 +21,20 @@ import {
   filterRecommendationForMode,
   brainstormSessionHasExploration,
   resolveActiveBrainstormSessionId,
+  isConferenceRoomForceStopAbort,
+  advisorMentionsAfterFacilitatorFirst,
   type RoomPresenceParticipant,
   type DeploymentMode,
 } from "@paperclipai/shared";
 import { z } from "zod";
 import { companyStateService } from "../services/company-state.js";
 import { conferenceRoomService } from "../services/conference-rooms.js";
+import { issueService } from "../services/issues.js";
 import { modelProviderService } from "../services/model-providers.js";
 import {
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
+  detectCompletedIssueSummaryAffirmation,
   stripFacilitatorActionSignals,
   type RoomMessageForFacilitator,
 } from "../services/conference-room-facilitator-stream.js";
@@ -40,6 +44,7 @@ import {
   truncateInstructionExcerpt,
 } from "../services/conference-room-advisor-stream.js";
 import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-stream-limits.js";
+import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
@@ -222,6 +227,14 @@ export function conferenceRoomRoutes(
     res.json(await service.updateRoomMode(roomId, body, actor));
   });
 
+  router.post("/conference-rooms/:roomId/brainstorm/force-stop", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    res.json(await service.forceStopBrainstorm(roomId, actor));
+  });
+
   router.patch("/conference-rooms/:roomId", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
@@ -309,12 +322,18 @@ export function conferenceRoomRoutes(
     const actor = resolveBoardActor(req, room.companyId);
     const endingBrainstorm = streamBody.endBrainstorm === true;
     const retryUserMessageId = streamBody.retryUserMessageId;
+    const summarizeCompletedIssueId = streamBody.summarizeCompletedIssueId;
+    const completionSummaryMessageId = streamBody.completionSummaryMessageId;
     if (endingBrainstorm && (room.conversationMode ?? "discussion") !== "brainstorm") {
       res.status(422).json({ error: "End Brainstorm is only available while the room is in Brainstorm mode" });
       return;
     }
     if (retryUserMessageId && endingBrainstorm) {
       res.status(422).json({ error: "Cannot retry and end brainstorm in the same request" });
+      return;
+    }
+    if (summarizeCompletedIssueId && (endingBrainstorm || retryUserMessageId)) {
+      res.status(422).json({ error: "Cannot combine summarize with end brainstorm or retry" });
       return;
     }
 
@@ -340,6 +359,25 @@ export function conferenceRoomRoutes(
         res.status(404).json({ error: "Retry message not found in this room" });
         return;
       }
+    } else if (summarizeCompletedIssueId) {
+      const completedIssue = await issueService(db).getById(summarizeCompletedIssueId);
+      if (!completedIssue || completedIssue.companyId !== room.companyId) {
+        res.status(404).json({ error: "Completed issue not found" });
+        return;
+      }
+      if (completedIssue.status !== "done") {
+        res.status(422).json({ error: "Issue is not completed yet" });
+        return;
+      }
+      if (completionSummaryMessageId) {
+        await service.acceptCompletionSummaryPrompt(roomId, completionSummaryMessageId, actor);
+      }
+      const issueLabel = completedIssue.identifier ?? completedIssue.id.slice(0, 8);
+      userMessage = await service.postMessage(
+        roomId,
+        { body: `Yes — please summarize ${issueLabel} for the room.` },
+        actor,
+      );
     } else if (endingBrainstorm) {
       userMessage = await service.postBrainstormSessionEvent(
         roomId,
@@ -460,6 +498,70 @@ export function conferenceRoomRoutes(
       ? formatKnowledgeContextForPrompt(knowledgeResult)
       : undefined;
 
+    let effectiveSummarizeIssueId = summarizeCompletedIssueId;
+    let effectiveCompletionSummaryMessageId = completionSummaryMessageId;
+    if (!effectiveSummarizeIssueId && !retryUserMessageId && !endingBrainstorm) {
+      const detection = await detectCompletedIssueSummaryAffirmation({
+        history: history.map((message) => ({
+          id: message.id,
+          authorType: message.authorType,
+          authorUserId: message.authorUserId,
+          authorAgentId: message.authorAgentId,
+          body: message.body,
+          metadata: message.metadata as Record<string, unknown> | null,
+        })),
+        userMessageBody: messageBody,
+        ceoAgentId,
+        resolveIssueByIdentifier: async (identifier) => {
+          const issue = await issueService(db).getByIdentifier(identifier);
+          if (!issue || issue.companyId !== room.companyId) return null;
+          return {
+            id: issue.id,
+            status: issue.status,
+            identifier: issue.identifier ?? null,
+          };
+        },
+      });
+      if (detection) {
+        effectiveSummarizeIssueId = detection.issueId;
+        effectiveCompletionSummaryMessageId =
+          effectiveCompletionSummaryMessageId ?? detection.completionSummaryMessageId;
+        if (effectiveCompletionSummaryMessageId) {
+          try {
+            await service.acceptCompletionSummaryPrompt(
+              roomId,
+              effectiveCompletionSummaryMessageId,
+              actor,
+            );
+          } catch {
+            // Prompt may already be accepted/dismissed.
+          }
+        }
+      }
+    }
+
+    const completedIssueContext = effectiveSummarizeIssueId
+      ? (await service.buildCompletedIssueContextMarkdown(room.companyId, effectiveSummarizeIssueId))
+          ?? undefined
+      : undefined;
+
+    const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
+    const ceoAgentRow = await db
+      .select({ name: agents.name })
+      .from(agents)
+      .where(eq(agents.id, ceoAgentId))
+      .then((rows) => rows[0] ?? null);
+    const facilitatingSeatedAdvisors =
+      advisorMentionsAfterFacilitatorFirst({
+        body: messageBody,
+        conversationMode,
+        facilitator: { agentId: ceoAgentId, name: ceoAgentRow?.name ?? "CEO" },
+        advisors: seatedAdvisors.map((advisor) => ({
+          agentId: advisor.agentId,
+          name: advisor.name,
+        })),
+      }).length > 0;
+
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
@@ -481,6 +583,7 @@ export function conferenceRoomRoutes(
     };
 
     const abortController = new AbortController();
+    const unregisterStreamAbort = registerConferenceRoomStreamAbort(roomId, abortController);
     const llmTimeout = setTimeout(() => abortController.abort(), 120_000);
     res.on("close", () => abortController.abort());
 
@@ -493,15 +596,20 @@ export function conferenceRoomRoutes(
       }
     };
 
-    const finalize = async (errorMessage?: string) => {
+    const finalize = async (
+      errorMessage?: string,
+      options?: { forceStopped?: boolean },
+    ) => {
       clearTimeout(llmTimeout);
+      unregisterStreamAbort();
       releaseStreamSlot();
+      const forceStopped = options?.forceStopped === true || isConferenceRoomForceStopAbort(abortController.signal);
       const strippedActions = stripFacilitatorActionSignals(fullResponse);
       const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
       const filteredRecommendation = filterRecommendationForMode(recommendation, conversationMode);
       const cleanedResponse = cleanedBody;
       let assistantMessageId: string | null = null;
-      if (cleanedResponse || filteredRecommendation) {
+      if ((cleanedResponse || filteredRecommendation) && !forceStopped) {
         try {
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
@@ -517,7 +625,7 @@ export function conferenceRoomRoutes(
           /* best effort */
         }
       }
-      if (endingBrainstorm && !errorMessage) {
+      if (endingBrainstorm && !errorMessage && !forceStopped) {
         try {
           await service.updateRoomMode(
             roomId,
@@ -529,7 +637,9 @@ export function conferenceRoomRoutes(
         }
       }
       if (res.writable) {
-        if (errorMessage) {
+        if (forceStopped) {
+          res.write(`data: ${JSON.stringify({ type: "aborted", reason: "force_stop" })}\n\n`);
+        } else if (errorMessage) {
           res.write(`data: ${JSON.stringify({ type: "error", message: errorMessage })}\n\n`);
         } else {
           res.write(
@@ -562,6 +672,8 @@ export function conferenceRoomRoutes(
             endingBrainstorm,
             mentionedSkillsMarkdown,
             presentHumanParticipants,
+            facilitatingSeatedAdvisors,
+            completedIssueContext,
           },
         ),
         messages: llmMessages,
@@ -570,6 +682,10 @@ export function conferenceRoomRoutes(
       });
       await finalize();
     } catch (err) {
+      if (isConferenceRoomForceStopAbort(abortController.signal)) {
+        await finalize(undefined, { forceStopped: true });
+        return;
+      }
       const message = err instanceof Error ? err.message : "Facilitator stream failed";
       await finalize(message);
     }
@@ -665,6 +781,7 @@ export function conferenceRoomRoutes(
     };
 
     const abortController = new AbortController();
+    const unregisterStreamAbort = registerConferenceRoomStreamAbort(roomId, abortController);
     const llmTimeout = setTimeout(() => abortController.abort(), 120_000);
     res.on("close", () => abortController.abort());
 
@@ -677,12 +794,17 @@ export function conferenceRoomRoutes(
       }
     };
 
-    const finalize = async (errorMessage?: string) => {
+    const finalize = async (
+      errorMessage?: string,
+      options?: { forceStopped?: boolean },
+    ) => {
       clearTimeout(llmTimeout);
+      unregisterStreamAbort();
       releaseStreamSlot();
+      const forceStopped = options?.forceStopped === true || isConferenceRoomForceStopAbort(abortController.signal);
       const cleanedResponse = stripFacilitatorActionSignals(fullResponse).trim();
       let assistantMessageId: string | null = null;
-      if (cleanedResponse) {
+      if (cleanedResponse && !forceStopped) {
         try {
           const assistantMessage = await service.postAdvisorReply(
             roomId,
@@ -699,7 +821,9 @@ export function conferenceRoomRoutes(
         }
       }
       if (res.writable) {
-        if (errorMessage) {
+        if (forceStopped) {
+          res.write(`data: ${JSON.stringify({ type: "aborted", reason: "force_stop" })}\n\n`);
+        } else if (errorMessage) {
           res.write(`data: ${JSON.stringify({ type: "error", message: errorMessage })}\n\n`);
         } else {
           res.write(
@@ -737,6 +861,10 @@ export function conferenceRoomRoutes(
       });
       await finalize();
     } catch (err) {
+      if (isConferenceRoomForceStopAbort(abortController.signal)) {
+        await finalize(undefined, { forceStopped: true });
+        return;
+      }
       const message = err instanceof Error ? err.message : "Advisor stream failed";
       await finalize(message);
     }
@@ -762,6 +890,19 @@ export function conferenceRoomRoutes(
     const result = await service.dismissRoomRecommendation(roomId, messageId, actor);
     res.json(result);
   });
+
+  router.post(
+    "/conference-rooms/:roomId/messages/:messageId/completion-summary/dismiss",
+    async (req, res) => {
+      if (!(await assertMultiplayerEnabled(db, res))) return;
+      const roomId = req.params.roomId as string;
+      const messageId = req.params.messageId as string;
+      const room = await loadRoom(db, roomId);
+      const actor = resolveBoardActor(req, room.companyId);
+      const result = await service.dismissCompletionSummaryPrompt(roomId, messageId, actor);
+      res.json(result);
+    },
+  );
 
   router.post("/conference-rooms/:roomId/agent-messages", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;

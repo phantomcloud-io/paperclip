@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConversationMode, RoomPresenceParticipant } from "@paperclipai/shared";
+import { readRoomCompletionSummaryPrompt } from "@paperclipai/shared";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
 
 export function formatRoomPresenceForPrompt(
@@ -62,6 +63,10 @@ export type FacilitatorPromptOptions = {
   mentionedSkillsMarkdown?: string;
   /** Humans currently connected to the room live channel. */
   presentHumanParticipants?: ReadonlyArray<Pick<RoomPresenceParticipant, "name" | "userId">>;
+  /** Human asked CEO to guide while @mentioning seated advisors on the same message. */
+  facilitatingSeatedAdvisors?: boolean;
+  /** Completed task the human asked to summarize back into the room. */
+  completedIssueContext?: string;
 };
 
 function buildModePolicyLines(opts: FacilitatorPromptOptions): string[] {
@@ -133,13 +138,22 @@ export function buildFacilitatorSystemPrompt(
     `- You are the default CEO facilitator in the "${roomTitle}" room.`,
     "- Humans post in the room transcript; your replies appear as CEO messages in that same thread.",
     "- Reply directly to the latest human message. Do not mention internal issue IDs, PHA-9, or standing issues.",
+    "- You have no shell, curl, HTTP clients, or API tools in Conference Room chat.",
+    "  Never tell humans to run curl, fetch URLs, or open the issue API themselves.",
     "- Answer company status, integration, blocker, and workload questions from Live company state when present.",
-    "- Do not ask humans to run curl or inspect APIs for facts already listed in Live company state.",
+    "- Do not ask humans to run curl or inspect APIs for facts already listed in Live company state or Completed task sections.",
     "- When Relevant Company Knowledge is present, use it for wiki/docs facts and cite the `path` (e.g. wiki/...).",
     "- Do not invent wiki content when knowledge excerpts are empty — say what is missing instead.",
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
     "- If the human @mentions a seated domain advisor by name, do not answer on their behalf or claim they cannot respond here.",
     "  Seated advisors have their own fast reply lane; stay silent or add at most one short bridging sentence.",
+    ...(opts.facilitatingSeatedAdvisors
+      ? [
+          "- This turn: the human asked you to **guide** while @mentioning seated advisors on the same message.",
+          "  Open with brief framing, invite their perspectives, and do not speak for them.",
+          "  Keep your reply concise — they will respond after you.",
+        ]
+      : []),
     "- Before saying someone is \"in the room\" or addressing them as present, check Humans presently in this room below.",
     "- Never invent an in-room audience — and do not mention absent people unless the human explicitly asked about them.",
     ...buildModePolicyLines(opts),
@@ -172,6 +186,20 @@ export function buildFacilitatorSystemPrompt(
 
   parts.push("", formatRoomPresenceForPrompt(opts.presentHumanParticipants ?? []));
 
+  if (opts.completedIssueContext?.trim()) {
+    parts.push(
+      "",
+      "Completed task the human asked you to summarize for the room (authoritative — use this, do not invent results):",
+      opts.completedIssueContext.trim(),
+      "",
+      "The human affirmed your offer to share these findings. Summarize directly in the room transcript:",
+      "- What was investigated or delivered",
+      "- Key findings and evidence",
+      "- Recommended next action (if any)",
+      "Do not suggest curl, API calls, or manual issue navigation. Do not append a new recommendation block unless they explicitly asked for follow-up work.",
+    );
+  }
+
   if (companyStateMarkdown?.trim()) {
     parts.push(
       "",
@@ -197,6 +225,89 @@ export type RoomMessageForFacilitator = {
   authorAgentId: string | null;
   body: string;
 };
+
+export type RoomMessageForSummaryDetection = RoomMessageForFacilitator & {
+  id?: string;
+  metadata?: Record<string, unknown> | null;
+};
+
+const AFFIRMATIVE_REPLY_RE =
+  /^(yes|yeah|yep|yup|sure|please|ok|okay|do it|go ahead|agreed|sounds good|please do|y|affirmative)[.!?\s]*$/i;
+
+export function isAffirmativeUserReply(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed || trimmed.length > 40) return false;
+  return AFFIRMATIVE_REPLY_RE.test(trimmed);
+}
+
+export function extractIssueIdentifiers(text: string): string[] {
+  const matches = text.match(/\bPHA-\d+\b/gi) ?? [];
+  return [...new Set(matches.map((match) => match.toUpperCase()))];
+}
+
+export function ceoOfferedToSummarizeCompletedWork(body: string): boolean {
+  const lower = body.toLowerCase();
+  const hasOffer =
+    /pull (the )?findings/.test(lower) ||
+    /surface (them )?here/.test(lower) ||
+    /\bsummarize\b/.test(lower) ||
+    /want me to pull/.test(lower) ||
+    /want (the )?summary/.test(lower) ||
+    /share (the )?findings/.test(lower) ||
+    /post a summary here/.test(lower) ||
+    /surface findings/.test(lower);
+  return hasOffer && extractIssueIdentifiers(body).length > 0;
+}
+
+export async function detectCompletedIssueSummaryAffirmation(input: {
+  history: ReadonlyArray<RoomMessageForSummaryDetection>;
+  userMessageBody: string;
+  ceoAgentId: string;
+  resolveIssueByIdentifier: (
+    identifier: string,
+  ) => Promise<{ id: string; status: string; identifier: string | null } | null>;
+}): Promise<{ issueId: string; completionSummaryMessageId?: string } | null> {
+  if (!isAffirmativeUserReply(input.userMessageBody)) return null;
+
+  let lastUserIndex = -1;
+  for (let index = input.history.length - 1; index >= 0; index -= 1) {
+    if (input.history[index]?.authorType === "user") {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  if (lastUserIndex <= 0) return null;
+
+  for (let index = lastUserIndex - 1; index >= 0; index -= 1) {
+    const message = input.history[index]!;
+    if (message.authorType !== "agent" || message.authorAgentId !== input.ceoAgentId) {
+      continue;
+    }
+
+    const prompt = readRoomCompletionSummaryPrompt(message.metadata);
+    if (prompt?.status === "pending") {
+      return {
+        issueId: prompt.issueId,
+        completionSummaryMessageId: message.id,
+      };
+    }
+
+    if (ceoOfferedToSummarizeCompletedWork(message.body)) {
+      for (const identifier of extractIssueIdentifiers(message.body)) {
+        const issue = await input.resolveIssueByIdentifier(identifier);
+        if (issue?.status === "done") {
+          return {
+            issueId: issue.id,
+            completionSummaryMessageId: message.id,
+          };
+        }
+      }
+    }
+    break;
+  }
+
+  return null;
+}
 
 export function resolveRoomTranscriptSpeakerLabel(
   message: RoomMessageForFacilitator,

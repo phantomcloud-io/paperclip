@@ -109,5 +109,14 @@ export const conferenceRoomsApi = {
       {},
     ),
 
+  dismissCompletionSummary: (roomId: string, messageId: string) =>
+    api.post<{ message: RoomMessage }>(
+      `/conference-rooms/${roomId}/messages/${messageId}/completion-summary/dismiss`,
+      {},
+    ),
+
+  forceStopBrainstorm: (roomId: string) =>
+    api.post<Room>(`/conference-rooms/${roomId}/brainstorm/force-stop`, {}),
+
   liveUrl: (roomId: string) => `/api/conference-rooms/${roomId}/live`,
 };

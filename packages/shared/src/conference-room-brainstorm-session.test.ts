@@ -4,8 +4,11 @@ import {
 } from "./conference-room-modes.js";
 import {
   brainstormSessionHasExploration,
+  conversationModeChangedBody,
   filterBrainstormSessionTranscript,
+  isRoomTranscriptEventMessage,
   readRoomBrainstormEvent,
+  readRoomConversationModeEvent,
   resolveActiveBrainstormSessionId,
   resolveBrainstormSessionForEnd,
 } from "./conference-room-brainstorm-session.js";
@@ -41,6 +44,25 @@ describe("conference-room-brainstorm-session", () => {
     ];
     expect(resolveActiveBrainstormSessionId(messages.slice(0, 3))).toBe("sess-1");
     expect(resolveActiveBrainstormSessionId(messages)).toBeNull();
+  });
+
+  it("tracks active session until force stopped", () => {
+    const messages = [
+      {
+        body: "started",
+        metadata: { roomEvent: "brainstorm_started", sessionId: "sess-2" },
+      },
+      { body: "idea one", metadata: null },
+      {
+        body: "force stopped",
+        metadata: { roomEvent: "brainstorm_force_stopped", sessionId: "sess-2" },
+      },
+    ];
+    expect(resolveActiveBrainstormSessionId(messages.slice(0, 2))).toBe("sess-2");
+    expect(resolveActiveBrainstormSessionId(messages)).toBeNull();
+    expect(
+      filterBrainstormSessionTranscript(messages, "sess-2").map((row) => row.body),
+    ).toEqual(["idea one"]);
   });
 
   it("filters transcript to messages between start and end markers", () => {
@@ -101,5 +123,22 @@ describe("conference-room-brainstorm-session", () => {
         "sess-1",
       ),
     ).toBe(true);
+  });
+
+  it("formats conversation mode transition copy", () => {
+    expect(conversationModeChangedBody("discussion")).toBe("switched the room to Discussion.");
+    expect(conversationModeChangedBody("brainstorm")).toBe("switched the room to Brainstorm.");
+  });
+
+  it("reads conversation mode transcript events", () => {
+    expect(
+      readRoomConversationModeEvent({
+        roomEvent: "conversation_mode_changed",
+        conversationMode: "discussion",
+      }),
+    ).toEqual({ conversationMode: "discussion" });
+    expect(isRoomTranscriptEventMessage({ roomEvent: "conversation_mode_changed", conversationMode: "discussion" })).toBe(true);
+    expect(isRoomTranscriptEventMessage({ roomEvent: "brainstorm_started", sessionId: "sess-1" })).toBe(true);
+    expect(isRoomTranscriptEventMessage(null)).toBe(false);
   });
 });

@@ -1,6 +1,15 @@
 import { END_BRAINSTORM_USER_MESSAGE } from "./conference-room-modes.js";
+import { CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON } from "./constants.js";
 
-export const ROOM_BRAINSTORM_EVENTS = ["brainstorm_started", "brainstorm_ended"] as const;
+export function isConferenceRoomForceStopAbort(signal: AbortSignal): boolean {
+  return signal.aborted && signal.reason === CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON;
+}
+
+export const ROOM_BRAINSTORM_EVENTS = [
+  "brainstorm_started",
+  "brainstorm_ended",
+  "brainstorm_force_stopped",
+] as const;
 
 export type RoomBrainstormEvent = (typeof ROOM_BRAINSTORM_EVENTS)[number];
 
@@ -26,7 +35,13 @@ export function readRoomBrainstormEvent(
   if (!metadata || typeof metadata !== "object") return null;
   const roomEvent = metadata.roomEvent;
   const sessionId = metadata.sessionId;
-  if (roomEvent !== "brainstorm_started" && roomEvent !== "brainstorm_ended") return null;
+  if (
+    roomEvent !== "brainstorm_started" &&
+    roomEvent !== "brainstorm_ended" &&
+    roomEvent !== "brainstorm_force_stopped"
+  ) {
+    return null;
+  }
   if (typeof sessionId !== "string" || !sessionId.trim()) return null;
   const objective = metadata.objective;
   return {
@@ -51,6 +66,10 @@ export function brainstormSessionStartedBody(objective?: string | null): string 
 
 export function brainstormSessionEndedBody(): string {
   return "ended the brainstorming session.";
+}
+
+export function brainstormSessionForceStoppedBody(): string {
+  return "force-stopped the brainstorming session.";
 }
 
 export function conversationModeChangedBody(conversationMode: string): string {
@@ -90,7 +109,11 @@ export function resolveActiveBrainstormSessionId(
       activeSessionId = event.sessionId;
       continue;
     }
-    if (event.roomEvent === "brainstorm_ended" && event.sessionId === activeSessionId) {
+    if (
+      (event.roomEvent === "brainstorm_ended" ||
+        event.roomEvent === "brainstorm_force_stopped") &&
+      event.sessionId === activeSessionId
+    ) {
       activeSessionId = null;
     }
   }
@@ -108,7 +131,9 @@ export function filterBrainstormSessionTranscript<T extends RoomMessageWithBrain
     const event = readRoomBrainstormEvent(messages[index]?.metadata);
     if (!event || event.sessionId !== sessionId) continue;
     if (event.roomEvent === "brainstorm_started") startIndex = index;
-    if (event.roomEvent === "brainstorm_ended") endIndex = index;
+    if (event.roomEvent === "brainstorm_ended" || event.roomEvent === "brainstorm_force_stopped") {
+      endIndex = index;
+    }
   }
 
   if (startIndex < 0) return [...messages];

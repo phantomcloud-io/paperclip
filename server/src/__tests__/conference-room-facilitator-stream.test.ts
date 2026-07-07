@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
+  ceoOfferedToSummarizeCompletedWork,
+  detectCompletedIssueSummaryAffirmation,
   formatRoomPresenceForPrompt,
+  isAffirmativeUserReply,
 } from "../services/conference-room-facilitator-stream.js";
 
 describe("conference-room-facilitator-stream", () => {
@@ -127,5 +130,55 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("Active skills for this turn");
     expect(prompt).toContain("/paperclip");
     expect(prompt).toContain("Paperclip API");
+  });
+
+  it("detects affirmative replies to CEO summarize offers", async () => {
+    expect(isAffirmativeUserReply("yes")).toBe(true);
+    expect(isAffirmativeUserReply("Yes — please do")).toBe(false);
+    expect(
+      ceoOfferedToSummarizeCompletedWork(
+        "Do you want me to pull the findings from PHA-1105 and surface them here?",
+      ),
+    ).toBe(true);
+
+    const detection = await detectCompletedIssueSummaryAffirmation({
+      history: [
+        {
+          id: "ceo-1",
+          authorType: "agent",
+          authorUserId: null,
+          authorAgentId: "ceo-1",
+          body: "Do you want me to pull the findings from PHA-1105 and surface them here?",
+          metadata: null,
+        },
+        {
+          id: "user-1",
+          authorType: "user",
+          authorUserId: "user-1",
+          authorAgentId: null,
+          body: "yes",
+          metadata: null,
+        },
+      ],
+      userMessageBody: "yes",
+      ceoAgentId: "ceo-1",
+      resolveIssueByIdentifier: async (identifier) =>
+        identifier === "PHA-1105"
+          ? { id: "issue-1105", status: "done", identifier: "PHA-1105" }
+          : null,
+    });
+
+    expect(detection).toEqual({
+      issueId: "issue-1105",
+      completionSummaryMessageId: "ceo-1",
+    });
+  });
+
+  it("forbids curl instructions in the system prompt", () => {
+    const prompt = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
+      completedIssueContext: "Identifier: PHA-1105\nTitle: Investigate orphaned instance",
+    });
+    expect(prompt).toContain("Never tell humans to run curl");
+    expect(prompt).toContain("The human affirmed your offer");
   });
 });

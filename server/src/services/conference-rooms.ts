@@ -35,9 +35,11 @@ import {
   CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
   MAX_ROOM_ADVISOR_PARTICIPANTS,
   brainstormSessionEndedBody,
+  brainstormSessionForceStoppedBody,
   brainstormSessionStartedBody,
   conversationModeChangedBody,
   isV1ConversationMode,
+  resolveActiveBrainstormSessionId,
   resolveBrainstormExpiresAtMs,
   resolveConferenceRoomMemberRole,
   resolveConsultantRoomExpiresAt,
@@ -50,12 +52,15 @@ import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
 import {
   readRoomRecommendation,
+  readRoomCompletionSummaryPrompt,
+  type RoomCompletionSummaryPrompt,
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
 } from "./conference-room-recommendations.js";
 import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
 import { projectService } from "./projects.js";
 import { publishRoomLiveEvent } from "./room-live-events.js";
+import { abortConferenceRoomStreams } from "./conference-room-stream-abort.js";
 
 type ConferenceRoomWakeup = (
   agentId: string,
@@ -77,6 +82,13 @@ type ConferenceRoomServiceDeps = {
 
 const DEFAULT_ROOM_TITLE = "Conference Room";
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
+const SYSTEM_ROOM_ACTOR: ActorContext = {
+  actorType: "system",
+  actorId: "system",
+  userId: null,
+  membershipRole: null,
+  isLocalImplicit: false,
+};
 const STANDING_ISSUE_FACILITATION = [
   "Standing issue for Conference Room CEO facilitation.",
   "",
@@ -830,6 +842,142 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     return message;
   }
 
+  async function buildCompletedIssueContextMarkdown(
+    companyId: string,
+    issueId: string,
+  ): Promise<string | null> {
+    const issue = await issues.getById(issueId);
+    if (!issue || issue.companyId !== companyId || issue.status !== "done") return null;
+
+    const comments = await issues.listComments(issueId, { order: "desc", limit: 12 });
+    const commentLines = comments
+      .slice()
+      .reverse()
+      .map((comment) => `- ${comment.body.replace(/\s+/g, " ").trim().slice(0, 600)}`)
+      .filter((line) => line.length > 2);
+
+    return [
+      `Identifier: ${issue.identifier ?? issue.id}`,
+      `Title: ${issue.title}`,
+      `Status: ${issue.status}`,
+      issue.description?.trim()
+        ? `\nDescription:\n${issue.description.trim().slice(0, 6000)}`
+        : "",
+      commentLines.length > 0 ? `\nRecent completion comments:\n${commentLines.join("\n")}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  async function updateCompletionSummaryPromptOnMessage(
+    roomId: string,
+    messageId: string,
+    status: RoomCompletionSummaryPrompt["status"],
+    actor: ActorContext,
+  ) {
+    await assertRoomAccess(roomId, actor);
+    const message = await db
+      .select()
+      .from(roomMessages)
+      .where(and(eq(roomMessages.id, messageId), eq(roomMessages.roomId, roomId)))
+      .then((rows) => rows[0] ?? null);
+    if (!message) throw notFound("Room message not found");
+
+    const prompt = readRoomCompletionSummaryPrompt(message.metadata as Record<string, unknown> | null);
+    if (!prompt) throw unprocessable("Message has no completion summary prompt");
+    if (prompt.status !== "pending") {
+      throw conflict("Completion summary prompt already decided", { status: prompt.status });
+    }
+
+    const updatedPrompt: RoomCompletionSummaryPrompt = { ...prompt, status };
+    const [updatedMessage] = await db
+      .update(roomMessages)
+      .set({
+        metadata: {
+          ...(message.metadata as Record<string, unknown> | null),
+          completionSummaryPrompt: updatedPrompt,
+        },
+      })
+      .where(eq(roomMessages.id, message.id))
+      .returning();
+
+    publishRoomLiveEvent({
+      roomId,
+      companyId: message.companyId,
+      type: "message.created",
+      payload: { message: updatedMessage },
+    });
+
+    return updatedMessage;
+  }
+
+  async function notifyRecommendationIssueCompleted(input: {
+    id: string;
+    companyId: string;
+    identifier: string | null;
+    title: string;
+    originKind: string | null;
+    originId: string | null;
+    assigneeAgentId: string | null;
+  }) {
+    if (input.originKind !== "conference_room_recommendation" || !input.originId) return null;
+
+    const sourceMessage = await db
+      .select()
+      .from(roomMessages)
+      .where(eq(roomMessages.id, input.originId))
+      .then((rows) => rows[0] ?? null);
+    if (!sourceMessage) return null;
+
+    const recentMessages = await db
+      .select()
+      .from(roomMessages)
+      .where(eq(roomMessages.roomId, sourceMessage.roomId))
+      .orderBy(desc(roomMessages.createdAt))
+      .limit(60);
+    for (const message of recentMessages) {
+      const existing = readRoomCompletionSummaryPrompt(
+        message.metadata as Record<string, unknown> | null,
+      );
+      if (existing?.issueId === input.id) return null;
+    }
+
+    const room = await getRoomOrThrow(sourceMessage.roomId);
+    const ceo = await findCeoAgent(room.companyId);
+    await ensureCeoParticipant(room, SYSTEM_ROOM_ACTOR);
+
+    let assigneeName = "The team";
+    if (input.assigneeAgentId) {
+      const agent = await db
+        .select({ name: agents.name })
+        .from(agents)
+        .where(eq(agents.id, input.assigneeAgentId))
+        .then((rows) => rows[0] ?? null);
+      if (agent?.name?.trim()) assigneeName = agent.name.trim();
+    }
+
+    const identifier = input.identifier ?? input.id.slice(0, 8);
+    const body = `${assigneeName} just finished **${identifier}** (*${input.title}*). Want a summary posted here?`;
+
+    return persistAgentRoomMessage(
+      room,
+      ceo.id,
+      {
+        body,
+        extraMetadata: {
+          completionSummaryPrompt: {
+            issueId: input.id,
+            issueIdentifier: input.identifier ?? undefined,
+            sourceRecommendationMessageId: input.originId,
+            assigneeAgentName: assigneeName,
+            status: "pending",
+          } satisfies RoomCompletionSummaryPrompt,
+        },
+      },
+      SYSTEM_ROOM_ACTOR,
+    );
+  }
+
   async function postBrainstormSessionEvent(
     roomId: string,
     input: {
@@ -846,7 +994,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     const body =
       input.event === "brainstorm_started"
         ? brainstormSessionStartedBody(input.objective)
-        : brainstormSessionEndedBody();
+        : input.event === "brainstorm_force_stopped"
+          ? brainstormSessionForceStoppedBody()
+          : brainstormSessionEndedBody();
     const metadata: Record<string, unknown> = {
       roomEvent: input.event,
       sessionId: input.sessionId,
@@ -1062,6 +1212,77 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           await postConversationModeEvent(roomId, "discussion", actor);
         }
       }
+
+      return updated;
+    },
+
+    forceStopBrainstorm: async (roomId: string, actor: ActorContext) => {
+      if (!actor.userId && !actor.isLocalImplicit) {
+        throw forbidden("Board user required");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      if ((room.conversationMode ?? "discussion") !== "brainstorm") {
+        throw unprocessable("Force Stop is only available during an active brainstorm session");
+      }
+
+      const recentMessages = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, roomId))
+        .orderBy(desc(roomMessages.createdAt))
+        .limit(40);
+      const sessionId = resolveActiveBrainstormSessionId(recentMessages);
+      if (!sessionId) {
+        throw unprocessable("No active brainstorm session to force stop");
+      }
+
+      abortConferenceRoomStreams(roomId);
+
+      await postBrainstormSessionEvent(
+        roomId,
+        { event: "brainstorm_force_stopped", sessionId },
+        actor,
+      );
+
+      const modeStartedAt = new Date();
+      const [updated] = await db
+        .update(rooms)
+        .set({
+          conversationMode: "discussion",
+          modeObjective: null,
+          modeExpiresAt: null,
+          modeStartedAt,
+          updatedAt: new Date(),
+        })
+        .where(eq(rooms.id, roomId))
+        .returning();
+
+      publishRoomLiveEvent({
+        roomId,
+        companyId: room.companyId,
+        type: "room.mode_changed",
+        payload: {
+          conversationMode: updated.conversationMode,
+          modeObjective: updated.modeObjective,
+          modeStartedAt: updated.modeStartedAt,
+          modeExpiresAt: updated.modeExpiresAt,
+        },
+      });
+
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room.mode_updated",
+        entityType: "room",
+        entityId: roomId,
+        details: {
+          conversationMode: updated.conversationMode,
+          modeObjective: updated.modeObjective,
+          forceStopped: true,
+          sessionId,
+        },
+      });
 
       return updated;
     },
@@ -1887,6 +2108,56 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       });
 
       return { message: updatedMessage, recommendation: updatedRecommendation };
+    },
+
+    buildCompletedIssueContextMarkdown,
+
+    notifyRecommendationIssueCompleted,
+
+    dismissCompletionSummaryPrompt: async (
+      roomId: string,
+      messageId: string,
+      actor: ActorContext,
+    ) => {
+      const updatedMessage = await updateCompletionSummaryPromptOnMessage(
+        roomId,
+        messageId,
+        "dismissed",
+        actor,
+      );
+      await logActivity(db, {
+        companyId: updatedMessage.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_completion_summary.dismissed",
+        entityType: "room_message",
+        entityId: messageId,
+        details: { roomId },
+      });
+      return { message: updatedMessage };
+    },
+
+    acceptCompletionSummaryPrompt: async (
+      roomId: string,
+      messageId: string,
+      actor: ActorContext,
+    ) => {
+      const updatedMessage = await updateCompletionSummaryPromptOnMessage(
+        roomId,
+        messageId,
+        "accepted",
+        actor,
+      );
+      await logActivity(db, {
+        companyId: updatedMessage.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_completion_summary.accepted",
+        entityType: "room_message",
+        entityId: messageId,
+        details: { roomId },
+      });
+      return { message: updatedMessage };
     },
 
     listRoomProposals: async (roomId: string, actor: ActorContext) => {

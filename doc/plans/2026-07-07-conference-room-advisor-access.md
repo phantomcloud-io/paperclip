@@ -15,7 +15,7 @@ Depends on: [CEO operating model](./2026-07-05-ceo-operating-model.md), [Confere
 |------|----------|
 | Bubble vs rail | Bubbles = conversation + one-line teasers only. Rail = governance (Proposals, Accept/Modify/Dismiss, In motion). |
 | Advisor streams | Human-triggered only (`@Finance`, invite, explicit ask). No auto agent→agent chains. |
-| CEO ↔ Finance | CEO does **not** auto-reply to advisor streams. Optional future: CEO "raise hand" → human approves one follow-up. |
+| CEO ↔ Finance | CEO does **not** auto-reply to advisor streams. Human can `@CEO` explicitly for facilitator follow-up. |
 | Consultant access | Default **24h** room membership expiry. 1h preset for live sessions (invite option). |
 | Company → room | Owner, Admin, Operator, Viewer, Consultant auto-join default Conference Room on membership accept. |
 | Retry failed stream | Subtle text link (`Try again`), not primary button. |
@@ -54,9 +54,8 @@ Human @Finance
   → Finance bubble appears
   → STOP (no CEO auto-follow-up)
 
-Optional v2 — CEO raise hand:
-  → Indicator: "CEO · wants to respond"
-  → Human: [Let CEO reply] or "CEO, your take?"
+CEO follow-up (explicit):
+  → Human @CEO or new message to facilitator
   → CEO streams once
 ```
 
@@ -124,11 +123,11 @@ Emit `room.mention` on SSE when message body contains `@displayName` or seated a
 - [ ] Subtle retry on stream failure
 - [ ] Rail-only recommendation actions (teaser in bubble)
 
-### Slice 3 — Mentions & CEO raise-hand
+### Slice 3 — Mentions
 
 - [ ] `room.mention` SSE event
 - [ ] Browser notification opt-in
-- [ ] CEO raise-hand indicator (human gate)
+- [x] ~~CEO raise-hand~~ — removed; explicit `@CEO` for facilitator follow-up
 
 ---
 

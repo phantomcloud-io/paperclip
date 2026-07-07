@@ -18,8 +18,6 @@ import {
   detectMentionState,
   type ConferenceRoomMentionOption,
 } from "./ConferenceRoomMentionMenu";
-import { Link } from "react-router-dom";
-import { createIssueDetailPath } from "../lib/issueDetailBreadcrumb";
 
 type SlashOption = {
   id: string;
@@ -46,7 +44,6 @@ export function ConferenceRoomComposer({
   onUpdateRoomMode,
   onEndBrainstorm,
   mentionOptions = [],
-  standingIssueFocus,
   value,
   onChange,
   onSubmit,
@@ -61,7 +58,6 @@ export function ConferenceRoomComposer({
   }) => void;
   onEndBrainstorm: () => void;
   mentionOptions?: ConferenceRoomMentionOption[];
-  standingIssueFocus?: { identifier: string | null; title: string; issueId: string } | null;
   value: string;
   onChange: (value: string) => void;
   onSubmit: (body: string) => void;
@@ -297,18 +293,6 @@ export function ConferenceRoomComposer({
 
   return (
     <div className="relative">
-      {standingIssueFocus ? (
-        <div className="mb-1.5 flex flex-wrap items-center gap-x-1.5 px-1 text-xs text-muted-foreground">
-          <span>Discussing</span>
-          <Link
-            to={createIssueDetailPath(standingIssueFocus.identifier ?? standingIssueFocus.issueId)}
-            className="font-medium text-foreground hover:underline"
-          >
-            {standingIssueFocus.identifier ? `${standingIssueFocus.identifier} · ` : ""}
-            {standingIssueFocus.title}
-          </Link>
-        </div>
-      ) : null}
       {mentionState && filteredMentionOptions.length > 0 ? (
         <ConferenceRoomMentionMenu
           options={filteredMentionOptions}

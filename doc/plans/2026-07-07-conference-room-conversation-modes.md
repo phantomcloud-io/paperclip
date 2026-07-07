@@ -164,7 +164,10 @@ Ship **Discussion + Brainstorm** first. Add Decision, Incident, Review once patt
 
 **Defer v1:** auto-expire timers, confidence filters, archived brainstorm browse UI.
 
-### Phase 3 — Brainstorm archive (low-confidence memory)
+### Phase 2b — BrainstormSessionController (after Force Stop + expiry UI)
+
+Brainstorm = **bounded executive workshop**, not faster chat. A deterministic server-side controller schedules facilitator + seated advisor turns (round/time caps, human interrupt without ending session, Force Stop). Agents never choose the next speaker. See [routing safeguards](./2026-07-07-conference-room-routing-safeguards.md) § BrainstormSessionController.
+
 
 Accepted summaries → `wiki/synthesis/brainstorms/YYYY-MM-DD-slug.md` via Wiki Maintainer. Excluded from default retrieve; CEO can retrieve on explicit historical questions ("why didn't we use MongoDB?").
 

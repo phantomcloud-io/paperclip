@@ -43,6 +43,37 @@ export type RoomRecommendationRecord = RoomRecommendationPayload & {
   decidedAt?: string;
 };
 
+export type RoomCompletionSummaryPrompt = {
+  issueId: string;
+  issueIdentifier?: string;
+  sourceRecommendationMessageId: string;
+  assigneeAgentName?: string;
+  status: "pending" | "accepted" | "dismissed";
+};
+
+export function readRoomCompletionSummaryPrompt(
+  metadata: Record<string, unknown> | null | undefined,
+): RoomCompletionSummaryPrompt | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const raw = metadata.completionSummaryPrompt;
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Record<string, unknown>;
+  const issueId = typeof row.issueId === "string" ? row.issueId : "";
+  const sourceRecommendationMessageId =
+    typeof row.sourceRecommendationMessageId === "string" ? row.sourceRecommendationMessageId : "";
+  if (!issueId || !sourceRecommendationMessageId) return null;
+  const status =
+    row.status === "accepted" || row.status === "dismissed" ? row.status : "pending";
+  return {
+    issueId,
+    issueIdentifier: typeof row.issueIdentifier === "string" ? row.issueIdentifier : undefined,
+    sourceRecommendationMessageId,
+    assigneeAgentName:
+      typeof row.assigneeAgentName === "string" ? row.assigneeAgentName : undefined,
+    status,
+  };
+}
+
 const RECOMMENDATION_BLOCK_RE =
   /%%RECOMMENDATION%%([\s\S]*?)%%\/RECOMMENDATION%%/i;
 

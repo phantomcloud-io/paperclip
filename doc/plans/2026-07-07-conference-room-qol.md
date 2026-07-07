@@ -25,7 +25,7 @@ Depends on: [Advisor access & membership](./2026-07-07-conference-room-advisor-a
 | 5 | Message actions | Copy, quote-reply, short edit window |
 | 6 | @mention autocomplete | CEO, seated advisors, room members |
 | 8 | In-room search | Filter by person, session, recommendation |
-| 9 | Standing issue in composer | “Discussing: PHA‑…” with relink when available |
+| 9 | Standing issue in composer | Removed — room focus UI dropped |
 | 10 | Mode transition bubbles | “Ben switched to Discussion” |
 | 11 | Edit objective mid-session | Banner or `/objective` without restart |
 | 17 | Highlight → create task | Selection pre-fills recommendation (Discussion mode) |
@@ -34,16 +34,16 @@ Depends on: [Advisor access & membership](./2026-07-07-conference-room-advisor-a
 
 | # | Item | Notes |
 |---|------|-------|
-| 15 | Advisor streams human-triggered | No agent→agent chains. Optional v2: CEO **raise hand** → human approves one follow-up |
+| 15 | Advisor streams human-triggered | No agent→agent chains. CEO follow-up via explicit `@CEO` only |
 | 16 | Bubble vs rail contract | Teaser + “View in Proposals →” in bubble; Accept/Dismiss in rail only |
 
 ### Right rail
 
 | # | Item | Notes |
 |---|------|-------|
-| 18 | Relink standing issue | Owner/Admin picker |
+| 18 | Relink standing issue | Removed from UI |
 | 19 | Mobile recommendations badge | Pending count on room-details sheet |
-| 20 | In motion deep links | Open issue drawer; preserve scroll |
+| 20 | In motion deep links | Removed with in-motion rail section |
 | 21 | Proposal ↔ transcript link | Deep-link originating messages |
 
 ### Presence & access
@@ -92,23 +92,28 @@ Depends on: [Advisor access & membership](./2026-07-07-conference-room-advisor-a
 
 ### Slice C — Composer & transcript
 
-- [ ] @mention autocomplete
-- [ ] Mode transition messages
-- [ ] In-room search
-- [ ] Standing issue composer chip
+- [x] @mention autocomplete
+- [x] Mode transition messages
+- [x] In-room search
+- [x] Agent responding row above composer (replaces standing issue chip)
 
 ### Slice D — Governance UX
 
-- [x] Relink standing issue (Owner/Admin picker)
 - [x] Mobile rec badge
 - [ ] Rail-only Accept/Dismiss (teaser stays in bubble — already partial)
-- [ ] Subtle stream retry (`retryUserMessageId` on facilitator stream)
+- [x] Subtle stream retry (`retryUserMessageId` on facilitator stream)
 
-### Slice E — Mentions & CEO raise-hand
+### Removed from UI (2026-07-07)
+
+- Room focus card + relink picker
+- In motion sub-task list
+- “Discussing PHA-…” composer chip
+
+### Slice E — Mentions
 
 - [ ] `room.mention` SSE
 - [ ] Browser notification opt-in
-- [ ] CEO raise-hand indicator
+- [x] ~~CEO raise-hand~~ — removed; explicit `@CEO` instead
 
 ---
 

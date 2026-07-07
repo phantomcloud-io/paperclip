@@ -835,6 +835,9 @@ export const MAX_CONCURRENT_CONFERENCE_ROOM_STREAMS_GLOBAL = 50;
 
 export const CONFERENCE_ROOM_MESSAGE_WAKE_REASON = "conference_room_message" as const;
 
+/** AbortSignal.reason when a brainstorm Force Stop cancels in-flight room streams. */
+export const CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON = "conference_room_force_stop" as const;
+
 export const ROOM_MESSAGE_AUTHOR_TYPES = ["user", "agent", "system"] as const;
 export type RoomMessageAuthorType = (typeof ROOM_MESSAGE_AUTHOR_TYPES)[number];
 

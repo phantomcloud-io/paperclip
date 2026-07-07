@@ -214,6 +214,7 @@ export {
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   MAX_CONCURRENT_CONFERENCE_ROOM_STREAMS_GLOBAL,
   CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
+  CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON,
   ROOM_MESSAGE_AUTHOR_TYPES,
   PROPOSAL_STATUSES,
   PROPOSAL_SOURCES,
@@ -1165,6 +1166,7 @@ export {
   isBrainstormSummaryRecommendation,
   parseRoomRecommendation,
   readRoomRecommendation,
+  readRoomCompletionSummaryPrompt,
   recommendationKindLabel,
   splitStreamingFacilitatorContent,
   stripFacilitatorActionSignals,
@@ -1172,6 +1174,7 @@ export {
   type RoomRecommendationKind,
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
+  type RoomCompletionSummaryPrompt,
 } from "./conference-room-recommendations.js";
 
 export {
@@ -1197,6 +1200,7 @@ export {
 export {
   ROOM_BRAINSTORM_EVENTS,
   brainstormSessionEndedBody,
+  brainstormSessionForceStoppedBody,
   brainstormSessionStartedBody,
   conversationModeChangedBody,
   filterBrainstormSessionTranscript,
@@ -1207,6 +1211,7 @@ export {
   resolveActiveBrainstormSessionId,
   resolveBrainstormSessionForEnd,
   brainstormSessionHasExploration,
+  isConferenceRoomForceStopAbort,
   type RoomBrainstormEvent,
   type RoomBrainstormEventMetadata,
   type RoomMessageWithBrainstormMeta,
@@ -1227,6 +1232,16 @@ export {
   resolveSeatedAdvisorMentions,
   type SeatedRoomAdvisor,
 } from "./conference-room-advisor-mentions.js";
+
+export {
+  advisorMentionsAfterFacilitatorFirst,
+  messageHasFacilitatorIntent,
+  messageMentionsFacilitator,
+  shouldDeferToAdvisorsOnly,
+  shouldRouteFacilitatorFirst,
+  type ConferenceRoomFacilitator,
+  type ConferenceRoomRoutingInput,
+} from "./conference-room-message-routing.js";
 
 export {
   credentialRefSchema,

@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   readRoomRecommendation,
+  readRoomCompletionSummaryPrompt,
   recommendationKindLabel,
   resolveSeatedAdvisorMentions,
+  shouldDeferToAdvisorsOnly,
+  advisorMentionsAfterFacilitatorFirst,
   splitStreamingFacilitatorContent,
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   isRoomTranscriptEventMessage,
+  CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON,
   formatConsultantRoomAccessRemaining,
   type Proposal,
   type RoomMessage,
@@ -23,9 +27,6 @@ import { conferenceRoomsApi } from "../api/conferenceRooms";
 import { agentsApi } from "../api/agents";
 import { accessApi } from "../api/access";
 import { authApi } from "../api/auth";
-import { issuesApi } from "../api/issues";
-import { heartbeatsApi } from "../api/heartbeats";
-import type { Issue } from "@paperclipai/shared";
 import { MarkdownBody } from "../components/MarkdownBody";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,8 +35,6 @@ import { ConferenceRoomComposer } from "../components/ConferenceRoomComposer";
 import type { ConferenceRoomMentionOption } from "../components/ConferenceRoomMentionMenu";
 import { ConferenceRoomModeBanner } from "../components/ConferenceRoomModeBanner";
 import { ConferenceRoomBrainstormSessionPanel } from "../components/ConferenceRoomBrainstormSessionPanel";
-import { ConferenceRoomStandingFocusCard } from "../components/ConferenceRoomStandingFocusCard";
-import { StatusIcon } from "../components/StatusIcon";
 import { buildCompanyUserLabelMap } from "../lib/company-members";
 import { formatAssigneeUserLabel } from "../lib/assignees";
 import { createIssueDetailPath } from "../lib/issueDetailBreadcrumb";
@@ -65,7 +64,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ArrowDown, AtSign, Ban, Briefcase, CheckCircle2, ChevronDown, ChevronLeft, CircleDot, PanelRight, Search } from "lucide-react";
+import { ArrowDown, AtSign, Ban, Briefcase, CheckCircle2, ChevronDown, ChevronLeft, PanelRight, Search } from "lucide-react";
 
 type SeatedRoomAgent = {
   agentId: string;
@@ -87,93 +86,12 @@ function presenceLabel(participant: RoomPresenceParticipant) {
 
 type ProposalWithDecision = Proposal & { decisionId?: string | null };
 
-type RoomTopicSummary = {
-  headline: string;
-  detail?: string;
-  source: "proposal" | "conversation" | "empty";
-};
-
-function stripRoomMessageExcerpt(body: string, maxChars = 220): string {
-  const withoutRecommendations = body
-    .replace(/%%RECOMMENDATION%%[\s\S]*?%%\/RECOMMENDATION%%/g, "")
-    .trim();
-  const lines = withoutRecommendations
-    .replace(/^#{1,6}\s+/gm, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(
-      (line) =>
-        line.length > 0 &&
-        !line.startsWith("---") &&
-        !line.startsWith("|") &&
-        !line.startsWith("```") &&
-        !/^[-*>]/.test(line) &&
-        !/^\d+\./.test(line),
-    );
-  const excerpt: string[] = [];
-  let chars = 0;
-  for (const line of lines) {
-    if (excerpt.length >= 3 || chars + line.length > maxChars) break;
-    excerpt.push(line);
-    chars += line.length;
-  }
-  return excerpt.join(" ").trim();
-}
-
-function deriveRoomTopicSummary(
-  messages: RoomMessage[],
-  proposals: ProposalWithDecision[],
-): RoomTopicSummary {
-  const openProposal = proposals
-    .filter((proposal) => proposal.status === "open" || proposal.status === "in_approval")
-    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))[0];
-
-  if (openProposal) {
-    const detail = openProposal.body ? stripRoomMessageExcerpt(openProposal.body, 180) : undefined;
-    return {
-      headline: openProposal.title,
-      detail: detail || "Open proposal awaiting approval.",
-      source: "proposal",
-    };
-  }
-
-  let latestHuman: RoomMessage | null = null;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]!;
-    if (message.authorType === "user" || message.authorType === "human") {
-      const excerpt = stripRoomMessageExcerpt(message.body);
-      if (excerpt.length >= 12) {
-        latestHuman = message;
-        break;
-      }
-    }
-  }
-
-  if (latestHuman) {
-    const headline = stripRoomMessageExcerpt(latestHuman.body, 120);
-    let detail: string | undefined;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index]!;
-      if (message.authorType !== "user" && message.authorType !== "human") {
-        const excerpt = stripRoomMessageExcerpt(message.body, 180);
-        if (excerpt.length >= 20) {
-          detail = excerpt;
-          break;
-        }
-      }
-    }
-    return {
-      headline: headline || "Recent discussion",
-      detail,
-      source: "conversation",
-    };
-  }
-
-  return {
-    headline: "No topic yet",
-    detail: "Start chatting — this updates from the latest discussion or an open proposal.",
-    source: "empty",
-  };
+function isPendingConferenceRoomProposal(proposal: Pick<Proposal, "status">): boolean {
+  return (
+    proposal.status === "draft" ||
+    proposal.status === "open" ||
+    proposal.status === "in_approval"
+  );
 }
 
 const MARKDOWN_CLASS =
@@ -518,10 +436,77 @@ function RoomAgentBubbleHeader({ name, icon }: { name: string; icon: string | nu
   );
 }
 
-function formatRoomTranscriptEventBody(displayName: string, body: string): string {
+function parseRoomTranscriptEventDisplay(
+  displayName: string,
+  body: string,
+): { label: string; objective?: string } {
   const trimmedBody = body.trim();
-  if (!trimmedBody) return displayName;
-  return `${displayName} ${trimmedBody}`;
+  const [actionPart, ...objectiveParts] = trimmedBody.split(/\n\nObjective:\s*/);
+  const action = actionPart?.trim() ?? "";
+  const objective = objectiveParts.join("\n\nObjective: ").trim();
+  const label = action ? `${displayName} ${action}` : displayName;
+  return { label, objective: objective || undefined };
+}
+
+function RoomTranscriptEventDivider({
+  label,
+  objective,
+}: {
+  label: string;
+  objective?: string;
+}) {
+  return (
+    <div className="py-2">
+      <div className="flex items-center gap-3">
+        <div className="h-px flex-1 bg-border" aria-hidden />
+        <span className="max-w-[min(100%,22rem)] shrink-0 text-center text-xs text-muted-foreground">
+          {label}
+        </span>
+        <div className="h-px flex-1 bg-border" aria-hidden />
+      </div>
+      {objective ? (
+        <p className="mt-1 text-center text-[11px] text-muted-foreground">Objective: {objective}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function RoomCompletionSummaryPromptTeaser({
+  prompt,
+  busy,
+  onShowSummary,
+  onDismiss,
+}: {
+  prompt: NonNullable<ReturnType<typeof readRoomCompletionSummaryPrompt>>;
+  busy?: boolean;
+  onShowSummary: () => void;
+  onDismiss: () => void;
+}) {
+  if (prompt.status !== "pending") return null;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-xs">
+      <button
+        type="button"
+        className="font-medium text-primary hover:underline disabled:opacity-50"
+        disabled={busy}
+        onClick={onShowSummary}
+      >
+        Show summary
+      </button>
+      <ConferenceRoomIssueLink
+        issueId={prompt.issueId}
+        issueIdentifier={prompt.issueIdentifier}
+      />
+      <button
+        type="button"
+        className="text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50"
+        disabled={busy}
+        onClick={onDismiss}
+      >
+        Not now
+      </button>
+    </div>
+  );
 }
 
 function RoomMessageBubble({
@@ -538,6 +523,9 @@ function RoomMessageBubble({
   streamRetryMessageId,
   onRetryStream,
   streamRetryPending,
+  completionSummaryBusy,
+  onShowCompletionSummary,
+  onDismissCompletionSummary,
 }: {
   message: RoomMessage;
   authorLabel: string;
@@ -552,20 +540,24 @@ function RoomMessageBubble({
   streamRetryMessageId?: string | null;
   onRetryStream?: () => void;
   streamRetryPending?: boolean;
+  completionSummaryBusy?: boolean;
+  onShowCompletionSummary?: (messageId: string, issueId: string) => void;
+  onDismissCompletionSummary?: (messageId: string) => void;
 }) {
   const isAgent = message.authorType === "agent";
   const isTranscriptEvent = isRoomTranscriptEventMessage(message.metadata);
-  const displayBody = isTranscriptEvent
-    ? formatRoomTranscriptEventBody(
-        isCurrentUser ? (currentUserDisplayName ?? "You") : authorLabel,
-        message.body,
-      )
-    : message.body;
+  const completionSummaryPrompt = readRoomCompletionSummaryPrompt(message.metadata);
   const showStreamRetry =
     streamRetryMessageId === message.id &&
     isCurrentUser &&
     !isAgent &&
     Boolean(onRetryStream);
+
+  if (isTranscriptEvent) {
+    const displayName = isCurrentUser ? (currentUserDisplayName ?? "You") : authorLabel;
+    const { label, objective } = parseRoomTranscriptEventDisplay(displayName, message.body);
+    return <RoomTranscriptEventDivider label={label} objective={objective} />;
+  }
 
   if (isCurrentUser) {
     return (
@@ -581,7 +573,7 @@ function RoomMessageBubble({
             )}
           >
             <MarkdownBody className={cn(MARKDOWN_CLASS, "paperclip-markdown-on-accent")}>
-              {displayBody}
+              {message.body}
             </MarkdownBody>
           </div>
           <div className="mt-1 px-1 text-[11px] text-muted-foreground">
@@ -648,6 +640,16 @@ function RoomMessageBubble({
               onOpen={onOpenRecommendation}
             />
           ) : null}
+          {completionSummaryPrompt ? (
+            <RoomCompletionSummaryPromptTeaser
+              prompt={completionSummaryPrompt}
+              busy={completionSummaryBusy}
+              onShowSummary={() =>
+                onShowCompletionSummary?.(message.id, completionSummaryPrompt.issueId)
+              }
+              onDismiss={() => onDismissCompletionSummary?.(message.id)}
+            />
+          ) : null}
         </div>
         <AgentBubbleActionRow
           copyText={message.body}
@@ -668,7 +670,7 @@ function RoomMessageBubble({
           "rounded-[20px] rounded-bl-md bg-muted text-foreground",
         )}
       >
-        <MarkdownBody className={MARKDOWN_CLASS}>{displayBody}</MarkdownBody>
+        <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
       </div>
       <div className="mt-1 px-1 text-[11px] text-muted-foreground">
         {formatDateTime(message.createdAt)}
@@ -708,7 +710,7 @@ function RoomAgentStreamingBubble({
         {body ? (
           <MarkdownBody className={MARKDOWN_CLASS}>{body}</MarkdownBody>
         ) : (
-          <CeoTypingDots />
+          <TypingDots label={`${authorLabel} is responding`} />
         )}
         {recommendationLoading ? (
           <RoomRecommendationTeaser loading />
@@ -774,12 +776,40 @@ function recommendationStatusLabel(status: RoomRecommendationRecord["status"]) {
   return "Pending";
 }
 
+function ConferenceRoomIssueLink({
+  issueId,
+  issueIdentifier,
+  className,
+  children,
+}: {
+  issueId?: string | null;
+  issueIdentifier?: string | null;
+  className?: string;
+  children?: ReactNode;
+}) {
+  const pathId = issueId ?? issueIdentifier;
+  if (!pathId) return null;
+  const label = children ?? issueIdentifier ?? issueId;
+  return (
+    <Link
+      to={createIssueDetailPath(pathId)}
+      className={cn("font-medium text-primary hover:underline", className)}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {label}
+    </Link>
+  );
+}
+
 function RoomRecommendationTeaser({
   recommendation,
   onOpen,
   loading = false,
 }: {
-  recommendation?: Pick<RoomRecommendationRecord, "title" | "status" | "issueIdentifier" | "kind">;
+  recommendation?: Pick<
+    RoomRecommendationRecord,
+    "title" | "status" | "issueIdentifier" | "issueId" | "kind"
+  >;
   onOpen?: () => void;
   loading?: boolean;
 }) {
@@ -800,8 +830,14 @@ function RoomRecommendationTeaser({
         className="mt-2 w-full rounded-md border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 text-left text-xs transition-colors hover:bg-emerald-500/10"
       >
         <span className="font-medium text-emerald-700 dark:text-emerald-400">Recommendation accepted</span>
-        {recommendation.issueIdentifier ? (
-          <span className="mt-0.5 block text-muted-foreground">→ {recommendation.issueIdentifier}</span>
+        {recommendation.issueIdentifier || recommendation.issueId ? (
+          <span className="mt-0.5 block text-muted-foreground">
+            →{" "}
+            <ConferenceRoomIssueLink
+              issueId={recommendation.issueId}
+              issueIdentifier={recommendation.issueIdentifier}
+            />
+          </span>
         ) : null}
         {onOpen ? (
           <span className="mt-1 block text-[11px] text-primary">View in Proposals</span>
@@ -853,62 +889,6 @@ function advisorReplyForUserMessage(
     if (inReplyTo === userMessageId) return message;
   }
   return null;
-}
-
-function ConferenceRoomInMotionList({
-  issues,
-  loading,
-  liveIssueIds,
-  compact,
-}: {
-  issues: Issue[];
-  loading: boolean;
-  liveIssueIds: Set<string>;
-  compact?: boolean;
-}) {
-  return (
-    <div className="mt-auto shrink-0 border-t border-border">
-      <div className="shrink-0 px-4 py-2">
-        <h2 className="text-sm font-semibold">In motion</h2>
-        <p className="text-xs text-muted-foreground">Active work under room focus</p>
-      </div>
-      <div className="max-h-[min(28vh,200px)] overflow-y-auto px-4 pb-4">
-        {loading ? (
-          <p className="text-xs text-muted-foreground">Loading work…</p>
-        ) : issues.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No active sub-tasks under room focus.</p>
-        ) : (
-          <ul className="space-y-1">
-            {issues.map((issue) => {
-              const isLive = liveIssueIds.has(issue.id);
-              return (
-                <li key={issue.id}>
-                  <Link
-                    to={createIssueDetailPath(issue.identifier ?? issue.id)}
-                    className={cn(
-                      "flex items-center gap-2 rounded-md px-2 py-2 text-inherit no-underline transition-colors hover:bg-accent/50",
-                      compact && "min-h-11",
-                    )}
-                  >
-                    <StatusIcon status={issue.status} blockerAttention={issue.blockerAttention} className="shrink-0" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm">{issue.title}</span>
-                      <span className="font-mono text-[10px] text-muted-foreground">
-                        {issue.identifier ?? issue.id.slice(0, 8)}
-                      </span>
-                    </span>
-                    {isLive ? (
-                      <CircleDot className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-label="Live run" />
-                    ) : null}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
 }
 
 function ConferenceRoomProposalCard({
@@ -982,10 +962,14 @@ function ConferenceRoomRecommendationListCard({
         <span>{entry.authorLabel}</span>
         <span>·</span>
         <span>{recommendationStatusLabel(recommendation.status)}</span>
-        {recommendation.issueIdentifier ? (
+        {recommendation.issueIdentifier || recommendation.issueId ? (
           <>
             <span>·</span>
-            <span>{recommendation.issueIdentifier}</span>
+            <ConferenceRoomIssueLink
+              issueId={recommendation.issueId}
+              issueIdentifier={recommendation.issueIdentifier}
+              className="text-[10px]"
+            />
           </>
         ) : null}
       </div>
@@ -1003,11 +987,15 @@ function knowledgeEntryTypeLabel(entryType: string): string {
 function RecommendationMetaRow({
   label,
   value,
+  issueId,
+  issueIdentifier,
   nowrap = false,
   className,
 }: {
   label: string;
   value: string;
+  issueId?: string | null;
+  issueIdentifier?: string | null;
   nowrap?: boolean;
   className?: string;
 }) {
@@ -1020,7 +1008,11 @@ function RecommendationMetaRow({
           nowrap && "whitespace-nowrap",
         )}
       >
-        {value}
+        {issueId || issueIdentifier ? (
+          <ConferenceRoomIssueLink issueId={issueId} issueIdentifier={issueIdentifier ?? value} />
+        ) : (
+          value
+        )}
       </dd>
     </div>
   );
@@ -1087,8 +1079,13 @@ function ConferenceRoomRecommendationDetail({
           {recommendation.assigneeAgentName ? (
             <RecommendationMetaRow label="Suggested owner" value={recommendation.assigneeAgentName} />
           ) : null}
-          {recommendation.issueIdentifier ? (
-            <RecommendationMetaRow label="Issue" value={recommendation.issueIdentifier} />
+          {recommendation.issueIdentifier || recommendation.issueId ? (
+            <RecommendationMetaRow
+              label="Issue"
+              value={recommendation.issueIdentifier ?? recommendation.issueId ?? ""}
+              issueId={recommendation.issueId}
+              issueIdentifier={recommendation.issueIdentifier}
+            />
           ) : null}
         </dl>
       </div>
@@ -1313,19 +1310,9 @@ function ConferenceRoomSideRail({
   onProposalComposeOpenChange,
   selectedProposalId,
   onSelectedProposalIdChange,
-  roomTopic,
-  standingIssue,
-  standingIssueLoading,
-  canRelinkStandingIssue,
-  relinkStandingIssuePending,
-  onRelinkStandingIssue,
-  searchIssuesForRelink,
   brainstormMessages,
   conversationMode,
   messageAuthorLabel,
-  inMotionIssues,
-  inMotionLoading,
-  liveIssueIds,
   onProposalTitleChange,
   onProposalBodyChange,
   onCreateProposal,
@@ -1365,19 +1352,9 @@ function ConferenceRoomSideRail({
   onProposalComposeOpenChange: (open: boolean) => void;
   selectedProposalId: string | null;
   onSelectedProposalIdChange: (proposalId: string | null) => void;
-  roomTopic: RoomTopicSummary;
-  standingIssue: Issue | null;
-  standingIssueLoading: boolean;
-  canRelinkStandingIssue: boolean;
-  relinkStandingIssuePending: boolean;
-  onRelinkStandingIssue: (issueId: string) => void;
-  searchIssuesForRelink: (query: string) => Promise<Issue[]>;
   brainstormMessages: RoomMessage[];
   conversationMode: string;
   messageAuthorLabel: (message: RoomMessage) => string;
-  inMotionIssues: Issue[];
-  inMotionLoading: boolean;
-  liveIssueIds: Set<string>;
   onProposalTitleChange: (value: string) => void;
   onProposalBodyChange: (value: string) => void;
   onCreateProposal: () => void;
@@ -1394,9 +1371,8 @@ function ConferenceRoomSideRail({
   currentUserId: string | null;
   invite?: ConferenceRoomInviteMenuProps | null;
 }) {
-  const openProposalCount = proposals.filter((proposal) =>
-    proposal.status === "open" || proposal.status === "in_approval",
-  ).length;
+  const openProposalCount = proposals.filter(isPendingConferenceRoomProposal).length;
+  const pendingProposals = proposals.filter(isPendingConferenceRoomProposal);
   const pendingRecommendationCount = recommendations.filter(
     (entry) => entry.recommendation.status === "pending",
   ).length;
@@ -1422,6 +1398,9 @@ function ConferenceRoomSideRail({
         ),
       ]
     : recommendations;
+  const pendingRecommendations = recommendationList.filter(
+    (entry) => entry.recommendation.status === "pending",
+  );
 
   if (selectedRecommendation) {
     return (
@@ -1546,16 +1525,6 @@ function ConferenceRoomSideRail({
         onRemoveAdvisor={onRemoveAdvisor}
       />
 
-      <ConferenceRoomStandingFocusCard
-        standingIssue={standingIssue}
-        standingIssueLoading={standingIssueLoading}
-        topic={roomTopic}
-        canRelink={canRelinkStandingIssue}
-        relinkPending={relinkStandingIssuePending}
-        onRelink={onRelinkStandingIssue}
-        searchIssues={searchIssuesForRelink}
-      />
-
       <ConferenceRoomBrainstormSessionPanel
         messages={brainstormMessages}
         conversationMode={conversationMode}
@@ -1565,21 +1534,19 @@ function ConferenceRoomSideRail({
       <section className="flex min-h-0 flex-1 flex-col border-b border-border">
         <div className="flex shrink-0 items-start justify-between gap-2 px-4 py-3">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold">
-              Proposals
-              {openProposalCount > 0 || pendingRecommendationCount > 0 ? (
-                <span className="ml-1.5 font-normal text-muted-foreground">
-                  (
-                  {[
-                    openProposalCount > 0 ? `${openProposalCount} open` : null,
-                    pendingRecommendationCount > 0 ? `${pendingRecommendationCount} AI pending` : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                  )
-                </span>
-              ) : null}
-            </h2>
+            <h2 className="text-sm font-semibold">Proposals</h2>
+            {openProposalCount > 0 || pendingRecommendationCount > 0 ? (
+              <p className="mt-0.5 text-[10px] text-muted-foreground">
+                (
+                {[
+                  openProposalCount > 0 ? `${openProposalCount} open` : null,
+                  pendingRecommendationCount > 0 ? `${pendingRecommendationCount} AI pending` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                )
+              </p>
+            ) : null}
             <p className="mt-0.5 text-xs text-muted-foreground">
               AI recommendations and formal governance decisions for this room.
             </p>
@@ -1600,11 +1567,11 @@ function ConferenceRoomSideRail({
           </Button>
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-4">
-          {recommendationList.length === 0 && proposals.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No proposals or recommendations yet.</p>
+          {pendingRecommendations.length === 0 && pendingProposals.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No open proposals or recommendations yet.</p>
           ) : (
             <>
-              {recommendationList.map((entry) => (
+              {pendingRecommendations.map((entry) => (
                 <ConferenceRoomRecommendationListCard
                   key={entry.messageId}
                   entry={entry}
@@ -1616,7 +1583,7 @@ function ConferenceRoomSideRail({
                   }}
                 />
               ))}
-              {proposals.map((proposal) => (
+              {pendingProposals.map((proposal) => (
                 <ConferenceRoomProposalCard
                   key={proposal.id}
                   proposal={proposal}
@@ -1632,24 +1599,35 @@ function ConferenceRoomSideRail({
           )}
         </div>
       </section>
-
-      <ConferenceRoomInMotionList
-        issues={inMotionIssues}
-        loading={inMotionLoading}
-        liveIssueIds={liveIssueIds}
-        compact={compact}
-      />
     </div>
   );
 }
 
-function CeoTypingDots() {
+function TypingDots({ label }: { label?: string }) {
   return (
-    <span className="typing-dots" aria-label="CEO is responding">
+    <span className="typing-dots" aria-label={label ?? "typing"}>
       <span />
       <span />
       <span />
     </span>
+  );
+}
+
+function formatRespondingAgentsLabel(labels: string[]): string | null {
+  if (labels.length === 0) return null;
+  if (labels.length === 1) return `${labels[0]} is responding`;
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]} are responding`;
+  return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]} are responding`;
+}
+
+function ConferenceRoomRespondingAgentsRow({ labels }: { labels: string[] }) {
+  const text = formatRespondingAgentsLabel(labels);
+  if (!text) return null;
+  return (
+    <div className="mb-1.5 flex min-h-5 items-center gap-2 px-1 text-xs text-muted-foreground">
+      <span>{text}</span>
+      <TypingDots label={text} />
+    </div>
   );
 }
 
@@ -1666,69 +1644,94 @@ function ceoReplyForUserMessage(messages: RoomMessage[], userMessageId: string |
 
 async function consumeFacilitatorStream(
   roomId: string,
-  payload: { body?: string; endBrainstorm?: boolean; retryUserMessageId?: string },
+  payload: {
+    body?: string;
+    endBrainstorm?: boolean;
+    retryUserMessageId?: string;
+    summarizeCompletedIssueId?: string;
+    completionSummaryMessageId?: string;
+  },
   handlers: {
     onStart?: (userMessageId: string) => void;
     onChunk?: (accumulated: string) => void;
+    registerAbort?: (controller: AbortController) => () => void;
   } = {},
-): Promise<{ accumulated: string; userMessageId: string | null }> {
+): Promise<{ accumulated: string; userMessageId: string | null; forceStopped?: boolean }> {
   const controller = new AbortController();
+  const unregisterAbort = handlers.registerAbort?.(controller);
   const fetchTimeout = setTimeout(() => controller.abort(), 130_000);
-  const res = await fetch(`/api/conference-rooms/${encodeURIComponent(roomId)}/facilitator/stream`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(payload),
-    signal: controller.signal,
-  });
-  clearTimeout(fetchTimeout);
+  try {
+    const res = await fetch(`/api/conference-rooms/${encodeURIComponent(roomId)}/facilitator/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(fetchTimeout);
 
-  if (!res.ok || !res.body) {
-    let message = "Conference Room stream not available";
-    try {
-      const errorPayload = (await res.json()) as { error?: string };
-      if (errorPayload.error) message = errorPayload.error;
-    } catch {
-      // ignore
+    if (!res.ok || !res.body) {
+      let message = "Conference Room stream not available";
+      try {
+        const errorPayload = (await res.json()) as { error?: string };
+        if (errorPayload.error) message = errorPayload.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(message);
     }
-    throw new Error(message);
-  }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let accumulated = "";
-  let userMessageId: string | null = null;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let accumulated = "";
+    let userMessageId: string | null = null;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
 
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
 
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const event = JSON.parse(line.slice(6)) as {
-        type?: string;
-        text?: string;
-        message?: string;
-        userMessageId?: string;
-      };
-      if (event.type === "start" && event.userMessageId) {
-        userMessageId = event.userMessageId;
-        handlers.onStart?.(event.userMessageId);
-      } else if (event.type === "chunk" && event.text) {
-        accumulated += event.text;
-        handlers.onChunk?.(accumulated);
-      } else if (event.type === "error") {
-        throw new Error(event.message || "CEO could not respond");
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const event = JSON.parse(line.slice(6)) as {
+          type?: string;
+          text?: string;
+          message?: string;
+          userMessageId?: string;
+          reason?: string;
+        };
+        if (event.type === "start" && event.userMessageId) {
+          userMessageId = event.userMessageId;
+          handlers.onStart?.(event.userMessageId);
+        } else if (event.type === "chunk" && event.text) {
+          accumulated += event.text;
+          handlers.onChunk?.(accumulated);
+        } else if (event.type === "aborted" && event.reason === "force_stop") {
+          return { accumulated, userMessageId, forceStopped: true };
+        } else if (event.type === "error") {
+          throw new Error(event.message || "CEO could not respond");
+        }
       }
     }
-  }
 
-  return { accumulated, userMessageId };
+    return { accumulated, userMessageId };
+  } catch (err) {
+    if (
+      err instanceof DOMException &&
+      err.name === "AbortError" &&
+      controller.signal.reason === CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON
+    ) {
+      return { accumulated: "", userMessageId: null, forceStopped: true };
+    }
+    throw err;
+  } finally {
+    clearTimeout(fetchTimeout);
+    unregisterAbort?.();
+  }
 }
 
 export function ConferenceRoomMultiplayer() {
@@ -1769,6 +1772,7 @@ export function ConferenceRoomMultiplayer() {
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const liveSourceRef = useRef<EventSource | null>(null);
   const lastStreamUserMessageIdRef = useRef<string | null>(null);
+  const activeStreamAbortRef = useRef<Set<AbortController>>(new Set());
 
   const scrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
     messagesEndRef.current?.scrollIntoView({ behavior, block: "end" });
@@ -1818,40 +1822,11 @@ export function ConferenceRoomMultiplayer() {
     enabled: roomReady,
   });
 
-  const standingIssueId = roomQuery.data?.standingIssueId ?? null;
   const conversationMode = roomQuery.data?.conversationMode ?? "discussion";
   const modeObjective = roomQuery.data?.modeObjective ?? null;
   const modeStartedAt = roomQuery.data?.modeStartedAt ?? null;
   const modeExpiresAt = roomQuery.data?.modeExpiresAt ?? null;
   const isBrainstorm = conversationMode === "brainstorm";
-
-  const inMotionIssuesQuery = useQuery({
-    queryKey:
-      selectedCompanyId && standingIssueId
-        ? queryKeys.issues.listByParent(selectedCompanyId, standingIssueId)
-        : ["conference-room", "in-motion", "disabled"],
-    queryFn: () =>
-      issuesApi.list(selectedCompanyId!, {
-        parentId: standingIssueId!,
-        limit: 8,
-        sortField: "updated",
-        sortDir: "desc",
-      }),
-    enabled: Boolean(selectedCompanyId && standingIssueId),
-  });
-
-  const standingIssueQuery = useQuery({
-    queryKey: ["conference-room-standing-issue", standingIssueId],
-    queryFn: () => issuesApi.get(standingIssueId!),
-    enabled: Boolean(standingIssueId),
-  });
-
-  const liveRunsQuery = useQuery({
-    queryKey: queryKeys.liveRuns(selectedCompanyId!),
-    queryFn: () => heartbeatsApi.liveRunsForCompany(selectedCompanyId!),
-    enabled: Boolean(selectedCompanyId),
-    refetchInterval: 5000,
-  });
 
   // Resolve room membership (getRoom) before loading history so the first
   // messages fetch does not race ahead of host auto-enrollment.
@@ -1913,6 +1888,20 @@ export function ConferenceRoomMultiplayer() {
     ]);
   }, [queryClient, roomId]);
 
+  const registerRoomStreamAbort = useCallback((controller: AbortController) => {
+    activeStreamAbortRef.current.add(controller);
+    return () => {
+      activeStreamAbortRef.current.delete(controller);
+    };
+  }, []);
+
+  const abortActiveRoomStreams = useCallback(() => {
+    for (const controller of activeStreamAbortRef.current) {
+      controller.abort(CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON);
+    }
+    activeStreamAbortRef.current.clear();
+  }, []);
+
   const streamAdvisorReply = useCallback(
     async (input: { agentId: string; agentName: string; inReplyToRoomMessageId: string }) => {
       if (!roomId) return;
@@ -1926,6 +1915,7 @@ export function ConferenceRoomMultiplayer() {
       }));
 
       const controller = new AbortController();
+      const unregisterAbort = registerRoomStreamAbort(controller);
       const fetchTimeout = setTimeout(() => controller.abort(), 130_000);
       try {
         const res = await fetch(
@@ -1968,6 +1958,7 @@ export function ConferenceRoomMultiplayer() {
               type?: string;
               text?: string;
               message?: string;
+              reason?: string;
             };
             if (event.type === "chunk" && event.text) {
               accumulated += event.text;
@@ -1979,13 +1970,25 @@ export function ConferenceRoomMultiplayer() {
                   [input.agentId]: { ...prior, text: accumulated },
                 };
               });
+            } else if (event.type === "aborted" && event.reason === "force_stop") {
+              return;
             } else if (event.type === "error") {
               throw new Error(event.message || "Advisor could not respond");
             }
           }
         }
+      } catch (err) {
+        if (
+          err instanceof DOMException &&
+          err.name === "AbortError" &&
+          controller.signal.reason === CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON
+        ) {
+          return;
+        }
+        throw err;
       } finally {
         clearTimeout(fetchTimeout);
+        unregisterAbort();
         setAdvisorStreaming((current) => {
           const next = { ...current };
           delete next[input.agentId];
@@ -1994,7 +1997,7 @@ export function ConferenceRoomMultiplayer() {
         await invalidateRoom();
       }
     },
-    [invalidateRoom, roomId],
+    [invalidateRoom, registerRoomStreamAbort, roomId],
   );
 
   const upsertLiveMessage = useCallback(
@@ -2096,16 +2099,46 @@ export function ConferenceRoomMultiplayer() {
 
   const postMessage = useMutation({
     mutationFn: async (body: string) => {
-      if (!roomId) throw new Error("Conference Room is not ready");
+      if (!roomId || !selectedCompanyId) throw new Error("Conference Room is not ready");
 
-      const advisors = await conferenceRoomsApi.listAdvisors(roomId);
-      const mentionTargets = resolveSeatedAdvisorMentions(
+      const [room, advisors, companyAgents] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: ["conference-room", roomId],
+          queryFn: () => conferenceRoomsApi.get(roomId),
+        }),
+        queryClient.fetchQuery({
+          queryKey: ["conference-room-advisors", roomId],
+          queryFn: () => conferenceRoomsApi.listAdvisors(roomId),
+        }),
+        queryClient.fetchQuery({
+          queryKey: queryKeys.agents.list(selectedCompanyId),
+          queryFn: () => agentsApi.list(selectedCompanyId),
+        }),
+      ]);
+
+      const seatedAdvisors = advisors.map((advisor) => ({
+        agentId: advisor.agentId,
+        name: advisor.name,
+      }));
+      const mentionTargets = resolveSeatedAdvisorMentions(body, seatedAdvisors);
+      const facilitatorAgentIdFromRoom =
+        room.participants.find((row) => row.role === "facilitator" && row.agentId)?.agentId ?? null;
+      const facilitator = facilitatorAgentIdFromRoom
+        ? {
+            agentId: facilitatorAgentIdFromRoom,
+            name:
+              companyAgents.find((agent) => agent.id === facilitatorAgentIdFromRoom)?.name ?? "CEO",
+          }
+        : null;
+      const mode = room.conversationMode ?? "discussion";
+      const routingInput = {
         body,
-        advisors.map((advisor) => ({ agentId: advisor.agentId, name: advisor.name })),
-      );
+        conversationMode: mode,
+        facilitator,
+        advisors: seatedAdvisors,
+      };
 
-      // @mentioned seated advisors get the fast stream lane — CEO should not answer for them.
-      if (mentionTargets.length > 0) {
+      if (shouldDeferToAdvisorsOnly(routingInput)) {
         const userMessage = await conferenceRoomsApi.postMessage(roomId, { body });
         return {
           accumulated: "",
@@ -2125,12 +2158,53 @@ export function ConferenceRoomMultiplayer() {
             setInFlightUserMessageId(userMessageId);
           },
           onChunk: (accumulated) => setStreamingText(accumulated),
+          registerAbort: registerRoomStreamAbort,
         },
       );
+
+      if (streamResult.forceStopped) {
+        setStreamingText("");
+        setSending(false);
+        setInFlightUserMessageId(null);
+        return {
+          accumulated: "",
+          userMessageId: streamResult.userMessageId,
+          body,
+          deferredToAdvisors: false as const,
+          forceStopped: true as const,
+        };
+      }
 
       setStreamingText("");
       setSending(false);
       setInFlightUserMessageId(null);
+
+      const advisorFollowUp = advisorMentionsAfterFacilitatorFirst(routingInput);
+      const triggerMessageId = streamResult.userMessageId;
+      if (triggerMessageId && advisorFollowUp.length > 0) {
+        const limitedTargets = advisorFollowUp.slice(0, MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM);
+        if (advisorFollowUp.length > limitedTargets.length) {
+          setStatusText(
+            `Only ${MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM} advisor streams run at once — ask remaining advisors separately`,
+          );
+        }
+        await Promise.all(
+          limitedTargets.map(async (agentId) => {
+            const advisor = advisors.find((row) => row.agentId === agentId);
+            if (!advisor) return;
+            try {
+              await streamAdvisorReply({
+                agentId,
+                agentName: advisor.name,
+                inReplyToRoomMessageId: triggerMessageId,
+              });
+            } catch (err) {
+              setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
+            }
+          }),
+        );
+      }
+
       return {
         accumulated: streamResult.accumulated,
         userMessageId: streamResult.userMessageId,
@@ -2154,6 +2228,8 @@ export function ConferenceRoomMultiplayer() {
       lastStreamUserMessageIdRef.current = null;
       setErrorText("");
       await invalidateRoom();
+
+      if (!result.deferredToAdvisors) return;
 
       const triggerMessageId = result.userMessageId;
       if (!triggerMessageId || !roomId) return;
@@ -2223,6 +2299,7 @@ export function ConferenceRoomMultiplayer() {
               setInFlightUserMessageId(id);
             },
             onChunk: (accumulated) => setStreamingText(accumulated),
+            registerAbort: registerRoomStreamAbort,
           },
         );
         setStreamRetryMessageId(null);
@@ -2237,7 +2314,7 @@ export function ConferenceRoomMultiplayer() {
         setInFlightUserMessageId(null);
       }
     },
-    [roomId, sending, invalidateRoom],
+    [roomId, sending, invalidateRoom, registerRoomStreamAbort],
   );
 
   const updateRoomMode = useMutation({
@@ -2258,20 +2335,6 @@ export function ConferenceRoomMultiplayer() {
     },
   });
 
-  const relinkStandingIssue = useMutation({
-    mutationFn: (issueId: string) => conferenceRoomsApi.update(roomId!, { standingIssueId: issueId }),
-    onSuccess: async () => {
-      await invalidateRoom();
-      await queryClient.invalidateQueries({
-        queryKey: ["conference-room-standing-issue"],
-      });
-      pushToast({ title: "Room focus updated", tone: "success" });
-    },
-    onError: (err: Error) => {
-      pushToast({ title: "Could not relink room focus", body: err.message, tone: "error" });
-    },
-  });
-
   const endBrainstorm = useMutation({
     mutationFn: async () => {
       if (!roomId) throw new Error("Conference Room is not ready");
@@ -2282,6 +2345,7 @@ export function ConferenceRoomMultiplayer() {
         {
           onStart: (userMessageId) => setInFlightUserMessageId(userMessageId),
           onChunk: (accumulated) => setStreamingText(accumulated),
+          registerAbort: registerRoomStreamAbort,
         },
       );
       setStreamingText("");
@@ -2300,6 +2364,7 @@ export function ConferenceRoomMultiplayer() {
       setStreamingText("");
       setInFlightUserMessageId(null);
       await invalidateRoom();
+      if (result.forceStopped) return;
       if (!result.accumulated.trim()) {
         pushToast({
           title: "Brainstorm ended",
@@ -2318,7 +2383,37 @@ export function ConferenceRoomMultiplayer() {
     },
   });
 
-  const modeBusy = updateRoomMode.isPending || endBrainstorm.isPending || sending || postMessage.isPending;
+  const forceStopBrainstorm = useMutation({
+    mutationFn: async () => {
+      if (!roomId) throw new Error("Conference Room is not ready");
+      abortActiveRoomStreams();
+      setAdvisorStreaming({});
+      setStreamingText("");
+      setSending(false);
+      setInFlightUserMessageId(null);
+      setErrorText("");
+      return conferenceRoomsApi.forceStopBrainstorm(roomId);
+    },
+    onSuccess: async () => {
+      await invalidateRoom();
+      pushToast({
+        title: "Brainstorm force stopped",
+        body: "In-flight AI streams were cancelled. The room returned to Discussion.",
+        tone: "success",
+      });
+    },
+    onError: (err: Error) => {
+      setErrorText(err.message);
+      pushToast({ title: "Could not force stop brainstorm", body: err.message, tone: "error" });
+    },
+  });
+
+  const modeBusy =
+    updateRoomMode.isPending ||
+    endBrainstorm.isPending ||
+    forceStopBrainstorm.isPending ||
+    sending ||
+    postMessage.isPending;
 
   const inviteMember = useMutation({
     mutationFn: (userId: string) => conferenceRoomsApi.inviteMember(roomId!, { userId }),
@@ -2409,6 +2504,7 @@ export function ConferenceRoomMultiplayer() {
           : "Proposal approved",
       );
       setErrorText("");
+      setSelectedProposalId(null);
       await invalidateRoom();
     },
     onError: (err: Error) => setErrorText(err.message),
@@ -2419,6 +2515,7 @@ export function ConferenceRoomMultiplayer() {
     onSuccess: async () => {
       setStatusText("Proposal rejected");
       setErrorText("");
+      setSelectedProposalId(null);
       await invalidateRoom();
     },
     onError: (err: Error) => setErrorText(err.message),
@@ -2455,6 +2552,7 @@ export function ConferenceRoomMultiplayer() {
         `Accepted → ${result.issue.identifier ?? result.issue.id.slice(0, 8)} (agent waking)`,
       );
       setErrorText("");
+      setSelectedRecommendationMessageId(null);
       await invalidateRoom();
     },
     onError: (err: Error) => setErrorText(err.message),
@@ -2466,34 +2564,62 @@ export function ConferenceRoomMultiplayer() {
     onSuccess: async () => {
       setStatusText("Recommendation dismissed");
       setErrorText("");
+      setSelectedRecommendationMessageId(null);
       await invalidateRoom();
     },
     onError: (err: Error) => setErrorText(err.message),
   });
 
+  const dismissCompletionSummary = useMutation({
+    mutationFn: (messageId: string) =>
+      conferenceRoomsApi.dismissCompletionSummary(roomId!, messageId),
+    onSuccess: async () => {
+      await invalidateRoom();
+    },
+    onError: (err: Error) => setErrorText(err.message),
+  });
+
+  const summarizeCompletedIssue = useCallback(
+    async (completionSummaryMessageId: string, issueId: string) => {
+      if (!roomId || sending) return;
+      setSending(true);
+      setStreamingText("");
+      setErrorText("");
+      try {
+        await consumeFacilitatorStream(
+          roomId,
+          {
+            summarizeCompletedIssueId: issueId,
+            completionSummaryMessageId,
+          },
+          {
+            onStart: (userMessageId) => {
+              lastStreamUserMessageIdRef.current = userMessageId;
+              setInFlightUserMessageId(userMessageId);
+            },
+            onChunk: (accumulated) => setStreamingText(accumulated),
+            registerAbort: registerRoomStreamAbort,
+          },
+        );
+        await invalidateRoom();
+      } catch (err) {
+        setErrorText(err instanceof Error ? err.message : "CEO could not summarize");
+      } finally {
+        setSending(false);
+        setStreamingText("");
+        setInFlightUserMessageId(null);
+      }
+    },
+    [roomId, sending, invalidateRoom, registerRoomStreamAbort],
+  );
+
   const recommendationBusy =
     acceptRecommendation.isPending || dismissRecommendation.isPending;
 
+  const completionSummaryBusy = dismissCompletionSummary.isPending || sending;
+
   const messages: RoomMessage[] = messagesQuery.data ?? [];
   const proposals: ProposalWithDecision[] = proposalsQuery.data ?? [];
-
-  const roomTopic = useMemo(
-    () => deriveRoomTopicSummary(messages, proposals),
-    [messages, proposals],
-  );
-
-  const inMotionIssues = useMemo(() => {
-    const terminal = new Set(["done", "cancelled"]);
-    return (inMotionIssuesQuery.data ?? []).filter((issue) => !terminal.has(issue.status));
-  }, [inMotionIssuesQuery.data]);
-
-  const liveIssueIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const run of liveRunsQuery.data ?? []) {
-      if (run.issueId) ids.add(run.issueId);
-    }
-    return ids;
-  }, [liveRunsQuery.data]);
 
   useEffect(() => {
     if (!messagesScrollRef.current || hasRestoredScrollRef.current) return;
@@ -2626,19 +2752,6 @@ export function ConferenceRoomMultiplayer() {
     [messagesQuery.data],
   );
 
-  const searchIssuesForRelink = useCallback(
-    async (query: string) => {
-      if (!selectedCompanyId) return [];
-      return issuesApi.list(selectedCompanyId, {
-        q: query,
-        limit: 15,
-        sortField: "updated",
-        sortDir: "desc",
-      });
-    },
-    [selectedCompanyId],
-  );
-
   useEffect(() => {
     if (!compactLayout) {
       setMobileToolbar(null);
@@ -2767,16 +2880,6 @@ export function ConferenceRoomMultiplayer() {
     userLabelMap,
   ]);
 
-  const standingIssueFocus = useMemo(() => {
-    const issue = standingIssueQuery.data;
-    if (!issue || !standingIssueId) return null;
-    return {
-      issueId: issue.id,
-      identifier: issue.identifier ?? null,
-      title: issue.title,
-    };
-  }, [standingIssueQuery.data, standingIssueId]);
-
   const filteredMessages = useMemo(() => {
     const query = threadSearchQuery.trim().toLowerCase();
     if (!query) return messages;
@@ -2846,6 +2949,24 @@ export function ConferenceRoomMultiplayer() {
 
   const showStreamingCeoBubble =
     !persistedCeoReply && (sending || streamingText.length > 0);
+
+  const respondingAgentLabels = useMemo(() => {
+    const labels: string[] = [];
+    if (showStreamingCeoBubble) {
+      labels.push("CEO");
+    }
+    for (const [agentId, stream] of Object.entries(advisorStreaming)) {
+      const persistedReply = advisorReplyForUserMessage(
+        messages,
+        stream.inReplyToRoomMessageId,
+        agentId,
+      );
+      if (!persistedReply) {
+        labels.push(stream.name);
+      }
+    }
+    return labels;
+  }, [showStreamingCeoBubble, advisorStreaming, messages]);
 
   const streamingFacilitatorContent = useMemo(
     () => splitStreamingFacilitatorContent(streamingText),
@@ -2934,6 +3055,7 @@ export function ConferenceRoomMultiplayer() {
               modeStartedAt={modeStartedAt}
               modeObjective={modeObjective}
               onEndBrainstorm={() => endBrainstorm.mutate()}
+              onForceStopBrainstorm={() => forceStopBrainstorm.mutate()}
               onExtendBrainstorm={() => updateRoomMode.mutate({ extendBrainstormSession: true })}
               busy={modeBusy}
               className="shrink-0"
@@ -3018,6 +3140,13 @@ export function ConferenceRoomMultiplayer() {
                           : undefined
                       }
                       streamRetryPending={sending}
+                      completionSummaryBusy={completionSummaryBusy}
+                      onShowCompletionSummary={(messageId, issueId) =>
+                        summarizeCompletedIssue(messageId, issueId)
+                      }
+                      onDismissCompletionSummary={(messageId) =>
+                        dismissCompletionSummary.mutate(messageId)
+                      }
                     />
                   );
                 })}
@@ -3114,13 +3243,13 @@ export function ConferenceRoomMultiplayer() {
               : "border-t border-border bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/85",
           )}
         >
+          <ConferenceRoomRespondingAgentsRow labels={respondingAgentLabels} />
           <ConferenceRoomComposer
             companyId={selectedCompanyId}
             conversationMode={conversationMode}
             onUpdateRoomMode={(input) => updateRoomMode.mutate(input)}
             onEndBrainstorm={() => endBrainstorm.mutate()}
             mentionOptions={mentionOptions}
-            standingIssueFocus={standingIssueFocus}
             value={input}
             onChange={setInput}
             onSubmit={(body) => {
@@ -3171,19 +3300,9 @@ export function ConferenceRoomMultiplayer() {
               onProposalComposeOpenChange={setProposalComposeOpen}
               selectedProposalId={selectedProposalId}
               onSelectedProposalIdChange={setSelectedProposalId}
-              roomTopic={roomTopic}
-              standingIssue={standingIssueQuery.data ?? null}
-              standingIssueLoading={standingIssueQuery.isPending && Boolean(standingIssueId)}
-              canRelinkStandingIssue={canManageAdvisors}
-              relinkStandingIssuePending={relinkStandingIssue.isPending}
-              onRelinkStandingIssue={(issueId) => relinkStandingIssue.mutate(issueId)}
-              searchIssuesForRelink={searchIssuesForRelink}
               brainstormMessages={messages}
               conversationMode={conversationMode}
               messageAuthorLabel={authorLabelForMessage}
-              inMotionIssues={inMotionIssues}
-              inMotionLoading={inMotionIssuesQuery.isPending && Boolean(standingIssueId)}
-              liveIssueIds={liveIssueIds}
               onProposalTitleChange={setProposalTitle}
               onProposalBodyChange={setProposalBody}
               onCreateProposal={() => createProposal.mutate()}
@@ -3230,19 +3349,9 @@ export function ConferenceRoomMultiplayer() {
           onProposalComposeOpenChange={setProposalComposeOpen}
           selectedProposalId={selectedProposalId}
           onSelectedProposalIdChange={setSelectedProposalId}
-          roomTopic={roomTopic}
-          standingIssue={standingIssueQuery.data ?? null}
-          standingIssueLoading={standingIssueQuery.isPending && Boolean(standingIssueId)}
-          canRelinkStandingIssue={canManageAdvisors}
-          relinkStandingIssuePending={relinkStandingIssue.isPending}
-          onRelinkStandingIssue={(issueId) => relinkStandingIssue.mutate(issueId)}
-          searchIssuesForRelink={searchIssuesForRelink}
           brainstormMessages={messages}
           conversationMode={conversationMode}
           messageAuthorLabel={authorLabelForMessage}
-          inMotionIssues={inMotionIssues}
-          inMotionLoading={inMotionIssuesQuery.isPending && Boolean(standingIssueId)}
-          liveIssueIds={liveIssueIds}
           onProposalTitleChange={setProposalTitle}
           onProposalBodyChange={setProposalBody}
           onCreateProposal={() => createProposal.mutate()}
