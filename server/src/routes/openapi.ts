@@ -1178,6 +1178,36 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/agents/me/qa-board-session-bridge",
+  tags: ["agents"],
+  summary: "Mint a short-lived board session token for QA (run-scoped agent only)",
+  description:
+    "Exchange a valid run-scoped agent JWT for a short-lived board API token scoped to an allowlisted human member. Requires instance experimental flag enableQaBoardSessionBridge and QA agent role.",
+  request: {
+    body: {
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            required: ["memberUserId"],
+            properties: {
+              memberUserId: { type: "string", description: "Allowlisted human member user id to impersonate" },
+            },
+          },
+        },
+      },
+    },
+  },
+  responses: {
+    200: r.ok(),
+    401: r.unauthorized,
+    403: r.forbidden,
+    422: r.unprocessable,
+  },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/agents/{id}",
   tags: ["agents"],

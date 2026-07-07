@@ -45,6 +45,27 @@ For authenticated browser tasks:
 3. Wait for the target page to finish loading.
 4. Continue the test from the authenticated state.
 
+### Authenticated staging (board session bridge)
+
+When `deploymentMode: authenticated` and conference-room APIs return **403 Board access required**, use the run-scoped board session bridge instead of human Google OAuth:
+
+1. Ensure instance experimental flags are enabled: `enableQaBoardSessionBridge`, `enableConferenceRoomMultiplayer`, and `qaBoardSessionBridgeMemberUserIds` lists the two human test members.
+2. During an active QA heartbeat run, call `POST /api/agents/me/qa-board-session-bridge` with your run JWT and `X-Paperclip-Run-Id`:
+
+```bash
+curl -sS -X POST "$PAPERCLIP_API_URL/api/agents/me/qa-board-session-bridge" \
+  -H "Authorization: Bearer $PAPERCLIP_API_KEY" \
+  -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"memberUserId":"<allowlisted-user-id>"}'
+```
+
+3. Use the returned `boardSessionToken` as `Authorization: Bearer <token>` for board-scoped routes (`GET /api/companies/{companyId}/conference-rooms`, `GET /api/instance/settings/experimental`, `GET /api/conference-rooms/{roomId}/live` SSE).
+4. Mint a **second** token with the other allowlisted `memberUserId` for two-user presence verification.
+5. Never paste bridge tokens into issue comments or documents.
+
+Agent JWT alone remains **403** on board routes; bridge calls without a valid active run are rejected.
+
 ## Browser Workflow
 
 Use the browser automation tool or skill provided for this agent. Follow the company's preferred browser tool instructions when present.

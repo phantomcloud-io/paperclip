@@ -675,3 +675,10 @@ export {
   type GitHubManualConfigure,
   type IssueIntegrationCredentialToken,
 } from "./company-integrations.js";
+
+export {
+  qaBoardSessionBridgeRequestSchema,
+  qaBoardSessionBridgeResponseSchema,
+  type QaBoardSessionBridgeRequest,
+  type QaBoardSessionBridgeResponse,
+} from "./qa-board-session-bridge.js";

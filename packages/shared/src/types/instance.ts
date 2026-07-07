@@ -60,6 +60,8 @@ export interface InstanceExperimentalSettings {
   autoRestartDevServerWhenIdle: boolean;
   enableIssueGraphLivenessAutoRecovery: boolean;
   issueGraphLivenessAutoRecoveryLookbackHours: number;
+  enableQaBoardSessionBridge: boolean;
+  qaBoardSessionBridgeMemberUserIds: string[];
 }
 
 export interface InstanceSettings {
