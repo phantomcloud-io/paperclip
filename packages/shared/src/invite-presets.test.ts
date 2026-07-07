@@ -5,6 +5,8 @@ import {
   extractHumanInviteRole,
   extractInviteKind,
   resolveConsultantRoomExpiresAt,
+  resolveConferenceRoomMemberRole,
+  formatConsultantRoomAccessRemaining,
   shouldAutoJoinDefaultConferenceRoom,
   shouldAutoJoinDefaultConferenceRoomForMembershipRole,
 } from "./invite-presets.js";
@@ -39,6 +41,23 @@ describe("invite-presets", () => {
       "2026-07-08T12:00:00.000Z",
     );
     expect(resolveConsultantRoomExpiresAt("operator", now)).toBeNull();
+  });
+
+  it("maps company roles to room member roles", () => {
+    expect(resolveConferenceRoomMemberRole("owner")).toBe("host");
+    expect(resolveConferenceRoomMemberRole("admin")).toBe("host");
+    expect(resolveConferenceRoomMemberRole("operator")).toBe("member");
+    expect(resolveConferenceRoomMemberRole("consultant")).toBe("guest");
+  });
+
+  it("formats consultant access remaining time", () => {
+    const now = Date.parse("2026-07-07T12:00:00.000Z");
+    expect(
+      formatConsultantRoomAccessRemaining("2026-07-08T12:00:00.000Z", now),
+    ).toBe("Consultant access · expires in 24h");
+    expect(
+      formatConsultantRoomAccessRemaining("2026-07-07T12:30:00.000Z", now),
+    ).toBe("Consultant access · expires in 30m");
   });
 
   it("builds conference room paths from issue prefix", () => {

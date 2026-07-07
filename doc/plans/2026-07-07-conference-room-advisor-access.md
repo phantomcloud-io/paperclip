@@ -109,11 +109,13 @@ Emit `room.mention` on SSE when message body contains `@displayName` or seated a
 ### Slice 1 — Membership defaults (this PR)
 
 - [x] Plan doc
-- [ ] `room_members.expires_at` migration
-- [ ] Auto-join for Owner/Admin/Operator/Viewer/Consultant on invite accept
-- [ ] Consultant 24h expiry on auto-join
-- [ ] Expired members denied on `assertRoomAccess`
-- [ ] Tests
+- [x] `room_members.expires_at` migration
+- [x] Auto-join for Owner/Admin/Operator/Viewer/Consultant on invite accept
+- [x] Lazy auto-join when company member opens default room (no separate room invite)
+- [x] Consultant 24h expiry on auto-join (`guest` room role)
+- [x] Expired members denied on `getActiveRoomMember` / `assertRoomAccess`
+- [x] Consultant access banner in room UI
+- [x] Tests
 
 ### Slice 2 — Advisor streams (Phase D)
 

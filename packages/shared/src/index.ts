@@ -1882,6 +1882,8 @@ export {
   shouldAutoJoinDefaultConferenceRoom,
   shouldAutoJoinDefaultConferenceRoomForMembershipRole,
   resolveConsultantRoomExpiresAt,
+  resolveConferenceRoomMemberRole,
+  formatConsultantRoomAccessRemaining,
   isConsultantMembershipRole,
   consultantConferenceRoomPath,
   type InviteKind,

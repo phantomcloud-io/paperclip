@@ -95,6 +95,27 @@ export function resolveConsultantRoomExpiresAt(
   return new Date(nowMs + DEFAULT_CONSULTANT_ROOM_ACCESS_MS);
 }
 
+export function resolveConferenceRoomMemberRole(
+  membershipRole: string | null | undefined,
+): "host" | "member" | "guest" {
+  if (membershipRole === "owner" || membershipRole === "admin") return "host";
+  if (membershipRole === CONSULTANT_MEMBERSHIP_ROLE) return "guest";
+  return "member";
+}
+
+export function formatConsultantRoomAccessRemaining(
+  expiresAt: Date | string | null | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!expiresAt) return null;
+  const remainingMs = new Date(expiresAt).getTime() - nowMs;
+  if (remainingMs <= 0) return null;
+  const hours = Math.ceil(remainingMs / (60 * 60 * 1000));
+  if (hours >= 2) return `Consultant access · expires in ${hours}h`;
+  const minutes = Math.max(1, Math.ceil(remainingMs / (60 * 1000)));
+  return `Consultant access · expires in ${minutes}m`;
+}
+
 export function shouldAutoJoinDefaultConferenceRoom(
   defaultsPayload: Record<string, unknown> | null | undefined,
   membershipRole?: string | null,

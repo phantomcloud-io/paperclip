@@ -37,8 +37,21 @@ function createMemoryDb() {
     issues: [] as Row[],
   };
 
-  function matches(row: Row, where: Row) {
-    return Object.entries(where).every(([key, value]) => row[key] === value);
+  function matches(row: Row, where: Row): boolean {
+    if (where.__or) {
+      return (where.__or as Row[]).some((clause) => matches(row, clause));
+    }
+    if (where.__gt) {
+      const { field, value } = where.__gt as { field: string; value: unknown };
+      const rowValue = row[field];
+      if (rowValue == null) return false;
+      return new Date(rowValue as string | Date).getTime() > new Date(value as Date).getTime();
+    }
+    return Object.entries(where).every(([key, value]) => {
+      if (key === "__or" || key === "__gt") return true;
+      if (value === null) return row[key] == null;
+      return row[key] === value;
+    });
   }
 
   const db = {
@@ -151,6 +164,7 @@ vi.mock("@paperclipai/db", () => ({
     "userId",
     "role",
     "joinedAt",
+    "expiresAt",
     "leftAt",
   ]),
   roomParticipants: table("roomParticipants", [
@@ -238,6 +252,8 @@ vi.mock("@paperclipai/db", () => ({
 
 vi.mock("drizzle-orm", () => ({
   and: (...args: Row[]) => Object.assign({}, ...args),
+  or: (...args: Row[]) => ({ __or: args }),
+  gt: (column: { field: string }, value: unknown) => ({ __gt: { field: column.field, value } }),
   eq: (column: { field: string }, value: unknown) => ({ [column.field]: value }),
   isNull: (column: { field: string }) => ({ [column.field]: null }),
   asc: (column: { field: string }) => ({ field: column.field, desc: false }),
@@ -282,6 +298,52 @@ describe("conferenceRoomService", () => {
       participantType: "agent",
       agentId: "ceo-1",
       role: "facilitator",
+    });
+  });
+
+  it("lazy-joins an operator when opening a room without prior room membership", async () => {
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: null,
+      createdByUserId: "owner-1",
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+    db._tables.companyMemberships.push({
+      id: "cm-1",
+      companyId: "company-1",
+      principalType: "user",
+      principalId: "operator-1",
+      status: "active",
+      membershipRole: "operator",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+
+    await service.getRoom("room-1", {
+      actorType: "user",
+      actorId: "operator-1",
+      userId: "operator-1",
+      membershipRole: null,
+      isLocalImplicit: false,
+    });
+
+    expect(db._tables.roomMembers).toHaveLength(1);
+    expect(db._tables.roomMembers[0]).toMatchObject({
+      roomId: "room-1",
+      userId: "operator-1",
+      role: "member",
+      leftAt: null,
     });
   });
 

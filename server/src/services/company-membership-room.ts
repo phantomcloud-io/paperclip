@@ -29,6 +29,7 @@ export async function applyCompanyMembershipRoomSideEffects(
     input.invitedByUserId,
     {
       expiresAt: resolveConsultantRoomExpiresAt(input.membershipRole),
+      membershipRole: input.membershipRole,
     },
   );
 }

@@ -7,6 +7,7 @@ import {
   splitStreamingFacilitatorContent,
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   isRoomBrainstormEventMessage,
+  formatConsultantRoomAccessRemaining,
   type Proposal,
   type RoomMessage,
   type RoomPresenceParticipant,
@@ -2392,6 +2393,11 @@ export function ConferenceRoomMultiplayer() {
   }, [updateJumpVisibility]);
 
   const members = roomQuery.data?.members ?? [];
+  const consultantAccessLabel = useMemo(() => {
+    if (!currentUserId) return null;
+    const selfMembership = members.find((member) => member.userId === currentUserId);
+    return formatConsultantRoomAccessRemaining(selfMembership?.expiresAt ?? null);
+  }, [members, currentUserId]);
   const participants = roomQuery.data?.participants ?? [];
   const seatedAdvisors = seatedAdvisorsQuery.data ?? [];
   const companyAgents = agentsQuery.data ?? [];
@@ -2670,6 +2676,11 @@ export function ConferenceRoomMultiplayer() {
               busy={modeBusy}
               className="shrink-0"
             />
+          ) : null}
+          {consultantAccessLabel ? (
+            <div className="shrink-0 border-b border-amber-500/20 bg-amber-500/5 px-4 py-1.5 text-center text-xs text-amber-900 dark:text-amber-100">
+              {consultantAccessLabel}
+            </div>
           ) : null}
           <div
             ref={messagesScrollRef}

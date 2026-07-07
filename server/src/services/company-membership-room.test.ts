@@ -34,6 +34,7 @@ describe("applyCompanyMembershipRoomSideEffects", () => {
       "user-1",
       expect.objectContaining({
         expiresAt: expect.any(Date),
+        membershipRole: "consultant",
       }),
     );
     const expiresAt = ensureDefaultRoomMembershipForUserMock.mock.calls[0]?.[3]?.expiresAt as Date;
@@ -54,7 +55,7 @@ describe("applyCompanyMembershipRoomSideEffects", () => {
       "company-1",
       "user-2",
       "user-1",
-      { expiresAt: null },
+      { expiresAt: null, membershipRole: "operator" },
     );
   });
 

@@ -35,6 +35,9 @@ import {
   brainstormSessionEndedBody,
   brainstormSessionStartedBody,
   isV1ConversationMode,
+  resolveConferenceRoomMemberRole,
+  resolveConsultantRoomExpiresAt,
+  shouldAutoJoinDefaultConferenceRoomForMembershipRole,
   type RoomBrainstormEvent,
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
@@ -196,14 +199,54 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .then((rows) => rows[0] ?? null);
   }
 
+  async function resolveActorCompanyMembershipRole(
+    companyId: string,
+    actor: ActorContext,
+  ): Promise<string | null> {
+    if (actor.membershipRole) return actor.membershipRole;
+    if (!actor.userId) return null;
+    const membership = await db
+      .select({ membershipRole: companyMemberships.membershipRole })
+      .from(companyMemberships)
+      .where(
+        and(
+          eq(companyMemberships.companyId, companyId),
+          eq(companyMemberships.principalType, "user"),
+          eq(companyMemberships.principalId, actor.userId),
+          eq(companyMemberships.status, "active"),
+        ),
+      )
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    return membership?.membershipRole ?? null;
+  }
+
+  async function tryAutoJoinDefaultRoomMember(
+    room: typeof rooms.$inferSelect,
+    actor: ActorContext,
+  ): Promise<boolean> {
+    if (!actor.userId) return false;
+    const membershipRole = await resolveActorCompanyMembershipRole(room.companyId, actor);
+    if (!shouldAutoJoinDefaultConferenceRoomForMembershipRole(membershipRole)) {
+      return false;
+    }
+    await ensureMember(
+      room,
+      actor.userId,
+      resolveConferenceRoomMemberRole(membershipRole),
+      actor,
+      { expiresAt: resolveConsultantRoomExpiresAt(membershipRole) },
+    );
+    return true;
+  }
+
   async function assertRoomAccess(roomId: string, actor: ActorContext) {
     const room = await getRoomOrThrow(roomId);
     if (actor.isLocalImplicit) return room;
     if (!actor.userId) throw forbidden("Board user required");
     const member = await getActiveRoomMember(roomId, actor.userId);
     if (!member) {
-      if (isOwnerOrAdmin(actor)) {
-        await ensureMember(room, actor.userId, "host", actor);
+      if (isOwnerOrAdmin(actor) || (await tryAutoJoinDefaultRoomMember(room, actor))) {
         return room;
       }
       throw forbidden("Room membership required");
@@ -503,7 +546,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
   async function ensureMember(
     room: typeof rooms.$inferSelect,
     userId: string,
-    role: "host" | "member",
+    role: "host" | "member" | "guest",
     actor: ActorContext,
     options?: { expiresAt?: Date | null },
   ) {
@@ -849,9 +892,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         existing = [room];
       } else {
         await ensureCeoParticipant(existing[0]!, actor);
-        if (actor.userId && (actor.isLocalImplicit || isOwnerOrAdmin(actor))) {
-          const defaultRoom = existing[0]!;
-          await ensureMember(defaultRoom, actor.userId, "host", actor);
+        if (actor.userId) {
+          await tryAutoJoinDefaultRoomMember(existing[0]!, actor);
         }
       }
 
@@ -1746,13 +1788,13 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       companyId: string,
       userId: string,
       invitedByUserId: string | null,
-      options?: { expiresAt?: Date | null },
+      options?: { expiresAt?: Date | null; membershipRole?: string | null },
     ) => {
       const actor: ActorContext = {
         actorType: "user",
         actorId: invitedByUserId ?? userId,
         userId: invitedByUserId,
-        membershipRole: null,
+        membershipRole: options?.membershipRole ?? null,
         isLocalImplicit: false,
       };
 
@@ -1770,7 +1812,13 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         }));
 
       await ensureCeoParticipant(room, actor);
-      await ensureMember(room, userId, "member", actor, options);
+      await ensureMember(
+        room,
+        userId,
+        resolveConferenceRoomMemberRole(options?.membershipRole),
+        actor,
+        options,
+      );
       return room;
     },
   };
