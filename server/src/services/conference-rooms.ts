@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, ilike, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -13,6 +13,7 @@ import {
   roomMessages,
   roomParticipants,
   rooms,
+  assets,
   issues as issuesTable,
   projects,
 } from "@paperclipai/db";
@@ -45,6 +46,7 @@ import {
   resolveConsultantRoomExpiresAt,
   readRoomBrainstormEvent,
   shouldAutoJoinDefaultConferenceRoomForMembershipRole,
+  type RoomMessageAttachmentRecord,
   type RoomBrainstormEvent,
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
@@ -100,6 +102,46 @@ const STANDING_ISSUE_FACILITATION = [
   "",
   "Post exactly one reply per trigger message. Do not wake-loop on your own agent messages.",
 ].join("\n");
+
+function roomAttachmentObjectKeyPrefix(roomId: string): string {
+  return `rooms/${roomId}/`;
+}
+
+function formatAttachmentOnlyMessageBody(attachments: RoomMessageAttachmentRecord[]): string {
+  if (attachments.length === 1) {
+    return `📎 ${attachments[0]?.originalFilename ?? "Attachment"}`;
+  }
+  return `📎 ${attachments.length} attachments`;
+}
+
+async function resolveRoomMessageAttachmentRecords(
+  db: Db,
+  room: { id: string; companyId: string },
+  assetIds: string[],
+): Promise<RoomMessageAttachmentRecord[]> {
+  if (assetIds.length === 0) return [];
+  const uniqueIds = [...new Set(assetIds)];
+  const rows = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.companyId, room.companyId), inArray(assets.id, uniqueIds)));
+  if (rows.length !== uniqueIds.length) {
+    throw unprocessable("One or more attachments were not found for this room");
+  }
+  const prefix = roomAttachmentObjectKeyPrefix(room.id);
+  for (const asset of rows) {
+    if (!asset.objectKey.startsWith(prefix)) {
+      throw unprocessable("Attachment does not belong to this room");
+    }
+  }
+  return rows.map((asset) => ({
+    assetId: asset.id,
+    originalFilename: asset.originalFilename,
+    contentType: asset.contentType,
+    byteSize: asset.byteSize,
+    contentPath: `/api/assets/${asset.id}/content`,
+  }));
+}
 
 type ActorContext = {
   actorType: "user" | "agent" | "system";
@@ -1388,6 +1430,16 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       }
       const room = await assertRoomAccess(roomId, actor);
       const authorUserId = actor.userId ?? "board";
+      const attachments = await resolveRoomMessageAttachmentRecords(
+        db,
+        room,
+        data.attachmentAssetIds ?? [],
+      );
+      const trimmedBody = data.body.trim();
+      const body = trimmedBody || (attachments.length > 0 ? formatAttachmentOnlyMessageBody(attachments) : "");
+      if (!body) {
+        throw unprocessable("Message body or attachments required");
+      }
       const [message] = await db
         .insert(roomMessages)
         .values({
@@ -1395,7 +1447,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           companyId: room.companyId,
           authorType: "user",
           authorUserId,
-          body: data.body,
+          body,
+          metadata: attachments.length > 0 ? { attachments } : null,
         })
         .returning();
 

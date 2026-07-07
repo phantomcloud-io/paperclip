@@ -159,7 +159,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   const canAttach = typeof onAttachFiles === "function";
   const isAsk = tone === "ask";
   const isPlanning = tone === "planning";
-  const canSend = !disabled && !submitting && value.trim().length > 0;
+  const hasAttachedFiles = attachments.some((attachment) => attachment.status === "attached");
+  const canSend = !disabled && !submitting && (value.trim().length > 0 || hasAttachedFiles);
 
   useImperativeHandle(forwardedRef, () => ({
     focus: () => textareaRef.current?.focus(),

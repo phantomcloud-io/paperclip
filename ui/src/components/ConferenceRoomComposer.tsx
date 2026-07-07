@@ -5,14 +5,16 @@ import {
   conferenceRoomSlashCommandDescription,
   conferenceRoomSlashCommandLabel,
   expandComposerSkillSlashPrefix,
+  MAX_ROOM_MESSAGE_ATTACHMENTS,
   parseConferenceRoomSubmitInput,
   type ConversationMode,
   type V1ConversationMode,
 } from "@paperclipai/shared";
 import { companySkillsApi } from "../api/companySkills";
+import { conferenceRoomsApi } from "../api/conferenceRooms";
 import { queryKeys } from "../lib/queryKeys";
 import { cn } from "../lib/utils";
-import { ChatComposer, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
+import { ChatComposer, type ChatComposerAttachment, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
 import {
   ConferenceRoomMentionMenu,
   detectMentionState,
@@ -40,6 +42,7 @@ function detectSlashState(value: string, cursor: number): { query: string; start
 
 export function ConferenceRoomComposer({
   companyId,
+  roomId,
   conversationMode,
   onUpdateRoomMode,
   onEndBrainstorm,
@@ -50,6 +53,7 @@ export function ConferenceRoomComposer({
   ...composerProps
 }: {
   companyId: string | null;
+  roomId: string | null;
   conversationMode: ConversationMode | string;
   onUpdateRoomMode: (input: {
     conversationMode?: V1ConversationMode;
@@ -60,9 +64,11 @@ export function ConferenceRoomComposer({
   mentionOptions?: ConferenceRoomMentionOption[];
   value: string;
   onChange: (value: string) => void;
-  onSubmit: (body: string) => void;
+  onSubmit: (payload: { body: string; attachmentAssetIds: string[] }) => void;
 } & Omit<ChatComposerProps, "value" | "onChange" | "onSubmit">) {
   const composerRef = useRef<ChatComposerHandle>(null);
+  const [attachments, setAttachments] = useState<ChatComposerAttachment[]>([]);
+  const [attaching, setAttaching] = useState(false);
   const [slashState, setSlashState] = useState<{ query: string; start: number } | null>(null);
   const [mentionState, setMentionState] = useState<{ query: string; start: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -191,10 +197,64 @@ export function ConferenceRoomComposer({
     });
   }, [mentionState, onChange, value]);
 
+  const handleAttachFiles = useCallback(
+    async (files: File[]) => {
+      if (!roomId || files.length === 0) return;
+      const attachedCount = attachments.filter((row) => row.status === "attached").length;
+      const remaining = MAX_ROOM_MESSAGE_ATTACHMENTS - attachedCount;
+      if (remaining <= 0) return;
+
+      setAttaching(true);
+      try {
+        for (const file of files.slice(0, remaining)) {
+          const tempId = crypto.randomUUID();
+          setAttachments((current) => [
+            ...current,
+            { id: tempId, name: file.name, size: file.size, status: "uploading" },
+          ]);
+          try {
+            const uploaded = await conferenceRoomsApi.uploadAttachment(roomId, file);
+            setAttachments((current) =>
+              current.map((row) =>
+                row.id === tempId
+                  ? {
+                      id: uploaded.assetId,
+                      name: uploaded.originalFilename ?? file.name,
+                      size: uploaded.byteSize,
+                      status: "attached" as const,
+                    }
+                  : row,
+              ),
+            );
+          } catch (err) {
+            setAttachments((current) =>
+              current.map((row) =>
+                row.id === tempId
+                  ? {
+                      ...row,
+                      status: "error" as const,
+                      error: err instanceof Error ? err.message : "Upload failed",
+                    }
+                  : row,
+              ),
+            );
+          }
+        }
+      } finally {
+        setAttaching(false);
+      }
+    },
+    [attachments, roomId],
+  );
+
   const handleSubmit = useCallback(() => {
+    const attachmentAssetIds = attachments
+      .filter((row) => row.status === "attached")
+      .map((row) => row.id);
     const parsed = parseConferenceRoomSubmitInput(value);
     if (parsed.kind === "room_command") {
       onChange("");
+      setAttachments([]);
       setSlashState(null);
       if (parsed.command === "brainstorm") {
         onUpdateRoomMode({
@@ -222,8 +282,11 @@ export function ConferenceRoomComposer({
     }
 
     const expanded = expandComposerSkillSlashPrefix(parsed.body, companySkills);
-    onSubmit(expanded);
+    onSubmit({ body: expanded, attachmentAssetIds });
+    onChange("");
+    setAttachments([]);
   }, [
+    attachments,
     companySkills,
     conversationMode,
     onChange,
@@ -329,11 +392,22 @@ export function ConferenceRoomComposer({
       <ChatComposer
         ref={composerRef}
         {...composerProps}
+        surface={composerProps.surface ?? "translucent"}
+        layout={composerProps.layout ?? "default"}
+        sendVariant={composerProps.sendVariant ?? "filled"}
         placeholder={placeholder}
         value={value}
         onChange={handleChange}
         onSubmit={handleSubmit}
         onTextareaKeyDown={handleKeyDown}
+        onAttachFiles={roomId ? handleAttachFiles : undefined}
+        attachments={attachments}
+        attaching={attaching}
+        className={cn(
+          "rounded-md border-border/70 p-3 shadow-[0_-12px_28px_rgba(15,23,42,0.08)] backdrop-blur supports-[backdrop-filter]:bg-background/85 dark:shadow-[0_-12px_28px_rgba(0,0,0,0.28)]",
+          composerProps.className,
+        )}
+        textareaClassName={cn("min-h-[28px] text-sm leading-6", composerProps.textareaClassName)}
       />
     </div>
   );

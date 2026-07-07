@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
+import multer from "multer";
 import { eq, inArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { authUsers, decisions, proposals, rooms, agents, roomMessages } from "@paperclipai/db";
@@ -47,7 +48,6 @@ import {
 } from "../services/conference-room-advisor-stream.js";
 import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-stream-limits.js";
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
-import { runFacilitatorHandoffStream } from "../services/conference-room-facilitator-handoff.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
@@ -66,6 +66,13 @@ import { joinRoomPresence, leaveRoomPresence, listRoomPresence } from "../servic
 import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { notFound } from "../errors.js";
 import type { Response } from "express";
+import type { StorageService } from "../storage/types.js";
+import { assetService, companyService, logActivity } from "../services/index.js";
+import {
+  isAllowedContentType,
+  normalizeContentType,
+  normalizeIssueAttachmentMaxBytes,
+} from "../attachment-types.js";
 
 const acceptRoomRecommendationSchema = z.object({
   title: z.string().trim().min(1).optional(),
@@ -217,11 +224,34 @@ async function loadDecision(db: Db, decisionId: string) {
 
 export function conferenceRoomRoutes(
   db: Db,
-  opts: HeartbeatServiceOptions & { deploymentMode?: DeploymentMode } = {},
+  opts: HeartbeatServiceOptions & {
+    deploymentMode?: DeploymentMode;
+    storageService?: StorageService;
+  } = {},
 ) {
   const router = Router();
   const heartbeat = heartbeatService(db, { pluginWorkerManager: opts.pluginWorkerManager });
   const service = conferenceRoomService(db, { enqueueWakeup: heartbeat.wakeup });
+  const assetsSvc = assetService(db);
+  const companiesSvc = companyService(db);
+
+  async function runSingleRoomFileUpload(req: import("express").Request, res: Response, fileSizeLimit: number) {
+    const upload = multer({
+      storage: multer.memoryStorage(),
+      limits: { fileSize: fileSizeLimit, files: 1 },
+    });
+    await new Promise<void>((resolve, reject) => {
+      upload.single("file")(req, res, (err: unknown) => {
+        if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+          res.status(422).json({ error: `Attachment exceeds ${fileSizeLimit} bytes` });
+          resolve();
+          return;
+        }
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+  }
 
   router.get("/companies/:companyId/conference-rooms", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
@@ -333,6 +363,91 @@ export function conferenceRoomRoutes(
     const actor = resolveBoardActor(req, room.companyId);
     const message = await service.postMessage(roomId, body, actor);
     res.status(201).json(message);
+  });
+
+  router.post("/conference-rooms/:roomId/attachments", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    if (!opts.storageService) {
+      res.status(503).json({ error: "Attachment storage is not configured" });
+      return;
+    }
+    const roomId = req.params.roomId as string;
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    await service.getRoom(roomId, actor);
+
+    const company = await companiesSvc.getById(room.companyId);
+    const attachmentMaxBytes = normalizeIssueAttachmentMaxBytes(company?.attachmentMaxBytes);
+
+    try {
+      await runSingleRoomFileUpload(req, res, attachmentMaxBytes);
+    } catch (err) {
+      if (res.headersSent) return;
+      if (err instanceof multer.MulterError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      throw err;
+    }
+    if (res.headersSent) return;
+
+    const file = (req as import("express").Request & {
+      file?: { mimetype: string; buffer: Buffer; originalname: string };
+    }).file;
+    if (!file) {
+      res.status(400).json({ error: "Missing file field 'file'" });
+      return;
+    }
+    const contentType = normalizeContentType(file.mimetype);
+    if (!isAllowedContentType(contentType)) {
+      res.status(422).json({ error: `Unsupported file type: ${contentType || "unknown"}` });
+      return;
+    }
+    if (file.buffer.length <= 0) {
+      res.status(422).json({ error: "Attachment is empty" });
+      return;
+    }
+
+    const stored = await opts.storageService.putFile({
+      companyId: room.companyId,
+      namespace: `rooms/${roomId}`,
+      originalFilename: file.originalname || null,
+      contentType,
+      body: file.buffer,
+    });
+    const asset = await assetsSvc.create(room.companyId, {
+      provider: stored.provider,
+      objectKey: stored.objectKey,
+      contentType: stored.contentType,
+      byteSize: stored.byteSize,
+      sha256: stored.sha256,
+      originalFilename: stored.originalFilename,
+      createdByUserId: actor.userId,
+      createdByAgentId: null,
+    });
+
+    await logActivity(db, {
+      companyId: room.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room_message.attachment_uploaded",
+      entityType: "room",
+      entityId: roomId,
+      details: {
+        assetId: asset.id,
+        originalFilename: asset.originalFilename,
+        contentType: asset.contentType,
+        byteSize: asset.byteSize,
+      },
+    });
+
+    res.status(201).json({
+      assetId: asset.id,
+      originalFilename: asset.originalFilename,
+      contentType: asset.contentType,
+      byteSize: asset.byteSize,
+      contentPath: `/api/assets/${asset.id}/content`,
+    });
   });
 
 
@@ -957,72 +1072,6 @@ export function conferenceRoomRoutes(
             })}\n\n`,
           );
           flushSseChunk(res);
-
-          if (
-            streamFollowUp?.kind === "facilitator" &&
-            ceoAgentId &&
-            !abortController.signal.aborted &&
-            res.writable
-          ) {
-            res.write(
-              `data: ${JSON.stringify({
-                type: "facilitator_handoff_start",
-                replyToAgentMessageId: streamFollowUp.replyToAgentMessageId,
-                roomId,
-              })}\n\n`,
-            );
-            flushSseChunk(res);
-
-            const handoff = await runFacilitatorHandoffStream({
-              db,
-              service,
-              roomId,
-              replyToAgentMessageId: streamFollowUp.replyToAgentMessageId,
-              actor,
-              seatedAdvisors: seatedAdvisors.map((advisorRow) => ({
-                agentId: advisorRow.agentId,
-                name: advisorRow.name,
-              })),
-              ceoAgentId,
-              ceoName: ceoAgentRow?.name ?? "CEO",
-              resolvedLlm,
-              loadUserLabels: (messages) => loadRoomUserLabels(db, messages),
-              loadAgentLabels: (agentIds) => loadRoomAgentLabels(db, agentIds),
-              parentSignal: abortController.signal,
-              onStart: () => {
-                /* client shows CEO typing from handoff events */
-              },
-              onChunk: (text) => {
-                if (res.writable) {
-                  res.write(
-                    `data: ${JSON.stringify({ type: "facilitator_handoff_chunk", text })}\n\n`,
-                  );
-                  flushSseChunk(res);
-                }
-              },
-            });
-
-            if (res.writable) {
-              if (handoff.forceStopped) {
-                res.write(`data: ${JSON.stringify({ type: "aborted", reason: "force_stop" })}\n\n`);
-              } else if (handoff.errorMessage) {
-                res.write(
-                  `data: ${JSON.stringify({ type: "facilitator_handoff_error", message: handoff.errorMessage })}\n\n`,
-                );
-              } else {
-                res.write(
-                  `data: ${JSON.stringify({
-                    type: "facilitator_handoff_done",
-                    replyToAgentMessageId: streamFollowUp.replyToAgentMessageId,
-                    assistantMessageId: handoff.assistantMessageId,
-                    followUp: handoff.followUp,
-                    roomId,
-                  })}\n\n`,
-                );
-              }
-              flushSseChunk(res);
-            }
-          }
         }
         res.end();
       }

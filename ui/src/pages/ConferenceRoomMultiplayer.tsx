@@ -13,6 +13,7 @@ import {
   MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH,
   isRoomTranscriptEventMessage,
   CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON,
+  formatAgentComposerRespondingLabel,
   formatConsultantRoomAccessRemaining,
   type Proposal,
   type RoomMessage,
@@ -20,7 +21,11 @@ import {
   type RoomRecommendationRecord,
   type RoomRecommendationPayload,
   type V1ConversationMode,
+  readRoomMessageAttachments,
+  type ConferenceRoomSpeakerTriggerKind,
   type ConferenceRoomStreamFollowUp,
+  agentChainSpeakerTrigger,
+  humanDirectAdvisorSpeakerTrigger,
 } from "@paperclipai/shared";
 import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
@@ -37,6 +42,8 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { ConferenceRoomComposer } from "../components/ConferenceRoomComposer";
 import type { ConferenceRoomMentionOption } from "../components/ConferenceRoomMentionMenu";
 import { ConferenceRoomModeBanner } from "../components/ConferenceRoomModeBanner";
+import { ConferenceRoomSpeakerGateBar } from "../components/ConferenceRoomSpeakerGateBar";
+import { useConferenceRoomSpeakerGate } from "../hooks/useConferenceRoomSpeakerGate";
 import { ConferenceRoomBrainstormSessionPanel } from "../components/ConferenceRoomBrainstormSessionPanel";
 import { buildCompanyUserLabelMap } from "../lib/company-members";
 import { formatAssigneeUserLabel } from "../lib/assignees";
@@ -512,6 +519,43 @@ function RoomCompletionSummaryPromptTeaser({
   );
 }
 
+function RoomMessageAttachments({
+  attachments,
+  accent,
+}: {
+  attachments: ReturnType<typeof readRoomMessageAttachments>;
+  accent?: boolean;
+}) {
+  if (attachments.length === 0) return null;
+  return (
+    <div className={cn("mt-2 flex flex-col gap-1", accent && "text-white/95")}>
+      {attachments.map((attachment) => (
+        <a
+          key={attachment.assetId}
+          href={attachment.contentPath}
+          target="_blank"
+          rel="noreferrer"
+          className={cn(
+            "inline-flex max-w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors",
+            accent
+              ? "border-white/20 bg-white/10 hover:bg-white/15"
+              : "border-border/70 bg-background/70 hover:bg-accent/40",
+          )}
+        >
+          <span className="truncate font-medium">
+            {attachment.originalFilename ?? "Attachment"}
+          </span>
+          {attachment.byteSize > 0 ? (
+            <span className={cn("shrink-0 tabular-nums", accent ? "text-white/70" : "text-muted-foreground")}>
+              {Math.max(1, Math.round(attachment.byteSize / 1024))} KB
+            </span>
+          ) : null}
+        </a>
+      ))}
+    </div>
+  );
+}
+
 function RoomMessageBubble({
   message,
   authorLabel,
@@ -549,6 +593,7 @@ function RoomMessageBubble({
 }) {
   const isAgent = message.authorType === "agent";
   const isTranscriptEvent = isRoomTranscriptEventMessage(message.metadata);
+  const messageAttachments = readRoomMessageAttachments(message.metadata);
   const completionSummaryPrompt = readRoomCompletionSummaryPrompt(message.metadata);
   const showStreamRetry =
     streamRetryMessageId === message.id &&
@@ -578,6 +623,7 @@ function RoomMessageBubble({
             <MarkdownBody className={cn(MARKDOWN_CLASS, "paperclip-markdown-on-accent")}>
               {message.body}
             </MarkdownBody>
+            <RoomMessageAttachments attachments={messageAttachments} accent />
           </div>
           <div className="mt-1 px-1 text-[11px] text-muted-foreground">
             {formatDateTime(message.createdAt)}
@@ -608,6 +654,7 @@ function RoomMessageBubble({
           )}
         >
           <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
+          <RoomMessageAttachments attachments={messageAttachments} />
           {recommendation?.kind === "brainstorm_summary" &&
           recommendation.status === "pending" ? (
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border/60 pt-2 text-xs">
@@ -674,6 +721,7 @@ function RoomMessageBubble({
         )}
       >
         <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
+        <RoomMessageAttachments attachments={messageAttachments} />
       </div>
       <div className="mt-1 px-1 text-[11px] text-muted-foreground">
         {formatDateTime(message.createdAt)}
@@ -713,7 +761,7 @@ function RoomAgentStreamingBubble({
         {body ? (
           <MarkdownBody className={MARKDOWN_CLASS}>{body}</MarkdownBody>
         ) : (
-          <TypingDots label={`${authorLabel} is responding`} />
+          <TypingDots label={formatAgentComposerRespondingLabel(authorLabel)} />
         )}
         {recommendationLoading ? (
           <RoomRecommendationTeaser loading />
@@ -1616,21 +1664,10 @@ function TypingDots({ label }: { label?: string }) {
   );
 }
 
-function formatRespondingAgentsLabel(labels: string[]): string | null {
-  if (labels.length === 0) return null;
-  if (labels.length === 1) return `${labels[0]} is responding`;
-  if (labels.length === 2) return `${labels[0]} and ${labels[1]} are responding`;
-  return `${labels.slice(0, -1).join(", ")}, and ${labels[labels.length - 1]} are responding`;
-}
-
-function ConferenceRoomRespondingAgentsRow({ labels }: { labels: string[] }) {
-  const text = formatRespondingAgentsLabel(labels);
-  if (!text) return null;
+function isSpeakerGateDismissError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
   return (
-    <div className="mb-1.5 flex min-h-5 items-center gap-2 px-1 text-xs text-muted-foreground">
-      <span>{text}</span>
-      <TypingDots label={text} />
-    </div>
+    error.message === "Speaker request declined" || error.message === "Speaker request expired"
   );
 }
 
@@ -1832,6 +1869,8 @@ export function ConferenceRoomMultiplayer() {
   const [inFlightUserMessageId, setInFlightUserMessageId] = useState<string | null>(null);
   const [streamRetryMessageId, setStreamRetryMessageId] = useState<string | null>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
+  const { pendingSpeakers, requestSpeaker, approveSpeaker } =
+    useConferenceRoomSpeakerGate();
   const [presentParticipants, setPresentParticipants] = useState<RoomPresenceParticipant[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
@@ -1977,8 +2016,11 @@ export function ConferenceRoomMultiplayer() {
       agentName: string;
       inReplyToRoomMessageId: string;
       chainDepth?: number;
+      speakerTriggerKind?: ConferenceRoomSpeakerTriggerKind;
     }): Promise<{ accumulated: string; assistantMessageId: string | null }> => {
       if (!roomId) return { accumulated: "", assistantMessageId: null };
+
+      const runReply = async (): Promise<{ accumulated: string; assistantMessageId: string | null }> => {
       setAdvisorStreaming((current) => ({
         ...current,
         [input.agentId]: {
@@ -2094,9 +2136,9 @@ export function ConferenceRoomMultiplayer() {
       const chainDepth = input.chainDepth ?? 0;
       if (chainDepth < MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH) {
         if (followUp?.kind === "advisors") {
-          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1);
+          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1, agentChainSpeakerTrigger());
         } else if (followUp?.kind === "facilitator" && !serverRanFacilitatorHandoff) {
-          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1);
+          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1, agentChainSpeakerTrigger());
         } else if (!followUp && accumulated.trim()) {
           const triggerMessageId = assistantMessageId ?? input.inReplyToRoomMessageId;
           await chainAgentFollowUpsRef.current?.({
@@ -2109,8 +2151,30 @@ export function ConferenceRoomMultiplayer() {
       }
 
       return { accumulated, assistantMessageId };
+      };
+
+      let result: { accumulated: string; assistantMessageId: string | null } = {
+        accumulated: "",
+        assistantMessageId: null,
+      };
+      try {
+        await requestSpeaker({
+          agentId: input.agentId,
+          agentName: input.agentName,
+          triggerKind: input.speakerTriggerKind ?? "agent_chain",
+          run: async () => {
+            result = await runReply();
+          },
+        });
+      } catch (err) {
+        if (isSpeakerGateDismissError(err)) {
+          return result;
+        }
+        throw err;
+      }
+      return result;
     },
-    [invalidateRoom, registerRoomStreamAbort, roomId],
+    [invalidateRoom, registerRoomStreamAbort, requestSpeaker, roomId],
   );
 
   const executeStreamFollowUpRef = useRef<
@@ -2128,36 +2192,68 @@ export function ConferenceRoomMultiplayer() {
   >(null);
 
   const executeStreamFollowUp = useCallback(
-    async (followUp: ConferenceRoomStreamFollowUp, depth: number) => {
+    async (
+      followUp: ConferenceRoomStreamFollowUp,
+      depth: number,
+      speakerTriggerKind: ConferenceRoomSpeakerTriggerKind = agentChainSpeakerTrigger(),
+    ) => {
       if (!roomId || depth >= MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH) return;
 
       if (followUp.kind === "facilitator") {
-        setSending(true);
-        setStreamingText("");
+        const [room, companyAgents] = await Promise.all([
+          queryClient.fetchQuery({
+            queryKey: ["conference-room", roomId],
+            queryFn: () => conferenceRoomsApi.get(roomId),
+          }),
+          selectedCompanyId
+            ? queryClient.fetchQuery({
+                queryKey: queryKeys.agents.list(selectedCompanyId),
+                queryFn: () => agentsApi.list(selectedCompanyId),
+              })
+            : Promise.resolve([]),
+        ]);
+        const facilitatorAgentId =
+          room.participants.find((row) => row.role === "facilitator" && row.agentId)?.agentId ?? null;
+        if (!facilitatorAgentId) return;
+        const facilitatorName =
+          companyAgents.find((agent) => agent.id === facilitatorAgentId)?.name ?? "CEO";
+
         try {
-          const streamResult = await consumeFacilitatorStream(
-            roomId,
-            { replyToAgentMessageId: followUp.replyToAgentMessageId },
-            {
-              onStart: (messageId) => {
-                lastStreamUserMessageIdRef.current = messageId;
-                setInFlightUserMessageId(messageId);
-              },
-              onChunk: (text) => setStreamingText(text),
-              registerAbort: registerRoomStreamAbort,
+          await requestSpeaker({
+            agentId: facilitatorAgentId,
+            agentName: facilitatorName,
+            triggerKind: speakerTriggerKind,
+            run: async () => {
+              setSending(true);
+              setStreamingText("");
+              try {
+                const streamResult = await consumeFacilitatorStream(
+                  roomId,
+                  { replyToAgentMessageId: followUp.replyToAgentMessageId },
+                  {
+                    onStart: (messageId) => {
+                      lastStreamUserMessageIdRef.current = messageId;
+                      setInFlightUserMessageId(messageId);
+                    },
+                    onChunk: (text) => setStreamingText(text),
+                    registerAbort: registerRoomStreamAbort,
+                  },
+                );
+                await invalidateRoom();
+                if (streamResult.forceStopped) return;
+                if (streamResult.followUp) {
+                  await executeStreamFollowUp(streamResult.followUp, depth + 1, agentChainSpeakerTrigger());
+                }
+              } finally {
+                setSending(false);
+                setStreamingText("");
+                setInFlightUserMessageId(null);
+              }
             },
-          );
-          await invalidateRoom();
-          if (streamResult.forceStopped) return;
-          if (streamResult.followUp) {
-            await executeStreamFollowUp(streamResult.followUp, depth + 1);
-          }
+          });
         } catch (err) {
+          if (isSpeakerGateDismissError(err)) return;
           setErrorText(err instanceof Error ? err.message : "CEO could not respond");
-        } finally {
-          setSending(false);
-          setStreamingText("");
-          setInFlightUserMessageId(null);
         }
         return;
       }
@@ -2173,24 +2269,32 @@ export function ConferenceRoomMultiplayer() {
         );
       }
 
-      await Promise.all(
-        limitedTargets.map(async (agentId) => {
-          const advisor = advisors.find((row) => row.agentId === agentId);
-          if (!advisor) return;
-          try {
-            await streamAdvisorReply({
-              agentId,
-              agentName: advisor.name,
-              inReplyToRoomMessageId: followUp.replyToRoomMessageId,
-              chainDepth: depth,
-            });
-          } catch (err) {
-            setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
-          }
-        }),
-      );
+      for (const agentId of limitedTargets) {
+        const advisor = advisors.find((row) => row.agentId === agentId);
+        if (!advisor) continue;
+        try {
+          await streamAdvisorReply({
+            agentId,
+            agentName: advisor.name,
+            inReplyToRoomMessageId: followUp.replyToRoomMessageId,
+            chainDepth: depth,
+            speakerTriggerKind,
+          });
+        } catch (err) {
+          if (isSpeakerGateDismissError(err)) continue;
+          setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
+        }
+      }
     },
-    [invalidateRoom, queryClient, registerRoomStreamAbort, roomId, streamAdvisorReply],
+    [
+      invalidateRoom,
+      queryClient,
+      registerRoomStreamAbort,
+      requestSpeaker,
+      roomId,
+      selectedCompanyId,
+      streamAdvisorReply,
+    ],
   );
 
   executeStreamFollowUpRef.current = executeStreamFollowUp;
@@ -2353,9 +2457,79 @@ export function ConferenceRoomMultiplayer() {
     };
   }, [roomId, invalidateRoom, upsertLiveMessage]);
 
+  const runPostMessageAgentFollowUps = useCallback(
+    async (params: {
+      routingInput: {
+        body: string;
+        conversationMode: string;
+        facilitator: { agentId: string; name: string } | null;
+        advisors: Array<{ agentId: string; name: string }>;
+      };
+      streamResult: {
+        accumulated: string;
+        userMessageId: string | null;
+        assistantMessageId?: string | null;
+        followUp?: ConferenceRoomStreamFollowUp | null;
+      };
+      advisors: Array<{ agentId: string; name: string }>;
+      facilitatorAgentIdFromRoom: string | null;
+    }) => {
+      const { routingInput, streamResult, advisors, facilitatorAgentIdFromRoom } = params;
+      const advisorFollowUp = advisorMentionsAfterFacilitatorFirst(routingInput);
+      const triggerMessageId = streamResult.userMessageId;
+      if (triggerMessageId && advisorFollowUp.length > 0) {
+        const limitedTargets = advisorFollowUp.slice(0, MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM);
+        if (advisorFollowUp.length > limitedTargets.length) {
+          setStatusText(
+            `Only ${MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM} advisor streams run at once — ask remaining advisors separately`,
+          );
+        }
+        await Promise.all(
+          limitedTargets.map(async (agentId) => {
+            const advisor = advisors.find((row) => row.agentId === agentId);
+            if (!advisor) return;
+            try {
+              await streamAdvisorReply({
+                agentId,
+                agentName: advisor.name,
+                inReplyToRoomMessageId: triggerMessageId,
+                chainDepth: 0,
+                speakerTriggerKind: humanDirectAdvisorSpeakerTrigger(),
+              });
+            } catch (err) {
+              setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
+            }
+          }),
+        );
+        return;
+      }
+
+      if (streamResult.followUp) {
+        await executeStreamFollowUp(streamResult.followUp, 0, agentChainSpeakerTrigger());
+        return;
+      }
+
+      if (
+        triggerMessageId &&
+        streamResult.accumulated.trim() &&
+        facilitatorAgentIdFromRoom &&
+        streamResult.assistantMessageId
+      ) {
+        await chainAgentFollowUps({
+          replyBody: streamResult.accumulated,
+          authorAgentId: facilitatorAgentIdFromRoom,
+          triggerMessageId: streamResult.assistantMessageId,
+          depth: 0,
+        });
+      }
+    },
+    [chainAgentFollowUps, executeStreamFollowUp, streamAdvisorReply],
+  );
+
   const postMessage = useMutation({
-    mutationFn: async (body: string) => {
+    mutationFn: async (input: { body: string; attachmentAssetIds?: string[] }) => {
       if (!roomId || !selectedCompanyId) throw new Error("Conference Room is not ready");
+      const { body, attachmentAssetIds = [] } = input;
 
       const [room, advisors, companyAgents] = await Promise.all([
         queryClient.fetchQuery({
@@ -2395,7 +2569,7 @@ export function ConferenceRoomMultiplayer() {
       };
 
       if (shouldDeferToAdvisorsOnly(routingInput)) {
-        const userMessage = await conferenceRoomsApi.postMessage(roomId, { body });
+        const userMessage = await conferenceRoomsApi.postMessage(roomId, { body, attachmentAssetIds });
         return {
           accumulated: "",
           userMessageId: userMessage.id,
@@ -2404,10 +2578,19 @@ export function ConferenceRoomMultiplayer() {
         };
       }
 
+      const streamPayload =
+        attachmentAssetIds.length > 0
+          ? {
+              retryUserMessageId: (
+                await conferenceRoomsApi.postMessage(roomId, { body, attachmentAssetIds })
+              ).id,
+            }
+          : { body };
+
       setSending(true);
       const streamResult = await consumeFacilitatorStream(
         roomId,
-        { body },
+        streamPayload,
         {
           onStart: (userMessageId) => {
             lastStreamUserMessageIdRef.current = userMessageId;
@@ -2435,63 +2618,27 @@ export function ConferenceRoomMultiplayer() {
       setSending(false);
       setInFlightUserMessageId(null);
 
-      const advisorFollowUp = advisorMentionsAfterFacilitatorFirst(routingInput);
-      const triggerMessageId = streamResult.userMessageId;
-      if (triggerMessageId && advisorFollowUp.length > 0) {
-        const limitedTargets = advisorFollowUp.slice(0, MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM);
-        if (advisorFollowUp.length > limitedTargets.length) {
-          setStatusText(
-            `Only ${MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM} advisor streams run at once — ask remaining advisors separately`,
-          );
-        }
-        await Promise.all(
-          limitedTargets.map(async (agentId) => {
-            const advisor = advisors.find((row) => row.agentId === agentId);
-            if (!advisor) return;
-            try {
-              await streamAdvisorReply({
-                agentId,
-                agentName: advisor.name,
-                inReplyToRoomMessageId: triggerMessageId,
-                chainDepth: 0,
-              });
-            } catch (err) {
-              setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
-            }
-          }),
-        );
-      } else if (streamResult.followUp) {
-        await executeStreamFollowUp(streamResult.followUp, 0);
-      } else if (
-        triggerMessageId &&
-        streamResult.accumulated.trim() &&
-        facilitatorAgentIdFromRoom &&
-        streamResult.assistantMessageId
-      ) {
-        await chainAgentFollowUps({
-          replyBody: streamResult.accumulated,
-          authorAgentId: facilitatorAgentIdFromRoom,
-          triggerMessageId: streamResult.assistantMessageId,
-          depth: 0,
-        });
-      }
-
       return {
         accumulated: streamResult.accumulated,
         userMessageId: streamResult.userMessageId,
+        assistantMessageId: streamResult.assistantMessageId,
+        followUp: streamResult.followUp,
         body,
         deferredToAdvisors: false as const,
+        routingInput,
+        advisors: seatedAdvisors,
+        facilitatorAgentIdFromRoom,
       };
     },
-    onMutate: (body) => {
+    onMutate: (input) => {
       setSending(true);
       setStreamingText("");
       setInFlightUserMessageId(null);
       setErrorText("");
       setInput("");
-      return { previousInput: body };
+      return { previousInput: input.body };
     },
-    onSuccess: async (result, body) => {
+    onSuccess: async (result, input) => {
       setSending(false);
       setStreamingText("");
       setInFlightUserMessageId(null);
@@ -2499,6 +2646,24 @@ export function ConferenceRoomMultiplayer() {
       lastStreamUserMessageIdRef.current = null;
       setErrorText("");
       await invalidateRoom();
+
+      if (
+        !result.deferredToAdvisors &&
+        !("forceStopped" in result && result.forceStopped) &&
+        result.userMessageId
+      ) {
+        void runPostMessageAgentFollowUps({
+          routingInput: result.routingInput,
+          streamResult: {
+            accumulated: result.accumulated,
+            userMessageId: result.userMessageId,
+            assistantMessageId: result.assistantMessageId,
+            followUp: result.followUp,
+          },
+          advisors: result.advisors,
+          facilitatorAgentIdFromRoom: result.facilitatorAgentIdFromRoom,
+        });
+      }
 
       if (!result.deferredToAdvisors) return;
 
@@ -2510,7 +2675,7 @@ export function ConferenceRoomMultiplayer() {
         queryFn: () => conferenceRoomsApi.listAdvisors(roomId),
       });
       const mentionTargets = resolveSeatedAdvisorMentions(
-        body,
+        input.body,
         advisors.map((advisor) => ({ agentId: advisor.agentId, name: advisor.name })),
       );
       if (mentionTargets.length === 0) return;
@@ -2532,6 +2697,7 @@ export function ConferenceRoomMultiplayer() {
               agentName: advisor.name,
               inReplyToRoomMessageId: triggerMessageId,
               chainDepth: 0,
+              speakerTriggerKind: humanDirectAdvisorSpeakerTrigger(),
             });
           } catch (err) {
             setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
@@ -3222,12 +3388,18 @@ export function ConferenceRoomMultiplayer() {
   const showStreamingCeoBubble =
     !persistedCeoReply && (sending || streamingText.length > 0);
 
+  const pendingSpeakerAgentIds = useMemo(
+    () => new Set(pendingSpeakers.map((request) => request.agentId)),
+    [pendingSpeakers],
+  );
+
   const respondingAgentLabels = useMemo(() => {
     const labels: string[] = [];
-    if (showStreamingCeoBubble) {
-      labels.push("CEO");
+    if (showStreamingCeoBubble && facilitatorAgentId && !pendingSpeakerAgentIds.has(facilitatorAgentId)) {
+      labels.push(agentNameById.get(facilitatorAgentId) ?? "CEO");
     }
     for (const [agentId, stream] of Object.entries(advisorStreaming)) {
+      if (pendingSpeakerAgentIds.has(agentId)) continue;
       const persistedReply = advisorReplyForUserMessage(
         messages,
         stream.inReplyToRoomMessageId,
@@ -3238,7 +3410,14 @@ export function ConferenceRoomMultiplayer() {
       }
     }
     return labels;
-  }, [showStreamingCeoBubble, advisorStreaming, messages]);
+  }, [
+    showStreamingCeoBubble,
+    advisorStreaming,
+    messages,
+    pendingSpeakerAgentIds,
+    facilitatorAgentId,
+    agentNameById,
+  ]);
 
   const streamingFacilitatorContent = useMemo(
     () => splitStreamingFacilitatorContent(streamingText),
@@ -3315,12 +3494,16 @@ export function ConferenceRoomMultiplayer() {
     <div
       className={cn(
         "flex min-h-0 w-full max-w-full flex-col overflow-x-clip lg:flex-row",
-        compactLayout ? (isMobile ? "-mt-4" : "-mx-4 -mt-4") : "-m-6 h-[calc(100%+3rem)]",
+        compactLayout
+          ? isMobile
+            ? "fixed inset-x-0 top-[calc(3.25rem+env(safe-area-inset-top))] bottom-[calc(4rem+env(safe-area-inset-bottom))] z-0 bg-background"
+            : "-mx-4 -mt-4 min-h-0 flex-1"
+          : "-m-6 h-[calc(100%+3rem)]",
       )}
     >
-      <div className={cn("flex min-w-0 max-w-full flex-1 flex-col", !compactLayout && "min-h-0")}>
-        <div className={cn("flex flex-col", !compactLayout && "relative min-h-0 flex-1")}>
-        <div className={cn("flex min-h-0 flex-1 flex-col", !compactLayout && "relative")}>
+      <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col">
+        <div className="relative flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {isBrainstorm ? (
             <ConferenceRoomModeBanner
               modeExpiresAt={modeExpiresAt}
@@ -3330,7 +3513,10 @@ export function ConferenceRoomMultiplayer() {
               onForceStopBrainstorm={() => forceStopBrainstorm.mutate()}
               onExtendBrainstorm={() => updateRoomMode.mutate({ extendBrainstormSession: true })}
               busy={modeBusy}
-              className="shrink-0"
+              className={cn(
+                "shrink-0",
+                compactLayout && isMobile && "sticky top-0 z-20",
+              )}
             />
           ) : null}
           {consultantAccessLabel ? (
@@ -3341,8 +3527,8 @@ export function ConferenceRoomMultiplayer() {
           <div
             ref={messagesScrollRef}
             className={cn(
-              "min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2",
-              !isBrainstorm && (isMobile ? "px-4 pt-4" : "px-4 py-4"),
+              "min-h-0 flex-1 overflow-x-hidden overflow-y-auto",
+              isMobile ? "px-4 pt-4 pb-2" : "px-4 py-4 pb-2",
               !compactLayout && "scrollbar-auto-hide",
             )}
           >
@@ -3488,7 +3674,7 @@ export function ConferenceRoomMultiplayer() {
             className={cn(
               "fixed right-4 z-30 grid h-9 w-9 place-items-center rounded-full border border-border bg-card text-foreground shadow-md transition-colors duration-150 hover:border-muted-foreground/30 hover:bg-accent",
               isMobile
-                ? "bottom-[calc(4rem+4.5rem+env(safe-area-inset-bottom))]"
+                ? "bottom-[calc(4rem+5.5rem+env(safe-area-inset-bottom))]"
                 : "bottom-24",
             )}
           >
@@ -3509,31 +3695,40 @@ export function ConferenceRoomMultiplayer() {
         <div
           ref={composerAreaRef}
           className={cn(
-            "shrink-0 max-w-full lg:static lg:border-t lg:border-border lg:bg-background lg:px-4 lg:py-3",
-            isMobile
-              ? "sticky z-10 border-t-0 bg-transparent px-2 pt-2 pb-1.5 bottom-[calc(4rem+env(safe-area-inset-bottom))]"
-              : "border-t border-border bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/85",
+            "shrink-0 max-w-full bg-gradient-to-t from-background via-background/95 to-transparent",
+            isMobile ? "px-3 pb-2 pt-2" : "px-4 pb-3 pt-2",
           )}
         >
-          <ConferenceRoomRespondingAgentsRow labels={respondingAgentLabels} />
+          <ConferenceRoomSpeakerGateBar
+            pendingSpeakers={pendingSpeakers}
+            respondingLabels={respondingAgentLabels}
+            onApprove={(requestId) => {
+              void approveSpeaker(requestId);
+            }}
+            className="mb-0.5"
+          />
           <ConferenceRoomComposer
             companyId={selectedCompanyId}
+            roomId={roomId}
             conversationMode={conversationMode}
             onUpdateRoomMode={(input) => updateRoomMode.mutate(input)}
             onEndBrainstorm={() => endBrainstorm.mutate()}
             mentionOptions={mentionOptions}
             value={input}
             onChange={setInput}
-            onSubmit={(body) => {
-              if (!body || !roomId || sending || postMessage.isPending) return;
-              postMessage.mutate(body);
+            onSubmit={({ body, attachmentAssetIds }) => {
+              if (
+                (!body.trim() && attachmentAssetIds.length === 0) ||
+                !roomId ||
+                postMessage.isPending
+              ) {
+                return;
+              }
+              postMessage.mutate({ body, attachmentAssetIds });
             }}
             submitKey="enter"
-            submitting={sending || postMessage.isPending}
-            disabled={!roomId || sending || postMessage.isPending}
-            layout={isMobile ? "pill" : "default"}
-            sendVariant={isMobile ? "ghost" : "filled"}
-            className={isMobile ? "border-border/50 bg-background/55 backdrop-blur-sm" : undefined}
+            submitting={postMessage.isPending}
+            disabled={!roomId}
           />
         </div>
         </div>

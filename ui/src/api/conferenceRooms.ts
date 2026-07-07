@@ -11,6 +11,7 @@ import type {
   RoomDetail,
   RoomMember,
   RoomMessage,
+  RoomMessageAttachmentRecord,
   RoomParticipant,
   SubmitProposalApproval,
   UpdateRoomMode,
@@ -71,6 +72,12 @@ export const conferenceRoomsApi = {
 
   postMessage: (roomId: string, body: CreateRoomMessage) =>
     api.post<RoomMessage>(`/conference-rooms/${roomId}/messages`, body),
+
+  uploadAttachment: (roomId: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return api.postForm<RoomMessageAttachmentRecord>(`/conference-rooms/${roomId}/attachments`, form);
+  },
 
   listProposals: (roomId: string) =>
     api.get<Proposal[]>(`/conference-rooms/${roomId}/proposals`),

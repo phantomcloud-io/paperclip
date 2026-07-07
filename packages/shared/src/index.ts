@@ -1250,6 +1250,26 @@ export {
 } from "./conference-room-message-routing.js";
 
 export {
+  CONFERENCE_ROOM_SPEAKER_REQUEST_TTL_MS,
+  agentChainSpeakerTrigger,
+  formatAgentComposerRespondingLabel,
+  formatAgentComposerWantingToRespondLabel,
+  formatRaisedHandLabel,
+  formatSpeakerGatePendingLabel,
+  humanDirectAdvisorSpeakerTrigger,
+  shouldAutoApproveSpeakerRequest,
+  speakerGateCountdownProgress,
+  type ConferenceRoomSpeakerRequest,
+  type ConferenceRoomSpeakerTriggerKind,
+} from "./conference-room-speaker-gate.js";
+
+export {
+  MAX_ROOM_MESSAGE_ATTACHMENTS,
+  readRoomMessageAttachments,
+  type RoomMessageAttachmentRecord,
+} from "./conference-room-attachments.js";
+
+export {
   credentialRefSchema,
   createCompanyIntegrationSchema,
   updateCompanyIntegrationSchema,

@@ -5,9 +5,16 @@ import {
 } from "../constants.js";
 import { V1_CONVERSATION_MODES } from "../conference-room-modes.js";
 
-export const createRoomMessageSchema = z.object({
-  body: z.string().trim().min(1).max(20_000),
-}).strict();
+export const createRoomMessageSchema = z
+  .object({
+    body: z.string().trim().max(20_000).optional().default(""),
+    attachmentAssetIds: z.array(z.string().uuid()).max(5).optional(),
+  })
+  .strict()
+  .refine(
+    (value) => value.body.length > 0 || (value.attachmentAssetIds?.length ?? 0) > 0,
+    { message: "body or attachmentAssetIds is required" },
+  );
 
 export const createAgentRoomMessageSchema = z.object({
   body: z.string().trim().min(1).max(20_000),
