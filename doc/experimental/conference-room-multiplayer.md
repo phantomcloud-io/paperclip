@@ -46,10 +46,13 @@ Room invite requires an **active company membership**. New people join the compa
 
 ## Out of scope (R2 / R3)
 
-- Invite agents / seats / `@mention` agents
 - Department rooms product UI
 - Proposal templates, voting UI, guest links
 - Phantom receipts
+
+## North star (2026-07-07)
+
+Multi-agent Conference Room evolves toward **ConferenceSessionController** — deterministic meeting runtime with mode policies (Brainstorm first). See `doc/plans/2026-07-07-conference-session-controller.md`. LLM wiki: `wiki/concepts/conference-session-controller.md` (plugin template).
 
 ## Plan
 

@@ -56,13 +56,17 @@ Distinct from **End Brainstorm** (normal path → CEO summary).
 
 ---
 
-## Moderator brainstorm — BrainstormSessionController (P2)
+## ConferenceSessionController (P2)
 
-**Approved direction.** Brainstorm is not “Discussion with more AI” — it is a **bounded executive workshop** with a deterministic orchestrator. Agents participate; they never acquire scheduling authority.
+**Approved direction.** See [Conference Session Controller](./2026-07-07-conference-session-controller.md) for full architecture.
+
+Brainstorm is not “Discussion with more AI” — it is the first **MeetingPolicy** (`BrainstormPolicy`) on a shared deterministic orchestrator. Agents participate; they never acquire scheduling authority.
 
 > **The controller owns the meeting. The agents don't.**
 
-Aligned with Paperclip layers: Phantom → execution; Workflow Engine → tasks; Humans → governance; **BrainstormSessionController → discussion flow** inside brainstorm sessions only.
+> **ConferenceSessionController** — the deterministic meeting runtime that governs AI discussion according to the active room mode.
+
+Aligned with Paperclip layers: Phantom → execution; Workflow Engine → tasks; Humans → governance; **ConferenceSessionController → meeting flow** (mode-specific policies).
 
 ### Discussion vs Brainstorm (execution models)
 
@@ -78,9 +82,10 @@ Aligned with Paperclip layers: Phantom → execution; Workflow Engine → tasks;
 Not the CEO. CEO is a participant with facilitator personality.
 
 ```text
-BrainstormSessionController
+ConferenceSessionController
+  ├── mode policy (BrainstormPolicy first)
+  ├── meeting state (objective, phase, round, open questions, …)
   ├── time (mode_expires_at, warnings, hard end)
-  ├── rounds (max e.g. 6, current round)
   ├── participants (seated advisors + facilitator slot)
   ├── concurrency (who streams when — no parallel chaos)
   ├── interruptions (human speaks → pause → ingest → resume)
@@ -135,9 +140,10 @@ Force Stop always visible next to End Brainstorm.
 
 ### Implementation sketch
 
-1. **Server-side** `BrainstormSessionController` service (state machine, not client-only)
-   - Phases: `idle` | `facilitator` | `advisor` | `synthesis` | `paused_human` | `ending`
-   - Persist round + phase in session metadata or room row extension
+1. **Server-side** `ConferenceSessionController` + `BrainstormPolicy` (state machine, not client-only)
+   - Controller phases: `idle` | `facilitator` | `advisor` | `synthesis` | `paused_human` | `ending`
+   - Meeting phases (policy): Opening → Exploration → Challenge → Convergence → Summary
+   - Persist meeting state + round in session metadata or room row extension
 2. Reuse facilitator + advisor SSE lanes; controller invokes them in sequence
 3. SSE/live events: `brainstorm.round_started`, `brainstorm.speaker`, `brainstorm.paused`, `brainstorm.ended`
 4. Force Stop calls `controller.abort()` — first P0 before multi-round loop goes live
@@ -148,7 +154,7 @@ Test prompt: Phantom hosted pricing (`@CEO guide @CTO @CMO …`).
 ### Explicitly not building
 
 - CEO or advisor deciding next speaker
-- Direct agent→agent wake chains outside controller
+- Direct agent→agent wake chains as primary brainstorm flow (mention chain is prototype only)
 - LLM “should we have another round?” (deterministic rules only for v1)
 - Raise-hand / Approve bar
 

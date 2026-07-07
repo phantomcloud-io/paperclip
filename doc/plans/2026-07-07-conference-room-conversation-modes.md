@@ -4,7 +4,7 @@ Status: **Approved direction**
 Date: 2026-07-07  
 Scope: Room-level mode that changes AI reasoning, recommendation policy, and memory promotion — without mixing exploration into company knowledge
 
-Depends on: [Knowledge Base hosted integrations](./2026-07-06-llm-wiki-hosted-integrations.md), [Knowledge update recommendations](./2026-07-06-knowledge-update-recommendations.md), [Conference Room R2 facilitators](./2026-07-04-conference-room-r2-facilitators.md)
+Depends on: [Knowledge Base hosted integrations](./2026-07-06-llm-wiki-hosted-integrations.md), [Knowledge update recommendations](./2026-07-06-knowledge-update-recommendations.md), [Conference Room R2 facilitators](./2026-07-04-conference-room-r2-facilitators.md), [Conference Session Controller](./2026-07-07-conference-session-controller.md)
 
 ---
 
@@ -13,6 +13,8 @@ Depends on: [Knowledge Base hosted integrations](./2026-07-06-llm-wiki-hosted-in
 > **Conversations create ideas. Humans decide which ideas become company knowledge.**
 
 Modes govern **when** the platform may suggest memory. Accept gates govern **what** gets written. Wiki Maintainer + git sync govern **how** it persists.
+
+Long-term, **ConferenceSessionController** (meeting runtime) governs *how* multi-agent discussion flows in Brainstorm and other modes — see [Conference Session Controller](./2026-07-07-conference-session-controller.md). That controller is **planned (P2), not built yet**; today Discussion/Brainstorm use human routing + @mention chain prototype.
 
 ---
 
@@ -164,9 +166,9 @@ Ship **Discussion + Brainstorm** first. Add Decision, Incident, Review once patt
 
 **Defer v1:** auto-expire timers, confidence filters, archived brainstorm browse UI.
 
-### Phase 2b — BrainstormSessionController (after Force Stop + expiry UI)
+### Phase 2b — ConferenceSessionController (after Force Stop + expiry UI)
 
-Brainstorm = **bounded executive workshop**, not faster chat. A deterministic server-side controller schedules facilitator + seated advisor turns (round/time caps, human interrupt without ending session, Force Stop). Agents never choose the next speaker. See [routing safeguards](./2026-07-07-conference-room-routing-safeguards.md) § BrainstormSessionController.
+Brainstorm = **bounded executive workshop**, not faster chat. **`BrainstormPolicy`** on the shared `ConferenceSessionController` schedules facilitator + seated advisor turns (phase/round/time caps, human interrupt without ending session, Force Stop). Agents never choose the next speaker. See [Conference Session Controller](./2026-07-07-conference-session-controller.md) and [routing safeguards](./2026-07-07-conference-room-routing-safeguards.md) § ConferenceSessionController.
 
 
 Accepted summaries → `wiki/synthesis/brainstorms/YYYY-MM-DD-slug.md` via Wiki Maintainer. Excluded from default retrieve; CEO can retrieve on explicit historical questions ("why didn't we use MongoDB?").
@@ -208,4 +210,5 @@ Reuse `%%RECOMMENDATION%%` parser and Proposals rail — no parallel card system
 - `doc/plans/2026-07-06-llm-wiki-hosted-integrations.md` — §0 frozen naming (Knowledge Base ≠ integration)
 - `doc/plans/2026-07-06-knowledge-update-recommendations.md` — governed write path
 - `doc/plans/2026-07-05-ceo-operating-model.md` — CEO facilitator model
+- `doc/plans/2026-07-07-conference-session-controller.md` — meeting runtime, MeetingPolicy, meeting state
 - `doc/plans/2026-07-07-conference-room-advisor-access.md` — membership auto-join, consultant expiry, advisor governance

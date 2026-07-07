@@ -16,7 +16,8 @@ _(none yet)_
 
 ## Concepts
 
-_(none yet)_
+- [[wiki/concepts/conference-session-controller]] — deterministic meeting runtime (mode policies, meeting state); planned P2
+- [[wiki/concepts/conference-room-modes]] — Discussion, Brainstorm, Decision, Incident, Review semantics
 
 ## Synthesis
 

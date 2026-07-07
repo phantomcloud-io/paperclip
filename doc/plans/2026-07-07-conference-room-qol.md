@@ -34,7 +34,7 @@ Depends on: [Advisor access & membership](./2026-07-07-conference-room-advisor-a
 
 | # | Item | Notes |
 |---|------|-------|
-| 15 | Advisor streams human-triggered | No agent→agent chains. CEO follow-up via explicit `@CEO` only |
+| 15 | Advisor streams + agent handoff (prototype) | `@CEO` chain depth 6 + server handoff on advisor SSE; retire when ConferenceSessionController ships |
 | 16 | Bubble vs rail contract | Teaser + “View in Proposals →” in bubble; Accept/Dismiss in rail only |
 
 ### Right rail
@@ -68,7 +68,7 @@ Depends on: [Advisor access & membership](./2026-07-07-conference-room-advisor-a
 - Tab-focus “missed messages” counter (28)
 - Markdown session export (30)
 - Department rooms
-- CEO auto-debate / agent chains
+- CEO auto-debate / agent chains as **primary** brainstorm model (prototype chain OK until ConferenceSessionController)
 
 ---
 
