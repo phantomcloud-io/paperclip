@@ -13,3 +13,7 @@ Append-only chronological record of wiki operations.
 - new pages: [[wiki/concepts/fork-core-extension-hooks]]
 - updated pages: [[wiki/index]]
 - notes: Document lifecycle-hook pattern to decouple Conference Room from core heartbeat/issues; Phase A global authz mis-scoped vs room Accept; repo plan `doc/plans/2026-07-07-fork-upstream-merge-strategy.md`
+
+## [2026-07-07] shipped | fork hook extraction + Phase A revert
+- updated pages: [[wiki/concepts/fork-core-extension-hooks]]
+- notes: Slices 1–3 landed in `6f5a3a69b` — lifecycle hooks, CR feature modules, agent assign restored to upstream behavior; next step upstream merge (Slice 5)

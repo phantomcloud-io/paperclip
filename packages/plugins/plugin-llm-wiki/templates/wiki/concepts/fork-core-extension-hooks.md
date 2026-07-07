@@ -3,7 +3,7 @@ title: Fork Core Extension Hooks (Upstream Merge Strategy)
 type: concept
 tags: [architecture, fork, upstream, conference-room, merge-strategy]
 created: 2026-07-07
-updated: 2026-07-07
+updated: 2026-07-07T19:15:00
 ---
 
 # Fork Core Extension Hooks (Upstream Merge Strategy)
@@ -89,7 +89,7 @@ Conference Room and integration constants live in named modules (`packages/share
 - Denying all agents `tasks:assign` globally (Phase A, commit `e5cac3e70`)
 - Replacing upstream org delegation with `suggest_tasks` / `request_confirmation` on every board issue
 
-Upstream `master` allows agents to assign in simple mode. Phase A was fork-only enforcement of the Jul 5 CEO operating-model doc — **not** upstream Paperclip behavior. It caused approval fatigue and is **scheduled for revert** to preserve upstream alignment.
+Upstream `master` allows agents to assign in simple mode. Phase A was fork-only enforcement of the Jul 5 CEO operating-model doc — **not** upstream Paperclip behavior. It caused approval fatigue and was **reverted** (commit `6f5a3a69b`, 2026-07-07) except peer `agent:wake` deny.
 
 Conference Room dispatch does **not** require Phase A. Accept handler on the server (`acceptRoomRecommendation` → `queueIssueAssignmentWakeup`) is the room-local dispatch lane.
 
@@ -104,16 +104,30 @@ Conference Room dispatch does **not** require Phase A. Accept handler on the ser
 | Hosted deploy (Ansible, GHA, SSO) | Yes | No |
 | Core authz / issue assignment model | **Minimize** | Yes — stay aligned |
 
+## Upstream pull discipline (fork engineering)
+
+**Goal:** `production` should always be able to `git fetch upstream && git merge upstream/master` without re-litigating architecture.
+
+1. **Weekly upstream merge** while Conference Room is active — do not let drift exceed ~4 weeks.
+2. **Before merging:** run targeted tests (`authorization-service`, conference room, hook unit tests).
+3. **Conflict resolution rule:** if upstream changed `heartbeat.ts` or `issues.ts`, keep upstream structure; re-apply fork logic only via registered hooks under `server/src/features/`.
+4. **Never re-introduce Phase A** global `tasks:assign` deny for room UX — use Conference Room Accept dispatch instead.
+5. **Fork-only surfaces stay additive:** new routes in `app.ts`, new files under `features/`, new plugin packages — not edits to upstream authz/assignment model.
+6. **Core truths come from upstream docs:** `doc/SPEC.md`, `doc/SPEC-implementation.md`, `doc/DEVELOPING.md` — wiki pages document *Phantom fork deltas*, not replacements for upstream spec.
+
+Plugins (`plugin-llm-wiki`, external adapters) are **allowed fork domains**. Plugin runtime (`plugin-lifecycle`, `plugin-worker-manager`, SDK) should stay byte-identical to upstream unless QoL is intentional and documented.
+
 ## Implementation status
 
 | Item | Status |
 |------|--------|
 | Audit vs upstream (`production` vs `master`) | Done 2026-07-07 |
 | Decision: lifecycle hooks + feature modules | **Accepted** |
-| Extract CR wake context from `heartbeat.ts` | Planned |
-| Extract issue terminal hook from `issues.ts` | Planned |
-| Revert Phase A `authorization.ts` | Planned |
-| Merge upstream `master` (62 commits behind) | Planned after hook extraction |
+| Revert Phase A `tasks:assign` deny (keep peer wake deny) | **Done** (`6f5a3a69b`) |
+| Extract CR wake context from `heartbeat.ts` | **Done** (`6f5a3a69b`) |
+| Extract issue terminal hook from `issues.ts` | **Done** (`6f5a3a69b`) |
+| Constants hygiene (`packages/shared`) | Planned (Slice 4) |
+| Merge upstream `master` | **Next** (Slice 5 — re-audit commit count before merge) |
 
 Repo plan: `doc/plans/2026-07-07-fork-upstream-merge-strategy.md`.
 

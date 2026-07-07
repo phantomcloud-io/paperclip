@@ -87,11 +87,11 @@ Conference Room **recommendations + Accept in rail** are the correct room dispat
 
 ## Verification
 
-- [ ] Agent CEO can `POST /issues/:id/children` with `assigneeAgentId` (upstream behavior)
-- [ ] Conference Room Accept still creates/wakes issues including `existingIssueIdentifier`
-- [ ] `heartbeat.ts` diff vs upstream is minimal (hook call only)
-- [ ] `pnpm test` / targeted server tests pass
-- [ ] Simulated merge with `upstream/master` completes without CR logic conflicts in core files
+- [x] Agent CEO can assign in simple mode (upstream behavior restored — `authorization-service.test.ts`)
+- [ ] Conference Room Accept still creates/wakes issues including `existingIssueIdentifier` (manual smoke)
+- [x] CR wake/issue-done logic extracted to hooks (`features/conference-room/`, `lifecycle-hooks/`)
+- [x] Targeted server tests pass (`authorization-service`, `issue-terminal-hooks`, `issue-completed-hook`)
+- [ ] Simulated merge with `upstream/master` completes without CR logic conflicts in core files (Slice 5)
 
 ---
 
