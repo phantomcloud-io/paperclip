@@ -4,6 +4,7 @@ import {
   advisorMentionsAfterFacilitatorFirst,
   messageHasFacilitatorIntent,
   messageMentionsFacilitator,
+  resolveAgentReplyFollowUp,
   shouldDeferToAdvisorsOnly,
   shouldRouteFacilitatorAfterAgentReply,
   shouldRouteFacilitatorFirst,
@@ -140,5 +141,33 @@ describe("conference-room-message-routing", () => {
     };
     expect(advisorMentionsAfterAgentReply(input)).toEqual([]);
     expect(shouldRouteFacilitatorAfterAgentReply(input)).toBe(true);
+  });
+
+  it("resolves facilitator follow-up for advisor @CEO handoff", () => {
+    expect(
+      resolveAgentReplyFollowUp({
+        body: "@CEO — anything from the demand side?",
+        authorAgentId: "cto-1",
+        assistantMessageId: "msg-cto-1",
+        facilitator,
+        advisors,
+      }),
+    ).toEqual({ kind: "facilitator", replyToAgentMessageId: "msg-cto-1" });
+  });
+
+  it("resolves advisor follow-up when CEO @mentions seated advisor", () => {
+    expect(
+      resolveAgentReplyFollowUp({
+        body: "Good framing. @CTO where do you see paywall seams?",
+        authorAgentId: facilitator.agentId,
+        assistantMessageId: "msg-ceo-1",
+        facilitator,
+        advisors,
+      }),
+    ).toEqual({
+      kind: "advisors",
+      replyToRoomMessageId: "msg-ceo-1",
+      agentIds: ["cto-1"],
+    });
   });
 });

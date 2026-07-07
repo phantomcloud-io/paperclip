@@ -7,8 +7,7 @@ import {
   resolveSeatedAdvisorMentions,
   shouldDeferToAdvisorsOnly,
   advisorMentionsAfterFacilitatorFirst,
-  shouldRouteFacilitatorAfterAgentReply,
-  advisorMentionsAfterAgentReply,
+  resolveAgentReplyFollowUp,
   splitStreamingFacilitatorContent,
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH,
@@ -21,6 +20,7 @@ import {
   type RoomRecommendationRecord,
   type RoomRecommendationPayload,
   type V1ConversationMode,
+  type ConferenceRoomStreamFollowUp,
 } from "@paperclipai/shared";
 import { useCompany } from "../context/CompanyContext";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
@@ -1645,6 +1645,55 @@ function ceoReplyForUserMessage(messages: RoomMessage[], userMessageId: string |
   return null;
 }
 
+type ConferenceRoomSseEvent = {
+  type?: string;
+  text?: string;
+  message?: string;
+  userMessageId?: string;
+  assistantMessageId?: string | null;
+  followUp?: ConferenceRoomStreamFollowUp | null;
+  reason?: string;
+};
+
+function processConferenceRoomSseLines(
+  buffer: string,
+  onEvent: (event: ConferenceRoomSseEvent) => void,
+): string {
+  const lines = buffer.split("\n");
+  const remainder = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.startsWith("data: ")) continue;
+    try {
+      onEvent(JSON.parse(line.slice(6)) as ConferenceRoomSseEvent);
+    } catch {
+      // ignore malformed SSE chunks
+    }
+  }
+  return remainder;
+}
+
+async function readConferenceRoomSseEvents(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  onEvent: (event: ConferenceRoomSseEvent) => void,
+): Promise<void> {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: true });
+      buffer = processConferenceRoomSseLines(buffer, onEvent);
+    }
+    if (done) {
+      if (buffer.length > 0) {
+        buffer += decoder.decode();
+        processConferenceRoomSseLines(`${buffer}\n`, onEvent);
+      }
+      break;
+    }
+  }
+}
+
 async function consumeFacilitatorStream(
   roomId: string,
   payload: {
@@ -1664,6 +1713,7 @@ async function consumeFacilitatorStream(
   accumulated: string;
   userMessageId: string | null;
   assistantMessageId: string | null;
+  followUp: ConferenceRoomStreamFollowUp | null;
   forceStopped?: boolean;
 }> {
   const controller = new AbortController();
@@ -1690,60 +1740,65 @@ async function consumeFacilitatorStream(
       throw new Error(message);
     }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
     let accumulated = "";
     let userMessageId: string | null = null;
     let assistantMessageId: string | null = null;
+    let followUp: ConferenceRoomStreamFollowUp | null = null;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-
-      for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
-        const event = JSON.parse(line.slice(6)) as {
-          type?: string;
-          text?: string;
-          message?: string;
-          userMessageId?: string;
-          assistantMessageId?: string;
-          reason?: string;
-        };
-        if (event.type === "start" && event.userMessageId) {
-          userMessageId = event.userMessageId;
-          handlers.onStart?.(event.userMessageId);
-        } else if (event.type === "chunk" && event.text) {
-          accumulated += event.text;
-          handlers.onChunk?.(accumulated);
-        } else if (event.type === "done" && event.assistantMessageId) {
-          assistantMessageId = event.assistantMessageId;
-        } else if (event.type === "aborted" && event.reason === "force_stop") {
-          return { accumulated, userMessageId, assistantMessageId, forceStopped: true };
-        } else if (event.type === "error") {
-          throw new Error(event.message || "CEO could not respond");
-        }
+    await readConferenceRoomSseEvents(res.body.getReader(), (event) => {
+      if (event.type === "start" && event.userMessageId) {
+        userMessageId = event.userMessageId;
+        handlers.onStart?.(event.userMessageId);
+      } else if (event.type === "chunk" && event.text) {
+        accumulated += event.text;
+        handlers.onChunk?.(accumulated);
+      } else if (event.type === "done") {
+        if (event.assistantMessageId) assistantMessageId = event.assistantMessageId;
+        if (event.followUp) followUp = event.followUp;
+      } else if (event.type === "aborted" && event.reason === "force_stop") {
+        throw new ConferenceRoomStreamForceStoppedError({ accumulated, userMessageId, assistantMessageId, followUp });
+      } else if (event.type === "error") {
+        throw new Error(event.message || "CEO could not respond");
       }
-    }
+    });
 
-    return { accumulated, userMessageId, assistantMessageId };
+    return { accumulated, userMessageId, assistantMessageId, followUp };
   } catch (err) {
+    if (err instanceof ConferenceRoomStreamForceStoppedError) {
+      return { ...err.result, forceStopped: true };
+    }
     if (
       err instanceof DOMException &&
       err.name === "AbortError" &&
       controller.signal.reason === CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON
     ) {
-      return { accumulated: "", userMessageId: null, assistantMessageId: null, forceStopped: true };
+      return {
+        accumulated: "",
+        userMessageId: null,
+        assistantMessageId: null,
+        followUp: null,
+        forceStopped: true,
+      };
     }
     throw err;
   } finally {
     clearTimeout(fetchTimeout);
     unregisterAbort?.();
+  }
+}
+
+class ConferenceRoomStreamForceStoppedError extends Error {
+  result: {
+    accumulated: string;
+    userMessageId: string | null;
+    assistantMessageId: string | null;
+    followUp: ConferenceRoomStreamFollowUp | null;
+  };
+
+  constructor(result: ConferenceRoomStreamForceStoppedError["result"]) {
+    super("force_stop");
+    this.name = "ConferenceRoomStreamForceStoppedError";
+    this.result = result;
   }
 }
 
@@ -1937,6 +1992,7 @@ export function ConferenceRoomMultiplayer() {
       const fetchTimeout = setTimeout(() => controller.abort(), 130_000);
       let accumulated = "";
       let assistantMessageId: string | null = null;
+      let followUp: ConferenceRoomStreamFollowUp | null = null;
       try {
         const res = await fetch(
           `/api/conference-rooms/${encodeURIComponent(roomId)}/advisors/${encodeURIComponent(input.agentId)}/stream`,
@@ -1961,45 +2017,35 @@ export function ConferenceRoomMultiplayer() {
           throw new Error(message);
         }
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            if (!line.startsWith("data: ")) continue;
-            const event = JSON.parse(line.slice(6)) as {
-              type?: string;
-              text?: string;
-              message?: string;
-              assistantMessageId?: string;
-              reason?: string;
-            };
-            if (event.type === "chunk" && event.text) {
-              accumulated += event.text;
-              setAdvisorStreaming((current) => {
-                const prior = current[input.agentId];
-                if (!prior) return current;
-                return {
-                  ...current,
-                  [input.agentId]: { ...prior, text: accumulated },
-                };
-              });
-            } else if (event.type === "done" && event.assistantMessageId) {
-              assistantMessageId = event.assistantMessageId;
-            } else if (event.type === "aborted" && event.reason === "force_stop") {
-              return { accumulated, assistantMessageId };
-            } else if (event.type === "error") {
-              throw new Error(event.message || "Advisor could not respond");
-            }
+        await readConferenceRoomSseEvents(res.body.getReader(), (event) => {
+          if (event.type === "chunk" && event.text) {
+            accumulated += event.text;
+            setAdvisorStreaming((current) => {
+              const prior = current[input.agentId];
+              if (!prior) return current;
+              return {
+                ...current,
+                [input.agentId]: { ...prior, text: accumulated },
+              };
+            });
+          } else if (event.type === "done") {
+            if (event.assistantMessageId) assistantMessageId = event.assistantMessageId;
+            if (event.followUp) followUp = event.followUp;
+          } else if (event.type === "aborted" && event.reason === "force_stop") {
+            throw new ConferenceRoomStreamForceStoppedError({
+              accumulated,
+              userMessageId: null,
+              assistantMessageId,
+              followUp,
+            });
+          } else if (event.type === "error") {
+            throw new Error(event.message || "Advisor could not respond");
           }
-        }
+        });
       } catch (err) {
+        if (err instanceof ConferenceRoomStreamForceStoppedError) {
+          return { accumulated: err.result.accumulated, assistantMessageId: err.result.assistantMessageId };
+        }
         if (
           err instanceof DOMException &&
           err.name === "AbortError" &&
@@ -2020,20 +2066,28 @@ export function ConferenceRoomMultiplayer() {
       }
 
       const chainDepth = input.chainDepth ?? 0;
-      const triggerMessageId = assistantMessageId ?? input.inReplyToRoomMessageId;
-      if (accumulated.trim() && chainDepth < MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH) {
-        await chainAgentFollowUpsRef.current?.({
-          replyBody: accumulated,
-          authorAgentId: input.agentId,
-          triggerMessageId,
-          depth: chainDepth + 1,
-        });
+      if (chainDepth < MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH) {
+        if (followUp) {
+          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1);
+        } else if (accumulated.trim()) {
+          const triggerMessageId = assistantMessageId ?? input.inReplyToRoomMessageId;
+          await chainAgentFollowUpsRef.current?.({
+            replyBody: accumulated,
+            authorAgentId: input.agentId,
+            triggerMessageId,
+            depth: chainDepth + 1,
+          });
+        }
       }
 
       return { accumulated, assistantMessageId };
     },
     [invalidateRoom, registerRoomStreamAbort, roomId],
   );
+
+  const executeStreamFollowUpRef = useRef<
+    ((followUp: ConferenceRoomStreamFollowUp, depth: number) => Promise<void>) | null
+  >(null);
 
   const chainAgentFollowUpsRef = useRef<
     | ((input: {
@@ -2044,6 +2098,74 @@ export function ConferenceRoomMultiplayer() {
       }) => Promise<void>)
     | null
   >(null);
+
+  const executeStreamFollowUp = useCallback(
+    async (followUp: ConferenceRoomStreamFollowUp, depth: number) => {
+      if (!roomId || depth >= MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH) return;
+
+      if (followUp.kind === "facilitator") {
+        setSending(true);
+        setStreamingText("");
+        try {
+          const streamResult = await consumeFacilitatorStream(
+            roomId,
+            { replyToAgentMessageId: followUp.replyToAgentMessageId },
+            {
+              onStart: (messageId) => {
+                lastStreamUserMessageIdRef.current = messageId;
+                setInFlightUserMessageId(messageId);
+              },
+              onChunk: (text) => setStreamingText(text),
+              registerAbort: registerRoomStreamAbort,
+            },
+          );
+          await invalidateRoom();
+          if (streamResult.forceStopped) return;
+          if (streamResult.followUp) {
+            await executeStreamFollowUp(streamResult.followUp, depth + 1);
+          }
+        } catch (err) {
+          setErrorText(err instanceof Error ? err.message : "CEO could not respond");
+        } finally {
+          setSending(false);
+          setStreamingText("");
+          setInFlightUserMessageId(null);
+        }
+        return;
+      }
+
+      const advisors = await queryClient.fetchQuery({
+        queryKey: ["conference-room-advisors", roomId],
+        queryFn: () => conferenceRoomsApi.listAdvisors(roomId),
+      });
+      const limitedTargets = followUp.agentIds.slice(0, MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM);
+      if (followUp.agentIds.length > limitedTargets.length) {
+        setStatusText(
+          `Only ${MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM} advisor streams run at once — ask remaining advisors separately`,
+        );
+      }
+
+      await Promise.all(
+        limitedTargets.map(async (agentId) => {
+          const advisor = advisors.find((row) => row.agentId === agentId);
+          if (!advisor) return;
+          try {
+            await streamAdvisorReply({
+              agentId,
+              agentName: advisor.name,
+              inReplyToRoomMessageId: followUp.replyToRoomMessageId,
+              chainDepth: depth,
+            });
+          } catch (err) {
+            setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
+          }
+        }),
+      );
+    },
+    [invalidateRoom, queryClient, registerRoomStreamAbort, roomId, streamAdvisorReply],
+  );
+
+  executeStreamFollowUpRef.current = executeStreamFollowUp;
 
   const chainAgentFollowUps = useCallback(
     async (input: {
@@ -2087,88 +2209,21 @@ export function ConferenceRoomMultiplayer() {
           }
         : null;
 
-      const followUpInput = {
-        body: input.replyBody,
-        authorAgentId: input.authorAgentId,
-        facilitator,
-        advisors: seatedAdvisors,
-      };
-
-      if (shouldRouteFacilitatorAfterAgentReply(followUpInput) && facilitator) {
-        setSending(true);
-        setStreamingText("");
-        try {
-          const streamResult = await consumeFacilitatorStream(
-            roomId,
-            { replyToAgentMessageId: input.triggerMessageId },
-            {
-              onStart: (messageId) => {
-                lastStreamUserMessageIdRef.current = messageId;
-                setInFlightUserMessageId(messageId);
-              },
-              onChunk: (text) => setStreamingText(text),
-              registerAbort: registerRoomStreamAbort,
-            },
-          );
-          setStreamingText("");
-          setInFlightUserMessageId(null);
-          await invalidateRoom();
-
-          if (streamResult.forceStopped || !streamResult.accumulated.trim()) return;
-
-          const ceoTriggerId =
-            streamResult.assistantMessageId ?? streamResult.userMessageId ?? input.triggerMessageId;
-          await chainAgentFollowUps({
-            replyBody: streamResult.accumulated,
-            authorAgentId: facilitator.agentId,
-            triggerMessageId: ceoTriggerId,
-            depth: input.depth + 1,
-          });
-        } catch (err) {
-          setErrorText(err instanceof Error ? err.message : "CEO could not respond");
-        } finally {
-          setSending(false);
-          setStreamingText("");
-          setInFlightUserMessageId(null);
-        }
-        return;
-      }
-
-      const advisorTargets = advisorMentionsAfterAgentReply(followUpInput);
-      if (advisorTargets.length === 0) return;
-
-      const limitedTargets = advisorTargets.slice(0, MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM);
-      if (advisorTargets.length > limitedTargets.length) {
-        setStatusText(
-          `Only ${MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM} advisor streams run at once — ask remaining advisors separately`,
-        );
-      }
-
-      await Promise.all(
-        limitedTargets.map(async (agentId) => {
-          const advisor = advisors.find((row) => row.agentId === agentId);
-          if (!advisor) return;
-          try {
-            await streamAdvisorReply({
-              agentId,
-              agentName: advisor.name,
-              inReplyToRoomMessageId: input.triggerMessageId,
-              chainDepth: input.depth,
-            });
-          } catch (err) {
-            setErrorText(err instanceof Error ? err.message : "Advisor stream failed");
-          }
-        }),
+      const resolved = resolveAgentReplyFollowUp(
+        {
+          body: input.replyBody,
+          authorAgentId: input.authorAgentId,
+          assistantMessageId: input.triggerMessageId,
+          facilitator,
+          advisors: seatedAdvisors,
+        },
+        MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
       );
+      if (resolved) {
+        await executeStreamFollowUp(resolved, input.depth);
+      }
     },
-    [
-      invalidateRoom,
-      queryClient,
-      registerRoomStreamAbort,
-      roomId,
-      selectedCompanyId,
-      streamAdvisorReply,
-    ],
+    [executeStreamFollowUp, queryClient, roomId, selectedCompanyId],
   );
 
   chainAgentFollowUpsRef.current = chainAgentFollowUps;
@@ -2377,15 +2432,18 @@ export function ConferenceRoomMultiplayer() {
             }
           }),
         );
+      } else if (streamResult.followUp) {
+        await executeStreamFollowUp(streamResult.followUp, 0);
       } else if (
         triggerMessageId &&
         streamResult.accumulated.trim() &&
-        facilitatorAgentIdFromRoom
+        facilitatorAgentIdFromRoom &&
+        streamResult.assistantMessageId
       ) {
         await chainAgentFollowUps({
           replyBody: streamResult.accumulated,
           authorAgentId: facilitatorAgentIdFromRoom,
-          triggerMessageId: streamResult.assistantMessageId ?? triggerMessageId,
+          triggerMessageId: streamResult.assistantMessageId,
           depth: 0,
         });
       }

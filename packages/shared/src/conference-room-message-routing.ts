@@ -97,3 +97,28 @@ export function advisorMentionsAfterAgentReply(input: AgentReplyFollowUpInput): 
     (agentId) => agentId !== input.authorAgentId,
   );
 }
+
+export type ConferenceRoomStreamFollowUp =
+  | { kind: "facilitator"; replyToAgentMessageId: string }
+  | { kind: "advisors"; replyToRoomMessageId: string; agentIds: string[] };
+
+/** Server/client: next stream lane after an agent message is persisted. */
+export function resolveAgentReplyFollowUp(
+  input: AgentReplyFollowUpInput & { assistantMessageId: string },
+  maxAdvisorStreams = 2,
+): ConferenceRoomStreamFollowUp | null {
+  if (!input.body.trim() || !input.assistantMessageId.trim()) return null;
+
+  if (shouldRouteFacilitatorAfterAgentReply(input)) {
+    return { kind: "facilitator", replyToAgentMessageId: input.assistantMessageId };
+  }
+
+  const agentIds = advisorMentionsAfterAgentReply(input).slice(0, maxAdvisorStreams);
+  if (agentIds.length === 0) return null;
+
+  return {
+    kind: "advisors",
+    replyToRoomMessageId: input.assistantMessageId,
+    agentIds,
+  };
+}

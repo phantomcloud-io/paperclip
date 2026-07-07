@@ -23,6 +23,8 @@ import {
   resolveActiveBrainstormSessionId,
   isConferenceRoomForceStopAbort,
   advisorMentionsAfterFacilitatorFirst,
+  resolveAgentReplyFollowUp,
+  MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   type RoomPresenceParticipant,
   type DeploymentMode,
 } from "@paperclipai/shared";
@@ -689,6 +691,22 @@ export function conferenceRoomRoutes(
           /* best effort */
         }
       }
+      const streamFollowUp =
+        assistantMessageId && cleanedResponse && !endingBrainstorm && !errorMessage && !forceStopped
+          ? resolveAgentReplyFollowUp(
+              {
+                body: cleanedResponse,
+                authorAgentId: ceoAgentId,
+                assistantMessageId,
+                facilitator: { agentId: ceoAgentId, name: ceoAgentRow?.name ?? "CEO" },
+                advisors: seatedAdvisors.map((advisor) => ({
+                  agentId: advisor.agentId,
+                  name: advisor.name,
+                })),
+              },
+              MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
+            )
+          : null;
       if (res.writable) {
         if (forceStopped) {
           res.write(`data: ${JSON.stringify({ type: "aborted", reason: "force_stop" })}\n\n`);
@@ -700,6 +718,7 @@ export function conferenceRoomRoutes(
               type: "done",
               userMessageId: userMessage.id,
               assistantMessageId,
+              followUp: streamFollowUp,
               roomId,
             })}\n\n`,
           );
@@ -800,6 +819,18 @@ export function conferenceRoomRoutes(
       return;
     }
 
+    const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
+    const ceoAgentId = (await service.getRoom(roomId, actor)).participants.find(
+      (participant) => participant.role === "facilitator" && participant.agentId,
+    )?.agentId;
+    const ceoAgentRow = ceoAgentId
+      ? await db
+          .select({ name: agents.name })
+          .from(agents)
+          .where(eq(agents.id, ceoAgentId))
+          .then((rows) => rows[0] ?? null)
+      : null;
+
     const history = await service.listMessages(roomId, actor, 40);
     const userLabels = await loadRoomUserLabels(db, history);
     const agentLabelIds = [
@@ -892,6 +923,22 @@ export function conferenceRoomRoutes(
           /* best effort */
         }
       }
+      const streamFollowUp =
+        assistantMessageId && cleanedResponse && !errorMessage && !forceStopped && ceoAgentId
+          ? resolveAgentReplyFollowUp(
+              {
+                body: cleanedResponse,
+                authorAgentId: agentId,
+                assistantMessageId,
+                facilitator: { agentId: ceoAgentId, name: ceoAgentRow?.name ?? "CEO" },
+                advisors: seatedAdvisors.map((advisorRow) => ({
+                  agentId: advisorRow.agentId,
+                  name: advisorRow.name,
+                })),
+              },
+              MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
+            )
+          : null;
       if (res.writable) {
         if (forceStopped) {
           res.write(`data: ${JSON.stringify({ type: "aborted", reason: "force_stop" })}\n\n`);
@@ -904,6 +951,7 @@ export function conferenceRoomRoutes(
               agentId,
               inReplyToRoomMessageId: body.inReplyToRoomMessageId,
               assistantMessageId,
+              followUp: streamFollowUp,
               roomId,
             })}\n\n`,
           );

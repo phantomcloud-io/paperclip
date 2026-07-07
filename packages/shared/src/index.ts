@@ -1242,9 +1242,11 @@ export {
   shouldDeferToAdvisorsOnly,
   shouldRouteFacilitatorAfterAgentReply,
   shouldRouteFacilitatorFirst,
+  resolveAgentReplyFollowUp,
   type AgentReplyFollowUpInput,
   type ConferenceRoomFacilitator,
   type ConferenceRoomRoutingInput,
+  type ConferenceRoomStreamFollowUp,
 } from "./conference-room-message-routing.js";
 
 export {
