@@ -63,6 +63,8 @@ export function normalizeExperimentalSettings(raw: unknown): InstanceExperimenta
       issueGraphLivenessAutoRecoveryLookbackHours:
         parsed.data.issueGraphLivenessAutoRecoveryLookbackHours ??
         DEFAULT_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
+      enableQaBoardSessionBridge: parsed.data.enableQaBoardSessionBridge ?? false,
+      qaBoardSessionBridgeMemberUserIds: parsed.data.qaBoardSessionBridgeMemberUserIds ?? [],
     };
   }
   return {
@@ -84,6 +86,8 @@ export function normalizeExperimentalSettings(raw: unknown): InstanceExperimenta
     enableWorkspaceBranchReconcileForward: false,
     issueGraphLivenessAutoRecoveryLookbackHours:
       DEFAULT_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS,
+    enableQaBoardSessionBridge: false,
+    qaBoardSessionBridgeMemberUserIds: [],
   };
 }
 

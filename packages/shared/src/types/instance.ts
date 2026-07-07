@@ -62,6 +62,8 @@ export interface InstanceExperimentalSettings {
   enableIssueGraphLivenessAutoRecovery: boolean;
   enableWorkspaceBranchReconcileForward: boolean;
   issueGraphLivenessAutoRecoveryLookbackHours: number;
+  enableQaBoardSessionBridge: boolean;
+  qaBoardSessionBridgeMemberUserIds: string[];
 }
 
 export interface InstanceSettings {

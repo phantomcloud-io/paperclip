@@ -1346,6 +1346,13 @@ export {
 } from "./validators/model-providers.js";
 
 export {
+  qaBoardSessionBridgeRequestSchema,
+  qaBoardSessionBridgeResponseSchema,
+  type QaBoardSessionBridgeRequest,
+  type QaBoardSessionBridgeResponse,
+} from "./validators/qa-board-session-bridge.js";
+
+export {
   instanceSettingsSchema,
   instanceGeneralSettingsSchema,
   patchInstanceGeneralSettingsSchema,

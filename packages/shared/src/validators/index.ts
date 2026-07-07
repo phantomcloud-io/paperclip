@@ -711,3 +711,10 @@ export {
   type UpdateModelProviderInput,
   type BedrockModelProviderSecret,
 } from "./model-providers.js";
+
+export {
+  qaBoardSessionBridgeRequestSchema,
+  qaBoardSessionBridgeResponseSchema,
+  type QaBoardSessionBridgeRequest,
+  type QaBoardSessionBridgeResponse,
+} from "./qa-board-session-bridge.js";

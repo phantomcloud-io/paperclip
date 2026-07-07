@@ -61,6 +61,10 @@ export const instanceExperimentalSettingsSchema = z.object({
     .min(MIN_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS)
     .max(MAX_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS)
     .default(DEFAULT_ISSUE_GRAPH_LIVENESS_AUTO_RECOVERY_LOOKBACK_HOURS),
+  /** Staging QA only: allow run-scoped QA agents to mint short-lived board session tokens. */
+  enableQaBoardSessionBridge: z.boolean().default(false),
+  /** Allowlisted human member user ids QA may impersonate (max two for two-user presence). */
+  qaBoardSessionBridgeMemberUserIds: z.array(z.string().min(1)).max(2).default([]),
 }).strict();
 
 export const patchInstanceExperimentalSettingsSchema = instanceExperimentalSettingsSchema.partial();
