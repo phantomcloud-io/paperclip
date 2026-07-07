@@ -40,6 +40,7 @@ export interface ChatComposerAttachment {
 
 export interface ChatComposerHandle {
   focus: () => void;
+  getTextarea: () => HTMLTextAreaElement | null;
 }
 
 export interface ChatComposerProps {
@@ -89,6 +90,7 @@ export interface ChatComposerProps {
   hint?: ReactNode;
   className?: string;
   textareaClassName?: string;
+  onTextareaKeyDown?: (event: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
   /** test id for the textarea (defaults to "chat-composer-input"). */
   inputTestId?: string;
   /**
@@ -145,6 +147,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     inputTestId = "chat-composer-input",
     sendVariant = "filled",
     layout = "default",
+    onTextareaKeyDown,
   },
   forwardedRef,
 ) {
@@ -160,6 +163,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
 
   useImperativeHandle(forwardedRef, () => ({
     focus: () => textareaRef.current?.focus(),
+    getTextarea: () => textareaRef.current,
   }), []);
 
   // Auto-grow the textarea up to a cap (multiline). Single-line stays at one row.
@@ -177,6 +181,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   }
 
   function handleKeyDown(evt: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    onTextareaKeyDown?.(evt);
+    if (evt.defaultPrevented) return;
     if (evt.key !== "Enter") return;
     const wantsSubmit =
       submitKey === "mod-enter"

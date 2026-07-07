@@ -1,4 +1,4 @@
-export type RoomRecommendationKind = "task" | "knowledge_update";
+export type RoomRecommendationKind = "task" | "knowledge_update" | "brainstorm_summary";
 
 export type RoomKnowledgeEntryType = "decision_log" | "concept" | "runbook" | "other";
 
@@ -28,12 +28,13 @@ export function isKnowledgeUpdateRecommendation(
   return recommendation?.kind === "knowledge_update";
 }
 
-export function recommendationKindLabel(
-  kind: RoomRecommendationKind | undefined,
-): string {
-  if (kind === "knowledge_update") return "Knowledge update";
-  return "Recommendation";
+export function isBrainstormSummaryRecommendation(
+  recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
+): boolean {
+  return recommendation?.kind === "brainstorm_summary";
 }
+
+export { recommendationKindLabel } from "./conference-room-modes.js";
 
 export type RoomRecommendationRecord = RoomRecommendationPayload & {
   status: "pending" | "accepted" | "dismissed";
@@ -90,7 +91,9 @@ export function parseRoomRecommendation(response: string): {
         ? parsed.parentIssueIdentifier.trim()
         : undefined;
     const kind =
-      parsed.kind === "knowledge_update" || parsed.kind === "task"
+      parsed.kind === "knowledge_update" ||
+      parsed.kind === "brainstorm_summary" ||
+      parsed.kind === "task"
         ? parsed.kind
         : undefined;
     const wikiPath = typeof parsed.wikiPath === "string" ? parsed.wikiPath.trim() : undefined;
@@ -170,7 +173,11 @@ export function readRoomRecommendation(
   const status =
     row.status === "accepted" || row.status === "dismissed" ? row.status : "pending";
   const kind =
-    row.kind === "knowledge_update" || row.kind === "task" ? row.kind : undefined;
+    row.kind === "knowledge_update" ||
+    row.kind === "brainstorm_summary" ||
+    row.kind === "task"
+      ? row.kind
+      : undefined;
   const entryType =
     row.entryType === "decision_log" ||
     row.entryType === "concept" ||

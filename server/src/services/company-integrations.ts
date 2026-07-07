@@ -310,10 +310,22 @@ function isLocalTrustedDeploymentMode(deploymentMode?: DeploymentMode): boolean 
   return deploymentMode === "local_trusted";
 }
 
-function assertGitHubAppConnectAvailable(deploymentMode?: DeploymentMode): void {
-  if (isLocalTrustedDeploymentMode(deploymentMode)) {
+function parseBooleanEnv(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on";
+}
+
+/** Legacy PAT connect path — off by default; set PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED=1 to re-enable. */
+function isGitHubPatConnectEnabled(): boolean {
+  return parseBooleanEnv(process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED);
+}
+
+function assertGitHubPatConnectAvailable(): void {
+  if (!isGitHubPatConnectEnabled()) {
     throw unprocessable(
-      "GitHub App connect is not available in local dev. Use a personal access token (GH_TOKEN) instead.",
+      "Personal access token connect is disabled. Use GitHub App connect instead. " +
+        "Set PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED=1 to re-enable the legacy PAT path.",
     );
   }
 }
@@ -1439,7 +1451,6 @@ export function companyIntegrationService(
       publicBaseUrlOverride?: string,
     ): Promise<GitHubManifestStartResult> => {
       assertCanManage(actor);
-      assertGitHubAppConnectAvailable(options.deploymentMode);
       const publicBaseUrl = resolvePublicBaseUrl(options, publicBaseUrlOverride);
       const githubHost = normalizeHost(input.githubHost);
       const companyName = await getCompanyName(companyId);
@@ -1681,7 +1692,6 @@ export function companyIntegrationService(
       actor: CompanyIntegrationActor,
     ): Promise<GitHubManualConfigureResult> => {
       assertCanManage(actor);
-      assertGitHubAppConnectAvailable(options.deploymentMode);
 
       const githubHost = normalizeHost(
         input.githubHost ??
@@ -1767,7 +1777,8 @@ export function companyIntegrationService(
     },
 
     /**
-     * Local dev path: store a GitHub personal access token (GH_TOKEN) for company-scoped git access.
+     * Legacy PAT path (disabled unless PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED=1).
+     * Prefer GitHub App connect for local and hosted.
      */
     configureGitHubPat: async (
       companyId: string,
@@ -1775,11 +1786,7 @@ export function companyIntegrationService(
       actor: CompanyIntegrationActor,
     ): Promise<GitHubPatConfigureResult> => {
       assertCanManage(actor);
-      if (!isLocalTrustedDeploymentMode(options.deploymentMode)) {
-        throw unprocessable(
-          "Personal access token connect is only available in local dev. Use GitHub App connect on hosted Paperclip.",
-        );
-      }
+      assertGitHubPatConnectAvailable();
 
       const githubHost = normalizeHost(input.githubHost ?? DEFAULT_GITHUB_HOST);
       const existing = await findLatestGithubIntegration(companyId);

@@ -30,6 +30,7 @@ import {
   logActivity,
   workTimelineService,
 } from "../services/index.js";
+import { applyCompanyMembershipRoomSideEffects } from "../services/company-membership-room.js";
 import type { StorageService } from "../storage/types.js";
 import { assertBoard, assertCompanyAccess, assertInstanceAdmin, getActorInfo } from "./authz.js";
 import { COMPANY_IMPORT_ROUTE_PATH } from "./company-import-paths.js";
@@ -384,6 +385,12 @@ export function companyRoutes(db: Db, storage?: StorageService) {
       "owner",
       req.actor.userId ?? null,
     );
+    await applyCompanyMembershipRoomSideEffects(db, {
+      companyId: company.id,
+      userId: ownerPrincipalId,
+      invitedByUserId: req.actor.userId ?? null,
+      membershipRole: "owner",
+    });
     await logActivity(db, {
       companyId: company.id,
       actorType: "user",

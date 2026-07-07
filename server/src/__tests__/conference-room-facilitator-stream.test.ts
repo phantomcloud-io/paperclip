@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
+  formatRoomPresenceForPrompt,
 } from "../services/conference-room-facilitator-stream.js";
 
 describe("conference-room-facilitator-stream", () => {
@@ -63,5 +64,68 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("Relevant Company Knowledge");
     expect(prompt).toContain("wiki/concepts/knowledge-base.md");
     expect(prompt).toContain("cite the `path`");
+  });
+
+  it("uses brainstorm policy and suppresses task recommendation instructions", () => {
+    const prompt = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
+      conversationMode: "brainstorm",
+      modeObjective: "Design the knowledge layer",
+    });
+    expect(prompt).toContain("Conversation mode: Brainstorm");
+    expect(prompt).toContain("Design the knowledge layer");
+    expect(prompt).not.toContain('"assigneeAgentName":"Repository Engineer"');
+    expect(prompt).toContain("brainstorm_summary");
+  });
+
+  it("adds end-brainstorm summary instructions", () => {
+    const prompt = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
+      conversationMode: "brainstorm",
+      endingBrainstorm: true,
+    });
+    expect(prompt).toContain("Brainstorm Summary");
+    expect(prompt).toContain("session start and end markers");
+    expect(prompt).toContain("do not reply");
+    expect(prompt).toContain("brainstorm_summary");
+  });
+
+  it("scopes brainstorm mode to session bookends", () => {
+    const prompt = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
+      conversationMode: "brainstorm",
+    });
+    expect(prompt).toContain("bookended by start/end markers");
+    expect(prompt).toContain("Only messages between");
+  });
+
+  it("includes authoritative live presence and absence rules", () => {
+    const empty = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
+      presentHumanParticipants: [],
+    });
+    expect(empty).toContain("Humans presently in this room");
+    expect(empty).toContain("No humans are connected");
+    expect(empty).toContain("Do not mention absent people at all");
+
+    const withBen = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
+      presentHumanParticipants: [{ userId: "user-1", name: "Ben" }],
+    });
+    expect(withBen).toContain("- Ben");
+    expect(withBen).toContain("ignore them entirely");
+  });
+
+  it("formats room presence for the prompt", () => {
+    expect(formatRoomPresenceForPrompt([])).toContain("No humans are connected");
+    expect(formatRoomPresenceForPrompt([{ userId: "u1", name: "Tim" }])).toContain("- Tim");
+  });
+
+  it("injects mentioned skill instructions into the system prompt", () => {
+    const prompt = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
+      mentionedSkillsMarkdown: [
+        "Active skills for this turn (from the human message — follow these instructions):",
+        "--- /paperclip ---",
+        "Use the Paperclip API for task coordination.",
+      ].join("\n\n"),
+    });
+    expect(prompt).toContain("Active skills for this turn");
+    expect(prompt).toContain("/paperclip");
+    expect(prompt).toContain("Paperclip API");
   });
 });

@@ -10,6 +10,7 @@ import type {
   RoomMessageAuthorType,
   RoomStatus,
 } from "../constants.js";
+import type { ConversationMode } from "../conference-room-modes.js";
 
 export interface Room {
   id: string;
@@ -18,6 +19,10 @@ export interface Room {
   kind: RoomKind | string;
   status: RoomStatus | string;
   standingIssueId: string | null;
+  conversationMode: ConversationMode | string;
+  modeObjective: string | null;
+  modeStartedAt: Date | string | null;
+  modeExpiresAt: Date | string | null;
   createdByUserId: string | null;
   createdAt: Date | string;
   updatedAt: Date | string;
@@ -30,6 +35,7 @@ export interface RoomMember {
   userId: string;
   role: RoomMemberRole | string;
   joinedAt: Date | string;
+  expiresAt: Date | string | null;
   leftAt: Date | string | null;
 }
 

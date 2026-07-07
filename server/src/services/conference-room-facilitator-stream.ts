@@ -1,7 +1,34 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ConversationMode, RoomPresenceParticipant } from "@paperclipai/shared";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
+
+export function formatRoomPresenceForPrompt(
+  participants: ReadonlyArray<Pick<RoomPresenceParticipant, "name" | "userId">>,
+): string {
+  const lines = [
+    "Humans presently in this room (live presence — authoritative):",
+  ];
+
+  if (participants.length === 0) {
+    lines.push("- No humans are connected via live presence right now.");
+  } else {
+    for (const participant of participants) {
+      const label = participant.name?.trim() || participant.userId;
+      lines.push(`- ${label}`);
+    }
+  }
+
+  lines.push(
+    "- Only people listed above count as present — never describe absent people as \"in the room\" or part of the audience.",
+    "- Do not mention absent people at all (not even to note they are absent) unless the human explicitly named them in the latest message.",
+    "- Answer the humans who are here; do not tailor replies to people who are not connected.",
+    "- If the transcript states someone is not in the room, ignore them entirely for this reply.",
+  );
+
+  return lines.join("\n");
+}
 
 export function stripFacilitatorActionSignals(response: string): string {
   return response.replace(/%%ACTIONS%%[\s\S]*?%%\/ACTIONS%%/g, "").trim();
@@ -27,11 +54,78 @@ export function loadBoardConciergeSkill(): string {
   }
 }
 
+export type FacilitatorPromptOptions = {
+  conversationMode?: ConversationMode | string;
+  modeObjective?: string | null;
+  endingBrainstorm?: boolean;
+  /** SKILL.md bodies for skills referenced in the human message. */
+  mentionedSkillsMarkdown?: string;
+  /** Humans currently connected to the room live channel. */
+  presentHumanParticipants?: ReadonlyArray<Pick<RoomPresenceParticipant, "name" | "userId">>;
+};
+
+function buildModePolicyLines(opts: FacilitatorPromptOptions): string[] {
+  const mode = opts.conversationMode ?? "discussion";
+  const objective = opts.modeObjective?.trim();
+
+  if (opts.endingBrainstorm || mode === "brainstorm") {
+    const lines = [
+      "",
+      "Conversation mode: Brainstorm",
+      "- This is exploration — generate possibilities, alternatives, and open questions.",
+      "- Brainstorm sessions are bookended by start/end markers in the room transcript.",
+      "- Only messages between the current session's start and end markers count as this brainstorm's exploration.",
+      "- Messages before the session start marker are outside this brainstorm — do not treat them as session ideas.",
+      "- Casual chat in the session window is not necessarily an idea; focus capture on substantive possibilities.",
+      "- Do NOT assign work or append task recommendations (kind: task).",
+      "- Do NOT treat indexed wiki as hard constraints — ideas can diverge from current docs.",
+      "- You may append capture recommendations when ideas are worth saving for later:",
+      "  - kind: knowledge_update — a single durable fact or decision worth wiki capture",
+      "  - kind: brainstorm_summary — a session synthesis worth archiving (low-confidence memory)",
+    ];
+    if (objective) {
+      lines.push(`- Session objective: ${objective}`);
+    }
+    if (opts.endingBrainstorm) {
+      lines.push(
+        "- The human is ending this brainstorm. Summarize ONLY exploration between the session start and end markers — not the full room history.",
+        "- If the session window had no substantive exploration, do not reply — leave chat empty.",
+        "- Otherwise produce a structured Brainstorm Summary in chat:",
+        "  ## Brainstorm Summary",
+        "  - Ideas discussed",
+        "  - Open questions",
+        "  - Potential decisions",
+        "  - Discarded ideas (with reasons)",
+        "- If the session produced durable insights, append one brainstorm_summary recommendation:",
+        "  %%RECOMMENDATION%%",
+        '  {"kind":"brainstorm_summary","title":"Capture brainstorm: short title","description":"Summary bullets for the wiki maintainer","assigneeAgentName":"Wiki Maintainer","wikiPath":"wiki/synthesis/brainstorms/YYYY-MM-DD-topic.md","entryType":"other","sourceExcerpt":"Short quote from this session"}',
+        "  %%/RECOMMENDATION%%",
+        "- Do not create execution tasks from this summary unless the human explicitly asks in a future Discussion turn.",
+      );
+    } else {
+      lines.push(
+        "- When several ideas crystallize but no work should start yet, you may suggest capturing a brainstorm summary — not individual tasks.",
+      );
+    }
+    return lines;
+  }
+
+  return [
+    "",
+    "Conversation mode: Discussion",
+    "- Normal collaboration — you may recommend executable work and knowledge capture when appropriate.",
+  ];
+}
+
 export function buildFacilitatorSystemPrompt(
   roomTitle: string,
   companyStateMarkdown?: string,
   knowledgeMarkdown?: string,
+  opts: FacilitatorPromptOptions = {},
 ): string {
+  const mode = opts.conversationMode ?? "discussion";
+  const isBrainstorm = mode === "brainstorm" || opts.endingBrainstorm;
+
   const parts = [
     loadBoardConciergeSkill(),
     "",
@@ -46,19 +140,37 @@ export function buildFacilitatorSystemPrompt(
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
     "- If the human @mentions a seated domain advisor by name, do not answer on their behalf or claim they cannot respond here.",
     "  Seated advisors have their own fast reply lane; stay silent or add at most one short bridging sentence.",
-    "- When recommending executable work, append a single recommendation block (human Accept dispatches via workflow engine):",
-    "  %%RECOMMENDATION%%",
-    '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer","projectName":"Optional project","repoUrl":"https://github.com/org/repo.git","parentIssueIdentifier":"PHA-1015"}',
-    "  %%/RECOMMENDATION%%",
-    "  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Optional: projectName (create/reuse), repoUrl (git workspace for new project), parentIssueIdentifier. Only one block per reply. Do not assign in prose.",
-    "- When durable company knowledge should be recorded (decision, runbook, architecture) and is missing from Relevant Company Knowledge:",
-    "  Say briefly it is worth capturing — do not draft the full wiki page in chat.",
-    "  Append one knowledge_update recommendation (human Accept creates a Wiki Maintainer task):",
-    "  %%RECOMMENDATION%%",
-    '  {"kind":"knowledge_update","title":"Capture decision: short title","description":"What to record and why","assigneeAgentName":"Wiki Maintainer","wikiPath":"wiki/decisions/example.md","entryType":"decision_log","sourceExcerpt":"Short quote from this conversation"}',
-    "  %%/RECOMMENDATION%%",
-    "  entryType: decision_log | concept | runbook | other. Do not call sync or write tools from chat.",
+    "- Before saying someone is \"in the room\" or addressing them as present, check Humans presently in this room below.",
+    "- Never invent an in-room audience — and do not mention absent people unless the human explicitly asked about them.",
+    ...buildModePolicyLines(opts),
   ];
+
+  if (!isBrainstorm) {
+    parts.push(
+      "- When recommending executable work, append a single recommendation block (human Accept dispatches via workflow engine):",
+      "  %%RECOMMENDATION%%",
+      '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer","projectName":"Optional project","repoUrl":"https://github.com/org/repo.git","parentIssueIdentifier":"PHA-1015"}',
+      "  %%/RECOMMENDATION%%",
+      '  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Optional: projectName (create/reuse), repoUrl (git workspace for new project), parentIssueIdentifier. Only one block per reply. Do not assign in prose.',
+      "- When durable company knowledge should be recorded (decision, runbook, architecture) and is missing from Relevant Company Knowledge:",
+      "  Say briefly it is worth capturing — do not draft the full wiki page in chat.",
+      "  Append one knowledge_update recommendation (human Accept creates a Wiki Maintainer task):",
+      "  %%RECOMMENDATION%%",
+      '  {"kind":"knowledge_update","title":"Capture decision: short title","description":"What to record and why","assigneeAgentName":"Wiki Maintainer","wikiPath":"wiki/decisions/example.md","entryType":"decision_log","sourceExcerpt":"Short quote from this conversation"}',
+      "  %%/RECOMMENDATION%%",
+      "  entryType: decision_log | concept | runbook | other. Do not call sync or write tools from chat.",
+    );
+  } else if (!opts.endingBrainstorm) {
+    parts.push(
+      "- When durable company knowledge should be recorded and is missing from Relevant Company Knowledge:",
+      "  You may append one knowledge_update recommendation (human Accept creates a Wiki Maintainer task):",
+      "  %%RECOMMENDATION%%",
+      '  {"kind":"knowledge_update","title":"Capture decision: short title","description":"What to record and why","assigneeAgentName":"Wiki Maintainer","wikiPath":"wiki/decisions/example.md","entryType":"decision_log","sourceExcerpt":"Short quote from this conversation"}',
+      "  %%/RECOMMENDATION%%",
+    );
+  }
+
+  parts.push("", formatRoomPresenceForPrompt(opts.presentHumanParticipants ?? []));
 
   if (companyStateMarkdown?.trim()) {
     parts.push(
@@ -70,6 +182,10 @@ export function buildFacilitatorSystemPrompt(
 
   if (knowledgeMarkdown?.trim()) {
     parts.push("", knowledgeMarkdown.trim());
+  }
+
+  if (opts.mentionedSkillsMarkdown?.trim()) {
+    parts.push("", opts.mentionedSkillsMarkdown.trim());
   }
 
   return parts.join("\n");

@@ -925,6 +925,20 @@
       "when": 1783300000000,
       "tag": "0131_company_model_providers",
       "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1783400000000,
+      "tag": "0132_conference_room_conversation_modes",
+      "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1783500000000,
+      "tag": "0133_room_member_expires_at",
+      "breakpoints": true
     }
   ]
 }

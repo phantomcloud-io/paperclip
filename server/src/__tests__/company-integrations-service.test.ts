@@ -431,7 +431,10 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 
-  it("configures GitHub PAT in local_trusted mode and issues credential tokens", async () => {
+  it("configures GitHub PAT when legacy PAT connect is enabled and issues credential tokens", async () => {
+    const prior = process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED;
+    process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED = "1";
+    try {
     const companyId = await seedCompany();
     const localSvc = companyIntegrationService(db, {
       publicBaseUrl: "https://paperclip.test",
@@ -466,10 +469,6 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     );
     expect(tokenResult.token).toBe("ghp_test_local_token");
 
-    await expect(
-      localSvc.startGitHubManifest(companyId, { flow: "org" }, adminActor()),
-    ).rejects.toMatchObject({ status: 422 });
-
     fetchFn.mockImplementation(async (url: string | URL) => {
       const href = typeof url === "string" ? url : url.toString();
       if (href.endsWith("/user")) {
@@ -486,6 +485,47 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     expect(testResult.flow).toBe("pat");
     expect(testResult.accountLogin).toBe("local-dev");
     expect(testResult.scopes).toEqual(["repo", "read:user"]);
+    } finally {
+      if (prior === undefined) delete process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED;
+      else process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED = prior;
+    }
+  });
+
+  it("starts GitHub App manifest flow in local_trusted mode", async () => {
+    const companyId = await seedCompany();
+    const localSvc = companyIntegrationService(db, {
+      publicBaseUrl: "https://paperclip.test",
+      deploymentMode: "local_trusted",
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    const manifest = await localSvc.startGitHubManifest(companyId, { flow: "org" }, adminActor());
+    expect(manifest.integration.id).toBeTruthy();
+    expect(manifest.githubManifestUrl).toContain("github.com");
+  });
+
+  it("rejects PAT connect by default even in local_trusted mode", async () => {
+    const prior = process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED;
+    delete process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED;
+    try {
+      const companyId = await seedCompany();
+      const localSvc = companyIntegrationService(db, {
+        publicBaseUrl: "https://paperclip.test",
+        deploymentMode: "local_trusted",
+        fetchFn: fetchFn as unknown as typeof fetch,
+      });
+
+      await expect(
+        localSvc.configureGitHubPat(
+          companyId,
+          { token: "ghp_test_local_token", contentsPermission: "read" },
+          adminActor(),
+        ),
+      ).rejects.toMatchObject({ status: 422 });
+    } finally {
+      if (prior === undefined) delete process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED;
+      else process.env.PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED = prior;
+    }
   });
 
   it("manually configures GitHub App and stores PEM via secrets", async () => {

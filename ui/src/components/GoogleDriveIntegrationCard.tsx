@@ -160,31 +160,16 @@ export function GoogleDriveIntegrationCard({
         </div>
 
         {connected ? (
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setExpanded((value) => !value)}
-              aria-expanded={expanded}
-            >
-              {expanded ? "Hide" : "Manage"}
-              <ChevronDown className={`ml-1.5 h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => disconnectMutation.mutate()}
-              disabled={disconnectMutation.isPending}
-            >
-              {disconnectMutation.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Unplug className="h-4 w-4" />
-              )}
-              Disconnect
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setExpanded((value) => !value)}
+            aria-expanded={expanded}
+          >
+            {expanded ? "Hide" : "Manage"}
+            <ChevronDown className={`ml-1.5 h-4 w-4 transition-transform ${expanded ? "rotate-180" : ""}`} />
+          </Button>
         ) : (
           <Button
             type="button"
@@ -320,16 +305,33 @@ export function GoogleDriveIntegrationCard({
       ) : null}
 
       {connected && expanded ? (
-        <div className="border-t border-border pt-5 text-sm text-muted-foreground">
-          Connected as <span className="font-mono text-foreground">{config.connectedEmail}</span>
-          {" · "}
-          {driveAccessLabel(config.driveAccess)}
-          {config.rootFolderId ? (
-            <>
-              {" · "}
-              folder <span className="font-mono text-foreground">{config.rootFolderId}</span>
-            </>
-          ) : null}
+        <div className="space-y-4 border-t border-border pt-5">
+          <p className="text-sm text-muted-foreground">
+            Connected as <span className="font-mono text-foreground">{config.connectedEmail}</span>
+            {" · "}
+            {driveAccessLabel(config.driveAccess)}
+            {config.rootFolderId ? (
+              <>
+                {" · "}
+                folder <span className="font-mono text-foreground">{config.rootFolderId}</span>
+              </>
+            ) : null}
+          </p>
+          <div className="flex justify-end">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => disconnectMutation.mutate()}
+              disabled={disconnectMutation.isPending}
+            >
+              {disconnectMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Unplug className="h-4 w-4" />
+              )}
+              Disconnect
+            </Button>
+          </div>
         </div>
       ) : null}
     </section>

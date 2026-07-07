@@ -8,6 +8,18 @@ export type PermissionPreset = (typeof PERMISSION_PRESETS)[number];
 
 export const CONSULTANT_MEMBERSHIP_ROLE = "consultant" satisfies HumanCompanyMembershipRole;
 
+/** Company roles that auto-join the default Conference Room on membership accept. */
+export const CONFERENCE_ROOM_AUTO_JOIN_MEMBERSHIP_ROLES = [
+  "owner",
+  "admin",
+  "operator",
+  "viewer",
+  "consultant",
+] as const satisfies readonly HumanCompanyMembershipRole[];
+
+/** Default consultant room access window (24 hours). */
+export const DEFAULT_CONSULTANT_ROOM_ACCESS_MS = 24 * 60 * 60 * 1000;
+
 export type ConsultantInviteDefaultsPayload = {
   inviteKind: "consultant";
   permissionPreset: "consultant";
@@ -52,16 +64,50 @@ export function extractPermissionPreset(
   return preset === "consultant" ? preset : null;
 }
 
+export function extractHumanInviteRole(
+  defaultsPayload: Record<string, unknown> | null | undefined,
+): HumanCompanyMembershipRole | null {
+  const parsed = parseInviteDefaultsPayload(defaultsPayload);
+  if (extractInviteKind(parsed) === "consultant") return CONSULTANT_MEMBERSHIP_ROLE;
+  const human = parsed?.human;
+  if (!human || typeof human !== "object" || Array.isArray(human)) return null;
+  const role = (human as Record<string, unknown>).role;
+  if (typeof role !== "string") return null;
+  if (role === "member") return "operator";
+  return CONFERENCE_ROOM_AUTO_JOIN_MEMBERSHIP_ROLES.includes(role as HumanCompanyMembershipRole)
+    ? (role as HumanCompanyMembershipRole)
+    : null;
+}
+
+export function shouldAutoJoinDefaultConferenceRoomForMembershipRole(
+  role: string | null | undefined,
+): boolean {
+  if (!role) return false;
+  if (role === "member") return true;
+  return CONFERENCE_ROOM_AUTO_JOIN_MEMBERSHIP_ROLES.includes(role as HumanCompanyMembershipRole);
+}
+
+export function resolveConsultantRoomExpiresAt(
+  membershipRole: string | null | undefined,
+  nowMs: number = Date.now(),
+): Date | null {
+  if (membershipRole !== CONSULTANT_MEMBERSHIP_ROLE) return null;
+  return new Date(nowMs + DEFAULT_CONSULTANT_ROOM_ACCESS_MS);
+}
+
 export function shouldAutoJoinDefaultConferenceRoom(
   defaultsPayload: Record<string, unknown> | null | undefined,
+  membershipRole?: string | null,
 ): boolean {
   const parsed = parseInviteDefaultsPayload(defaultsPayload);
-  if (extractInviteKind(parsed) === "consultant") return true;
   const conferenceRoom = parsed?.conferenceRoom;
-  if (!conferenceRoom || typeof conferenceRoom !== "object" || Array.isArray(conferenceRoom)) {
-    return false;
+  if (conferenceRoom && typeof conferenceRoom === "object" && !Array.isArray(conferenceRoom)) {
+    const autoJoin = (conferenceRoom as Record<string, unknown>).autoJoinDefaultRoom;
+    if (autoJoin === false) return false;
   }
-  return (conferenceRoom as Record<string, unknown>).autoJoinDefaultRoom === true;
+
+  const role = membershipRole ?? extractHumanInviteRole(defaultsPayload);
+  return shouldAutoJoinDefaultConferenceRoomForMembershipRole(role);
 }
 
 export function isConsultantMembershipRole(role: string | null | undefined): boolean {

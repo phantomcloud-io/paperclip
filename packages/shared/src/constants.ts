@@ -875,6 +875,7 @@ export const ROOM_LIVE_EVENT_TYPES = [
   "timeline.appended",
   "presence.joined",
   "presence.left",
+  "room.mode_changed",
 ] as const;
 export type RoomLiveEventType = (typeof ROOM_LIVE_EVENT_TYPES)[number];
 

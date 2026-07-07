@@ -74,7 +74,7 @@ import {
   resolveHumanInviteRole,
 } from "../services/company-member-roles.js";
 import { humanJoinGrantsFromDefaults } from "../services/invite-grants.js";
-import { applyConsultantInviteSideEffects } from "../services/consultant-invite.js";
+import { applyCompanyMembershipRoomSideEffects } from "../services/company-membership-room.js";
 import {
   collapseDuplicatePendingHumanJoinRequests,
   findReusableHumanJoinRequest,
@@ -3089,10 +3089,11 @@ export function accessRoutes(
       input.invite.invitedByUserId ?? null,
     );
 
-    await applyConsultantInviteSideEffects(db, {
+    await applyCompanyMembershipRoomSideEffects(db, {
       companyId: input.companyId,
       userId: input.joinRequest.requestingUserId,
       invitedByUserId: input.invite.invitedByUserId ?? null,
+      membershipRole,
       defaultsPayload: input.invite.defaultsPayload as Record<string, unknown> | null | undefined,
     });
 
@@ -4238,10 +4239,11 @@ export function accessRoutes(
           grants,
           req.actor.userId ?? null
         );
-        await applyConsultantInviteSideEffects(db, {
+        await applyCompanyMembershipRoomSideEffects(db, {
           companyId,
           userId: existing.requestingUserId,
           invitedByUserId: invite.invitedByUserId ?? req.actor.userId ?? null,
+          membershipRole,
           defaultsPayload: invite.defaultsPayload as Record<string, unknown> | null | undefined,
         });
       } else {

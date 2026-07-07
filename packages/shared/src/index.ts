@@ -1152,10 +1152,15 @@ export {
   type SubmitProposalApproval,
   type RecordDecision,
   type AssignDecision,
+  type UpdateRoomMode,
+  type FacilitatorStreamRequest,
+  updateRoomModeSchema,
+  facilitatorStreamRequestSchema,
 } from "./validators/conference-room.js";
 
 export {
   isKnowledgeUpdateRecommendation,
+  isBrainstormSummaryRecommendation,
   parseRoomRecommendation,
   readRoomRecommendation,
   recommendationKindLabel,
@@ -1166,6 +1171,50 @@ export {
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
 } from "./conference-room-recommendations.js";
+
+export {
+  CONVERSATION_MODES,
+  V1_CONVERSATION_MODES,
+  END_BRAINSTORM_USER_MESSAGE,
+  BRAINSTORM_SESSION_DURATION_MS,
+  formatBrainstormCountdown,
+  resolveBrainstormExpiresAtMs,
+  conversationModeIcon,
+  conversationModeLabel,
+  filterRecommendationForMode,
+  isCaptureRecommendation,
+  isConversationMode,
+  isExecutionRecommendation,
+  isV1ConversationMode,
+  type ConversationMode,
+  type V1ConversationMode,
+} from "./conference-room-modes.js";
+
+export {
+  ROOM_BRAINSTORM_EVENTS,
+  brainstormSessionEndedBody,
+  brainstormSessionStartedBody,
+  filterBrainstormSessionTranscript,
+  isRoomBrainstormEventMessage,
+  readRoomBrainstormEvent,
+  resolveActiveBrainstormSessionId,
+  resolveBrainstormSessionForEnd,
+  brainstormSessionHasExploration,
+  type RoomBrainstormEvent,
+  type RoomBrainstormEventMetadata,
+  type RoomMessageWithBrainstormMeta,
+} from "./conference-room-brainstorm-session.js";
+
+export {
+  CONFERENCE_ROOM_SLASH_COMMANDS,
+  conferenceRoomSlashCommandDescription,
+  conferenceRoomSlashCommandLabel,
+  expandComposerSkillSlashPrefix,
+  isConferenceRoomSlashCommand,
+  parseConferenceRoomSubmitInput,
+  type ConferenceRoomSlashCommand,
+  type ParsedConferenceRoomSubmit,
+} from "./conference-room-composer-commands.js";
 
 export {
   resolveSeatedAdvisorMentions,
@@ -1823,11 +1872,16 @@ export {
   INVITE_KINDS,
   PERMISSION_PRESETS,
   CONSULTANT_MEMBERSHIP_ROLE,
+  CONFERENCE_ROOM_AUTO_JOIN_MEMBERSHIP_ROLES,
+  DEFAULT_CONSULTANT_ROOM_ACCESS_MS,
   buildConsultantInviteDefaultsPayload,
   parseInviteDefaultsPayload,
   extractInviteKind,
   extractPermissionPreset,
+  extractHumanInviteRole,
   shouldAutoJoinDefaultConferenceRoom,
+  shouldAutoJoinDefaultConferenceRoomForMembershipRole,
+  resolveConsultantRoomExpiresAt,
   isConsultantMembershipRole,
   consultantConferenceRoomPath,
   type InviteKind,

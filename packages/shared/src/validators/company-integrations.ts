@@ -151,7 +151,7 @@ export const githubConnectionTestSchema = z
   })
   .strict();
 
-/** Local dev path: store a personal access token (GH_TOKEN) instead of a GitHub App. */
+/** Legacy PAT path (disabled unless PAPERCLIP_GITHUB_PAT_CONNECT_ENABLED=1). Prefer GitHub App connect. */
 export const githubPatConfigureSchema = z
   .object({
     token: githubTokenSchema,

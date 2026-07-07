@@ -151,13 +151,13 @@ Before worker runs, `buildAgentKnowledgeQuery(issue title + description)` → `r
 ### Phase 2 — Conversation Modes v1
 
 ```text
-□ Schema: conversation_mode on rooms (default: discussion)
-□ API: GET/PATCH room mode + objective
-□ UI: mode pill + switcher in Conference Room header
-□ Prompt policy: mode-aware CEO/advisor system prompts
-□ Brainstorm: suppress execution recs; allow capture/summary recs
-□ End Brainstorm → structured summary message
-□ Summary recommendation kind: brainstorm_summary
+✅ Schema: conversation_mode on rooms (default: discussion)
+✅ API: GET/PATCH room mode + objective
+✅ UI: mode pill + switcher in Conference Room header
+✅ Prompt policy: mode-aware CEO/advisor system prompts
+✅ Brainstorm: suppress execution recs; allow capture/summary recs
+✅ End Brainstorm → structured summary message
+✅ Summary recommendation kind: brainstorm_summary
 ```
 
 Ship **Discussion + Brainstorm** first. Add Decision, Incident, Review once pattern is proven.
@@ -205,3 +205,4 @@ Reuse `%%RECOMMENDATION%%` parser and Proposals rail — no parallel card system
 - `doc/plans/2026-07-06-llm-wiki-hosted-integrations.md` — §0 frozen naming (Knowledge Base ≠ integration)
 - `doc/plans/2026-07-06-knowledge-update-recommendations.md` — governed write path
 - `doc/plans/2026-07-05-ceo-operating-model.md` — CEO facilitator model
+- `doc/plans/2026-07-07-conference-room-advisor-access.md` — membership auto-join, consultant expiry, advisor governance

@@ -13,6 +13,8 @@ import type {
   RoomMessage,
   RoomParticipant,
   SubmitProposalApproval,
+  UpdateRoomMode,
+  V1ConversationMode,
 } from "@paperclipai/shared";
 import { api } from "./client";
 
@@ -34,6 +36,9 @@ export const conferenceRoomsApi = {
 
   get: (roomId: string) =>
     api.get<RoomDetail>(`/conference-rooms/${roomId}`),
+
+  updateMode: (roomId: string, body: UpdateRoomMode) =>
+    api.patch<Room>(`/conference-rooms/${roomId}/mode`, body),
 
   inviteMember: (roomId: string, body: InviteRoomMember) =>
     api.post<RoomMember>(`/conference-rooms/${roomId}/members`, body),

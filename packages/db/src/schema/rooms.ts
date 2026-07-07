@@ -22,6 +22,10 @@ export const rooms = pgTable(
     kind: text("kind").notNull().default("conference"),
     status: text("status").notNull().default("active"),
     standingIssueId: uuid("standing_issue_id").references(() => issues.id, { onDelete: "set null" }),
+    conversationMode: text("conversation_mode").notNull().default("discussion"),
+    modeObjective: text("mode_objective"),
+    modeStartedAt: timestamp("mode_started_at", { withTimezone: true }),
+    modeExpiresAt: timestamp("mode_expires_at", { withTimezone: true }),
     createdByUserId: text("created_by_user_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -70,6 +74,7 @@ export const roomMembers = pgTable(
     userId: text("user_id").notNull(),
     role: text("role").notNull().default("member"),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
     leftAt: timestamp("left_at", { withTimezone: true }),
   },
   (table) => ({

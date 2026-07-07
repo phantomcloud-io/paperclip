@@ -1,4 +1,5 @@
-import { and, asc, desc, eq, ilike, isNull } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, asc, desc, eq, gt, ilike, isNull, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -25,8 +26,17 @@ import type {
   RecordDecision,
   SubmitProposalApproval,
   UpdateProposal,
+  UpdateRoomMode,
 } from "@paperclipai/shared";
-import { CONFERENCE_ROOM_MESSAGE_WAKE_REASON, MAX_ROOM_ADVISOR_PARTICIPANTS } from "@paperclipai/shared";
+import {
+  BRAINSTORM_SESSION_DURATION_MS,
+  CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
+  MAX_ROOM_ADVISOR_PARTICIPANTS,
+  brainstormSessionEndedBody,
+  brainstormSessionStartedBody,
+  isV1ConversationMode,
+  type RoomBrainstormEvent,
+} from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { issueService } from "./issues.js";
@@ -171,6 +181,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
   }
 
   async function getActiveRoomMember(roomId: string, userId: string) {
+    const now = new Date();
     return db
       .select()
       .from(roomMembers)
@@ -179,6 +190,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           eq(roomMembers.roomId, roomId),
           eq(roomMembers.userId, userId),
           isNull(roomMembers.leftAt),
+          or(isNull(roomMembers.expiresAt), gt(roomMembers.expiresAt, now)),
         ),
       )
       .then((rows) => rows[0] ?? null);
@@ -200,10 +212,17 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
   }
 
   async function listActiveMembers(roomId: string) {
+    const now = new Date();
     return db
       .select()
       .from(roomMembers)
-      .where(and(eq(roomMembers.roomId, roomId), isNull(roomMembers.leftAt)))
+      .where(
+        and(
+          eq(roomMembers.roomId, roomId),
+          isNull(roomMembers.leftAt),
+          or(isNull(roomMembers.expiresAt), gt(roomMembers.expiresAt, now)),
+        ),
+      )
       .orderBy(asc(roomMembers.joinedAt));
   }
 
@@ -486,9 +505,26 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     userId: string,
     role: "host" | "member",
     actor: ActorContext,
+    options?: { expiresAt?: Date | null },
   ) {
     const existing = await getActiveRoomMember(room.id, userId);
-    if (existing) return existing;
+    if (existing) {
+      if (options?.expiresAt !== undefined) {
+        const existingExpiresMs = existing.expiresAt
+          ? new Date(existing.expiresAt).getTime()
+          : null;
+        const nextExpiresMs = options.expiresAt ? options.expiresAt.getTime() : null;
+        if (existingExpiresMs !== nextExpiresMs) {
+          const [updated] = await db
+            .update(roomMembers)
+            .set({ expiresAt: options.expiresAt ?? null })
+            .where(eq(roomMembers.id, existing.id))
+            .returning();
+          return updated ?? existing;
+        }
+      }
+      return existing;
+    }
 
     const left = await db
       .select()
@@ -499,7 +535,12 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     if (left) {
       const [reactivated] = await db
         .update(roomMembers)
-        .set({ leftAt: null, role, joinedAt: new Date() })
+        .set({
+          leftAt: null,
+          role,
+          joinedAt: new Date(),
+          expiresAt: options?.expiresAt ?? null,
+        })
         .where(eq(roomMembers.id, left.id))
         .returning();
       publishRoomLiveEvent({
@@ -527,6 +568,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         companyId: room.companyId,
         userId,
         role,
+        expiresAt: options?.expiresAt ?? null,
       })
       .returning();
     publishRoomLiveEvent({
@@ -740,6 +782,60 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     return message;
   }
 
+  async function postBrainstormSessionEvent(
+    roomId: string,
+    input: {
+      event: RoomBrainstormEvent;
+      sessionId: string;
+      objective?: string | null;
+    },
+    actor: ActorContext,
+  ) {
+    if (!actor.userId && !actor.isLocalImplicit) {
+      throw forbidden("Board user required");
+    }
+    const room = await assertRoomAccess(roomId, actor);
+    const body =
+      input.event === "brainstorm_started"
+        ? brainstormSessionStartedBody(input.objective)
+        : brainstormSessionEndedBody();
+    const metadata: Record<string, unknown> = {
+      roomEvent: input.event,
+      sessionId: input.sessionId,
+    };
+    if (input.event === "brainstorm_started") {
+      metadata.objective = input.objective ?? null;
+    }
+    const [message] = await db
+      .insert(roomMessages)
+      .values({
+        roomId,
+        companyId: room.companyId,
+        authorType: "user",
+        authorUserId: actor.userId ?? "board",
+        body,
+        metadata,
+      })
+      .returning();
+
+    publishRoomLiveEvent({
+      roomId,
+      companyId: room.companyId,
+      type: "message.created",
+      payload: { message },
+    });
+    await logActivity(db, {
+      companyId: room.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room_message.created",
+      entityType: "room_message",
+      entityId: message.id,
+      details: { roomId, roomEvent: input.event, sessionId: input.sessionId },
+    });
+    return message;
+  }
+
   return {
     listRooms: async (companyId: string, actor: ActorContext) => {
       let existing = await db
@@ -769,6 +865,85 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       const participants = await listActiveParticipants(roomId);
       return { ...room, members, participants };
     },
+
+    updateRoomMode: async (roomId: string, data: UpdateRoomMode, actor: ActorContext) => {
+      if (!actor.userId && !actor.isLocalImplicit) {
+        throw forbidden("Board user required");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const nextMode = data.conversationMode ?? room.conversationMode ?? "discussion";
+      if (data.conversationMode && !isV1ConversationMode(data.conversationMode)) {
+        throw unprocessable("Conversation mode is not available yet");
+      }
+      const patch: Partial<typeof rooms.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+      if (data.conversationMode !== undefined) {
+        patch.conversationMode = data.conversationMode;
+        if (data.conversationMode !== room.conversationMode) {
+          const startedAt = new Date();
+          patch.modeStartedAt = startedAt;
+          if (data.conversationMode === "brainstorm") {
+            patch.modeExpiresAt = new Date(startedAt.getTime() + BRAINSTORM_SESSION_DURATION_MS);
+          } else if (data.conversationMode === "discussion") {
+            patch.modeObjective = null;
+            patch.modeExpiresAt = null;
+          }
+        }
+      }
+      if (data.modeObjective !== undefined) {
+        patch.modeObjective = data.modeObjective;
+      }
+
+      const [updated] = await db
+        .update(rooms)
+        .set(patch)
+        .where(eq(rooms.id, roomId))
+        .returning();
+
+      publishRoomLiveEvent({
+        roomId,
+        companyId: room.companyId,
+        type: "room.mode_changed",
+        payload: {
+          conversationMode: updated.conversationMode,
+          modeObjective: updated.modeObjective,
+          modeStartedAt: updated.modeStartedAt,
+          modeExpiresAt: updated.modeExpiresAt,
+        },
+      });
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room.mode_updated",
+        entityType: "room",
+        entityId: roomId,
+        details: {
+          conversationMode: updated.conversationMode,
+          modeObjective: updated.modeObjective,
+        },
+      });
+
+      if (
+        data.conversationMode === "brainstorm" &&
+        data.conversationMode !== (room.conversationMode ?? "discussion")
+      ) {
+        await postBrainstormSessionEvent(
+          roomId,
+          {
+            event: "brainstorm_started",
+            sessionId: randomUUID(),
+            objective: updated.modeObjective ?? null,
+          },
+          actor,
+        );
+      }
+
+      return updated;
+    },
+
+    postBrainstormSessionEvent,
 
     inviteMember: async (roomId: string, data: InviteRoomMember, actor: ActorContext) => {
       if (!isOwnerOrAdmin(actor)) {
@@ -1371,7 +1546,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       const title = data.title?.trim() || recommendation.title;
       const description = data.description?.trim() || recommendation.description || title;
       const effectiveRecommendation =
-        recommendation.kind === "knowledge_update"
+        recommendation.kind === "knowledge_update" || recommendation.kind === "brainstorm_summary"
           ? {
               ...recommendation,
               assigneeAgentName: recommendation.assigneeAgentName ?? "Wiki Maintainer",
@@ -1389,7 +1564,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         recommendation.parentIssueIdentifier,
       );
       const knowledgeCaptureLines =
-        recommendation.kind === "knowledge_update"
+        recommendation.kind === "knowledge_update" || recommendation.kind === "brainstorm_summary"
           ? [
               "",
               "## Knowledge capture",
@@ -1402,7 +1577,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
               ...(recommendation.sourceExcerpt
                 ? [`- Source excerpt: ${recommendation.sourceExcerpt}`]
                 : []),
-              "- Writer: Wiki Maintainer (git-backed Knowledge Base)",
+              recommendation.kind === "brainstorm_summary"
+                ? "- Writer: Wiki Maintainer (brainstorm synthesis archive)"
+                : "- Writer: Wiki Maintainer (git-backed Knowledge Base)",
               "- After merge: run Knowledge Base sync to refresh the search index",
             ]
           : [];
@@ -1413,7 +1590,13 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           description,
           "",
           "## Origin",
-          `- Conference Room ${recommendation.kind === "knowledge_update" ? "knowledge update" : "recommendation"} accepted by ${actor.userId ?? "board"}`,
+          `- Conference Room ${
+            recommendation.kind === "knowledge_update"
+              ? "knowledge update"
+              : recommendation.kind === "brainstorm_summary"
+                ? "brainstorm summary"
+                : "recommendation"
+          } accepted by ${actor.userId ?? "board"}`,
           `- Source message: ${message.id}`,
           ...(projectId ? [`- Project: ${recommendation.projectName ?? projectId}`] : []),
           ...(parentId ? [`- Parent: ${recommendation.parentIssueIdentifier ?? parentId}`] : []),
@@ -1563,6 +1746,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       companyId: string,
       userId: string,
       invitedByUserId: string | null,
+      options?: { expiresAt?: Date | null },
     ) => {
       const actor: ActorContext = {
         actorType: "user",
@@ -1586,7 +1770,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         }));
 
       await ensureCeoParticipant(room, actor);
-      await ensureMember(room, userId, "member", actor);
+      await ensureMember(room, userId, "member", actor, options);
       return room;
     },
   };

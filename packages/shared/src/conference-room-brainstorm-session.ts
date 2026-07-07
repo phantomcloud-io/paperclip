@@ -1,0 +1,111 @@
+import { END_BRAINSTORM_USER_MESSAGE } from "./conference-room-modes.js";
+
+export const ROOM_BRAINSTORM_EVENTS = ["brainstorm_started", "brainstorm_ended"] as const;
+
+export type RoomBrainstormEvent = (typeof ROOM_BRAINSTORM_EVENTS)[number];
+
+export type RoomBrainstormEventMetadata = {
+  roomEvent: RoomBrainstormEvent;
+  sessionId: string;
+  objective?: string | null;
+};
+
+export type RoomMessageWithBrainstormMeta = {
+  id?: string;
+  body: string;
+  metadata?: Record<string, unknown> | null;
+  createdAt?: Date | string;
+  authorType?: string;
+  authorUserId?: string | null;
+  authorAgentId?: string | null;
+};
+
+export function readRoomBrainstormEvent(
+  metadata: Record<string, unknown> | null | undefined,
+): RoomBrainstormEventMetadata | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  const roomEvent = metadata.roomEvent;
+  const sessionId = metadata.sessionId;
+  if (roomEvent !== "brainstorm_started" && roomEvent !== "brainstorm_ended") return null;
+  if (typeof sessionId !== "string" || !sessionId.trim()) return null;
+  const objective = metadata.objective;
+  return {
+    roomEvent,
+    sessionId: sessionId.trim(),
+    objective: typeof objective === "string" ? objective : null,
+  };
+}
+
+export function isRoomBrainstormEventMessage(
+  metadata: Record<string, unknown> | null | undefined,
+): boolean {
+  return readRoomBrainstormEvent(metadata) != null;
+}
+
+export function brainstormSessionStartedBody(objective?: string | null): string {
+  const base = "started a brainstorming session for the room.";
+  const trimmedObjective = objective?.trim();
+  if (!trimmedObjective) return base;
+  return `${base}\n\nObjective: ${trimmedObjective}`;
+}
+
+export function brainstormSessionEndedBody(): string {
+  return "ended the brainstorming session.";
+}
+
+export function resolveActiveBrainstormSessionId(
+  messages: ReadonlyArray<RoomMessageWithBrainstormMeta>,
+): string | null {
+  let activeSessionId: string | null = null;
+  for (const message of messages) {
+    const event = readRoomBrainstormEvent(message.metadata);
+    if (!event) continue;
+    if (event.roomEvent === "brainstorm_started") {
+      activeSessionId = event.sessionId;
+      continue;
+    }
+    if (event.roomEvent === "brainstorm_ended" && event.sessionId === activeSessionId) {
+      activeSessionId = null;
+    }
+  }
+  return activeSessionId;
+}
+
+export function filterBrainstormSessionTranscript<T extends RoomMessageWithBrainstormMeta>(
+  messages: ReadonlyArray<T>,
+  sessionId: string,
+): T[] {
+  let startIndex = -1;
+  let endIndex = messages.length;
+
+  for (let index = 0; index < messages.length; index += 1) {
+    const event = readRoomBrainstormEvent(messages[index]?.metadata);
+    if (!event || event.sessionId !== sessionId) continue;
+    if (event.roomEvent === "brainstorm_started") startIndex = index;
+    if (event.roomEvent === "brainstorm_ended") endIndex = index;
+  }
+
+  if (startIndex < 0) return [...messages];
+
+  return messages.slice(startIndex + 1, endIndex).filter((message) => {
+    if (isRoomBrainstormEventMessage(message.metadata)) return false;
+    if (message.body.trim() === END_BRAINSTORM_USER_MESSAGE) return false;
+    return true;
+  });
+}
+
+export function resolveBrainstormSessionForEnd(
+  messages: ReadonlyArray<RoomMessageWithBrainstormMeta>,
+): { sessionId: string; transcript: RoomMessageWithBrainstormMeta[] } | null {
+  const sessionId = resolveActiveBrainstormSessionId(messages);
+  if (!sessionId) return null;
+  const transcript = filterBrainstormSessionTranscript(messages, sessionId);
+  return { sessionId, transcript };
+}
+
+export function brainstormSessionHasExploration(
+  messages: ReadonlyArray<RoomMessageWithBrainstormMeta>,
+  sessionId: string,
+): boolean {
+  return filterBrainstormSessionTranscript(messages, sessionId).length > 0;
+}

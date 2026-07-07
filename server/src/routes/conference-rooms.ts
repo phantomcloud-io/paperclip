@@ -11,9 +11,15 @@ import {
   inviteRoomMemberSchema,
   inviteRoomAdvisorSchema,
   advisorStreamRequestSchema,
+  facilitatorStreamRequestSchema,
   recordDecisionSchema,
   submitProposalApprovalSchema,
   updateProposalSchema,
+  updateRoomModeSchema,
+  filterBrainstormSessionTranscript,
+  filterRecommendationForMode,
+  brainstormSessionHasExploration,
+  resolveActiveBrainstormSessionId,
   type RoomPresenceParticipant,
   type DeploymentMode,
 } from "@paperclipai/shared";
@@ -42,11 +48,12 @@ import {
   hashKnowledgeQuery,
   retrieveFacilitatorKnowledge,
 } from "../services/conference-room-knowledge-context.js";
+import { resolveFacilitatorMentionedSkillsMarkdown } from "../services/conference-room-facilitator-skills.js";
 import { logger } from "../middleware/logger.js";
 import { heartbeatService, type HeartbeatServiceOptions } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { subscribeRoomLiveEvents } from "../services/room-live-events.js";
-import { joinRoomPresence, leaveRoomPresence } from "../services/room-presence.js";
+import { joinRoomPresence, leaveRoomPresence, listRoomPresence } from "../services/room-presence.js";
 import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { notFound } from "../errors.js";
 import type { Response } from "express";
@@ -205,6 +212,15 @@ export function conferenceRoomRoutes(
     res.json(detail);
   });
 
+  router.patch("/conference-rooms/:roomId/mode", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = updateRoomModeSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    res.json(await service.updateRoomMode(roomId, body, actor));
+  });
+
   router.post("/conference-rooms/:roomId/members", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
@@ -278,9 +294,67 @@ export function conferenceRoomRoutes(
   router.post("/conference-rooms/:roomId/facilitator/stream", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
-    const body = createRoomMessageSchema.parse(req.body);
+    const streamBody = facilitatorStreamRequestSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
     const actor = resolveBoardActor(req, room.companyId);
+    const endingBrainstorm = streamBody.endBrainstorm === true;
+    if (endingBrainstorm && (room.conversationMode ?? "discussion") !== "brainstorm") {
+      res.status(422).json({ error: "End Brainstorm is only available while the room is in Brainstorm mode" });
+      return;
+    }
+
+    const historyBeforeEnd = endingBrainstorm
+      ? await service.listMessages(roomId, actor, 40)
+      : null;
+    const activeBrainstormSessionId = historyBeforeEnd
+      ? resolveActiveBrainstormSessionId(historyBeforeEnd)
+      : null;
+    if (endingBrainstorm && !activeBrainstormSessionId) {
+      res.status(422).json({ error: "No active brainstorm session to end" });
+      return;
+    }
+
+    const userMessage = endingBrainstorm
+      ? await service.postBrainstormSessionEvent(
+          roomId,
+          { event: "brainstorm_ended", sessionId: activeBrainstormSessionId! },
+          actor,
+        )
+      : await service.postMessage(roomId, { body: streamBody.body!.trim() }, actor);
+    const messageBody = userMessage.body;
+
+    if (endingBrainstorm && activeBrainstormSessionId) {
+      const historyAfterEnd = await service.listMessages(roomId, actor, 40);
+      if (!brainstormSessionHasExploration(historyAfterEnd, activeBrainstormSessionId)) {
+        await service.updateRoomMode(
+          roomId,
+          { conversationMode: "discussion", modeObjective: null },
+          actor,
+        );
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.flushHeaders?.();
+        res.write(
+          `data: ${JSON.stringify({ type: "start", userMessageId: userMessage.id, roomId })}\n\n`,
+        );
+        flushSseChunk(res);
+        res.write(
+          `data: ${JSON.stringify({
+            type: "done",
+            userMessageId: userMessage.id,
+            assistantMessageId: null,
+            roomId,
+          })}\n\n`,
+        );
+        flushSseChunk(res);
+        res.end();
+        return;
+      }
+    }
 
     const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(room.companyId);
     if (!resolvedLlm && opts.deploymentMode !== "local_trusted") {
@@ -308,22 +382,38 @@ export function conferenceRoomRoutes(
       return;
     }
 
-    const userMessage = await service.postMessage(roomId, body, actor);
     const history = await service.listMessages(roomId, actor, 40);
     const ceoAgentId = (await service.getRoom(roomId, actor)).participants.find(
       (participant) => participant.role === "facilitator" && participant.agentId,
     )?.agentId;
     if (!ceoAgentId) {
+      streamSlot.release();
       res.status(422).json({ error: "Conference Room has no CEO facilitator participant" });
       return;
     }
 
     const userLabels = await loadRoomUserLabels(db, history);
-    const llmMessages = buildFacilitatorLlmMessages(history, ceoAgentId, userLabels);
+    let historyForFacilitator: RoomMessageForFacilitator[] = history;
+    if (endingBrainstorm && activeBrainstormSessionId) {
+      historyForFacilitator = [
+        ...filterBrainstormSessionTranscript(history, activeBrainstormSessionId),
+        userMessage,
+      ];
+    } else if ((room.conversationMode ?? "discussion") === "brainstorm") {
+      const activeSessionId = resolveActiveBrainstormSessionId(history);
+      if (activeSessionId) {
+        historyForFacilitator = filterBrainstormSessionTranscript(history, activeSessionId);
+      }
+    }
+    const llmMessages = buildFacilitatorLlmMessages(historyForFacilitator, ceoAgentId, userLabels);
+    const presentHumanParticipants = listRoomPresence(roomId);
+    const conversationMode = room.conversationMode ?? "discussion";
+    const modeObjective = room.modeObjective ?? null;
     const knowledgeQuery = buildFacilitatorKnowledgeQuery(userMessage.body, room.title);
-    const [companyStateMarkdown, knowledgeResult] = await Promise.all([
+    const [companyStateMarkdown, knowledgeResult, mentionedSkillsMarkdown] = await Promise.all([
       companyStateService(db).snapshotMarkdown(room.companyId),
       retrieveFacilitatorKnowledge(db, room.companyId, knowledgeQuery),
+      resolveFacilitatorMentionedSkillsMarkdown(db, room.companyId, messageBody),
     ]);
     if (knowledgeQuery.trim()) {
       logger.info(
@@ -380,20 +470,32 @@ export function conferenceRoomRoutes(
       releaseStreamSlot();
       const strippedActions = stripFacilitatorActionSignals(fullResponse);
       const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
+      const filteredRecommendation = filterRecommendationForMode(recommendation, conversationMode);
       const cleanedResponse = cleanedBody;
       let assistantMessageId: string | null = null;
-      if (cleanedResponse || recommendation) {
+      if (cleanedResponse || filteredRecommendation) {
         try {
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
             {
-              body: cleanedResponse || recommendation?.title || "",
+              body: cleanedResponse || filteredRecommendation?.title || "",
               inReplyToRoomMessageId: userMessage.id,
-              recommendation,
+              recommendation: filteredRecommendation,
             },
             actor,
           );
           assistantMessageId = assistantMessage.id;
+        } catch {
+          /* best effort */
+        }
+      }
+      if (endingBrainstorm && !errorMessage) {
+        try {
+          await service.updateRoomMode(
+            roomId,
+            { conversationMode: "discussion", modeObjective: null },
+            actor,
+          );
         } catch {
           /* best effort */
         }
@@ -426,6 +528,13 @@ export function conferenceRoomRoutes(
           room.title,
           companyStateMarkdown,
           knowledgeMarkdown,
+          {
+            conversationMode,
+            modeObjective,
+            endingBrainstorm,
+            mentionedSkillsMarkdown,
+            presentHumanParticipants,
+          },
         ),
         messages: llmMessages,
         signal: abortController.signal,
