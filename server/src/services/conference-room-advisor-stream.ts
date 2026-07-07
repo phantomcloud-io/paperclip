@@ -39,9 +39,11 @@ export function buildAdvisorSystemPrompt(input: {
     "",
     "Conference Room context:",
     `- You are ${input.advisorName}, an invited advisor in the "${input.roomTitle}" room.`,
-    "- Reply directly to the latest human message that mentioned you.",
+    "- Reply to the thread since the human message that brought you in — including CEO and other advisor messages.",
     "- Keep responses concise and conversational — this is a fast opinion lane, not deep execution.",
     "- Do not emit recommendation blocks or %%RECOMMENDATION%% markers; plain markdown only.",
+    "- When you want the CEO or another seated advisor to respond, @mention them (e.g. @CEO, @CTO) in your message.",
+    "  Prose like \"CEO — what do you think?\" without an @mention will not route a follow-up.",
   ];
 
   const profileBits = [input.advisorTitle, input.advisorRole ? `role: ${input.advisorRole}` : null]
@@ -71,6 +73,7 @@ export function buildAdvisorLlmMessages(
   advisorAgentId: string,
   advisorName: string,
   userLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
+  agentLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
 ): LlmChatMessage[] {
   return messages.map((message) => {
     const isAdvisorReply =
@@ -79,15 +82,7 @@ export function buildAdvisorLlmMessages(
       return { role: "assistant", content: message.body };
     }
 
-    let label: string;
-    if (message.authorType === "user") {
-      label = resolveRoomTranscriptSpeakerLabel(message, userLabels);
-    } else if (message.authorType === "agent") {
-      label = "Agent";
-    } else {
-      label = message.authorType;
-    }
-
+    const label = resolveRoomTranscriptSpeakerLabel(message, userLabels, agentLabels);
     return { role: "user", content: `[${label}]: ${message.body}` };
   });
 }

@@ -76,3 +76,24 @@ export function advisorMentionsAfterFacilitatorFirst(input: ConferenceRoomRoutin
   if (!shouldRouteFacilitatorFirst(input)) return [];
   return resolveSeatedAdvisorMentions(input.body, input.advisors);
 }
+
+export type AgentReplyFollowUpInput = {
+  body: string;
+  authorAgentId: string;
+  facilitator: ConferenceRoomFacilitator | null | undefined;
+  advisors: SeatedRoomAdvisor[];
+};
+
+/** After a seated advisor (or CEO) reply, route CEO when they @mentioned the facilitator. */
+export function shouldRouteFacilitatorAfterAgentReply(input: AgentReplyFollowUpInput): boolean {
+  if (!input.body.trim()) return false;
+  if (input.authorAgentId === input.facilitator?.agentId) return false;
+  return messageMentionsFacilitator(input.body, input.facilitator);
+}
+
+/** Seated advisors @mentioned in an agent reply (excluding the author). */
+export function advisorMentionsAfterAgentReply(input: AgentReplyFollowUpInput): string[] {
+  return resolveSeatedAdvisorMentions(input.body, input.advisors).filter(
+    (agentId) => agentId !== input.authorAgentId,
+  );
+}

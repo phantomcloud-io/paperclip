@@ -65,6 +65,8 @@ export type FacilitatorPromptOptions = {
   presentHumanParticipants?: ReadonlyArray<Pick<RoomPresenceParticipant, "name" | "userId">>;
   /** Human asked CEO to guide while @mentioning seated advisors on the same message. */
   facilitatingSeatedAdvisors?: boolean;
+  /** A seated advisor @mentioned CEO and this turn responds to their handoff. */
+  respondingToAdvisorHandoff?: boolean;
   /** Completed task the human asked to summarize back into the room. */
   completedIssueContext?: string;
 };
@@ -154,6 +156,15 @@ export function buildFacilitatorSystemPrompt(
           "  Keep your reply concise — they will respond after you.",
         ]
       : []),
+    ...(opts.respondingToAdvisorHandoff
+      ? [
+          "- This turn: a seated advisor @mentioned you and wants your response.",
+          "  Reply directly to their latest message — synthesize, agree/disagree, or ask a follow-up.",
+          "  When you want a seated advisor to respond next, @mention them by name (e.g. @CTO).",
+        ]
+      : [
+          "- When you want a seated advisor to respond next, @mention them by name (e.g. @CTO).",
+        ]),
     "- Before saying someone is \"in the room\" or addressing them as present, check Humans presently in this room below.",
     "- Never invent an in-room audience — and do not mention absent people unless the human explicitly asked about them.",
     ...buildModePolicyLines(opts),
@@ -312,6 +323,7 @@ export async function detectCompletedIssueSummaryAffirmation(input: {
 export function resolveRoomTranscriptSpeakerLabel(
   message: RoomMessageForFacilitator,
   userLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
+  agentLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
 ): string {
   if (message.authorType === "user") {
     const userId = message.authorUserId;
@@ -324,7 +336,17 @@ export function resolveRoomTranscriptSpeakerLabel(
     }
     return userId ?? "Human";
   }
-  if (message.authorType === "agent") return "Agent";
+  if (message.authorType === "agent") {
+    const agentId = message.authorAgentId;
+    if (agentId && agentLabels) {
+      const label =
+        agentLabels instanceof Map
+          ? agentLabels.get(agentId)
+          : (agentLabels as Record<string, string>)[agentId];
+      if (typeof label === "string" && label.trim()) return label.trim();
+    }
+    return "Agent";
+  }
   return message.authorType;
 }
 
@@ -332,6 +354,7 @@ export function buildFacilitatorLlmMessages(
   messages: RoomMessageForFacilitator[],
   ceoAgentId: string,
   userLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
+  agentLabels?: ReadonlyMap<string, string> | Record<string, string> | null,
 ): LlmChatMessage[] {
   return messages.map((message) => {
     const isCeoReply =
@@ -339,7 +362,7 @@ export function buildFacilitatorLlmMessages(
     if (isCeoReply) {
       return { role: "assistant", content: message.body };
     }
-    const label = resolveRoomTranscriptSpeakerLabel(message, userLabels);
+    const label = resolveRoomTranscriptSpeakerLabel(message, userLabels, agentLabels);
     return { role: "user", content: `[${label}]: ${message.body}` };
   });
 }

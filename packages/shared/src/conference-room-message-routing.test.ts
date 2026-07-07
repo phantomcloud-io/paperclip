@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  advisorMentionsAfterAgentReply,
   advisorMentionsAfterFacilitatorFirst,
   messageHasFacilitatorIntent,
   messageMentionsFacilitator,
   shouldDeferToAdvisorsOnly,
+  shouldRouteFacilitatorAfterAgentReply,
   shouldRouteFacilitatorFirst,
 } from "./conference-room-message-routing.js";
 import { buildAgentMentionHref } from "./project-mentions.js";
@@ -105,5 +107,38 @@ describe("conference-room-message-routing", () => {
         advisors,
       }),
     ).toBe(false);
+  });
+
+  it("routes facilitator after advisor @mentions CEO", () => {
+    const input = {
+      body: "My tier table above — @CEO does that align with buyer profile?",
+      authorAgentId: "cto-1",
+      facilitator,
+      advisors,
+    };
+    expect(shouldRouteFacilitatorAfterAgentReply(input)).toBe(true);
+    expect(advisorMentionsAfterAgentReply(input)).toEqual([]);
+  });
+
+  it("routes advisors after CEO @mentions seated advisor", () => {
+    const input = {
+      body: "Good framing. @CTO where do you see natural paywall seams?",
+      authorAgentId: facilitator.agentId,
+      facilitator,
+      advisors,
+    };
+    expect(shouldRouteFacilitatorAfterAgentReply(input)).toBe(false);
+    expect(advisorMentionsAfterAgentReply(input)).toEqual(["cto-1"]);
+  });
+
+  it("ignores self-mentions in advisor follow-up routing", () => {
+    const input = {
+      body: "@CTO I already covered infra — @CEO your turn",
+      authorAgentId: "cto-1",
+      facilitator,
+      advisors,
+    };
+    expect(advisorMentionsAfterAgentReply(input)).toEqual([]);
+    expect(shouldRouteFacilitatorAfterAgentReply(input)).toBe(true);
   });
 });

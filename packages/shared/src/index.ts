@@ -212,6 +212,7 @@ export {
   ROOM_PARTICIPANT_ROLES,
   MAX_ROOM_ADVISOR_PARTICIPANTS,
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
+  MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH,
   MAX_CONCURRENT_CONFERENCE_ROOM_STREAMS_GLOBAL,
   CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
   CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON,
@@ -1234,11 +1235,14 @@ export {
 } from "./conference-room-advisor-mentions.js";
 
 export {
+  advisorMentionsAfterAgentReply,
   advisorMentionsAfterFacilitatorFirst,
   messageHasFacilitatorIntent,
   messageMentionsFacilitator,
   shouldDeferToAdvisorsOnly,
+  shouldRouteFacilitatorAfterAgentReply,
   shouldRouteFacilitatorFirst,
+  type AgentReplyFollowUpInput,
   type ConferenceRoomFacilitator,
   type ConferenceRoomRoutingInput,
 } from "./conference-room-message-routing.js";

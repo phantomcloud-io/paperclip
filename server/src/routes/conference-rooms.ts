@@ -103,6 +103,25 @@ async function loadRoomUserLabels(
   return labels;
 }
 
+async function loadRoomAgentLabels(
+  db: Db,
+  agentIds: string[],
+): Promise<Map<string, string>> {
+  const uniqueIds = [...new Set(agentIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return new Map();
+
+  const rows = await db
+    .select({ id: agents.id, name: agents.name })
+    .from(agents)
+    .where(inArray(agents.id, uniqueIds));
+
+  const labels = new Map<string, string>();
+  for (const row of rows) {
+    labels.set(row.id, row.name?.trim() || row.id.slice(0, 8));
+  }
+  return labels;
+}
+
 type MembershipLike = {
   companyId: string;
   membershipRole?: string | null;
@@ -322,6 +341,7 @@ export function conferenceRoomRoutes(
     const actor = resolveBoardActor(req, room.companyId);
     const endingBrainstorm = streamBody.endBrainstorm === true;
     const retryUserMessageId = streamBody.retryUserMessageId;
+    const replyToAgentMessageId = streamBody.replyToAgentMessageId;
     const summarizeCompletedIssueId = streamBody.summarizeCompletedIssueId;
     const completionSummaryMessageId = streamBody.completionSummaryMessageId;
     if (endingBrainstorm && (room.conversationMode ?? "discussion") !== "brainstorm") {
@@ -330,6 +350,10 @@ export function conferenceRoomRoutes(
     }
     if (retryUserMessageId && endingBrainstorm) {
       res.status(422).json({ error: "Cannot retry and end brainstorm in the same request" });
+      return;
+    }
+    if (replyToAgentMessageId && (endingBrainstorm || retryUserMessageId || summarizeCompletedIssueId)) {
+      res.status(422).json({ error: "Cannot combine replyToAgentMessageId with other stream modes" });
       return;
     }
     if (summarizeCompletedIssueId && (endingBrainstorm || retryUserMessageId)) {
@@ -357,6 +381,21 @@ export function conferenceRoomRoutes(
         .then((rows) => rows[0] ?? null);
       if (!userMessage || userMessage.roomId !== roomId || userMessage.authorType !== "user") {
         res.status(404).json({ error: "Retry message not found in this room" });
+        return;
+      }
+    } else if (replyToAgentMessageId) {
+      userMessage = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.id, replyToAgentMessageId))
+        .then((rows) => rows[0] ?? null);
+      if (
+        !userMessage ||
+        userMessage.roomId !== roomId ||
+        userMessage.authorType !== "agent" ||
+        !userMessage.authorAgentId
+      ) {
+        res.status(422).json({ error: "Facilitator agent handoff requires an advisor room message" });
         return;
       }
     } else if (summarizeCompletedIssueId) {
@@ -459,6 +498,13 @@ export function conferenceRoomRoutes(
     }
 
     const userLabels = await loadRoomUserLabels(db, history);
+    const agentLabelIds = [
+      ceoAgentId,
+      ...history
+        .filter((message) => message.authorType === "agent" && message.authorAgentId)
+        .map((message) => message.authorAgentId as string),
+    ];
+    const agentLabels = await loadRoomAgentLabels(db, agentLabelIds);
     let historyForFacilitator: RoomMessageForFacilitator[] = history;
     if (endingBrainstorm && activeBrainstormSessionId) {
       historyForFacilitator = [
@@ -471,7 +517,12 @@ export function conferenceRoomRoutes(
         historyForFacilitator = filterBrainstormSessionTranscript(history, activeSessionId);
       }
     }
-    const llmMessages = buildFacilitatorLlmMessages(historyForFacilitator, ceoAgentId, userLabels);
+    const llmMessages = buildFacilitatorLlmMessages(
+      historyForFacilitator,
+      ceoAgentId,
+      userLabels,
+      agentLabels,
+    );
     const presentHumanParticipants = listRoomPresence(roomId);
     const conversationMode = room.conversationMode ?? "discussion";
     const modeObjective = room.modeObjective ?? null;
@@ -552,6 +603,7 @@ export function conferenceRoomRoutes(
       .where(eq(agents.id, ceoAgentId))
       .then((rows) => rows[0] ?? null);
     const facilitatingSeatedAdvisors =
+      !replyToAgentMessageId &&
       advisorMentionsAfterFacilitatorFirst({
         body: messageBody,
         conversationMode,
@@ -561,6 +613,7 @@ export function conferenceRoomRoutes(
           name: advisor.name,
         })),
       }).length > 0;
+    const respondingToAdvisorHandoff = Boolean(replyToAgentMessageId);
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -673,6 +726,7 @@ export function conferenceRoomRoutes(
             mentionedSkillsMarkdown,
             presentHumanParticipants,
             facilitatingSeatedAdvisors,
+            respondingToAdvisorHandoff,
             completedIssueContext,
           },
         ),
@@ -724,9 +778,14 @@ export function conferenceRoomRoutes(
       .from(roomMessages)
       .where(eq(roomMessages.id, body.inReplyToRoomMessageId))
       .then((rows) => rows[0] ?? null);
-    if (!triggerMessage || triggerMessage.roomId !== roomId || triggerMessage.authorType !== "user") {
+    if (!triggerMessage || triggerMessage.roomId !== roomId) {
       streamSlot.release();
-      res.status(422).json({ error: "Advisor stream requires a human room message trigger" });
+      res.status(422).json({ error: "Advisor stream trigger message not found in this room" });
+      return;
+    }
+    if (triggerMessage.authorType !== "user" && triggerMessage.authorType !== "agent") {
+      streamSlot.release();
+      res.status(422).json({ error: "Advisor stream requires a human or agent room message trigger" });
       return;
     }
 
@@ -743,7 +802,20 @@ export function conferenceRoomRoutes(
 
     const history = await service.listMessages(roomId, actor, 40);
     const userLabels = await loadRoomUserLabels(db, history);
-    const llmMessages = buildAdvisorLlmMessages(history, agentId, advisor.name, userLabels);
+    const agentLabelIds = [
+      agentId,
+      ...history
+        .filter((message) => message.authorType === "agent" && message.authorAgentId)
+        .map((message) => message.authorAgentId as string),
+    ];
+    const agentLabels = await loadRoomAgentLabels(db, agentLabelIds);
+    const llmMessages = buildAdvisorLlmMessages(
+      history,
+      agentId,
+      advisor.name,
+      userLabels,
+      agentLabels,
+    );
     const companyStateMarkdown = await companyStateService(db).snapshotMarkdown(room.companyId);
 
     let instructionExcerpt: string | null = null;

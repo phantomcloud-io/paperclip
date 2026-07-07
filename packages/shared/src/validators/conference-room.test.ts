@@ -24,9 +24,19 @@ describe("facilitatorStreamRequestSchema", () => {
     });
   });
 
+  it("allows reply to advisor message without a new body", () => {
+    expect(
+      facilitatorStreamRequestSchema.parse({
+        replyToAgentMessageId: "550e8400-e29b-41d4-a716-446655440003",
+      }),
+    ).toEqual({
+      replyToAgentMessageId: "550e8400-e29b-41d4-a716-446655440003",
+    });
+  });
+
   it("requires body when not ending brainstorm or retrying", () => {
     expect(() => facilitatorStreamRequestSchema.parse({})).toThrow(
-      /body is required unless endBrainstorm, retryUserMessageId, or summarizeCompletedIssueId is set/,
+      /body is required unless endBrainstorm, retryUserMessageId, replyToAgentMessageId, or summarizeCompletedIssueId is set/,
     );
   });
 });

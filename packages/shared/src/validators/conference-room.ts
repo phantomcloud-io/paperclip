@@ -84,6 +84,7 @@ export const facilitatorStreamRequestSchema = z
     body: z.string().trim().max(20_000).optional(),
     endBrainstorm: z.boolean().optional(),
     retryUserMessageId: z.string().uuid().optional(),
+    replyToAgentMessageId: z.string().uuid().optional(),
     summarizeCompletedIssueId: z.string().uuid().optional(),
     completionSummaryMessageId: z.string().uuid().optional(),
   })
@@ -92,11 +93,12 @@ export const facilitatorStreamRequestSchema = z
     (value) =>
       value.endBrainstorm ||
       value.retryUserMessageId ||
+      value.replyToAgentMessageId ||
       value.summarizeCompletedIssueId ||
       (value.body?.trim().length ?? 0) > 0,
     {
       message:
-        "body is required unless endBrainstorm, retryUserMessageId, or summarizeCompletedIssueId is set",
+        "body is required unless endBrainstorm, retryUserMessageId, replyToAgentMessageId, or summarizeCompletedIssueId is set",
     },
   );
 

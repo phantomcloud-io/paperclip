@@ -52,6 +52,7 @@ describe("conference-room-advisor-stream", () => {
     expect(prompt).toContain("Focus on runway and ROI.");
     expect(prompt).toContain("Blockers");
     expect(prompt).toContain("Do not emit recommendation blocks");
+    expect(prompt).toContain("@mention them (e.g. @CEO, @CTO)");
   });
 
   it("truncates long instruction excerpts", () => {

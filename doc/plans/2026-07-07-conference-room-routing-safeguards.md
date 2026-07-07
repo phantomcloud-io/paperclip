@@ -24,7 +24,8 @@ Today: seated advisor mentions win → CEO is **skipped**. That breaks facilitat
 - [x] Shared routing helpers (`conference-room-message-routing.ts`)
 - [x] `@CEO` + advisors in same message → CEO first, then advisors (discussion or brainstorm)
 - [x] `@CEO work with @CTO` and similar collaboration phrasing
-- [ ] Agent `@CEO` in advisor reply → optional future (human @CEO is the v1 path)
+- [x] Agent `@CEO` in advisor reply → CEO facilitator stream (`replyToAgentMessageId`)
+- [x] Agent `@advisor` in CEO/advisor reply → chained advisor stream (depth cap)
 - [x] `@advisor` only → advisor lane (CEO silent)
 - [x] Facilitator prompt override when guiding seated advisors
 - [ ] Server-enforced routing (client-only for now)

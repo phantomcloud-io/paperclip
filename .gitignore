@@ -31,6 +31,10 @@ packages/db/seed-*.mjs
 # npm publish build artifacts
 cli/package.dev.json
 
+# Local adapter packs / export scratch (do not commit)
+exports/
+phantomagent-adapter-core-*.tgz
+
 # Build artifacts in src directories
 server/src/**/*.js
 server/src/**/*.js.map
