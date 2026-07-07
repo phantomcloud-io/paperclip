@@ -343,7 +343,6 @@ describe("conferenceRoomService", () => {
       roomId: "room-1",
       userId: "operator-1",
       role: "member",
-      leftAt: null,
     });
   });
 

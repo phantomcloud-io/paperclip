@@ -75,26 +75,5 @@ export async function retrieveFacilitatorKnowledge(
   if (!trimmed) return null;
 
   const limit = opts.limit ?? DEFAULT_FACILITATOR_CHUNK_LIMIT;
-  const retrieveOpts = { limit, agentId: opts.agentId };
-  const primary = await retrieveOnce(db, companyId, trimmed, retrieveOpts.limit, retrieveOpts.agentId);
-  if (primary && primary.chunks.length > 0) {
-    return primary;
-  }
-
-  if (!trimmed.includes(" ")) {
-    return primary;
-  }
-
-  const terms = trimmed
-    .split(/\s+/)
-    .map((term) => term.replace(/[^a-zA-Z0-9_-]/g, ""))
-    .filter((term) => term.length >= 3);
-  for (const term of terms) {
-    const fallback = await retrieveOnce(db, companyId, term, limit, opts.agentId);
-    if (fallback && fallback.chunks.length > 0) {
-      return { ...fallback, query: trimmed };
-    }
-  }
-
-  return primary;
+  return retrieveOnce(db, companyId, trimmed, limit, opts.agentId);
 }

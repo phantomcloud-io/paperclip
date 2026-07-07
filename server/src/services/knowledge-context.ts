@@ -17,6 +17,11 @@ import {
 } from "./plugin-local-folders.js";
 import { chunkMarkdownDocument } from "./knowledge-chunking.js";
 import { buildGitHubKnowledgeSourceAdapter } from "./knowledge-source/github-adapter.js";
+import {
+  pathBoostPatternForQuery,
+  planKnowledgeRetrieveAttempts,
+  type KnowledgeRetrieveAttempt,
+} from "./knowledge-retrieve-search.js";
 import { badRequest, notFound } from "../errors.js";
 import { companyIntegrationService } from "./company-integrations.js";
 import { ghFetch, gitHubApiBase } from "./github-fetch.js";
@@ -46,6 +51,55 @@ const DEFAULT_MAX_PAGES = 500;
 const DEFAULT_MAX_CHUNKS = 2000;
 const DEFAULT_MAX_CHUNK_CHARS = 4096;
 const DEFAULT_RETRIEVE_LIMIT = 8;
+
+type WikiChunkSearchRow = {
+  id: string;
+  path: string;
+  title: string | null;
+  content: string;
+  source_type: string;
+  rank: number;
+};
+
+function tsquerySql(mode: KnowledgeRetrieveAttempt["mode"]): string {
+  return mode === "websearch"
+    ? "websearch_to_tsquery('english', $4)"
+    : "plainto_tsquery('english', $4)";
+}
+
+async function searchWikiChunks(
+  pluginDb: ReturnType<typeof pluginDatabaseService>,
+  pluginId: string,
+  ns: string,
+  companyId: string,
+  spaceId: string,
+  attempt: KnowledgeRetrieveAttempt,
+  limit: number,
+  pathBoostPattern: string | null,
+): Promise<WikiChunkSearchRow[]> {
+  // Hard tenant boundary: company_id + wiki_id + space_id on every query — never cross-company.
+  const tsquery = tsquerySql(attempt.mode);
+  return pluginDb.query<WikiChunkSearchRow>(
+    pluginId,
+    `SELECT id, path, title, content, source_type,
+            ts_rank_cd(
+              to_tsvector('english', coalesce(title, '') || ' ' || content),
+              ${tsquery}
+            )
+            + CASE
+                WHEN $6::text IS NOT NULL AND (
+                  path ILIKE $6 OR coalesce(title, '') ILIKE $6
+                ) THEN 0.2
+                ELSE 0
+              END AS rank
+       FROM ${ns}.wiki_chunks
+      WHERE company_id = $1 AND wiki_id = $2 AND space_id = $3
+        AND to_tsvector('english', coalesce(title, '') || ' ' || content) @@ ${tsquery}
+      ORDER BY rank DESC, path ASC, chunk_index ASC
+      LIMIT $5`,
+    [companyId, DEFAULT_WIKI_ID, spaceId, attempt.searchQuery, limit, pathBoostPattern],
+  );
+}
 
 function isLocalTrustedDeployment(): boolean {
   return process.env.PAPERCLIP_DEPLOYMENT_MODE?.trim() === "local_trusted";
@@ -951,28 +1005,26 @@ export function knowledgeContextService(db: Db) {
       const limit = Math.max(1, Math.min(20, input.limit ?? DEFAULT_RETRIEVE_LIMIT));
       const pluginDb = pluginDatabaseService(db);
       const ns = LLM_WIKI_NAMESPACE;
+      const pathBoostPattern = pathBoostPatternForQuery(query);
+      const attempts = planKnowledgeRetrieveAttempts(query);
 
-      const rows = await pluginDb.query<{
-        id: string;
-        path: string;
-        title: string | null;
-        content: string;
-        source_type: string;
-        rank: number;
-      }>(
-        pluginId,
-        `SELECT id, path, title, content, source_type, chunk_index,
-                ts_rank(
-                  to_tsvector('english', coalesce(title, '') || ' ' || content),
-                  plainto_tsquery('english', $4)
-                ) AS rank
-           FROM ${ns}.wiki_chunks
-          WHERE company_id = $1 AND wiki_id = $2 AND space_id = $3
-            AND to_tsvector('english', coalesce(title, '') || ' ' || content) @@ plainto_tsquery('english', $4)
-          ORDER BY rank DESC, path ASC, chunk_index ASC
-          LIMIT $5`,
-        [companyId, DEFAULT_WIKI_ID, space.id, query, limit],
-      );
+      let rows: WikiChunkSearchRow[] = [];
+      for (const attempt of attempts) {
+        const found = await searchWikiChunks(
+          pluginDb,
+          pluginId,
+          ns,
+          companyId,
+          space.id,
+          attempt,
+          limit,
+          pathBoostPattern,
+        );
+        if (found.length > 0) {
+          rows = found;
+          break;
+        }
+      }
 
       const chunks = rows.map((row) => ({
         chunkId: row.id,

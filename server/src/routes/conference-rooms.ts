@@ -16,6 +16,7 @@ import {
   submitProposalApprovalSchema,
   updateProposalSchema,
   updateRoomModeSchema,
+  updateRoomSchema,
   filterBrainstormSessionTranscript,
   filterRecommendationForMode,
   brainstormSessionHasExploration,
@@ -221,6 +222,15 @@ export function conferenceRoomRoutes(
     res.json(await service.updateRoomMode(roomId, body, actor));
   });
 
+  router.patch("/conference-rooms/:roomId", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const roomId = req.params.roomId as string;
+    const body = updateRoomSchema.parse(req.body);
+    const room = await loadRoom(db, roomId);
+    const actor = resolveBoardActor(req, room.companyId);
+    res.json(await service.updateRoom(roomId, body, actor));
+  });
+
   router.post("/conference-rooms/:roomId/members", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
@@ -298,8 +308,13 @@ export function conferenceRoomRoutes(
     const room = await loadRoom(db, roomId);
     const actor = resolveBoardActor(req, room.companyId);
     const endingBrainstorm = streamBody.endBrainstorm === true;
+    const retryUserMessageId = streamBody.retryUserMessageId;
     if (endingBrainstorm && (room.conversationMode ?? "discussion") !== "brainstorm") {
       res.status(422).json({ error: "End Brainstorm is only available while the room is in Brainstorm mode" });
+      return;
+    }
+    if (retryUserMessageId && endingBrainstorm) {
+      res.status(422).json({ error: "Cannot retry and end brainstorm in the same request" });
       return;
     }
 
@@ -314,13 +329,26 @@ export function conferenceRoomRoutes(
       return;
     }
 
-    const userMessage = endingBrainstorm
-      ? await service.postBrainstormSessionEvent(
-          roomId,
-          { event: "brainstorm_ended", sessionId: activeBrainstormSessionId! },
-          actor,
-        )
-      : await service.postMessage(roomId, { body: streamBody.body!.trim() }, actor);
+    let userMessage;
+    if (retryUserMessageId) {
+      userMessage = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.id, retryUserMessageId))
+        .then((rows) => rows[0] ?? null);
+      if (!userMessage || userMessage.roomId !== roomId || userMessage.authorType !== "user") {
+        res.status(404).json({ error: "Retry message not found in this room" });
+        return;
+      }
+    } else if (endingBrainstorm) {
+      userMessage = await service.postBrainstormSessionEvent(
+        roomId,
+        { event: "brainstorm_ended", sessionId: activeBrainstormSessionId! },
+        actor,
+      );
+    } else {
+      userMessage = await service.postMessage(roomId, { body: streamBody.body!.trim() }, actor);
+    }
     const messageBody = userMessage.body;
 
     if (endingBrainstorm && activeBrainstormSessionId) {

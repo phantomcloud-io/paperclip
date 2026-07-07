@@ -24,6 +24,7 @@ services:
       HOST: "0.0.0.0"
       PAPERCLIP_HOME: "/paperclip"
       DATABASE_URL: postgres://paperclip:paperclip@db:5432/paperclip
+      PAPERCLIP_MIGRATION_AUTO_APPLY: "true"
       PORT: "3100"
       SERVE_UI: "true"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"

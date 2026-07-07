@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   formatBrainstormCountdown,
   resolveBrainstormExpiresAtMs,
+  BRAINSTORM_EXTEND_THRESHOLD_MS,
 } from "@paperclipai/shared";
 import { Button } from "@/components/ui/button";
 import { cn } from "../lib/utils";
@@ -12,6 +13,7 @@ export function ConferenceRoomModeBanner({
   modeStartedAt,
   modeObjective,
   onEndBrainstorm,
+  onExtendBrainstorm,
   busy,
   className,
 }: {
@@ -19,11 +21,18 @@ export function ConferenceRoomModeBanner({
   modeStartedAt: Date | string | null;
   modeObjective?: string | null;
   onEndBrainstorm: () => void;
+  onExtendBrainstorm?: () => void;
   busy?: boolean;
   className?: string;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const expiresMs = resolveBrainstormExpiresAtMs(modeExpiresAt, modeStartedAt);
+  const remainingMs = expiresMs ? expiresMs - now : null;
+  const showExtend =
+    remainingMs != null &&
+    remainingMs > 0 &&
+    remainingMs <= BRAINSTORM_EXTEND_THRESHOLD_MS &&
+    Boolean(onExtendBrainstorm);
 
   useEffect(() => {
     if (!expiresMs) return;
@@ -43,6 +52,18 @@ export function ConferenceRoomModeBanner({
         <div className="flex shrink-0 items-center gap-2">
           {countdownLabel ? (
             <span className="font-mono text-[11px] tabular-nums opacity-80">{countdownLabel}</span>
+          ) : null}
+          {showExtend ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 px-2 text-xs"
+              disabled={busy}
+              onClick={onExtendBrainstorm}
+            >
+              +15m
+            </Button>
           ) : null}
           <Button
             type="button"

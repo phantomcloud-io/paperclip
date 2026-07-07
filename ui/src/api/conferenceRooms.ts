@@ -40,6 +40,9 @@ export const conferenceRoomsApi = {
   updateMode: (roomId: string, body: UpdateRoomMode) =>
     api.patch<Room>(`/conference-rooms/${roomId}/mode`, body),
 
+  update: (roomId: string, body: { standingIssueId: string }) =>
+    api.patch<Room>(`/conference-rooms/${roomId}`, body),
+
   inviteMember: (roomId: string, body: InviteRoomMember) =>
     api.post<RoomMember>(`/conference-rooms/${roomId}/members`, body),
 

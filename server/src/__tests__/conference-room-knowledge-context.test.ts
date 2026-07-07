@@ -78,30 +78,27 @@ describe("conference-room-knowledge-context", () => {
     expect(hashKnowledgeQuery("hosted migration")).not.toBe(hashKnowledgeQuery("migration hosted"));
   });
 
-  it("falls back to individual terms when phrase query returns zero chunks", async () => {
-    tryRetrieve
-      .mockResolvedValueOnce(makeResult([], "hosted migration"))
-      .mockResolvedValueOnce(makeResult([], "hosted"))
-      .mockResolvedValueOnce(
-        makeResult(
-          [
-            {
-              chunkId: "chunk-m",
-              path: "wiki/ops/migration.md",
-              title: "Migration",
-              text: "Migration checklist for hosted deploy.",
-              score: 0.5,
-              sourceType: "markdown",
-            },
-          ],
-          "migration",
-        ),
-      );
+  it("delegates retrieval to the knowledge service (fallback handled in retrieve API)", async () => {
+    tryRetrieve.mockResolvedValueOnce(
+      makeResult(
+        [
+          {
+            chunkId: "chunk-m",
+            path: "wiki/ops/migration.md",
+            title: "Migration",
+            text: "Migration checklist for hosted deploy.",
+            score: 0.5,
+            sourceType: "markdown",
+          },
+        ],
+        "hosted migration",
+      ),
+    );
 
     const result = await retrieveFacilitatorKnowledge({} as never, "company-1", "hosted migration");
     expect(result?.chunks).toHaveLength(1);
     expect(result?.query).toBe("hosted migration");
-    expect(tryRetrieve).toHaveBeenCalledTimes(3);
+    expect(tryRetrieve).toHaveBeenCalledTimes(1);
   });
 
   it("returns null for empty query without calling retrieve", async () => {

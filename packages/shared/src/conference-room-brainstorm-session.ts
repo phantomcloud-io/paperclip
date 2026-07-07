@@ -53,6 +53,32 @@ export function brainstormSessionEndedBody(): string {
   return "ended the brainstorming session.";
 }
 
+export function conversationModeChangedBody(conversationMode: string): string {
+  const label =
+    conversationMode === "brainstorm"
+      ? "Brainstorm"
+      : conversationMode === "discussion"
+        ? "Discussion"
+        : conversationMode;
+  return `switched the room to ${label}.`;
+}
+
+export function readRoomConversationModeEvent(
+  metadata: Record<string, unknown> | null | undefined,
+): { conversationMode: string } | null {
+  if (!metadata || typeof metadata !== "object") return null;
+  if (metadata.roomEvent !== "conversation_mode_changed") return null;
+  const conversationMode = metadata.conversationMode;
+  if (typeof conversationMode !== "string" || !conversationMode.trim()) return null;
+  return { conversationMode: conversationMode.trim() };
+}
+
+export function isRoomTranscriptEventMessage(
+  metadata: Record<string, unknown> | null | undefined,
+): boolean {
+  return isRoomBrainstormEventMessage(metadata) || readRoomConversationModeEvent(metadata) != null;
+}
+
 export function resolveActiveBrainstormSessionId(
   messages: ReadonlyArray<RoomMessageWithBrainstormMeta>,
 ): string | null {

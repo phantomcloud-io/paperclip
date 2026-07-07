@@ -92,6 +92,12 @@ export const END_BRAINSTORM_USER_MESSAGE =
 /** Default brainstorm session length when entering brainstorm mode. */
 export const BRAINSTORM_SESSION_DURATION_MS = 30 * 60 * 1000;
 
+/** Extension window when operator clicks Extend (+15 minutes). */
+export const BRAINSTORM_SESSION_EXTEND_MS = 15 * 60 * 1000;
+
+/** Show extend control when remaining time falls below this threshold. */
+export const BRAINSTORM_EXTEND_THRESHOLD_MS = 5 * 60 * 1000;
+
 export function resolveBrainstormExpiresAtMs(
   modeExpiresAt: Date | string | null | undefined,
   modeStartedAt: Date | string | null | undefined,

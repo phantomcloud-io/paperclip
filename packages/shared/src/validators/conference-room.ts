@@ -56,25 +56,45 @@ export const assignDecisionSchema = z.object({
   description: z.string().trim().max(50_000).optional(),
 }).strict();
 
+export const updateRoomSchema = z
+  .object({
+    standingIssueId: z.string().uuid(),
+  })
+  .strict();
+
 export const updateRoomModeSchema = z
   .object({
     conversationMode: z.enum(V1_CONVERSATION_MODES).optional(),
     modeObjective: z.string().trim().max(500).nullable().optional(),
+    extendBrainstormSession: z.boolean().optional(),
   })
   .strict()
-  .refine((value) => value.conversationMode !== undefined || value.modeObjective !== undefined, {
-    message: "conversationMode or modeObjective is required",
-  });
+  .refine(
+    (value) =>
+      value.conversationMode !== undefined ||
+      value.modeObjective !== undefined ||
+      value.extendBrainstormSession === true,
+    {
+      message: "conversationMode, modeObjective, or extendBrainstormSession is required",
+    },
+  );
 
 export const facilitatorStreamRequestSchema = z
   .object({
     body: z.string().trim().max(20_000).optional(),
     endBrainstorm: z.boolean().optional(),
+    retryUserMessageId: z.string().uuid().optional(),
   })
   .strict()
-  .refine((value) => value.endBrainstorm || (value.body?.trim().length ?? 0) > 0, {
-    message: "body is required unless endBrainstorm is true",
-  });
+  .refine(
+    (value) =>
+      value.endBrainstorm ||
+      value.retryUserMessageId ||
+      (value.body?.trim().length ?? 0) > 0,
+    {
+      message: "body is required unless endBrainstorm or retryUserMessageId is set",
+    },
+  );
 
 export type CreateRoomMessage = z.infer<typeof createRoomMessageSchema>;
 export type CreateAgentRoomMessage = z.infer<typeof createAgentRoomMessageSchema>;
@@ -87,4 +107,5 @@ export type SubmitProposalApproval = z.infer<typeof submitProposalApprovalSchema
 export type RecordDecision = z.infer<typeof recordDecisionSchema>;
 export type AssignDecision = z.infer<typeof assignDecisionSchema>;
 export type UpdateRoomMode = z.infer<typeof updateRoomModeSchema>;
+export type UpdateRoom = z.infer<typeof updateRoomSchema>;
 export type FacilitatorStreamRequest = z.infer<typeof facilitatorStreamRequestSchema>;

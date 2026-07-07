@@ -13,6 +13,13 @@ import { companySkillsApi } from "../api/companySkills";
 import { queryKeys } from "../lib/queryKeys";
 import { cn } from "../lib/utils";
 import { ChatComposer, type ChatComposerHandle, type ChatComposerProps } from "./ChatComposer";
+import {
+  ConferenceRoomMentionMenu,
+  detectMentionState,
+  type ConferenceRoomMentionOption,
+} from "./ConferenceRoomMentionMenu";
+import { Link } from "react-router-dom";
+import { createIssueDetailPath } from "../lib/issueDetailBreadcrumb";
 
 type SlashOption = {
   id: string;
@@ -38,6 +45,8 @@ export function ConferenceRoomComposer({
   conversationMode,
   onUpdateRoomMode,
   onEndBrainstorm,
+  mentionOptions = [],
+  standingIssueFocus,
   value,
   onChange,
   onSubmit,
@@ -45,15 +54,23 @@ export function ConferenceRoomComposer({
 }: {
   companyId: string | null;
   conversationMode: ConversationMode | string;
-  onUpdateRoomMode: (input: { conversationMode?: V1ConversationMode; modeObjective?: string | null }) => void;
+  onUpdateRoomMode: (input: {
+    conversationMode?: V1ConversationMode;
+    modeObjective?: string | null;
+    extendBrainstormSession?: boolean;
+  }) => void;
   onEndBrainstorm: () => void;
+  mentionOptions?: ConferenceRoomMentionOption[];
+  standingIssueFocus?: { identifier: string | null; title: string; issueId: string } | null;
   value: string;
   onChange: (value: string) => void;
   onSubmit: (body: string) => void;
 } & Omit<ChatComposerProps, "value" | "onChange" | "onSubmit">) {
   const composerRef = useRef<ChatComposerHandle>(null);
   const [slashState, setSlashState] = useState<{ query: string; start: number } | null>(null);
+  const [mentionState, setMentionState] = useState<{ query: string; start: number } | null>(null);
   const [slashIndex, setSlashIndex] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
 
   const { data: companySkills = [] } = useQuery({
     queryKey: companyId ? queryKeys.companySkills.list(companyId) : ["company-skills", "__none__"],
@@ -98,13 +115,36 @@ export function ConferenceRoomComposer({
       .slice(0, 12);
   }, [slashOptions, slashState]);
 
+  const filteredMentionOptions = useMemo(() => {
+    if (!mentionState) return [];
+    const q = mentionState.query.trim().toLowerCase();
+    return mentionOptions
+      .filter((option) => {
+        if (!q) return true;
+        return option.searchTerms.some((term) => term.toLowerCase().includes(q))
+          || option.label.toLowerCase().includes(q);
+      })
+      .slice(0, 12);
+  }, [mentionOptions, mentionState]);
+
   useEffect(() => {
     setSlashIndex(0);
   }, [slashState?.query, slashState?.start]);
 
-  const syncSlashState = useCallback((nextValue: string) => {
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionState?.query, mentionState?.start]);
+
+  const syncComposerMenus = useCallback((nextValue: string) => {
     const textarea = composerRef.current?.getTextarea();
     const cursor = textarea?.selectionStart ?? nextValue.length;
+    const mention = detectMentionState(nextValue, cursor);
+    if (mention) {
+      setMentionState(mention);
+      setSlashState(null);
+      return;
+    }
+    setMentionState(null);
     setSlashState(detectSlashState(nextValue, cursor));
   }, []);
 
@@ -134,6 +174,26 @@ export function ConferenceRoomComposer({
       el.setSelectionRange(pos, pos);
     });
   }, [onChange, onEndBrainstorm, slashState, value]);
+
+  const applyMentionSelection = useCallback((option: ConferenceRoomMentionOption) => {
+    const textarea = composerRef.current?.getTextarea();
+    const cursor = textarea?.selectionStart ?? value.length;
+    const activeMention = detectMentionState(value, cursor) ?? mentionState;
+    if (!activeMention) return;
+
+    const before = value.slice(0, activeMention.start);
+    const after = value.slice(cursor);
+    const next = `${before}${option.insertText}${after}`;
+    onChange(next);
+    setMentionState(null);
+    requestAnimationFrame(() => {
+      const el = composerRef.current?.getTextarea();
+      if (!el) return;
+      el.focus();
+      const pos = before.length + option.insertText.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }, [mentionState, onChange, value]);
 
   const handleSubmit = useCallback(() => {
     const parsed = parseConferenceRoomSubmitInput(value);
@@ -179,10 +239,33 @@ export function ConferenceRoomComposer({
 
   const handleChange = useCallback((nextValue: string) => {
     onChange(nextValue);
-    requestAnimationFrame(() => syncSlashState(nextValue));
-  }, [onChange, syncSlashState]);
+    requestAnimationFrame(() => syncComposerMenus(nextValue));
+  }, [onChange, syncComposerMenus]);
 
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionState && filteredMentionOptions.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setMentionIndex((current) => (current + 1) % filteredMentionOptions.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setMentionIndex((current) => (current - 1 + filteredMentionOptions.length) % filteredMentionOptions.length);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMentionState(null);
+        return;
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        const option = filteredMentionOptions[mentionIndex];
+        if (option) applyMentionSelection(option);
+        return;
+      }
+    }
     if (!slashState || filteredSlashOptions.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -204,10 +287,35 @@ export function ConferenceRoomComposer({
       const option = filteredSlashOptions[slashIndex];
       if (option) applySlashSelection(option);
     }
-  }, [applySlashSelection, filteredSlashOptions, slashIndex, slashState]);
+  }, [applyMentionSelection, applySlashSelection, filteredMentionOptions, filteredSlashOptions, mentionIndex, mentionState, slashIndex, slashState]);
+
+  const placeholder =
+    composerProps.placeholder ??
+    (conversationMode === "brainstorm"
+      ? "Throw out ideas — /brainstorm, @CEO, @Finance…"
+      : "Message the room… (/brainstorm, @CEO, @Finance)");
 
   return (
     <div className="relative">
+      {standingIssueFocus ? (
+        <div className="mb-1.5 flex flex-wrap items-center gap-x-1.5 px-1 text-xs text-muted-foreground">
+          <span>Discussing</span>
+          <Link
+            to={createIssueDetailPath(standingIssueFocus.identifier ?? standingIssueFocus.issueId)}
+            className="font-medium text-foreground hover:underline"
+          >
+            {standingIssueFocus.identifier ? `${standingIssueFocus.identifier} · ` : ""}
+            {standingIssueFocus.title}
+          </Link>
+        </div>
+      ) : null}
+      {mentionState && filteredMentionOptions.length > 0 ? (
+        <ConferenceRoomMentionMenu
+          options={filteredMentionOptions}
+          activeIndex={mentionIndex}
+          onSelect={applyMentionSelection}
+        />
+      ) : null}
       {slashState && filteredSlashOptions.length > 0 ? (
         <div className="absolute bottom-full left-0 right-0 z-20 mb-1 max-h-56 overflow-y-auto rounded-lg border border-border bg-popover p-1 shadow-md">
           {filteredSlashOptions.map((option, index) => (
@@ -237,6 +345,7 @@ export function ConferenceRoomComposer({
       <ChatComposer
         ref={composerRef}
         {...composerProps}
+        placeholder={placeholder}
         value={value}
         onChange={handleChange}
         onSubmit={handleSubmit}

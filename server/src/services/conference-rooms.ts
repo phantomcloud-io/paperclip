@@ -26,17 +26,22 @@ import type {
   RecordDecision,
   SubmitProposalApproval,
   UpdateProposal,
+  UpdateRoom,
   UpdateRoomMode,
 } from "@paperclipai/shared";
 import {
   BRAINSTORM_SESSION_DURATION_MS,
+  BRAINSTORM_SESSION_EXTEND_MS,
   CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
   MAX_ROOM_ADVISOR_PARTICIPANTS,
   brainstormSessionEndedBody,
   brainstormSessionStartedBody,
+  conversationModeChangedBody,
   isV1ConversationMode,
+  resolveBrainstormExpiresAtMs,
   resolveConferenceRoomMemberRole,
   resolveConsultantRoomExpiresAt,
+  readRoomBrainstormEvent,
   shouldAutoJoinDefaultConferenceRoomForMembershipRole,
   type RoomBrainstormEvent,
 } from "@paperclipai/shared";
@@ -879,6 +884,49 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     return message;
   }
 
+  async function postConversationModeEvent(
+    roomId: string,
+    conversationMode: string,
+    actor: ActorContext,
+  ) {
+    if (!actor.userId && !actor.isLocalImplicit) {
+      throw forbidden("Board user required");
+    }
+    const room = await assertRoomAccess(roomId, actor);
+    const body = conversationModeChangedBody(conversationMode);
+    const [message] = await db
+      .insert(roomMessages)
+      .values({
+        roomId,
+        companyId: room.companyId,
+        authorType: "user",
+        authorUserId: actor.userId ?? "board",
+        body,
+        metadata: {
+          roomEvent: "conversation_mode_changed",
+          conversationMode,
+        },
+      })
+      .returning();
+
+    publishRoomLiveEvent({
+      roomId,
+      companyId: room.companyId,
+      type: "message.created",
+      payload: { message },
+    });
+    await logActivity(db, {
+      companyId: room.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room_message.created",
+      entityType: "room_message",
+      entityId: message.id,
+      details: { roomId, roomEvent: "conversation_mode_changed", conversationMode },
+    });
+    return message;
+  }
+
   return {
     listRooms: async (companyId: string, actor: ActorContext) => {
       let existing = await db
@@ -936,6 +984,17 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       if (data.modeObjective !== undefined) {
         patch.modeObjective = data.modeObjective;
       }
+      if (data.extendBrainstormSession) {
+        if ((room.conversationMode ?? "discussion") !== "brainstorm") {
+          throw unprocessable("Can only extend an active brainstorm session");
+        }
+        const currentExpiresMs = resolveBrainstormExpiresAtMs(
+          room.modeExpiresAt,
+          room.modeStartedAt,
+        );
+        const baseMs = currentExpiresMs ?? Date.now();
+        patch.modeExpiresAt = new Date(baseMs + BRAINSTORM_SESSION_EXTEND_MS);
+      }
 
       const [updated] = await db
         .update(rooms)
@@ -982,6 +1041,69 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         );
       }
 
+      const previousMode = room.conversationMode ?? "discussion";
+      if (
+        data.conversationMode === "discussion" &&
+        data.conversationMode !== previousMode &&
+        previousMode === "brainstorm"
+      ) {
+        const recentMessages = await db
+          .select()
+          .from(roomMessages)
+          .where(eq(roomMessages.roomId, roomId))
+          .orderBy(desc(roomMessages.createdAt))
+          .limit(5);
+        const justEndedBrainstorm = recentMessages.some(
+          (message) =>
+            readRoomBrainstormEvent(message.metadata as Record<string, unknown> | null)
+              ?.roomEvent === "brainstorm_ended",
+        );
+        if (!justEndedBrainstorm) {
+          await postConversationModeEvent(roomId, "discussion", actor);
+        }
+      }
+
+      return updated;
+    },
+
+    updateRoom: async (roomId: string, data: UpdateRoom, actor: ActorContext) => {
+      if (!isOwnerOrAdmin(actor)) {
+        throw forbidden("Only Owner/Admin can update room settings");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const issue = await db
+        .select({ id: issuesTable.id })
+        .from(issuesTable)
+        .where(
+          and(
+            eq(issuesTable.id, data.standingIssueId),
+            eq(issuesTable.companyId, room.companyId),
+          ),
+        )
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+      if (!issue) {
+        throw notFound("Issue not found in this company");
+      }
+
+      const [updated] = await db
+        .update(rooms)
+        .set({
+          standingIssueId: data.standingIssueId,
+          updatedAt: new Date(),
+        })
+        .where(eq(rooms.id, roomId))
+        .returning();
+
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room.updated",
+        entityType: "room",
+        entityId: roomId,
+        details: { standingIssueId: updated.standingIssueId },
+      });
       return updated;
     },
 

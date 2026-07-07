@@ -317,7 +317,12 @@ export async function startServer(): Promise<StartedServer> {
   assertCloudDatabaseContract();
   if (config.databaseUrl) {
     const migrationUrl = config.databaseMigrationUrl ?? config.databaseUrl;
-    migrationSummary = await ensureMigrations(migrationUrl, "PostgreSQL");
+    const shouldAutoApplyHostedMigrations =
+      process.env.PAPERCLIP_MIGRATION_AUTO_APPLY === "true"
+      || config.deploymentMode === "authenticated";
+    migrationSummary = await ensureMigrations(migrationUrl, "PostgreSQL", {
+      autoApply: shouldAutoApplyHostedMigrations,
+    });
   
     db = createDb(config.databaseUrl);
     pluginMigrationDb = config.databaseMigrationUrl ? createDb(config.databaseMigrationUrl) : db;
