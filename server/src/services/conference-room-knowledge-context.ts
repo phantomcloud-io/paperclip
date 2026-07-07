@@ -59,22 +59,24 @@ async function retrieveOnce(
   companyId: string,
   query: string,
   limit: number,
+  agentId?: string,
 ): Promise<CompanyKnowledgeRetrieveResult | null> {
   const knowledge = knowledgeContextService(db);
-  return knowledge.tryRetrieve(companyId, { query, limit });
+  return knowledge.tryRetrieve(companyId, { query, limit, agentId });
 }
 
 export async function retrieveFacilitatorKnowledge(
   db: Db,
   companyId: string,
   query: string,
-  opts: { limit?: number } = {},
+  opts: { limit?: number; agentId?: string } = {},
 ): Promise<CompanyKnowledgeRetrieveResult | null> {
   const trimmed = query.trim();
   if (!trimmed) return null;
 
   const limit = opts.limit ?? DEFAULT_FACILITATOR_CHUNK_LIMIT;
-  const primary = await retrieveOnce(db, companyId, trimmed, limit);
+  const retrieveOpts = { limit, agentId: opts.agentId };
+  const primary = await retrieveOnce(db, companyId, trimmed, retrieveOpts.limit, retrieveOpts.agentId);
   if (primary && primary.chunks.length > 0) {
     return primary;
   }
@@ -88,7 +90,7 @@ export async function retrieveFacilitatorKnowledge(
     .map((term) => term.replace(/[^a-zA-Z0-9_-]/g, ""))
     .filter((term) => term.length >= 3);
   for (const term of terms) {
-    const fallback = await retrieveOnce(db, companyId, term, limit);
+    const fallback = await retrieveOnce(db, companyId, term, limit, opts.agentId);
     if (fallback && fallback.chunks.length > 0) {
       return { ...fallback, query: trimmed };
     }

@@ -238,7 +238,7 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
     expect(attachment.credentialRefs).toEqual([]);
   });
 
-  it("omits credentialRefs in local_trusted deployment mode", async () => {
+  it("attaches PAT credentialRefs in local_trusted deployment mode", async () => {
     process.env.PAPERCLIP_DEPLOYMENT_MODE = "local_trusted";
     const companyId = await seedCompany();
     const agentId = await seedAgent(companyId);
@@ -248,7 +248,7 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
       companyId,
       provider: "github",
       status: "connected",
-      externalRef: "987654",
+      externalRef: "local-pat",
       secretId: null,
       config: { phase: "connected", flow: "pat" },
     });
@@ -259,7 +259,15 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
       agentId,
     });
 
-    expect(attachment.credentialRefs).toEqual([]);
-    expect(context[PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY]).toBeUndefined();
+    expect(attachment.credentialRefs).toEqual([
+      {
+        provider: "github",
+        integrationId,
+        kind: "github_personal_access_token",
+        externalRef: "local-pat",
+        purpose: "git",
+      },
+    ]);
+    expect(context[PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY]).toEqual(attachment.credentialRefs);
   });
 });

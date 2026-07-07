@@ -61,6 +61,12 @@ import {
 import { conflict, HttpError, notFound } from "../errors.js";
 import { recordTerminalHeartbeatRunCogsMetric } from "../metrics/cogs-metrics-hooks.js";
 import { logger } from "../middleware/logger.js";
+import {
+  buildAgentKnowledgeQuery,
+  formatKnowledgeContextForPrompt,
+  retrieveAgentKnowledge,
+} from "./agent-knowledge-context.js";
+import { hashKnowledgeQuery } from "./conference-room-knowledge-context.js";
 import { publishLiveEvent } from "./live-events.js";
 import { getRunLogStore, type RunLogHandle } from "./run-log-store.js";
 import { getServerAdapter, listAdapterModelProfiles, runningProcesses } from "../adapters/index.js";
@@ -4306,6 +4312,7 @@ export function buildPaperclipTaskMarkdown(input: {
       authorType: string;
     };
   } | null;
+  knowledgeMarkdown?: string;
 }) {
   const quoteTaskScalar = (value: string) => JSON.stringify(value);
   const fenceTaskText = (value: string) => {
@@ -4399,6 +4406,9 @@ export function buildPaperclipTaskMarkdown(input: {
       `- Body: { \"body\": \"<markdown>\", \"inReplyToRoomMessageId\": \"${conferenceRoom.triggerMessage.id}\" }`,
       "- Post exactly one agent reply per trigger message.",
     );
+  }
+  if (input.knowledgeMarkdown?.trim()) {
+    lines.push("", input.knowledgeMarkdown.trim());
   }
   lines.push("", "Use this task context as the current assignment.");
   return lines.join("\n");
@@ -9932,6 +9942,37 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     } else {
       delete context[PAPERCLIP_WAKE_PAYLOAD_KEY];
     }
+    let knowledgeMarkdown: string | undefined;
+    if (issueRef?.title.trim()) {
+      const knowledgeQuery = buildAgentKnowledgeQuery({
+        title: issueRef.title,
+        description: issueRef.description,
+      });
+      const knowledgeResult = knowledgeQuery.trim()
+        ? await retrieveAgentKnowledge(db, agent.companyId, agent.id, {
+            title: issueRef.title,
+            description: issueRef.description,
+          })
+        : null;
+      if (knowledgeQuery.trim()) {
+        logger.info(
+          {
+            companyId: agent.companyId,
+            agentId: agent.id,
+            runId: run.id,
+            issueId: issueRef.id,
+            queryHash: hashKnowledgeQuery(knowledgeQuery),
+            chunkIds: knowledgeResult?.citations.map((item) => item.chunkId) ?? [],
+            indexVersion: knowledgeResult?.indexVersion ?? null,
+            chunkCount: knowledgeResult?.chunks.length ?? 0,
+          },
+          "agent heartbeat knowledge retrieval",
+        );
+      }
+      if (knowledgeResult?.chunks.length) {
+        knowledgeMarkdown = formatKnowledgeContextForPrompt(knowledgeResult);
+      }
+    }
     const taskMarkdown = buildPaperclipTaskMarkdown({
       issue: issueRef
         ? {
@@ -9952,6 +9993,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         readNonEmptyString(context.workspaceRefreshReason) === "accepted_plan_confirmation"
         && Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0,
       conferenceRoom: paperclipWakePayload?.conferenceRoom ?? null,
+      knowledgeMarkdown,
     });
     if (issueRef) {
       context.paperclipIssue = {

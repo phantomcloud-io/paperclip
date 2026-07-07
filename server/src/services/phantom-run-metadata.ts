@@ -85,7 +85,9 @@ export async function resolveObserveModeRunMetadata(
 
   let credentialRefs: CredentialRef[] = [];
   const deploymentMode = process.env.PAPERCLIP_DEPLOYMENT_MODE?.trim();
-  const attachCredentialRefs = deploymentMode === "authenticated";
+  // Hosted (authenticated) and local PAT dev both use integration credentialRefs + Path B token issue.
+  const attachCredentialRefs =
+    deploymentMode === "authenticated" || deploymentMode === "local_trusted";
   if (attachCredentialRefs) {
     try {
       credentialRefs = await companyIntegrationService(db).listCredentialRefsForAgent(

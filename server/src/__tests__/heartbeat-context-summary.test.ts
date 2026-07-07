@@ -137,6 +137,30 @@ describe("buildPaperclipTaskMarkdown", () => {
     expect(markdown).toContain("POST /api/conference-rooms/room-1/agent-messages");
     expect(markdown).toContain("inReplyToRoomMessageId");
   });
+
+  it("injects relevant company knowledge before the assignment footer", () => {
+    const markdown = buildPaperclipTaskMarkdown({
+      issue: {
+        id: "issue-1",
+        identifier: "PHA-100",
+        title: "Hosted migration validation",
+        workMode: "standard",
+        description: null,
+      },
+      knowledgeMarkdown: [
+        "Relevant Company Knowledge (indexed wiki — cite `path` when using facts below):",
+        "- path: wiki/ops/migration.md",
+        "  heading: Migration",
+        "  excerpt: Hosted migration checklist.",
+      ].join("\n"),
+    });
+
+    expect(markdown).toContain("Relevant Company Knowledge");
+    expect(markdown).toContain("wiki/ops/migration.md");
+    expect(markdown.indexOf("Relevant Company Knowledge")).toBeLessThan(
+      markdown.indexOf("Use this task context as the current assignment."),
+    );
+  });
 });
 
 describe("mergeCoalescedContextSnapshot", () => {
