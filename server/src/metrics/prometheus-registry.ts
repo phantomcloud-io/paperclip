@@ -20,6 +20,16 @@ function labelKey(labels: LabelSet): string {
     .join("|");
 }
 
+function labelsFromKey(key: string): LabelSet {
+  if (!key) return {};
+  return Object.fromEntries(
+    key.split("|").map((part) => {
+      const idx = part.indexOf("=");
+      return [part.slice(0, idx), part.slice(idx + 1)];
+    }),
+  );
+}
+
 export class CounterMetric {
   private readonly values = new Map<string, number>();
 
@@ -31,6 +41,13 @@ export class CounterMetric {
   inc(labels: LabelSet, amount = 1) {
     const key = labelKey(labels);
     this.values.set(key, (this.values.get(key) ?? 0) + amount);
+  }
+
+  snapshot(): Array<{ labels: LabelSet; value: number }> {
+    return Array.from(this.values.entries()).map(([key, value]) => ({
+      labels: labelsFromKey(key),
+      value,
+    }));
   }
 
   render(): string[] {
@@ -58,6 +75,13 @@ export class GaugeMetric {
 
   set(labels: LabelSet, value: number) {
     this.values.set(labelKey(labels), value);
+  }
+
+  snapshot(): Array<{ labels: LabelSet; value: number }> {
+    return Array.from(this.values.entries()).map(([key, value]) => ({
+      labels: labelsFromKey(key),
+      value,
+    }));
   }
 
   render(): string[] {
@@ -103,6 +127,14 @@ export class HistogramMetric {
       if (valueMs <= this.buckets[i]!) current.bucketCounts[i]! += 1;
     }
     this.observations.set(key, current);
+  }
+
+  snapshot(): Array<{ labels: LabelSet; sum: number; count: number }> {
+    return Array.from(this.observations.entries()).map(([key, observation]) => ({
+      labels: labelsFromKey(key),
+      sum: observation.sum,
+      count: observation.count,
+    }));
   }
 
   render(): string[] {

@@ -164,6 +164,96 @@ function readSnapshotTimestamp(
 
 export type CogsMetricsCollector = ReturnType<typeof createCogsMetricsCollector>;
 
+let activeCollector: CogsMetricsCollector | null = null;
+
+export function setCogsMetricsCollector(collector: CogsMetricsCollector | null) {
+  activeCollector = collector;
+}
+
+export async function refreshCogsMetrics(db: Db) {
+  if (activeCollector) {
+    await activeCollector.collectAll();
+    return;
+  }
+  const collector = createCogsMetricsCollector(db);
+  await collector.collectAll();
+}
+
+export type CompanyCogsMetricSnapshot = {
+  heartbeatDurationMs: { count: number; sumMs: number };
+  dbBytes: { total: number; byTable: Record<string, number> };
+  s3Bytes: { total: number; byPrefix: Record<string, number> };
+  governanceEventsTotal: { total: number; byEventType: Record<string, number> };
+  agentSlotsActive: { total: number; byStatus: Record<string, number> };
+  orphanExecutionWorkspaces: { total: number; byClassification: Record<string, number> };
+};
+
+function matchesCompany(labels: Record<string, string>, companyId: string): boolean {
+  return labels.company_id === companyId;
+}
+
+export function snapshotCompanyCogsMetrics(companyId: string): CompanyCogsMetricSnapshot {
+  const heartbeatRows = heartbeatDurationMs.snapshot().filter((row) =>
+    matchesCompany(row.labels, companyId),
+  );
+  const heartbeatCount = heartbeatRows.reduce((sum, row) => sum + row.count, 0);
+  const heartbeatSumMs = heartbeatRows.reduce((sum, row) => sum + row.sum, 0);
+
+  const dbByTable: Record<string, number> = {};
+  for (const row of dbBytes.snapshot()) {
+    if (!matchesCompany(row.labels, companyId)) continue;
+    dbByTable[row.labels.table ?? "unknown"] = row.value;
+  }
+
+  const s3ByPrefix: Record<string, number> = {};
+  for (const row of s3Bytes.snapshot()) {
+    if (!matchesCompany(row.labels, companyId)) continue;
+    s3ByPrefix[row.labels.bucket_prefix ?? "unknown"] = row.value;
+  }
+
+  const governanceByType: Record<string, number> = {};
+  for (const row of governanceEventsTotal.snapshot()) {
+    if (!matchesCompany(row.labels, companyId)) continue;
+    governanceByType[row.labels.event_type ?? "unknown"] = row.value;
+  }
+
+  const agentSlotsByStatus: Record<string, number> = {};
+  for (const row of agentSlotsActive.snapshot()) {
+    if (!matchesCompany(row.labels, companyId)) continue;
+    agentSlotsByStatus[row.labels.status ?? "unknown"] = row.value;
+  }
+
+  const orphanByClassification: Record<string, number> = {};
+  for (const row of orphanExecutionWorkspaces.snapshot()) {
+    if (!matchesCompany(row.labels, companyId)) continue;
+    orphanByClassification[row.labels.classification ?? "unknown"] = row.value;
+  }
+
+  return {
+    heartbeatDurationMs: { count: heartbeatCount, sumMs: heartbeatSumMs },
+    dbBytes: {
+      total: Object.values(dbByTable).reduce((sum, value) => sum + value, 0),
+      byTable: dbByTable,
+    },
+    s3Bytes: {
+      total: Object.values(s3ByPrefix).reduce((sum, value) => sum + value, 0),
+      byPrefix: s3ByPrefix,
+    },
+    governanceEventsTotal: {
+      total: Object.values(governanceByType).reduce((sum, value) => sum + value, 0),
+      byEventType: governanceByType,
+    },
+    agentSlotsActive: {
+      total: Object.values(agentSlotsByStatus).reduce((sum, value) => sum + value, 0),
+      byStatus: agentSlotsByStatus,
+    },
+    orphanExecutionWorkspaces: {
+      total: Object.values(orphanByClassification).reduce((sum, value) => sum + value, 0),
+      byClassification: orphanByClassification,
+    },
+  };
+}
+
 export function createCogsMetricsCollector(db: Db) {
   let interval: NodeJS.Timeout | null = null;
 

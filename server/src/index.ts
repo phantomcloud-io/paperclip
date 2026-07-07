@@ -58,7 +58,7 @@ import { printStartupBanner } from "./startup-banner.js";
 import { getBoardClaimWarningUrl, initializeBoardClaimChallenge } from "./board-claim.js";
 import { maybePersistWorktreeRuntimePorts } from "./worktree-config.js";
 import { initTelemetry, getTelemetryClient } from "./telemetry.js";
-import { createCogsMetricsCollector } from "./metrics/cogs-metrics.js";
+import { createCogsMetricsCollector, setCogsMetricsCollector } from "./metrics/cogs-metrics.js";
 import { conflict } from "./errors.js";
 import type {
   InstanceDatabaseBackupRunResult,
@@ -708,6 +708,7 @@ export async function startServer(): Promise<StartedServer> {
   });
 
   const cogsMetricsCollector = createCogsMetricsCollector(db as any);
+  setCogsMetricsCollector(cogsMetricsCollector);
   cogsMetricsCollector.start();
 
   void reconcilePersistedRuntimeServicesOnStartup(db as any)

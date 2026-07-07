@@ -4,8 +4,12 @@ import {
   isCogsMetricsEnabled,
   recordHeartbeatDuration,
   renderCogsMetrics,
-} from "./cogs-metrics.js";
-import { PrometheusRegistry } from "./prometheus-registry.js";
+  setAgentSlotsGauge,
+  setDbBytesGauge,
+  snapshotCompanyCogsMetrics,
+} from "../metrics/cogs-metrics.js";
+import { PrometheusRegistry } from "../metrics/prometheus-registry.js";
+import { estimateMarginalInfrastructureCogsCents } from "../services/cogs-usage.js";
 
 describe("prometheus-registry", () => {
   it("renders counters and histograms in text exposition format", () => {
@@ -19,7 +23,16 @@ describe("prometheus-registry", () => {
     expect(body).toContain("# TYPE paperclip_test_total counter");
     expect(body).toContain('paperclip_test_total{company_id="co-1"} 1');
     expect(body).toContain("# TYPE paperclip_test_duration_ms histogram");
-    expect(body).toContain('paperclip_test_duration_ms_bucket{company_id="co-1",le="250",wake_reason="issue_assigned"} 1');
+    expect(body).toContain('paperclip_test_duration_ms_bucket{company_id="co-1",wake_reason="issue_assigned",le="250"} 1');
+  });
+
+  it("snapshots gauge values by label set", () => {
+    const registry = new PrometheusRegistry();
+    const gauge = registry.gauge("paperclip_test_gauge", "test gauge");
+    gauge.set({ company_id: "co-1", status: "idle" }, 3);
+    expect(gauge.snapshot()).toEqual([
+      { labels: { company_id: "co-1", status: "idle" }, value: 3 },
+    ]);
   });
 });
 
@@ -55,6 +68,25 @@ describe("cogs-metrics", () => {
     }
   });
 
+  it("snapshots company-scoped gauge families", () => {
+    const previous = process.env.PAPERCLIP_COGS_METRICS_ENABLED;
+    process.env.PAPERCLIP_COGS_METRICS_ENABLED = "true";
+    try {
+      setDbBytesGauge({ companyId: "company-a", table: "issues", bytes: 1024 });
+      setAgentSlotsGauge({ companyId: "company-a", status: "idle", count: 2 });
+      setDbBytesGauge({ companyId: "company-b", table: "issues", bytes: 2048 });
+
+      const snapshot = snapshotCompanyCogsMetrics("company-a");
+      expect(snapshot.dbBytes.total).toBe(1024);
+      expect(snapshot.dbBytes.byTable.issues).toBe(1024);
+      expect(snapshot.agentSlotsActive.total).toBe(2);
+      expect(snapshot.agentSlotsActive.byStatus.idle).toBe(2);
+    } finally {
+      if (previous === undefined) delete process.env.PAPERCLIP_COGS_METRICS_ENABLED;
+      else process.env.PAPERCLIP_COGS_METRICS_ENABLED = previous;
+    }
+  });
+
   it("defaults metrics to enabled", () => {
     const previous = process.env.PAPERCLIP_COGS_METRICS_ENABLED;
     delete process.env.PAPERCLIP_COGS_METRICS_ENABLED;
@@ -64,5 +96,19 @@ describe("cogs-metrics", () => {
       if (previous === undefined) delete process.env.PAPERCLIP_COGS_METRICS_ENABLED;
       else process.env.PAPERCLIP_COGS_METRICS_ENABLED = previous;
     }
+  });
+});
+
+describe("cogs-usage estimation", () => {
+  it("estimates marginal infrastructure COGS from metering inputs", () => {
+    const cents = estimateMarginalInfrastructureCogsCents({
+      heartbeatSumMs: 7_200_000,
+      dbBytesTotal: 1024 ** 3,
+      s3BytesTotal: 0,
+      agentSlotsTotal: 2,
+      governanceEventsDelta: 4,
+      orphanWorkspacesTotal: 1,
+    });
+    expect(cents).toBe(300 + 1 + 15 + 50 + 4 + 50);
   });
 });

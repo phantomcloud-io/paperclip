@@ -61,6 +61,7 @@ export { routineService } from "./routines.js";
 
 export { costService } from "./costs.js";
 export { financeService } from "./finance.js";
+export { cogsUsageService } from "./cogs-usage.js";
 export { heartbeatService } from "./heartbeat.js";
 export {
   productivityReviewService,
