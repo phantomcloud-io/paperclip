@@ -1,6 +1,7 @@
 import type {
   AgentIntegrationGrant,
   CompanyIntegration,
+  GitHubConnectionTestResult,
   GitHubContentsPermission,
   GoogleDriveAccessLevel,
   GoogleDriveIntegrationConfig,
@@ -9,6 +10,7 @@ import type {
   GitHubManifestCallbackResult,
   GitHubManifestStartResult,
   GitHubManualConfigureResult,
+  GitHubPatConfigureResult,
   GoogleDriveOAuthStartResult,
 } from "@paperclipai/shared";
 import { api } from "./client";
@@ -49,6 +51,12 @@ export type GoogleDriveOAuthStartInput = {
   clientSecret?: string;
   driveAccess?: GoogleDriveAccessLevel;
   rootFolderId?: string;
+};
+
+export type GitHubPatConfigureInput = {
+  token: string;
+  githubHost?: string;
+  contentsPermission?: GitHubContentsPermission;
 };
 
 export type SetAgentIntegrationGrantsInput = {
@@ -103,6 +111,18 @@ export const companyIntegrationsApi = {
     api.post<GitHubManualConfigureResult>(
       `/companies/${companyId}/integrations/github/manual`,
       input,
+    ),
+
+  configureGitHubPat: (companyId: string, input: GitHubPatConfigureInput) =>
+    api.post<GitHubPatConfigureResult>(
+      `/companies/${companyId}/integrations/github/pat`,
+      input,
+    ),
+
+  testGitHubConnection: (companyId: string, input?: { token?: string; githubHost?: string }) =>
+    api.post<GitHubConnectionTestResult>(
+      `/companies/${companyId}/integrations/github/test`,
+      input ?? {},
     ),
 
   startGoogleDriveOAuth: (companyId: string, input: GoogleDriveOAuthStartInput = {}) =>

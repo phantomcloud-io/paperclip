@@ -10,6 +10,13 @@ export type GitHubAppSecretMaterial = {
   privateKey: string;
 };
 
+export type GitHubPatSecretMaterial = {
+  type: "github_pat";
+  token: string;
+};
+
+export const GITHUB_PAT_EXTERNAL_REF = "local-pat";
+
 function base64url(input: Buffer | string): string {
   const buf = typeof input === "string" ? Buffer.from(input) : input;
   return buf.toString("base64url");
@@ -30,6 +37,18 @@ export function verifyGitHubWebhookSignature(
   const expectedBuf = Buffer.from(expected);
   if (providedBuf.length !== expectedBuf.length) return false;
   return timingSafeEqual(providedBuf, expectedBuf);
+}
+
+export function parseGitHubPatSecretMaterial(raw: string): GitHubPatSecretMaterial | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<GitHubPatSecretMaterial>;
+    if (parsed?.type !== "github_pat") return null;
+    const token = typeof parsed.token === "string" ? parsed.token.trim() : "";
+    if (!token) return null;
+    return { type: "github_pat", token };
+  } catch {
+    return null;
+  }
 }
 
 export function parseGitHubAppSecretMaterial(raw: string): GitHubAppSecretMaterial | null {

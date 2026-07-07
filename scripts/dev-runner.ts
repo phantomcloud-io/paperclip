@@ -84,13 +84,12 @@ const tailscaleAuthFlagNames = new Set([
 let tailscaleAuth = false;
 let bindMode: BindMode | null = null;
 let bindHost: string | null = null;
-let wantNgrok = false;
 const forwardedArgs: string[] = [];
 
 for (let index = 0; index < cliArgs.length; index += 1) {
   const arg = cliArgs[index];
   if (arg === "--ngrok") {
-    wantNgrok = true;
+    console.warn("[paperclip] --ngrok is no longer supported; use GitHub PAT connect in local dev instead.");
     continue;
   }
   if (tailscaleAuthFlagNames.has(arg)) {
@@ -122,14 +121,6 @@ for (let index = 0; index < cliArgs.length; index += 1) {
 
 if (process.env.npm_config_tailscale_auth === "true") {
   tailscaleAuth = true;
-}
-if (
-  wantNgrok ||
-  process.env.PAPERCLIP_NGROK === "1" ||
-  process.env.PAPERCLIP_NGROK === "true" ||
-  process.env.npm_config_ngrok === "true"
-) {
-  wantNgrok = true;
 }
 if (process.env.npm_config_authenticated_private === "true") {
   tailscaleAuth = true;
@@ -230,7 +221,6 @@ let child: ReturnType<typeof spawn> | null = null;
 let childExitPromise: Promise<{ code: number; signal: NodeJS.Signals | null }> | null = null;
 let scanTimer: ReturnType<typeof setInterval> | null = null;
 let autoRestartTimer: ReturnType<typeof setInterval> | null = null;
-let ngrokPublicUrl: string | null = null;
 
 function toError(error: unknown, context = "Dev runner command failed") {
   if (error instanceof Error) return error;
@@ -538,64 +528,6 @@ async function waitForDevHealth(maxAttempts = 80) {
   throw new Error(`Timed out waiting for dev server health on http://127.0.0.1:${serverPort}/api/health`);
 }
 
-async function bootstrapNgrokDev() {
-  const bootstrapScript = path.join(repoRoot, "scripts/ngrok-dev-bootstrap.ts");
-  const tsxEntry = path.join(repoRoot, "cli/node_modules/tsx/dist/cli.mjs");
-  const child = spawn(
-    process.execPath,
-    [tsxEntry, bootstrapScript, String(serverPort)],
-    {
-      stdio: ["ignore", "pipe", "inherit"],
-      env: process.env,
-      cwd: repoRoot,
-    },
-  );
-
-  let stdout = "";
-  child.stdout?.on("data", (chunk: Buffer) => {
-    const text = chunk.toString("utf8");
-    stdout += text;
-    process.stdout.write(text);
-  });
-
-  const exitCode = await new Promise<number>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("exit", (code) => resolve(code ?? 1));
-  });
-  if (exitCode !== 0) {
-    throw new Error(`ngrok bootstrap failed with exit code ${exitCode}`);
-  }
-
-  const match = stdout.match(/\[paperclip\] ngrok: (https:\/\/[^\s]+)/);
-  if (!match?.[1]) {
-    throw new Error("ngrok bootstrap did not report a public URL");
-  }
-
-  ngrokPublicUrl = match[1].replace(/\/$/, "");
-  env.PAPERCLIP_PUBLIC_URL = ngrokPublicUrl;
-  env.PAPERCLIP_GITHUB_WEBHOOK_URL = ngrokPublicUrl;
-  env.PAPERCLIP_API_URL = ngrokPublicUrl;
-}
-
-async function syncNgrokGitHubAfterBoot() {
-  if (!wantNgrok || !ngrokPublicUrl) return;
-  await waitForDevHealth();
-  const bootstrapScript = path.join(repoRoot, "scripts/ngrok-dev-bootstrap.ts");
-  const tsxEntry = path.join(repoRoot, "cli/node_modules/tsx/dist/cli.mjs");
-  const child = spawn(
-    process.execPath,
-    [tsxEntry, bootstrapScript, "sync", ngrokPublicUrl],
-    { stdio: "inherit", env: process.env, cwd: repoRoot },
-  );
-  const exitCode = await new Promise<number>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("exit", (code) => resolve(code ?? 1));
-  });
-  if (exitCode !== 0) {
-    throw new Error(`ngrok GitHub sync failed with exit code ${exitCode}`);
-  }
-}
-
 async function getDevHealthPayload() {
   const response = await fetch(`http://127.0.0.1:${serverPort}/api/health`, {
     headers: devServerStatusToken ? { [devServerStatusTokenHeader]: devServerStatusToken } : undefined,
@@ -743,11 +675,6 @@ async function shutdown(signal: NodeJS.Signals) {
   clearDevIntervals();
   clearDevServerStatus();
   await removeLocalServiceRegistryRecord(devService.serviceKey);
-  try {
-    execFileSync("sh", ["-c", "pkill -f 'ngrok http'"], { stdio: "ignore" });
-  } catch {
-    /* ignore */
-  }
 
   if (!child) {
     exitForSignal(signal);
@@ -772,19 +699,7 @@ process.on("SIGTERM", () => {
 });
 
 await maybePreflightMigrations();
-if (wantNgrok) {
-  await bootstrapNgrokDev();
-}
 await startServerChild();
-if (wantNgrok) {
-  try {
-    await syncNgrokGitHubAfterBoot();
-  } catch (error) {
-    console.warn(
-      `[paperclip] ngrok GitHub sync skipped: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-}
 installDevIntervals();
 
 if (mode === "watch") {

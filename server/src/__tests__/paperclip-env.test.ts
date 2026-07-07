@@ -29,15 +29,28 @@ afterEach(() => {
 });
 
 describe("buildPaperclipEnv", () => {
-  it("prefers an explicit PAPERCLIP_RUNTIME_API_URL", () => {
+  it("prefers PAPERCLIP_API_URL over PAPERCLIP_RUNTIME_API_URL for adapter callbacks", () => {
+    process.env.PAPERCLIP_RUNTIME_API_URL = "http://127.0.0.1:3100";
+    process.env.PAPERCLIP_API_URL = "https://example.ngrok-free.app";
+    process.env.PAPERCLIP_LISTEN_HOST = "127.0.0.1";
+    process.env.PAPERCLIP_LISTEN_PORT = "3101";
+
+    const env = buildPaperclipEnv({ id: "agent-1", companyId: "company-1" });
+
+    expect(env.PAPERCLIP_API_URL).toBe("https://example.ngrok-free.app");
+    expect(env.PAPERCLIP_RUNTIME_API_URL).toBe("http://127.0.0.1:3100");
+  });
+
+  it("falls back to PAPERCLIP_RUNTIME_API_URL when no public URL is configured", () => {
     process.env.PAPERCLIP_RUNTIME_API_URL = "http://203.0.113.42:3102";
-    process.env.PAPERCLIP_API_URL = "http://localhost:4100";
+    delete process.env.PAPERCLIP_API_URL;
     process.env.PAPERCLIP_LISTEN_HOST = "127.0.0.1";
     process.env.PAPERCLIP_LISTEN_PORT = "3101";
 
     const env = buildPaperclipEnv({ id: "agent-1", companyId: "company-1" });
 
     expect(env.PAPERCLIP_API_URL).toBe("http://203.0.113.42:3102");
+    expect(env.PAPERCLIP_RUNTIME_API_URL).toBeUndefined();
   });
 
   it("falls back to PAPERCLIP_API_URL when no runtime URL is configured", () => {

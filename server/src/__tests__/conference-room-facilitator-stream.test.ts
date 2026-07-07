@@ -51,4 +51,17 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("github: connected");
     expect(prompt).toContain("Do not ask humans to run curl");
   });
+
+  it("injects relevant company knowledge into the system prompt", () => {
+    const knowledge = [
+      "Relevant Company Knowledge (indexed wiki — cite `path` when using facts below):",
+      "- path: wiki/concepts/knowledge-base.md",
+      "  heading: Knowledge Base",
+      "  excerpt: Hosted migration uses wiki_chunks.",
+    ].join("\n");
+    const prompt = buildFacilitatorSystemPrompt("Conference Room", undefined, knowledge);
+    expect(prompt).toContain("Relevant Company Knowledge");
+    expect(prompt).toContain("wiki/concepts/knowledge-base.md");
+    expect(prompt).toContain("cite the `path`");
+  });
 });

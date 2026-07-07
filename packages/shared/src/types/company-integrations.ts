@@ -117,7 +117,7 @@ export interface IssuedCredentialToken {
 
 /** Non-secret GitHub App metadata stored in company_integrations.config. */
 export interface GitHubIntegrationConfig {
-  flow?: "manifest" | "manual";
+  flow?: "manifest" | "manual" | "pat";
   phase?: "awaiting_manifest_callback" | "awaiting_install" | "connected";
   appId?: string;
   appSlug?: string;
@@ -158,6 +158,26 @@ export interface GitHubInstallCompleteResult {
 
 export interface GitHubManualConfigureResult {
   integration: CompanyIntegration;
+}
+
+export interface GitHubPatConfigureResult {
+  integration: CompanyIntegration;
+}
+
+export interface GitHubConnectionTestResult {
+  ok: boolean;
+  flow?: GitHubIntegrationConfig["flow"];
+  accountLogin?: string | null;
+  repositoryCount?: number | null;
+  configuredRepos?: string[];
+  accessibleConfiguredRepos?: string[];
+  scopes?: string[];
+  error?: string;
+}
+
+export interface GitHubConnectionTestInput {
+  token?: string;
+  githubHost?: string;
 }
 
 /** Non-secret Google Drive metadata stored in company_integrations.config. */

@@ -16,6 +16,7 @@ import type {
   CredentialRef,
   CredentialRefAccessLevel,
   CredentialRefPurpose,
+  DeploymentMode,
   GitHubInstallComplete,
   GitHubInstallCompleteResult,
   GitHubIntegrationConfig,
@@ -25,6 +26,10 @@ import type {
   GitHubManifestStartResult,
   GitHubManualConfigure,
   GitHubManualConfigureResult,
+  GitHubPatConfigure,
+  GitHubPatConfigureResult,
+  GitHubConnectionTestResult,
+  GitHubConnectionTestInput,
   GoogleDriveIntegrationConfig,
   GoogleDriveOAuthCallback,
   GoogleDriveOAuthCallbackResult,
@@ -53,9 +58,12 @@ import {
 import type { GoogleDriveOAuthClientConfig } from "../auth/google-drive-oauth.js";
 import {
   createGitHubInstallationAccessToken,
+  GITHUB_PAT_EXTERNAL_REF,
   parseGitHubAppSecretMaterial,
+  parseGitHubPatSecretMaterial,
   verifyGitHubWebhookSignature,
   type GitHubAppSecretMaterial,
+  type GitHubPatSecretMaterial,
 } from "./github-app-auth.js";
 import { gitHubApiBase, ghFetch } from "./github-fetch.js";
 import { secretService } from "./secrets.js";
@@ -86,6 +94,7 @@ export type CompanyIntegrationServiceOptions = {
   publicBaseUrl?: string;
   /** Inject fetch for GitHub API calls (tests). */
   fetchFn?: typeof fetch;
+  deploymentMode?: DeploymentMode;
 };
 
 export type CompanyIntegrationActor = {
@@ -214,6 +223,19 @@ function credentialRefsForIntegration(row: typeof companyIntegrations.$inferSele
     return refs;
   }
 
+  const githubConfig = asGitHubConfig(row);
+  if (githubConfig.flow === "pat") {
+    return [
+      toCredentialRef({
+        id: row.id,
+        provider: row.provider,
+        externalRef: row.externalRef ?? GITHUB_PAT_EXTERNAL_REF,
+        kind: "github_personal_access_token",
+        purpose: "git",
+      }),
+    ];
+  }
+
   return [
     toCredentialRef({
       id: row.id,
@@ -284,6 +306,18 @@ function isLoopbackPublicBaseUrl(baseUrl: string): boolean {
   }
 }
 
+function isLocalTrustedDeploymentMode(deploymentMode?: DeploymentMode): boolean {
+  return deploymentMode === "local_trusted";
+}
+
+function assertGitHubAppConnectAvailable(deploymentMode?: DeploymentMode): void {
+  if (isLocalTrustedDeploymentMode(deploymentMode)) {
+    throw unprocessable(
+      "GitHub App connect is not available in local dev. Use a personal access token (GH_TOKEN) instead.",
+    );
+  }
+}
+
 /**
  * Webhook URL for the GitHub App manifest.
  * GitHub requires a publicly reachable hook URL (rejects localhost).
@@ -310,6 +344,124 @@ function normalizeContentsPermission(
   value: GitHubIntegrationConfig["contentsPermission"] | undefined,
 ): NonNullable<GitHubIntegrationConfig["contentsPermission"]> {
   return value === "write" ? "write" : "read";
+}
+
+function githubAuthHeaders(token: string): HeadersInit {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+}
+
+function parseOAuthScopes(headerValue: string | null): string[] {
+  if (!headerValue?.trim()) return [];
+  return headerValue.split(",").map((scope) => scope.trim()).filter(Boolean);
+}
+
+function parseGitHubOwnerRepo(repo: string): { owner: string; repo: string } | null {
+  const parts = repo.trim().split("/").filter(Boolean);
+  if (parts.length !== 2) return null;
+  return { owner: parts[0]!, repo: parts[1]! };
+}
+
+function githubConnectionErrorMessage(status: number, context: string): string {
+  if (status === 401) {
+    return `GitHub rejected the ${context} credentials (401 Unauthorized). Reconnect the integration.`;
+  }
+  if (status === 403) {
+    return `GitHub denied access during ${context} (403 Forbidden). Check installation scopes or token permissions.`;
+  }
+  if (status === 404) {
+    return `GitHub resource was not found during ${context} (404).`;
+  }
+  return `GitHub returned ${status} during ${context}.`;
+}
+
+async function verifyConfiguredGitHubRepos(
+  apiBase: string,
+  headers: HeadersInit,
+  repos: string[],
+): Promise<string[]> {
+  const accessible: string[] = [];
+  for (const repoValue of repos.slice(0, 5)) {
+    const parsed = parseGitHubOwnerRepo(repoValue);
+    if (!parsed) continue;
+    const response = await ghFetch(`${apiBase}/repos/${parsed.owner}/${parsed.repo}`, { headers });
+    if (response.ok) accessible.push(repoValue);
+  }
+  return accessible;
+}
+
+async function probeGitHubPatToken(input: {
+  token: string;
+  apiBase: string;
+  configuredRepos: string[];
+}): Promise<GitHubConnectionTestResult> {
+  const headers = githubAuthHeaders(input.token);
+  const userResponse = await ghFetch(`${input.apiBase}/user`, { headers });
+  if (!userResponse.ok) {
+    return {
+      ok: false,
+      flow: "pat",
+      configuredRepos: input.configuredRepos,
+      error: githubConnectionErrorMessage(userResponse.status, "personal access token check"),
+    };
+  }
+  const user = (await userResponse.json()) as { login?: string };
+  const scopes = parseOAuthScopes(userResponse.headers.get("x-oauth-scopes"));
+  const accessibleConfiguredRepos = await verifyConfiguredGitHubRepos(
+    input.apiBase,
+    headers,
+    input.configuredRepos,
+  );
+  return {
+    ok: true,
+    flow: "pat",
+    accountLogin: user.login ?? null,
+    configuredRepos: input.configuredRepos,
+    accessibleConfiguredRepos,
+    scopes,
+  };
+}
+
+async function probeGitHubAppToken(input: {
+  token: string;
+  apiBase: string;
+  flow?: GitHubIntegrationConfig["flow"];
+  accountLogin?: string | null;
+  configuredRepos: string[];
+}): Promise<GitHubConnectionTestResult> {
+  const headers = githubAuthHeaders(input.token);
+  const installResponse = await ghFetch(`${input.apiBase}/installation/repositories?per_page=1`, {
+    headers,
+  });
+  if (!installResponse.ok) {
+    return {
+      ok: false,
+      flow: input.flow,
+      accountLogin: input.accountLogin ?? null,
+      configuredRepos: input.configuredRepos,
+      error: githubConnectionErrorMessage(installResponse.status, "installation repository check"),
+    };
+  }
+
+  const installPayload = (await installResponse.json()) as { total_count?: number };
+  const accessibleConfiguredRepos = await verifyConfiguredGitHubRepos(
+    input.apiBase,
+    headers,
+    input.configuredRepos,
+  );
+
+  return {
+    ok: true,
+    flow: input.flow,
+    accountLogin: input.accountLogin ?? null,
+    repositoryCount:
+      typeof installPayload.total_count === "number" ? installPayload.total_count : null,
+    configuredRepos: input.configuredRepos,
+    accessibleConfiguredRepos,
+  };
 }
 
 function buildManifest(input: {
@@ -403,6 +555,45 @@ export function companyIntegrationService(
 ) {
   const secrets = secretService(db);
   const fetchFn = options.fetchFn ?? ghFetch;
+
+  async function resolveGitHubTokenFromIntegrationRow(
+    companyId: string,
+    row: typeof companyIntegrations.$inferSelect,
+  ): Promise<string | null> {
+    if (!row.secretId || row.status !== "connected") return null;
+
+    const config = asGitHubConfig(row);
+    let materialRaw: string;
+    try {
+      materialRaw = await secrets.resolveSecretValue(companyId, row.secretId, "latest");
+    } catch {
+      return null;
+    }
+
+    const patMaterial = parseGitHubPatSecretMaterial(materialRaw);
+    if (patMaterial) {
+      return patMaterial.token;
+    }
+
+    if (config.flow === "pat" || row.externalRef === GITHUB_PAT_EXTERNAL_REF) {
+      return null;
+    }
+
+    if (!row.externalRef) return null;
+
+    const material = parseGitHubAppSecretMaterial(materialRaw);
+    if (!material) return null;
+
+    try {
+      const issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
+        githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
+        fetchFn,
+      });
+      return issued?.token ?? null;
+    } catch {
+      return null;
+    }
+  }
 
   async function getIntegrationOrThrow(companyId: string, integrationId: string) {
     const row = await db
@@ -595,6 +786,44 @@ export function companyIntegrationService(
       clientId: material.clientId,
       clientSecret: material.clientSecret,
     };
+  }
+
+  async function storeGithubPatSecret(
+    companyId: string,
+    integrationId: string,
+    material: GitHubPatSecretMaterial,
+    actor: CompanyIntegrationActor,
+    existingSecretId: string | null,
+  ): Promise<string> {
+    const value = JSON.stringify(material);
+    const actorRef = { userId: actor.userId, agentId: null as string | null };
+    const patName = `github-pat-${integrationId}`;
+    const patKey = `github_pat_${integrationId.replace(/-/g, "").slice(0, 24)}`;
+    const patDescription = "GitHub personal access token for company integration (managed)";
+
+    if (existingSecretId) {
+      await secrets.rotate(existingSecretId, { value }, actorRef);
+      await secrets.update(existingSecretId, {
+        name: patName,
+        key: patKey,
+        description: patDescription,
+      });
+      return existingSecretId;
+    }
+
+    const created = await secrets.create(
+      companyId,
+      {
+        name: patName,
+        key: patKey,
+        provider: "local_encrypted",
+        value,
+        description: patDescription,
+        managedMode: "paperclip_managed",
+      },
+      actorRef,
+    );
+    return created.id;
   }
 
   async function storeGithubAppSecret(
@@ -964,28 +1193,27 @@ export function companyIntegrationService(
         )
         .orderBy(desc(companyIntegrations.updatedAt))
         .then((rows) => rows[0] ?? null);
-      if (!row?.secretId || !row.externalRef) return null;
+      if (!row) return null;
+      return resolveGitHubTokenFromIntegrationRow(companyId, row);
+    },
 
-      const config = asGitHubConfig(row);
-      let materialRaw: string;
-      try {
-        materialRaw = await secrets.resolveSecretValue(companyId, row.secretId, "latest");
-      } catch {
-        return null;
-      }
-
-      const material = parseGitHubAppSecretMaterial(materialRaw);
-      if (!material) return null;
-
-      try {
-        const issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
-          githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
-          fetchFn,
-        });
-        return issued?.token ?? null;
-      } catch {
-        return null;
-      }
+    resolveGitHubInstallationTokenForIntegration: async (
+      companyId: string,
+      integrationId: string,
+    ): Promise<string | null> => {
+      const row = await db
+        .select()
+        .from(companyIntegrations)
+        .where(
+          and(
+            eq(companyIntegrations.companyId, companyId),
+            eq(companyIntegrations.id, integrationId),
+            eq(companyIntegrations.provider, GITHUB_PROVIDER),
+          ),
+        )
+        .then((rows) => rows[0] ?? null);
+      if (!row) return null;
+      return resolveGitHubTokenFromIntegrationRow(companyId, row);
     },
 
     /**
@@ -1052,7 +1280,11 @@ export function companyIntegrationService(
       if (row.status !== "connected") {
         throw unprocessable("Integration is not connected");
       }
-      if (!row.secretId || !row.externalRef) {
+      if (!row.secretId) {
+        throw unprocessable("Integration is not ready for credential issue");
+      }
+      const githubConfig = row.provider === GITHUB_PROVIDER ? asGitHubConfig(row) : null;
+      if (row.provider === GITHUB_PROVIDER && githubConfig?.flow !== "pat" && !row.externalRef) {
         throw unprocessable("Integration is not ready for credential issue");
       }
 
@@ -1110,12 +1342,34 @@ export function companyIntegrationService(
       }
 
       if (row.provider === GITHUB_PROVIDER) {
+        const patMaterial = parseGitHubPatSecretMaterial(materialRaw);
+        if (patMaterial) {
+          const config = asGitHubConfig(row);
+          const contentsPermission = normalizeContentsPermission(config.contentsPermission);
+          if (requestedAccess === "write" && contentsPermission !== "write") {
+            throw forbidden("Write access is not enabled for this integration");
+          }
+          const expiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+          return {
+            token: patMaterial.token,
+            tokenType: "github_pat",
+            expiresAt: expiresAt.toISOString(),
+            scopes: { contents: requestedAccess },
+            provider: row.provider,
+            integrationId: row.id,
+            externalRef: row.externalRef ?? GITHUB_PAT_EXTERNAL_REF,
+          };
+        }
+
         const material = parseGitHubAppSecretMaterial(materialRaw);
         if (!material) {
           throw unprocessable("Integration secret material is invalid");
         }
 
         const config = asGitHubConfig(row);
+        if (!row.externalRef) {
+          throw unprocessable("Integration is not ready for credential issue");
+        }
         let issued;
         try {
           issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
@@ -1185,6 +1439,7 @@ export function companyIntegrationService(
       publicBaseUrlOverride?: string,
     ): Promise<GitHubManifestStartResult> => {
       assertCanManage(actor);
+      assertGitHubAppConnectAvailable(options.deploymentMode);
       const publicBaseUrl = resolvePublicBaseUrl(options, publicBaseUrlOverride);
       const githubHost = normalizeHost(input.githubHost);
       const companyName = await getCompanyName(companyId);
@@ -1426,6 +1681,7 @@ export function companyIntegrationService(
       actor: CompanyIntegrationActor,
     ): Promise<GitHubManualConfigureResult> => {
       assertCanManage(actor);
+      assertGitHubAppConnectAvailable(options.deploymentMode);
 
       const githubHost = normalizeHost(
         input.githubHost ??
@@ -1504,6 +1760,81 @@ export function companyIntegrationService(
         .returning();
 
       const result: GitHubManualConfigureResult = {
+        integration: toPublicIntegration(updated),
+      };
+      assertNoSecretLeak(result);
+      return result;
+    },
+
+    /**
+     * Local dev path: store a GitHub personal access token (GH_TOKEN) for company-scoped git access.
+     */
+    configureGitHubPat: async (
+      companyId: string,
+      input: GitHubPatConfigure,
+      actor: CompanyIntegrationActor,
+    ): Promise<GitHubPatConfigureResult> => {
+      assertCanManage(actor);
+      if (!isLocalTrustedDeploymentMode(options.deploymentMode)) {
+        throw unprocessable(
+          "Personal access token connect is only available in local dev. Use GitHub App connect on hosted Paperclip.",
+        );
+      }
+
+      const githubHost = normalizeHost(input.githubHost ?? DEFAULT_GITHUB_HOST);
+      const existing = await findLatestGithubIntegration(companyId);
+      if (existing?.status === "connected") {
+        throw conflict("GitHub integration is already connected; disconnect before reconnecting");
+      }
+
+      let row: typeof companyIntegrations.$inferSelect;
+      if (existing) {
+        row = existing;
+      } else {
+        const [created] = await db
+          .insert(companyIntegrations)
+          .values({
+            companyId,
+            provider: GITHUB_PROVIDER,
+            status: "disconnected",
+            externalRef: null,
+            secretId: null,
+            config: {},
+          })
+          .returning();
+        row = created;
+      }
+
+      const secretId = await storeGithubPatSecret(
+        companyId,
+        row.id,
+        { type: "github_pat", token: input.token },
+        actor,
+        row.secretId,
+      );
+
+      const nextConfig: GitHubIntegrationConfig = {
+        flow: "pat",
+        phase: "connected",
+        githubHost,
+        apiBaseUrl: gitHubApiBase(githubHost),
+        contentsPermission: normalizeContentsPermission(input.contentsPermission),
+        repos: [],
+      };
+
+      const [updated] = await db
+        .update(companyIntegrations)
+        .set({
+          status: "connected",
+          externalRef: GITHUB_PAT_EXTERNAL_REF,
+          secretId,
+          config: integrationConfigToJson(nextConfig),
+          updatedAt: new Date(),
+        })
+        .where(eq(companyIntegrations.id, row.id))
+        .returning();
+
+      const result: GitHubPatConfigureResult = {
         integration: toPublicIntegration(updated),
       };
       assertNoSecretLeak(result);
@@ -1705,6 +2036,73 @@ export function companyIntegrationService(
       };
       assertNoSecretLeak(result);
       return result;
+    },
+
+    testGitHubConnection: async (
+      companyId: string,
+      actor: CompanyIntegrationActor,
+      input?: GitHubConnectionTestInput,
+    ): Promise<GitHubConnectionTestResult> => {
+      assertCanManage(actor);
+
+      if (input?.token) {
+        if (!isLocalTrustedDeploymentMode(options.deploymentMode)) {
+          throw unprocessable(
+            "Token preview test is only available in local dev. Save the GitHub App connection first on hosted Paperclip.",
+          );
+        }
+        const apiBase = gitHubApiBase(
+          (input.githubHost?.trim() || "github.com").replace(/^https?:\/\//, ""),
+        );
+        return probeGitHubPatToken({
+          token: input.token.trim(),
+          apiBase,
+          configuredRepos: [],
+        });
+      }
+
+      const row = await findLatestGithubIntegration(companyId);
+      if (!row || row.status !== "connected") {
+        return {
+          ok: false,
+          error: "GitHub integration is not connected.",
+        };
+      }
+
+      const config = asGitHubConfig(row);
+      const token = await resolveGitHubTokenFromIntegrationRow(companyId, row);
+      if (!token) {
+        const detail =
+          config.flow === "pat"
+            ? "Could not read the stored personal access token from company Secrets. Try disconnecting and saving the token again."
+            : "Could not mint a GitHub App installation token from the stored app credentials.";
+        return {
+          ok: false,
+          flow: config.flow,
+          configuredRepos: config.repos ?? [],
+          error: detail,
+        };
+      }
+
+      const apiBase =
+        config.apiBaseUrl?.trim() ||
+        gitHubApiBase((config.githubHost?.trim() || "github.com").replace(/^https?:\/\//, ""));
+
+      if (config.flow === "pat") {
+        return probeGitHubPatToken({
+          token,
+          apiBase,
+          configuredRepos: config.repos ?? [],
+        });
+      }
+
+      return probeGitHubAppToken({
+        token,
+        apiBase,
+        flow: config.flow,
+        accountLogin: config.accountLogin ?? null,
+        configuredRepos: config.repos ?? [],
+      });
     },
 
     handleGitHubWebhook: async (input: GitHubWebhookHandleInput): Promise<GitHubWebhookHandleResult> => {

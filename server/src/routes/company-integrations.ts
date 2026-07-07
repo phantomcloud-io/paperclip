@@ -8,11 +8,14 @@ import {
   githubManifestCallbackSchema,
   githubManifestStartSchema,
   githubManualConfigureSchema,
+  githubPatConfigureSchema,
   googleDriveOAuthCallbackSchema,
   googleDriveOAuthStartSchema,
   issueIntegrationCredentialTokenSchema,
   setAgentIntegrationGrantsSchema,
   updateCompanyIntegrationSchema,
+  githubConnectionTestSchema,
+  type DeploymentMode,
 } from "@paperclipai/shared";
 import { validate } from "../middleware/validate.js";
 import {
@@ -99,9 +102,12 @@ async function integrationsSettingsPath(db: Db, companyId: string): Promise<stri
   return "/company/settings/integrations";
 }
 
-export function companyIntegrationRoutes(db: Db) {
+export function companyIntegrationRoutes(
+  db: Db,
+  opts: { deploymentMode?: DeploymentMode } = {},
+) {
   const router = Router();
-  const svc = companyIntegrationService(db);
+  const svc = companyIntegrationService(db, { deploymentMode: opts.deploymentMode });
 
   /** Public GitHub App webhook ingress (signature verified in service layer). */
   router.post("/integrations/github/webhook", async (req, res) => {
@@ -391,6 +397,43 @@ export function companyIntegrationRoutes(db: Db) {
       });
 
       res.status(201).json(result);
+    },
+  );
+
+  router.post(
+    "/companies/:companyId/integrations/github/pat",
+    validate(githubPatConfigureSchema),
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const actor = resolveActor(req, companyId);
+      const result = await svc.configureGitHubPat(companyId, req.body, actor);
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: actor.actorId,
+        action: "company_integration.github_pat_configured",
+        entityType: "company_integration",
+        entityId: result.integration.id,
+        details: {
+          provider: "github",
+          flow: "pat",
+          status: result.integration.status,
+          hasSecretId: Boolean(result.integration.secretId),
+        },
+      });
+
+      res.status(201).json(result);
+    },
+  );
+
+  router.post(
+    "/companies/:companyId/integrations/github/test",
+    validate(githubConnectionTestSchema),
+    async (req, res) => {
+    const companyId = req.params.companyId as string;
+    const actor = resolveActor(req, companyId);
+    res.json(await svc.testGitHubConnection(companyId, actor, req.body));
     },
   );
 

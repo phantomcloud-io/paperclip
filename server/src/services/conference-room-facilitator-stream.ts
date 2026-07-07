@@ -30,6 +30,7 @@ export function loadBoardConciergeSkill(): string {
 export function buildFacilitatorSystemPrompt(
   roomTitle: string,
   companyStateMarkdown?: string,
+  knowledgeMarkdown?: string,
 ): string {
   const parts = [
     loadBoardConciergeSkill(),
@@ -40,6 +41,8 @@ export function buildFacilitatorSystemPrompt(
     "- Reply directly to the latest human message. Do not mention internal issue IDs, PHA-9, or standing issues.",
     "- Answer company status, integration, blocker, and workload questions from Live company state when present.",
     "- Do not ask humans to run curl or inspect APIs for facts already listed in Live company state.",
+    "- When Relevant Company Knowledge is present, use it for wiki/docs facts and cite the `path` (e.g. wiki/...).",
+    "- Do not invent wiki content when knowledge excerpts are empty — say what is missing instead.",
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
     "- If the human @mentions a seated domain advisor by name, do not answer on their behalf or claim they cannot respond here.",
     "  Seated advisors have their own fast reply lane; stay silent or add at most one short bridging sentence.",
@@ -48,6 +51,13 @@ export function buildFacilitatorSystemPrompt(
     '  {"title":"Short task title","description":"What to do","assigneeAgentName":"Repository Engineer","projectName":"Optional project","repoUrl":"https://github.com/org/repo.git","parentIssueIdentifier":"PHA-1015"}',
     "  %%/RECOMMENDATION%%",
     "  Use assigneeAgentName or assigneeRole (e.g. engineer), not assigneeAgentId. Optional: projectName (create/reuse), repoUrl (git workspace for new project), parentIssueIdentifier. Only one block per reply. Do not assign in prose.",
+    "- When durable company knowledge should be recorded (decision, runbook, architecture) and is missing from Relevant Company Knowledge:",
+    "  Say briefly it is worth capturing — do not draft the full wiki page in chat.",
+    "  Append one knowledge_update recommendation (human Accept creates a Wiki Maintainer task):",
+    "  %%RECOMMENDATION%%",
+    '  {"kind":"knowledge_update","title":"Capture decision: short title","description":"What to record and why","assigneeAgentName":"Wiki Maintainer","wikiPath":"wiki/decisions/example.md","entryType":"decision_log","sourceExcerpt":"Short quote from this conversation"}',
+    "  %%/RECOMMENDATION%%",
+    "  entryType: decision_log | concept | runbook | other. Do not call sync or write tools from chat.",
   ];
 
   if (companyStateMarkdown?.trim()) {
@@ -56,6 +66,10 @@ export function buildFacilitatorSystemPrompt(
       "Live company state (authoritative snapshot — prefer this over chat memory):",
       companyStateMarkdown.trim(),
     );
+  }
+
+  if (knowledgeMarkdown?.trim()) {
+    parts.push("", knowledgeMarkdown.trim());
   }
 
   return parts.join("\n");

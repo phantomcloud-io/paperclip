@@ -84,13 +84,17 @@ export async function resolveObserveModeRunMetadata(
   }
 
   let credentialRefs: CredentialRef[] = [];
-  try {
-    credentialRefs = await companyIntegrationService(db).listCredentialRefsForAgent(
-      input.companyId,
-      input.agentId,
-    );
-  } catch {
-    credentialRefs = [];
+  const deploymentMode = process.env.PAPERCLIP_DEPLOYMENT_MODE?.trim();
+  const attachCredentialRefs = deploymentMode === "authenticated";
+  if (attachCredentialRefs) {
+    try {
+      credentialRefs = await companyIntegrationService(db).listCredentialRefsForAgent(
+        input.companyId,
+        input.agentId,
+      );
+    } catch {
+      credentialRefs = [];
+    }
   }
 
   return {

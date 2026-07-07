@@ -162,6 +162,19 @@ function readSnapshotTimestamp(
   return Number.isFinite(parsed.getTime()) ? parsed : null;
 }
 
+function asExecuteRows<T>(result: unknown): T[] {
+  if (Array.isArray(result)) return result as T[];
+  if (
+    result &&
+    typeof result === "object" &&
+    "rows" in result &&
+    Array.isArray((result as { rows?: unknown }).rows)
+  ) {
+    return (result as { rows: T[] }).rows;
+  }
+  return [];
+}
+
 export type CogsMetricsCollector = ReturnType<typeof createCogsMetricsCollector>;
 
 export function createCogsMetricsCollector(db: Db) {
@@ -194,11 +207,11 @@ export function createCogsMetricsCollector(db: Db) {
       FROM agents t GROUP BY company_id
     `);
 
-    for (const row of Array.from(rows) as Array<{
+    for (const row of asExecuteRows<{
       company_id: string;
       table_name: string;
       byte_estimate: string | number;
-    }>) {
+    }>(rows)) {
       setDbBytesGauge({
         companyId: row.company_id,
         table: row.table_name,
@@ -216,11 +229,11 @@ export function createCogsMetricsCollector(db: Db) {
       GROUP BY company_id, split_part(object_key, '/', 2)
     `);
 
-    for (const row of Array.from(rows) as Array<{
+    for (const row of asExecuteRows<{
       company_id: string;
       bucket_prefix: string;
       byte_total: string | number;
-    }>) {
+    }>(rows)) {
       setS3BytesGauge({
         companyId: row.company_id,
         bucketPrefix: row.bucket_prefix || "unknown",
@@ -239,11 +252,11 @@ export function createCogsMetricsCollector(db: Db) {
       GROUP BY company_id, status
     `);
 
-    for (const row of Array.from(rows) as Array<{
+    for (const row of asExecuteRows<{
       company_id: string;
       status: string;
       slot_count: string | number;
-    }>) {
+    }>(rows)) {
       setAgentSlotsGauge({
         companyId: row.company_id,
         status: row.status,
@@ -279,11 +292,11 @@ export function createCogsMetricsCollector(db: Db) {
       return blank;
     };
 
-    for (const row of Array.from(activeRows) as Array<{
+    for (const row of asExecuteRows<{
       company_id: string;
       source_issue_id: string | null;
       active_count: string | number;
-    }>) {
+    }>(activeRows)) {
       const companyId = row.company_id;
       const count = Number(row.active_count ?? 0);
       const bucket = ensure(companyId);
@@ -322,7 +335,9 @@ export function createCogsMetricsCollector(db: Db) {
     collectAll,
     start(intervalMs = 24 * 60 * 60 * 1000) {
       if (interval) return;
-      void collectAll();
+      void collectAll().catch((err) => {
+        console.error("[paperclip] COGS metrics collector failed", err);
+      });
       interval = setInterval(() => {
         void collectAll().catch((err) => {
           console.error("[paperclip] COGS metrics collector failed", err);

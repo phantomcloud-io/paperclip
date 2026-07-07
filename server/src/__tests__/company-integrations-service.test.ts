@@ -431,6 +431,63 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 
+  it("configures GitHub PAT in local_trusted mode and issues credential tokens", async () => {
+    const companyId = await seedCompany();
+    const localSvc = companyIntegrationService(db, {
+      publicBaseUrl: "https://paperclip.test",
+      deploymentMode: "local_trusted",
+      fetchFn: fetchFn as unknown as typeof fetch,
+    });
+
+    const result = await localSvc.configureGitHubPat(
+      companyId,
+      {
+        token: "ghp_test_local_token",
+        contentsPermission: "write",
+      },
+      adminActor(),
+    );
+
+    expect(result.integration.status).toBe("connected");
+    expect(result.integration.config).toMatchObject({
+      flow: "pat",
+      phase: "connected",
+      contentsPermission: "write",
+    });
+    expect(JSON.stringify(result)).not.toMatch(/ghp_test_local_token/);
+
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const tokenResult = await localSvc.issueCredentialToken(
+      companyId,
+      result.integration.id,
+      { purpose: "git", requestedAccess: "write", agentId },
+      { agentId, companyId, runId },
+    );
+    expect(tokenResult.token).toBe("ghp_test_local_token");
+
+    await expect(
+      localSvc.startGitHubManifest(companyId, { flow: "org" }, adminActor()),
+    ).rejects.toMatchObject({ status: 422 });
+
+    fetchFn.mockImplementation(async (url: string | URL) => {
+      const href = typeof url === "string" ? url : url.toString();
+      if (href.endsWith("/user")) {
+        return new Response(JSON.stringify({ login: "local-dev" }), {
+          status: 200,
+          headers: { "x-oauth-scopes": "repo, read:user" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const testResult = await localSvc.testGitHubConnection(companyId, adminActor());
+    expect(testResult.ok).toBe(true);
+    expect(testResult.flow).toBe("pat");
+    expect(testResult.accountLogin).toBe("local-dev");
+    expect(testResult.scopes).toEqual(["repo", "read:user"]);
+  });
+
   it("manually configures GitHub App and stores PEM via secrets", async () => {
     const companyId = await seedCompany();
 

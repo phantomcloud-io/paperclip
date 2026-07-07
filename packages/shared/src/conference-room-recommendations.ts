@@ -1,9 +1,19 @@
+export type RoomRecommendationKind = "task" | "knowledge_update";
+
+export type RoomKnowledgeEntryType = "decision_log" | "concept" | "runbook" | "other";
+
 export type RoomRecommendationPayload = {
   title: string;
   description?: string;
+  kind?: RoomRecommendationKind;
   assigneeAgentId?: string;
   assigneeAgentName?: string;
   assigneeRole?: string;
+  /** Suggested wiki path for knowledge_update recommendations. */
+  wikiPath?: string;
+  entryType?: RoomKnowledgeEntryType;
+  /** Short quote from the room — not the full transcript. */
+  sourceExcerpt?: string;
   /** Create or reuse a company project on Accept. */
   projectName?: string;
   /** Git remote for new project primary workspace (optional). */
@@ -11,6 +21,19 @@ export type RoomRecommendationPayload = {
   /** Parent issue identifier, e.g. PHA-1015. */
   parentIssueIdentifier?: string;
 };
+
+export function isKnowledgeUpdateRecommendation(
+  recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
+): boolean {
+  return recommendation?.kind === "knowledge_update";
+}
+
+export function recommendationKindLabel(
+  kind: RoomRecommendationKind | undefined,
+): string {
+  if (kind === "knowledge_update") return "Knowledge update";
+  return "Recommendation";
+}
 
 export type RoomRecommendationRecord = RoomRecommendationPayload & {
   status: "pending" | "accepted" | "dismissed";
@@ -66,15 +89,33 @@ export function parseRoomRecommendation(response: string): {
       typeof parsed.parentIssueIdentifier === "string"
         ? parsed.parentIssueIdentifier.trim()
         : undefined;
+    const kind =
+      parsed.kind === "knowledge_update" || parsed.kind === "task"
+        ? parsed.kind
+        : undefined;
+    const wikiPath = typeof parsed.wikiPath === "string" ? parsed.wikiPath.trim() : undefined;
+    const entryType =
+      parsed.entryType === "decision_log" ||
+      parsed.entryType === "concept" ||
+      parsed.entryType === "runbook" ||
+      parsed.entryType === "other"
+        ? parsed.entryType
+        : undefined;
+    const sourceExcerpt =
+      typeof parsed.sourceExcerpt === "string" ? parsed.sourceExcerpt.trim() : undefined;
 
     return {
       cleanedBody,
       recommendation: {
         title,
         description: description || undefined,
+        kind,
         assigneeAgentId: assigneeAgentId || undefined,
         assigneeAgentName: assigneeAgentName || undefined,
         assigneeRole: assigneeRole || undefined,
+        wikiPath: wikiPath || undefined,
+        entryType,
+        sourceExcerpt: sourceExcerpt || undefined,
         projectName: projectName || undefined,
         repoUrl: repoUrl || undefined,
         parentIssueIdentifier: parentIssueIdentifier || undefined,
@@ -128,13 +169,27 @@ export function readRoomRecommendation(
   if (!title) return null;
   const status =
     row.status === "accepted" || row.status === "dismissed" ? row.status : "pending";
+  const kind =
+    row.kind === "knowledge_update" || row.kind === "task" ? row.kind : undefined;
+  const entryType =
+    row.entryType === "decision_log" ||
+    row.entryType === "concept" ||
+    row.entryType === "runbook" ||
+    row.entryType === "other"
+      ? row.entryType
+      : undefined;
+
   return {
     title,
     description: typeof row.description === "string" ? row.description : undefined,
+    kind,
     assigneeAgentId: typeof row.assigneeAgentId === "string" ? row.assigneeAgentId : undefined,
     assigneeAgentName:
       typeof row.assigneeAgentName === "string" ? row.assigneeAgentName : undefined,
     assigneeRole: typeof row.assigneeRole === "string" ? row.assigneeRole : undefined,
+    wikiPath: typeof row.wikiPath === "string" ? row.wikiPath : undefined,
+    entryType,
+    sourceExcerpt: typeof row.sourceExcerpt === "string" ? row.sourceExcerpt : undefined,
     projectName: typeof row.projectName === "string" ? row.projectName : undefined,
     repoUrl: typeof row.repoUrl === "string" ? row.repoUrl : undefined,
     parentIssueIdentifier:

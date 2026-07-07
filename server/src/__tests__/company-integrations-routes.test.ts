@@ -20,6 +20,8 @@ const mockService = vi.hoisted(() => ({
   completeGitHubManifestCallback: vi.fn(),
   completeGitHubInstall: vi.fn(),
   configureGitHubManual: vi.fn(),
+  configureGitHubPat: vi.fn(),
+  testGitHubConnection: vi.fn(),
   startGoogleDriveOAuth: vi.fn(),
   completeGoogleDriveOAuthCallback: vi.fn(),
   handleGitHubWebhook: vi.fn(),
@@ -350,6 +352,56 @@ describe("company integration routes", () => {
     expect(res.status).toBe(200);
     expect(res.body.integration.status).toBe("connected");
     expect(res.body.integration.config.repos).toEqual(["acme/api"]);
+  });
+
+  it("PAT configure stores token without returning secret material", async () => {
+    mockService.configureGitHubPat.mockResolvedValue({
+      integration: {
+        ...sampleIntegration,
+        externalRef: "pat",
+        config: { flow: "pat", phase: "connected", contentsPermission: "write" },
+        credentialRef: { provider: "github", kind: "github_personal_access_token" },
+      },
+    });
+
+    const res = await request(createApp())
+      .post(`/api/companies/${companyId}/integrations/github/pat`)
+      .send({
+        token: "ghp_test_token_value",
+        contentsPermission: "write",
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.integration.credentialRef.kind).toBe("github_personal_access_token");
+    expect(JSON.stringify(res.body)).not.toMatch(/ghp_test_token_value/);
+    expect(mockLogActivity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: "company_integration.github_pat_configured",
+      }),
+    );
+  });
+
+  it("GitHub test connection returns verification result", async () => {
+    mockService.testGitHubConnection.mockResolvedValue({
+      ok: true,
+      flow: "pat",
+      accountLogin: "local-dev",
+      scopes: ["repo"],
+    });
+
+    const res = await request(createApp())
+      .post(`/api/companies/${companyId}/integrations/github/test`)
+      .send({});
+
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(res.body.accountLogin).toBe("local-dev");
+    expect(mockService.testGitHubConnection).toHaveBeenCalledWith(
+      companyId,
+      expect.objectContaining({ membershipRole: "admin" }),
+      {},
+    );
   });
 
   it("manual configure stores same shape without returning PEM", async () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   agentIntegrationGrants,
   agents,
@@ -43,6 +43,7 @@ describe("isPhantomAgentAdapter", () => {
 describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
   let stopDb: (() => Promise<void>) | null = null;
   let db!: ReturnType<typeof createDb>;
+  const originalDeploymentMode = process.env.PAPERCLIP_DEPLOYMENT_MODE;
 
   beforeAll(async () => {
     const started = await startEmbeddedPostgresTestDatabase("phantom-run-metadata");
@@ -62,7 +63,13 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
   });
 
   afterAll(async () => {
+    if (originalDeploymentMode === undefined) delete process.env.PAPERCLIP_DEPLOYMENT_MODE;
+    else process.env.PAPERCLIP_DEPLOYMENT_MODE = originalDeploymentMode;
     if (stopDb) await stopDb();
+  });
+
+  beforeEach(() => {
+    process.env.PAPERCLIP_DEPLOYMENT_MODE = "authenticated";
   });
 
   async function seedCompany() {
@@ -229,5 +236,30 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
     });
 
     expect(attachment.credentialRefs).toEqual([]);
+  });
+
+  it("omits credentialRefs in local_trusted deployment mode", async () => {
+    process.env.PAPERCLIP_DEPLOYMENT_MODE = "local_trusted";
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const integrationId = randomUUID();
+    await db.insert(companyIntegrations).values({
+      id: integrationId,
+      companyId,
+      provider: "github",
+      status: "connected",
+      externalRef: "987654",
+      secretId: null,
+      config: { phase: "connected", flow: "pat" },
+    });
+
+    const context: Record<string, unknown> = { wakeReason: "timer" };
+    const attachment = await attachObserveModeRunMetadata(db, context, {
+      companyId,
+      agentId,
+    });
+
+    expect(attachment.credentialRefs).toEqual([]);
+    expect(context[PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY]).toBeUndefined();
   });
 });

@@ -23,8 +23,6 @@ interface RunOptions {
   repair?: boolean;
   yes?: boolean;
   bind?: "loopback" | "lan" | "tailnet";
-  /** Start ngrok and set PAPERCLIP_PUBLIC_URL / PAPERCLIP_GITHUB_WEBHOOK_URL for local GitHub App webhooks. */
-  ngrok?: boolean;
 }
 
 interface StartedServer {
@@ -80,79 +78,6 @@ export async function runCommand(opts: RunOptions): Promise<void> {
   if (!config) {
     p.log.error(`No config found at ${configPath}.`);
     process.exit(1);
-  }
-
-  const wantNgrok =
-    opts.ngrok === true ||
-    process.env.PAPERCLIP_NGROK === "1" ||
-    process.env.PAPERCLIP_NGROK === "true";
-
-  if (wantNgrok) {
-    const listenPort = config.server.port ?? 3100;
-    p.log.step(`Starting ngrok tunnel to port ${listenPort}...`);
-    try {
-      const { startNgrokTunnel } = await import("./ngrok-tunnel.js");
-      const { applyNgrokDevEnvironment, formatNgrokDevSyncSummary, syncNgrokDevTargets } = await import(
-        "../lib/ngrok-dev-sync.js"
-      );
-      const tunnel = await startNgrokTunnel(listenPort);
-      applyNgrokDevEnvironment(tunnel.publicUrl);
-      p.log.success(`ngrok public URL: ${pc.cyan(tunnel.publicUrl)}`);
-      p.log.message(
-        pc.dim("GitHub App manifest will use this URL for redirect + webhook callbacks."),
-      );
-
-      const preSync = await syncNgrokDevTargets({
-        publicUrl: tunnel.publicUrl,
-        configPath,
-        log: (message) => p.log.message(pc.dim(message)),
-      });
-      if (preSync.hostnameAdded) {
-        p.log.message(pc.dim("Restart will apply the new allowed hostname after the server boots."));
-      }
-
-      const stopTunnel = () => tunnel.stop();
-      process.once("exit", stopTunnel);
-      process.once("SIGINT", () => {
-        stopTunnel();
-        process.exit(0);
-      });
-      process.once("SIGTERM", () => {
-        stopTunnel();
-        process.exit(0);
-      });
-
-      p.log.step("Starting Paperclip server...");
-      const startedServer = await importServerEntry();
-
-      const postSync = await syncNgrokDevTargets({
-        publicUrl: tunnel.publicUrl,
-        configPath,
-        log: (message) => p.log.message(pc.dim(message)),
-      });
-      for (const line of formatNgrokDevSyncSummary(postSync)) {
-        if (line.startsWith("github: Updated")) {
-          p.log.success(line);
-        } else if (line.startsWith("github:") && postSync.github.failures > 0) {
-          p.log.warn(line);
-        } else {
-          p.log.message(pc.dim(line));
-        }
-      }
-
-      if (shouldGenerateBootstrapInviteAfterStart(config)) {
-        p.log.step("Generating bootstrap CEO invite");
-        await bootstrapCeoInvite({
-          config: configPath,
-          dbUrl: startedServer.databaseUrl,
-          baseUrl: resolveBootstrapInviteBaseUrl(config, startedServer),
-        });
-      }
-      return;
-    } catch (err) {
-      p.log.error(formatError(err));
-      process.exit(1);
-    }
   }
 
   p.log.step("Starting Paperclip server...");

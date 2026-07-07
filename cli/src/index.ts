@@ -131,10 +131,6 @@ const run = program
   .option("--bind <mode>", "On first run, use onboarding reachability preset (loopback, lan, tailnet)")
   .option("--repair", "Attempt automatic repairs during doctor", true)
   .option("--no-repair", "Disable automatic repairs during doctor")
-  .option(
-    "--ngrok",
-    "Start ngrok, sync GitHub App webhooks + allowed hostname for local dev, and set PAPERCLIP_PUBLIC_URL / PAPERCLIP_API_URL",
-  )
   .action(runCommand);
 
 registerRunCommands(run);

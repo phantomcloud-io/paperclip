@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   readRoomRecommendation,
+  recommendationKindLabel,
   resolveSeatedAdvisorMentions,
   splitStreamingFacilitatorContent,
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
@@ -509,9 +510,7 @@ function RoomMessageBubble({
   agentIcon,
   isCurrentUser,
   recommendation,
-  recommendationBusy,
-  onAcceptRecommendation,
-  onDismissRecommendation,
+  onOpenRecommendation,
 }: {
   message: RoomMessage;
   authorLabel: string;
@@ -519,9 +518,7 @@ function RoomMessageBubble({
   agentIcon: string | null;
   isCurrentUser: boolean;
   recommendation: RoomRecommendationRecord | null;
-  recommendationBusy?: boolean;
-  onAcceptRecommendation?: () => void;
-  onDismissRecommendation?: () => void;
+  onOpenRecommendation?: () => void;
 }) {
   const isAgent = message.authorType === "agent";
 
@@ -562,11 +559,9 @@ function RoomMessageBubble({
         >
           <MarkdownBody className={MARKDOWN_CLASS}>{message.body}</MarkdownBody>
           {recommendation ? (
-            <RoomRecommendationCard
+            <RoomRecommendationTeaser
               recommendation={recommendation}
-              busy={recommendationBusy}
-              onAccept={onAcceptRecommendation}
-              onDismiss={onDismissRecommendation}
+              onOpen={onOpenRecommendation}
             />
           ) : null}
         </div>
@@ -606,6 +601,7 @@ function RoomAgentStreamingBubble({
   copyText,
   recommendationLoading,
   streamingRecommendation,
+  onOpenStreamingRecommendation,
 }: {
   authorLabel: string;
   agentIcon: string | null;
@@ -614,6 +610,7 @@ function RoomAgentStreamingBubble({
   copyText?: string;
   recommendationLoading?: boolean;
   streamingRecommendation?: RoomRecommendationPayload | null;
+  onOpenStreamingRecommendation?: () => void;
 }) {
   return (
     <div className="flex flex-col items-start">
@@ -629,14 +626,12 @@ function RoomAgentStreamingBubble({
         ) : (
           <CeoTypingDots />
         )}
-        {recommendationLoading ? <RoomRecommendationLoadingCard /> : null}
-        {streamingRecommendation ? (
-          <RoomRecommendationCard
-            preview
-            recommendation={{
-              ...streamingRecommendation,
-              status: "pending",
-            }}
+        {recommendationLoading ? (
+          <RoomRecommendationTeaser loading />
+        ) : streamingRecommendation ? (
+          <RoomRecommendationTeaser
+            recommendation={{ ...streamingRecommendation, status: "pending" }}
+            onOpen={onOpenStreamingRecommendation}
           />
         ) : null}
       </div>
@@ -653,89 +648,111 @@ function RoomAgentStreamingBubble({
   );
 }
 
-type RoomRecommendationView = RoomRecommendationRecord;
+type RoomRecommendationEntry = {
+  messageId: string;
+  authorLabel: string;
+  agentIcon: string | null;
+  createdAt: RoomMessage["createdAt"];
+  recommendation: RoomRecommendationRecord;
+};
 
-function RoomRecommendationCard({
-  recommendation,
-  onAccept,
-  onDismiss,
-  busy,
-  preview = false,
-}: {
-  recommendation: RoomRecommendationView;
-  onAccept?: () => void;
-  onDismiss?: () => void;
-  busy?: boolean;
-  preview?: boolean;
-}) {
-  if (recommendation.status === "accepted") {
-    return (
-      <div className="mt-2 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
-        <div className="font-medium text-emerald-700 dark:text-emerald-400">Accepted</div>
-        {recommendation.issueIdentifier ? (
-          <div className="text-muted-foreground">→ {recommendation.issueIdentifier}</div>
-        ) : null}
-      </div>
-    );
-  }
-  if (recommendation.status === "dismissed") {
-    return (
-      <div className="mt-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-        Recommendation dismissed
-      </div>
-    );
-  }
+const STREAMING_RECOMMENDATION_MESSAGE_ID = "__streaming__";
 
-  return (
-    <div className="mt-2 rounded-md border border-primary/25 bg-primary/5 px-3 py-2">
-      <div className="mb-1 text-xs font-medium">Recommendation</div>
-      <div className="text-sm font-medium">{recommendation.title}</div>
-      {recommendation.description ? (
-        <div className="mt-1 text-xs text-muted-foreground">{recommendation.description}</div>
-      ) : null}
-      {recommendation.assigneeAgentName ? (
-        <div className="mt-1 text-xs text-muted-foreground">
-          Suggested: {recommendation.assigneeAgentName}
-        </div>
-      ) : null}
-      {preview ? null : (
-        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-          <Button
-            size="sm"
-            className="min-h-11 w-full sm:w-auto"
-            disabled={busy}
-            onClick={onAccept}
-          >
-            Accept
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="min-h-11 w-full sm:w-auto"
-            disabled={busy}
-            onClick={onDismiss}
-          >
-            Dismiss
-          </Button>
-        </div>
-      )}
-    </div>
-  );
+function collectRoomRecommendations(
+  messages: RoomMessage[],
+  authorLabelForMessage: (message: RoomMessage) => string,
+  agentIconForMessage: (message: RoomMessage) => string | null,
+): RoomRecommendationEntry[] {
+  const entries: RoomRecommendationEntry[] = [];
+  for (const message of messages) {
+    if (message.authorType !== "agent") continue;
+    const recommendation = readRoomRecommendation(message.metadata);
+    if (!recommendation) continue;
+    entries.push({
+      messageId: message.id,
+      authorLabel: authorLabelForMessage(message),
+      agentIcon: agentIconForMessage(message),
+      createdAt: message.createdAt,
+      recommendation,
+    });
+  }
+  return entries.sort((left, right) => {
+    const leftPending = left.recommendation.status === "pending" ? 0 : 1;
+    const rightPending = right.recommendation.status === "pending" ? 0 : 1;
+    if (leftPending !== rightPending) return leftPending - rightPending;
+    return String(right.createdAt).localeCompare(String(left.createdAt));
+  });
 }
 
-function RoomRecommendationLoadingCard() {
-  return (
-    <div
-      className="mt-2 rounded-md border border-primary/25 bg-primary/5 px-3 py-2"
-      aria-label="Preparing recommendation"
-    >
-      <div className="mb-2 text-xs font-medium text-muted-foreground">Recommendation</div>
-      <div className="space-y-2">
-        <div className="h-3.5 w-2/3 animate-pulse rounded bg-muted" />
-        <div className="h-3 w-full animate-pulse rounded bg-muted/80" />
-        <div className="h-3 w-4/5 animate-pulse rounded bg-muted/80" />
+function recommendationStatusLabel(status: RoomRecommendationRecord["status"]) {
+  if (status === "accepted") return "Accepted";
+  if (status === "dismissed") return "Dismissed";
+  return "Pending";
+}
+
+function RoomRecommendationTeaser({
+  recommendation,
+  onOpen,
+  loading = false,
+}: {
+  recommendation?: Pick<RoomRecommendationRecord, "title" | "status" | "issueIdentifier" | "kind">;
+  onOpen?: () => void;
+  loading?: boolean;
+}) {
+  if (loading) {
+    return (
+      <div className="mt-2 rounded-md border border-border/70 bg-background/60 px-2.5 py-2 text-xs text-muted-foreground">
+        Preparing recommendation…
       </div>
-    </div>
+    );
+  }
+  if (!recommendation) return null;
+
+  if (recommendation.status === "accepted") {
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        className="mt-2 w-full rounded-md border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 text-left text-xs transition-colors hover:bg-emerald-500/10"
+      >
+        <span className="font-medium text-emerald-700 dark:text-emerald-400">Recommendation accepted</span>
+        {recommendation.issueIdentifier ? (
+          <span className="mt-0.5 block text-muted-foreground">→ {recommendation.issueIdentifier}</span>
+        ) : null}
+        {onOpen ? (
+          <span className="mt-1 block text-[11px] text-primary">View in Proposals</span>
+        ) : null}
+      </button>
+    );
+  }
+
+  if (recommendation.status === "dismissed") {
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        className="mt-2 w-full rounded-md border border-border bg-muted/30 px-2.5 py-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50"
+      >
+        Recommendation dismissed
+        {onOpen ? <span className="mt-1 block text-[11px] text-primary">View in Proposals</span> : null}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="mt-2 w-full rounded-md border border-primary/20 bg-primary/5 px-2.5 py-2 text-left text-xs transition-colors hover:border-primary/35 hover:bg-primary/10"
+    >
+      <span className="font-medium text-foreground">
+        {recommendationKindLabel(recommendation.kind)}
+      </span>
+      <span className="mt-0.5 block line-clamp-2 text-muted-foreground">{recommendation.title}</span>
+      {onOpen ? (
+        <span className="mt-1 block font-medium text-primary">View in Proposals →</span>
+      ) : null}
+    </button>
   );
 }
 
@@ -859,6 +876,191 @@ function ConferenceRoomProposalCard({
         <p className="text-xs text-muted-foreground">No details yet.</p>
       )}
     </button>
+  );
+}
+
+function ConferenceRoomRecommendationListCard({
+  entry,
+  compact,
+  onOpen,
+}: {
+  entry: RoomRecommendationEntry;
+  compact?: boolean;
+  onOpen: (messageId: string) => void;
+}) {
+  const { recommendation } = entry;
+  return (
+    <button
+      type="button"
+      className={cn(
+        "w-full rounded-lg border border-primary/20 bg-primary/5 p-3 text-left transition-colors hover:border-primary/35 hover:bg-primary/10",
+        compact && "min-h-11",
+      )}
+      onClick={() => onOpen(entry.messageId)}
+    >
+      <div className="mb-1 flex items-start justify-between gap-2">
+        <h3 className="text-sm font-medium">{recommendation.title}</h3>
+        <span className="shrink-0 rounded-full border border-primary/25 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-primary">
+          {recommendation.kind === "knowledge_update" ? "KB" : "AI"}
+        </span>
+      </div>
+      {recommendation.description ? (
+        <div className="line-clamp-2 text-xs text-muted-foreground">{recommendation.description}</div>
+      ) : (
+        <p className="text-xs text-muted-foreground">Suggested by {entry.authorLabel}</p>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+        <span>{entry.authorLabel}</span>
+        <span>·</span>
+        <span>{recommendationStatusLabel(recommendation.status)}</span>
+        {recommendation.issueIdentifier ? (
+          <>
+            <span>·</span>
+            <span>{recommendation.issueIdentifier}</span>
+          </>
+        ) : null}
+      </div>
+    </button>
+  );
+}
+
+function knowledgeEntryTypeLabel(entryType: string): string {
+  if (entryType === "decision_log") return "Decision";
+  if (entryType === "concept") return "Concept";
+  if (entryType === "runbook") return "Runbook";
+  return "Other";
+}
+
+function RecommendationMetaRow({
+  label,
+  value,
+  nowrap = false,
+  className,
+}: {
+  label: string;
+  value: string;
+  nowrap?: boolean;
+  className?: string;
+}) {
+  return (
+    <div className={cn("grid min-w-0 grid-cols-[auto_1fr] items-baseline gap-x-3", className)}>
+      <dt className="shrink-0 text-[11px] font-medium leading-snug text-foreground/75">{label}</dt>
+      <dd
+        className={cn(
+          "min-w-0 text-[11px] leading-snug text-muted-foreground",
+          nowrap && "whitespace-nowrap",
+        )}
+      >
+        {value}
+      </dd>
+    </div>
+  );
+}
+
+function ConferenceRoomRecommendationDetail({
+  entry,
+  compact,
+  actionButtonClass,
+  busy,
+  onBack,
+  onAccept,
+  onDismiss,
+}: {
+  entry: RoomRecommendationEntry;
+  compact?: boolean;
+  actionButtonClass: string | undefined;
+  busy: boolean;
+  onBack: () => void;
+  onAccept: () => void;
+  onDismiss: () => void;
+}) {
+  const { recommendation } = entry;
+  const actionLayoutClass = compact ? "flex flex-col gap-2 sm:flex-row sm:flex-wrap" : "flex flex-wrap gap-2";
+  const isPending = recommendation.status === "pending";
+  const isStreamingPreview = entry.messageId === STREAMING_RECOMMENDATION_MESSAGE_ID;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0"
+          onClick={onBack}
+          aria-label="Back to proposals"
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <h2 className="line-clamp-2 text-sm font-semibold">{recommendation.title}</h2>
+        </div>
+      </div>
+
+      <div className="shrink-0 border-b border-border px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-primary">
+            {recommendationKindLabel(recommendation.kind)}
+          </span>
+          <span className="rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+            {recommendationStatusLabel(recommendation.status)}
+          </span>
+        </div>
+        <dl className="mt-2 grid grid-cols-1 gap-y-1.5">
+          <RecommendationMetaRow label="Suggested by" value={entry.authorLabel} />
+          <RecommendationMetaRow label="When" value={formatDateTime(entry.createdAt)} nowrap />
+          {recommendation.entryType ? (
+            <RecommendationMetaRow
+              label="Type"
+              value={knowledgeEntryTypeLabel(recommendation.entryType)}
+            />
+          ) : null}
+          {recommendation.assigneeAgentName ? (
+            <RecommendationMetaRow label="Suggested owner" value={recommendation.assigneeAgentName} />
+          ) : null}
+          {recommendation.issueIdentifier ? (
+            <RecommendationMetaRow label="Issue" value={recommendation.issueIdentifier} />
+          ) : null}
+        </dl>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">Details</h3>
+        {recommendation.description ? (
+          <MarkdownBody className={cn("text-sm leading-relaxed", MARKDOWN_CLASS)}>
+            {recommendation.description}
+          </MarkdownBody>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {recommendation.title}
+          </p>
+        )}
+      </div>
+
+      {isPending && !isStreamingPreview ? (
+        <div className="shrink-0 border-t border-border p-4">
+          <div className={actionLayoutClass}>
+            <Button
+              size="sm"
+              className={actionButtonClass}
+              disabled={busy}
+              onClick={onAccept}
+            >
+              Accept
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className={actionButtonClass}
+              disabled={busy}
+              onClick={onDismiss}
+            >
+              Dismiss
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1026,6 +1228,13 @@ function ConferenceRoomSideRail({
   removingAdvisorId,
   onMentionAdvisor,
   onRemoveAdvisor,
+  recommendations,
+  selectedRecommendationMessageId,
+  onSelectedRecommendationMessageIdChange,
+  onAcceptRecommendation,
+  onDismissRecommendation,
+  recommendationBusy,
+  streamingRecommendationEntry,
   proposals,
   proposalTitle,
   proposalBody,
@@ -1062,6 +1271,13 @@ function ConferenceRoomSideRail({
   removingAdvisorId: string | null;
   onMentionAdvisor: (name: string) => void;
   onRemoveAdvisor: (agentId: string) => void;
+  recommendations: RoomRecommendationEntry[];
+  selectedRecommendationMessageId: string | null;
+  onSelectedRecommendationMessageIdChange: (messageId: string | null) => void;
+  onAcceptRecommendation: (messageId: string) => void;
+  onDismissRecommendation: (messageId: string) => void;
+  recommendationBusy: boolean;
+  streamingRecommendationEntry: RoomRecommendationEntry | null;
   proposals: ProposalWithDecision[];
   proposalTitle: string;
   proposalBody: string;
@@ -1094,6 +1310,9 @@ function ConferenceRoomSideRail({
   const openProposalCount = proposals.filter((proposal) =>
     proposal.status === "open" || proposal.status === "in_approval",
   ).length;
+  const pendingRecommendationCount = recommendations.filter(
+    (entry) => entry.recommendation.status === "pending",
+  ).length;
   const actionButtonClass = compact ? "min-h-11" : undefined;
   const actionLayoutClass = compact ? "flex flex-col gap-2 sm:flex-row sm:flex-wrap" : "flex flex-wrap gap-2";
   const composeInputClass = compact
@@ -1102,6 +1321,40 @@ function ConferenceRoomSideRail({
   const selectedProposal = selectedProposalId
     ? proposals.find((proposal) => proposal.id === selectedProposalId) ?? null
     : null;
+  const selectedRecommendation =
+    selectedRecommendationMessageId === STREAMING_RECOMMENDATION_MESSAGE_ID
+      ? streamingRecommendationEntry
+      : selectedRecommendationMessageId
+        ? recommendations.find((entry) => entry.messageId === selectedRecommendationMessageId) ?? null
+        : null;
+  const recommendationList = streamingRecommendationEntry
+    ? [
+        streamingRecommendationEntry,
+        ...recommendations.filter(
+          (entry) => entry.messageId !== streamingRecommendationEntry.messageId,
+        ),
+      ]
+    : recommendations;
+
+  if (selectedRecommendation) {
+    return (
+      <ConferenceRoomRecommendationDetail
+        entry={selectedRecommendation}
+        compact={compact}
+        actionButtonClass={actionButtonClass}
+        busy={recommendationBusy}
+        onBack={() => onSelectedRecommendationMessageIdChange(null)}
+        onAccept={() => {
+          if (selectedRecommendation.messageId === STREAMING_RECOMMENDATION_MESSAGE_ID) return;
+          onAcceptRecommendation(selectedRecommendation.messageId);
+        }}
+        onDismiss={() => {
+          if (selectedRecommendation.messageId === STREAMING_RECOMMENDATION_MESSAGE_ID) return;
+          onDismissRecommendation(selectedRecommendation.messageId);
+        }}
+      />
+    );
+  }
 
   if (selectedProposal) {
     const createdByLabel =
@@ -1213,12 +1466,21 @@ function ConferenceRoomSideRail({
           <div className="min-w-0">
             <h2 className="text-sm font-semibold">
               Proposals
-              {openProposalCount > 0 ? (
-                <span className="ml-1.5 font-normal text-muted-foreground">({openProposalCount} open)</span>
+              {openProposalCount > 0 || pendingRecommendationCount > 0 ? (
+                <span className="ml-1.5 font-normal text-muted-foreground">
+                  (
+                  {[
+                    openProposalCount > 0 ? `${openProposalCount} open` : null,
+                    pendingRecommendationCount > 0 ? `${pendingRecommendationCount} AI pending` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  )
+                </span>
               ) : null}
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Decision-first governance for this room.
+              AI recommendations and formal governance decisions for this room.
             </p>
           </div>
           <Button
@@ -1228,6 +1490,7 @@ function ConferenceRoomSideRail({
             className={cn("shrink-0", actionButtonClass)}
             disabled={!roomId}
             onClick={() => {
+              onSelectedRecommendationMessageIdChange(null);
               onSelectedProposalIdChange(null);
               onProposalComposeOpenChange(true);
             }}
@@ -1236,20 +1499,35 @@ function ConferenceRoomSideRail({
           </Button>
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-4">
-          {proposals.length === 0 ? (
-            <p className="text-xs text-muted-foreground">No proposals yet.</p>
+          {recommendationList.length === 0 && proposals.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No proposals or recommendations yet.</p>
           ) : (
-            proposals.map((proposal) => (
-              <ConferenceRoomProposalCard
-                key={proposal.id}
-                proposal={proposal}
-                compact={compact}
-                onOpen={(proposalId) => {
-                  onProposalComposeOpenChange(false);
-                  onSelectedProposalIdChange(proposalId);
-                }}
-              />
-            ))
+            <>
+              {recommendationList.map((entry) => (
+                <ConferenceRoomRecommendationListCard
+                  key={entry.messageId}
+                  entry={entry}
+                  compact={compact}
+                  onOpen={(messageId) => {
+                    onProposalComposeOpenChange(false);
+                    onSelectedProposalIdChange(null);
+                    onSelectedRecommendationMessageIdChange(messageId);
+                  }}
+                />
+              ))}
+              {proposals.map((proposal) => (
+                <ConferenceRoomProposalCard
+                  key={proposal.id}
+                  proposal={proposal}
+                  compact={compact}
+                  onOpen={(proposalId) => {
+                    onProposalComposeOpenChange(false);
+                    onSelectedRecommendationMessageIdChange(null);
+                    onSelectedProposalIdChange(proposalId);
+                  }}
+                />
+              ))}
+            </>
           )}
         </div>
       </section>
@@ -1301,6 +1579,9 @@ export function ConferenceRoomMultiplayer() {
   const [proposalBody, setProposalBody] = useState("");
   const [proposalComposeOpen, setProposalComposeOpen] = useState(false);
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [selectedRecommendationMessageId, setSelectedRecommendationMessageId] = useState<string | null>(
+    null,
+  );
   const [advisorStreaming, setAdvisorStreaming] = useState<
     Record<string, { text: string; name: string; inReplyToRoomMessageId: string }>
   >({});
@@ -2146,6 +2427,23 @@ export function ConferenceRoomMultiplayer() {
     [participants, currentUserId, userLabelMap, agentNameById],
   );
 
+  const roomRecommendations = useMemo(
+    () => collectRoomRecommendations(messages, authorLabelForMessage, agentIconForMessage),
+    [messages, authorLabelForMessage, agentIconForMessage],
+  );
+
+  const openRecommendation = useCallback(
+    (messageId: string) => {
+      setSelectedRecommendationMessageId(messageId);
+      setSelectedProposalId(null);
+      setProposalComposeOpen(false);
+      if (compactLayout && canOpenMobileSidebar) {
+        setMobileSideOpen(true);
+      }
+    },
+    [compactLayout, canOpenMobileSidebar],
+  );
+
   const inviteCandidates = useMemo(() => {
     const inRoom = new Set(members.map((member) => member.userId));
     return directoryUsers
@@ -2182,6 +2480,22 @@ export function ConferenceRoomMultiplayer() {
     () => splitStreamingFacilitatorContent(streamingText),
     [streamingText],
   );
+
+  const streamingRecommendationEntry = useMemo((): RoomRecommendationEntry | null => {
+    const payload = streamingFacilitatorContent.streamingRecommendation;
+    if (!payload || !showStreamingCeoBubble) return null;
+    return {
+      messageId: STREAMING_RECOMMENDATION_MESSAGE_ID,
+      authorLabel: "CEO",
+      agentIcon: facilitatorAgentIcon,
+      createdAt: new Date().toISOString(),
+      recommendation: { ...payload, status: "pending" },
+    };
+  }, [
+    streamingFacilitatorContent.streamingRecommendation,
+    showStreamingCeoBubble,
+    facilitatorAgentIcon,
+  ]);
 
   useEffect(() => {
     if (!persistedCeoReply) return;
@@ -2279,9 +2593,9 @@ export function ConferenceRoomMultiplayer() {
                       agentIcon={agentIconForMessage(message)}
                       isCurrentUser={isCurrentUser}
                       recommendation={recommendation}
-                      recommendationBusy={recommendationBusy}
-                      onAcceptRecommendation={() => acceptRecommendation.mutate(message.id)}
-                      onDismissRecommendation={() => dismissRecommendation.mutate(message.id)}
+                      onOpenRecommendation={
+                        recommendation ? () => openRecommendation(message.id) : undefined
+                      }
                     />
                   );
                 })}
@@ -2299,6 +2613,12 @@ export function ConferenceRoomMultiplayer() {
                     recommendationLoading={streamingFacilitatorContent.recommendationLoading}
                     streamingRecommendation={
                       streamingFacilitatorContent.streamingRecommendation
+                    }
+                    onOpenStreamingRecommendation={
+                      streamingFacilitatorContent.streamingRecommendation ||
+                      streamingFacilitatorContent.recommendationLoading
+                        ? () => openRecommendation(STREAMING_RECOMMENDATION_MESSAGE_ID)
+                        : undefined
                     }
                   />
                 ) : null}
@@ -2410,6 +2730,13 @@ export function ConferenceRoomMultiplayer() {
               removingAdvisorId={removingAdvisorId}
               onMentionAdvisor={mentionAdvisorInComposer}
               onRemoveAdvisor={(agentId) => removeAdvisor.mutate(agentId)}
+              recommendations={roomRecommendations}
+              selectedRecommendationMessageId={selectedRecommendationMessageId}
+              onSelectedRecommendationMessageIdChange={setSelectedRecommendationMessageId}
+              onAcceptRecommendation={(messageId) => acceptRecommendation.mutate(messageId)}
+              onDismissRecommendation={(messageId) => dismissRecommendation.mutate(messageId)}
+              recommendationBusy={recommendationBusy}
+              streamingRecommendationEntry={streamingRecommendationEntry}
               proposals={proposals}
               proposalTitle={proposalTitle}
               proposalBody={proposalBody}
@@ -2453,6 +2780,13 @@ export function ConferenceRoomMultiplayer() {
           removingAdvisorId={removingAdvisorId}
           onMentionAdvisor={mentionAdvisorInComposer}
           onRemoveAdvisor={(agentId) => removeAdvisor.mutate(agentId)}
+          recommendations={roomRecommendations}
+          selectedRecommendationMessageId={selectedRecommendationMessageId}
+          onSelectedRecommendationMessageIdChange={setSelectedRecommendationMessageId}
+          onAcceptRecommendation={(messageId) => acceptRecommendation.mutate(messageId)}
+          onDismissRecommendation={(messageId) => dismissRecommendation.mutate(messageId)}
+          recommendationBusy={recommendationBusy}
+          streamingRecommendationEntry={streamingRecommendationEntry}
           proposals={proposals}
           proposalTitle={proposalTitle}
           proposalBody={proposalBody}

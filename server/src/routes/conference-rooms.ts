@@ -36,6 +36,13 @@ import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
+import {
+  buildFacilitatorKnowledgeQuery,
+  formatKnowledgeContextForPrompt,
+  hashKnowledgeQuery,
+  retrieveFacilitatorKnowledge,
+} from "../services/conference-room-knowledge-context.js";
+import { logger } from "../middleware/logger.js";
 import { heartbeatService, type HeartbeatServiceOptions } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { subscribeRoomLiveEvents } from "../services/room-live-events.js";
@@ -313,7 +320,27 @@ export function conferenceRoomRoutes(
 
     const userLabels = await loadRoomUserLabels(db, history);
     const llmMessages = buildFacilitatorLlmMessages(history, ceoAgentId, userLabels);
-    const companyStateMarkdown = await companyStateService(db).snapshotMarkdown(room.companyId);
+    const knowledgeQuery = buildFacilitatorKnowledgeQuery(userMessage.body, room.title);
+    const [companyStateMarkdown, knowledgeResult] = await Promise.all([
+      companyStateService(db).snapshotMarkdown(room.companyId),
+      retrieveFacilitatorKnowledge(db, room.companyId, knowledgeQuery),
+    ]);
+    if (knowledgeQuery.trim()) {
+      logger.info(
+        {
+          companyId: room.companyId,
+          roomId,
+          queryHash: hashKnowledgeQuery(knowledgeQuery),
+          chunkIds: knowledgeResult?.citations.map((item) => item.chunkId) ?? [],
+          indexVersion: knowledgeResult?.indexVersion ?? null,
+          chunkCount: knowledgeResult?.chunks.length ?? 0,
+        },
+        "conference room CEO knowledge retrieval",
+      );
+    }
+    const knowledgeMarkdown = knowledgeResult?.chunks.length
+      ? formatKnowledgeContextForPrompt(knowledgeResult)
+      : undefined;
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -395,7 +422,11 @@ export function conferenceRoomRoutes(
         apiKey: resolvedLlm.apiKey,
         apiBaseUrl: resolvedLlm.apiBaseUrl,
         bedrock: resolvedLlm.bedrock,
-        systemPrompt: buildFacilitatorSystemPrompt(room.title, companyStateMarkdown),
+        systemPrompt: buildFacilitatorSystemPrompt(
+          room.title,
+          companyStateMarkdown,
+          knowledgeMarkdown,
+        ),
         messages: llmMessages,
         signal: abortController.signal,
         onChunk: writeChunk,

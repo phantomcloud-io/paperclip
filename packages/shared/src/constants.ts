@@ -1198,6 +1198,7 @@ export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
 
 export const CREDENTIAL_REF_KINDS = [
   "github_app_installation",
+  "github_personal_access_token",
   "oauth_connection",
   "llm_api_key",
 ] as const;

@@ -83,4 +83,23 @@ describe("conference-room-recommendations", () => {
       recommendationLoading: false,
     });
   });
+
+  it("parses knowledge update recommendation fields", () => {
+    const raw = [
+      "This is worth capturing in the Knowledge Base.",
+      "",
+      "%%RECOMMENDATION%%",
+      '{"kind":"knowledge_update","title":"Capture decision: Path B","description":"Record credential resolver choice","assigneeAgentName":"Wiki Maintainer","wikiPath":"wiki/decisions/path-b.md","entryType":"decision_log","sourceExcerpt":"We chose Path B for hosted."}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    const { recommendation } = parseRoomRecommendation(raw);
+    expect(recommendation).toMatchObject({
+      kind: "knowledge_update",
+      title: "Capture decision: Path B",
+      assigneeAgentName: "Wiki Maintainer",
+      wikiPath: "wiki/decisions/path-b.md",
+      entryType: "decision_log",
+      sourceExcerpt: "We chose Path B for hosted.",
+    });
+  });
 });

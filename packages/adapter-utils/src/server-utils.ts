@@ -1669,11 +1669,17 @@ export function buildPaperclipEnv(agent: { id: string; companyId: string }): Rec
     process.env.PAPERCLIP_LISTEN_HOST ?? process.env.HOST ?? "localhost",
   );
   const runtimePort = process.env.PAPERCLIP_LISTEN_PORT ?? process.env.PORT ?? "3100";
-  const apiUrl =
-    process.env.PAPERCLIP_RUNTIME_API_URL ??
-    process.env.PAPERCLIP_API_URL ??
-    `http://${runtimeHost}:${runtimePort}`;
+  const configuredPublicUrl = process.env.PAPERCLIP_API_URL?.trim();
+  const runtimeApiUrl = process.env.PAPERCLIP_RUNTIME_API_URL?.trim();
+  const fallbackUrl = `http://${runtimeHost}:${runtimePort}`;
+  // Prefer the configured public URL (ngrok/hosted) for adapter env. Cloud adapters such as
+  // Phantom must call back to a reachable Paperclip base URL; loopback runtime URLs are kept
+  // separately for local in-process use when they differ.
+  const apiUrl = configuredPublicUrl || runtimeApiUrl || fallbackUrl;
   vars.PAPERCLIP_API_URL = apiUrl;
+  if (runtimeApiUrl && runtimeApiUrl !== apiUrl) {
+    vars.PAPERCLIP_RUNTIME_API_URL = runtimeApiUrl;
+  }
   return vars;
 }
 

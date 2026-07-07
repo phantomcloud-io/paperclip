@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import {
   Building2,
   CheckCircle2,
@@ -17,11 +18,8 @@ import type {
   GitHubContentsPermission,
   GitHubIntegrationConfig,
 } from "@paperclipai/shared";
-import {
-  companyIntegrationsApi,
-  submitGitHubManifestForm,
-  type GitHubManualConfigureInput,
-} from "@/api/companyIntegrations";
+import { companyIntegrationsApi, submitGitHubManifestForm, type GitHubManualConfigureInput, type GitHubPatConfigureInput } from "@/api/companyIntegrations";
+import { healthApi } from "@/api/health";
 import { ApiError } from "@/api/client";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +32,7 @@ import { useLocation } from "@/lib/router";
 import { queryKeys } from "@/lib/queryKeys";
 import { ConnectMethodCard } from "@/pages/CompanyIntegrationsConnectMethodCard";
 import { GoogleDriveIntegrationCard } from "@/components/GoogleDriveIntegrationCard";
+import { CompanyKnowledgeIntegrationCard } from "@/components/CompanyKnowledgeIntegrationCard";
 
 /** Phantom Agent mark used for GitHub App branding (upload in GitHub App settings). */
 const PHANTOM_AGENT_LOGO_SRC = "/brands/phantom-agent-logo.png";
@@ -117,6 +116,12 @@ export function CompanyIntegrations() {
     clientId: "",
     webhookSecret: "",
   });
+  const [patToken, setPatToken] = useState("");
+  const [githubTestMessage, setGithubTestMessage] = useState<{
+    tone: "success" | "error";
+    title: string;
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     setBreadcrumbs([
@@ -177,6 +182,13 @@ export function CompanyIntegrations() {
     enabled: !!selectedCompanyId,
   });
 
+  const healthQuery = useQuery({
+    queryKey: ["health"],
+    queryFn: () => healthApi.get(),
+  });
+
+  const isLocalDev = healthQuery.data?.deploymentMode !== "authenticated";
+
   const githubIntegration =
     integrationsQuery.data?.find((item) => item.provider === "github") ?? null;
   const googleIntegration =
@@ -215,6 +227,23 @@ export function CompanyIntegrations() {
     },
   });
 
+  const patMutation = useMutation({
+    mutationFn: (input: GitHubPatConfigureInput) =>
+      companyIntegrationsApi.configureGitHubPat(selectedCompanyId!, input),
+    onSuccess: async () => {
+      setPatToken("");
+      await invalidateIntegrations();
+      pushToast({ title: "GitHub token saved", tone: "success" });
+    },
+    onError: (error) => {
+      pushToast({
+        title: "Failed to save GitHub token",
+        body: error instanceof Error ? error.message : "Unknown error",
+        tone: "error",
+      });
+    },
+  });
+
   const manualMutation = useMutation({
     mutationFn: (input: GitHubManualConfigureInput) =>
       companyIntegrationsApi.configureGitHubManual(selectedCompanyId!, input),
@@ -245,6 +274,7 @@ export function CompanyIntegrations() {
     mutationFn: () =>
       companyIntegrationsApi.disconnect(selectedCompanyId!, githubIntegration!.id),
     onSuccess: async () => {
+      setGithubTestMessage(null);
       await invalidateIntegrations();
       pushToast({ title: "GitHub disconnected", tone: "success" });
     },
@@ -256,6 +286,64 @@ export function CompanyIntegrations() {
       });
     },
   });
+
+  const githubTestMutation = useMutation({
+    mutationFn: (input?: { token?: string; githubHost?: string }) =>
+      companyIntegrationsApi.testGitHubConnection(selectedCompanyId!, input),
+    onSuccess: (result) => {
+      if (result.ok) {
+        const details: string[] = [];
+        if (result.accountLogin) {
+          details.push(`Authenticated as ${result.accountLogin}`);
+        }
+        if (result.flow === "pat" && result.scopes && result.scopes.length > 0) {
+          details.push(`Scopes: ${result.scopes.join(", ")}`);
+        }
+        if (typeof result.repositoryCount === "number") {
+          details.push(`Installation can access ${result.repositoryCount} repositories`);
+        }
+        if (result.configuredRepos && result.configuredRepos.length > 0) {
+          const accessible = result.accessibleConfiguredRepos ?? [];
+          details.push(
+            accessible.length > 0
+              ? `Allowlisted repos reachable: ${accessible.join(", ")}`
+              : `None of the configured allowlist repos are reachable yet (${result.configuredRepos.join(", ")})`,
+          );
+        }
+        setGithubTestMessage({
+          tone: "success",
+          title: "GitHub connection verified",
+          text: details.join(" · "),
+        });
+      } else {
+        setGithubTestMessage({
+          tone: "error",
+          title: "GitHub connection failed",
+          text: result.error ?? "Could not verify GitHub credentials.",
+        });
+      }
+    },
+    onError: (error) => {
+      setGithubTestMessage({
+        tone: "error",
+        title: "GitHub connection failed",
+        text: error instanceof Error ? error.message : "Could not verify GitHub credentials.",
+      });
+    },
+  });
+
+  useEffect(() => {
+    setGithubTestMessage(null);
+  }, [patToken, githubHost]);
+
+  function submitPat(event: FormEvent) {
+    event.preventDefault();
+    patMutation.mutate({
+      token: patToken.trim(),
+      githubHost: githubHost.trim() || undefined,
+      contentsPermission,
+    });
+  }
 
   function submitManual(event: FormEvent) {
     event.preventDefault();
@@ -322,9 +410,28 @@ export function CompanyIntegrations() {
                 <Badge variant={status.variant}>{status.label}</Badge>
               </div>
               <p className="text-sm text-muted-foreground">
-                Connect a Paperclip GitHub App (Phantom Agent) so agents can access repositories for
-                this company.
+                {isLocalDev
+                  ? "Local dev uses a GitHub personal access token (GH_TOKEN). Hosted Paperclip uses a company GitHub App."
+                  : "Connect a Paperclip GitHub App (Phantom Agent) so agents can access repositories for this company."}
               </p>
+              {connected && githubConfig.flow === "pat" ? (
+                <p className="text-xs text-muted-foreground">
+                  Connected via personal access token · {contentsPermissionLabel(githubConfig.contentsPermission)}
+                  {githubIntegration?.secretId ? (
+                    <>
+                      {" "}
+                      · token stored in{" "}
+                      <Link
+                        to="../secrets"
+                        className="text-primary underline underline-offset-2"
+                      >
+                        Secrets
+                      </Link>{" "}
+                      (<code className="text-[11px]">github-pat-…</code>)
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
               {connected && githubConfig.appSlug ? (
                 <p className="text-xs text-muted-foreground">
                   App <span className="font-mono">{githubConfig.appSlug}</span>
@@ -380,24 +487,180 @@ export function CompanyIntegrations() {
           </div>
 
           {connected ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => disconnectMutation.mutate()}
-              disabled={disconnectMutation.isPending}
-            >
-              {disconnectMutation.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Unplug className="h-4 w-4" />
-              )}
-              Disconnect
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
+                disabled={githubTestMutation.isPending || disconnectMutation.isPending}
+                onClick={() => githubTestMutation.mutate(undefined)}
+              >
+                {githubTestMutation.isPending ? "Testing…" : "Test connection"}
+              </button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => disconnectMutation.mutate()}
+                disabled={disconnectMutation.isPending || githubTestMutation.isPending}
+              >
+                {disconnectMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Unplug className="h-4 w-4" />
+                )}
+                Disconnect
+              </Button>
+            </div>
           ) : null}
         </div>
 
+        {connected && githubTestMessage ? (
+          githubTestMessage.tone === "error" ? (
+            <div
+              className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
+              role="alert"
+            >
+              <p className="font-medium">{githubTestMessage.title}</p>
+              <p className="mt-1 text-destructive/90">{githubTestMessage.text}</p>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              <span className="font-medium text-foreground/80">{githubTestMessage.title}.</span>{" "}
+              {githubTestMessage.text}
+            </p>
+          )
+        ) : null}
+
         {!connected ? (
           <div className="space-y-6 border-t border-border pt-5">
+            {isLocalDev ? (
+              <>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-medium">Connect with a personal access token</h3>
+                  <p className="text-sm text-muted-foreground">
+                    Paste a GitHub token with repo access. On save, Paperclip stores it as a{" "}
+                    <strong className="font-medium text-foreground/80">managed company secret</strong>{" "}
+                    (search Secrets for <code className="text-xs">github-pat</code> or{" "}
+                    <code className="text-xs">github</code>) — not a manual{" "}
+                    <code className="text-xs">GH_TOKEN</code> entry unless you add that separately for
+                    legacy agent env bindings.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <h3 className="text-sm font-medium">Repository access</h3>
+                    <p className="text-sm text-muted-foreground">
+                      Match the scopes on your token. Read is enough for clone/browse; write is
+                      required for direct push.
+                    </p>
+                  </div>
+                  <div
+                    className="grid gap-3 sm:grid-cols-2"
+                    role="radiogroup"
+                    aria-label="Repository access level"
+                  >
+                    <ConnectMethodCard
+                      selected={contentsPermission === "read"}
+                      icon={Eye}
+                      title="Read only"
+                      description="Token with repo read / metadata scopes."
+                      recommended
+                      onSelect={() => setContentsPermission("read")}
+                    />
+                    <ConnectMethodCard
+                      selected={contentsPermission === "write"}
+                      icon={Pencil}
+                      title="Read & write"
+                      description="Token with repo write scope for direct push."
+                      onSelect={() => setContentsPermission("write")}
+                    />
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={submitPat}
+                  className="space-y-4 rounded-lg border border-border bg-muted/20 p-4"
+                >
+                  <label className="block space-y-1.5 text-sm">
+                    <span className="font-medium">GitHub personal access token</span>
+                    <Input
+                      required
+                      type="password"
+                      value={patToken}
+                      onChange={(event) => setPatToken(event.target.value)}
+                      placeholder="ghp_… or github_pat_…"
+                      autoComplete="off"
+                    />
+                  </label>
+
+                  <details className="group text-sm">
+                    <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                      Advanced: GitHub host
+                    </summary>
+                    <label className="mt-3 block space-y-1.5">
+                      <span className="text-muted-foreground">Host</span>
+                      <Input
+                        value={githubHost}
+                        onChange={(event) => setGithubHost(event.target.value)}
+                        placeholder="github.com"
+                        autoComplete="off"
+                      />
+                    </label>
+                  </details>
+
+                  {githubTestMessage ? (
+                    githubTestMessage.tone === "error" ? (
+                      <div
+                        className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
+                        role="alert"
+                      >
+                        <p className="font-medium">{githubTestMessage.title}</p>
+                        <p className="mt-1 text-destructive/90">{githubTestMessage.text}</p>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        <span className="font-medium text-foreground/80">{githubTestMessage.title}.</span>{" "}
+                        {githubTestMessage.text}
+                      </p>
+                    )
+                  ) : null}
+
+                  <div className="flex justify-end">
+                    <div className="inline-flex flex-nowrap items-center gap-3">
+                      <Button
+                        type="button"
+                        variant="link"
+                        className="h-auto px-0 text-sm font-normal text-muted-foreground hover:text-foreground"
+                        disabled={
+                          githubTestMutation.isPending || patMutation.isPending || !patToken.trim()
+                        }
+                        onClick={() =>
+                          githubTestMutation.mutate({
+                            token: patToken.trim(),
+                            githubHost: githubHost.trim() || undefined,
+                          })
+                        }
+                      >
+                        {githubTestMutation.isPending ? "Testing…" : "Test connection"}
+                      </Button>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={patMutation.isPending || !patToken.trim()}
+                      >
+                        {patMutation.isPending ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <KeyRound className="h-4 w-4" />
+                        )}
+                        Save GitHub token
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+              </>
+            ) : (
+              <>
             <div className="space-y-1">
               <h3 className="text-sm font-medium">How do you want to connect?</h3>
               <p className="text-sm text-muted-foreground">
@@ -648,9 +911,17 @@ export function CompanyIntegrations() {
                 </Button>
               </form>
             )}
+              </>
+            )}
           </div>
         ) : null}
       </section>
+
+      <CompanyKnowledgeIntegrationCard
+        companyId={selectedCompanyId!}
+        githubIntegration={githubIntegration}
+        githubConnected={connected}
+      />
 
       <GoogleDriveIntegrationCard
         companyId={selectedCompanyId}

@@ -1370,9 +1370,17 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
 
       const title = data.title?.trim() || recommendation.title;
       const description = data.description?.trim() || recommendation.description || title;
+      const effectiveRecommendation =
+        recommendation.kind === "knowledge_update"
+          ? {
+              ...recommendation,
+              assigneeAgentName: recommendation.assigneeAgentName ?? "Wiki Maintainer",
+              assigneeRole: recommendation.assigneeRole ?? "knowledge-maintainer",
+            }
+          : recommendation;
       const assigneeAgentId = await resolveRecommendationAssignee(
         room.companyId,
-        recommendation,
+        effectiveRecommendation,
         data.assigneeAgentId,
       );
       const projectId = await resolveRecommendationProjectId(room.companyId, recommendation);
@@ -1380,6 +1388,24 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         room.companyId,
         recommendation.parentIssueIdentifier,
       );
+      const knowledgeCaptureLines =
+        recommendation.kind === "knowledge_update"
+          ? [
+              "",
+              "## Knowledge capture",
+              ...(recommendation.wikiPath
+                ? [`- Target path: \`${recommendation.wikiPath}\``]
+                : []),
+              ...(recommendation.entryType
+                ? [`- Entry type: ${recommendation.entryType.replace(/_/g, " ")}`]
+                : []),
+              ...(recommendation.sourceExcerpt
+                ? [`- Source excerpt: ${recommendation.sourceExcerpt}`]
+                : []),
+              "- Writer: Wiki Maintainer (git-backed Knowledge Base)",
+              "- After merge: run Knowledge Base sync to refresh the search index",
+            ]
+          : [];
 
       const issue = await issues.create(room.companyId, {
         title,
@@ -1387,10 +1413,11 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           description,
           "",
           "## Origin",
-          `- Conference Room recommendation accepted by ${actor.userId ?? "board"}`,
+          `- Conference Room ${recommendation.kind === "knowledge_update" ? "knowledge update" : "recommendation"} accepted by ${actor.userId ?? "board"}`,
           `- Source message: ${message.id}`,
           ...(projectId ? [`- Project: ${recommendation.projectName ?? projectId}`] : []),
           ...(parentId ? [`- Parent: ${recommendation.parentIssueIdentifier ?? parentId}`] : []),
+          ...knowledgeCaptureLines,
         ].join("\n"),
         status: "todo",
         priority: "high",

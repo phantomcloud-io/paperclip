@@ -132,6 +132,34 @@ export const githubInstallCompleteSchema = z
   })
   .strict();
 
+const githubTokenSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(500)
+  .refine(
+    (value) =>
+      /^(?:ghp_|github_pat_|gho_|ghu_|ghs_|ghr_)/.test(value) || /^glpat-/.test(value),
+    { message: "token must look like a GitHub personal access token (ghp_*, github_pat_*, etc.)" },
+  );
+
+/** Optional PAT preview for local dev test-before-save. */
+export const githubConnectionTestSchema = z
+  .object({
+    token: githubTokenSchema.optional(),
+    githubHost: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict();
+
+/** Local dev path: store a personal access token (GH_TOKEN) instead of a GitHub App. */
+export const githubPatConfigureSchema = z
+  .object({
+    token: githubTokenSchema,
+    githubHost: z.string().trim().min(1).max(200).optional(),
+    contentsPermission: githubContentsPermissionSchema.optional().default("read"),
+  })
+  .strict();
+
 /** Secondary path: manually configure an existing GitHub App / GHES. */
 export const githubManualConfigureSchema = z
   .object({
@@ -185,6 +213,7 @@ export type GitHubManifestStart = z.infer<typeof githubManifestStartSchema>;
 export type GitHubManifestCallback = z.infer<typeof githubManifestCallbackSchema>;
 export type GitHubInstallComplete = z.infer<typeof githubInstallCompleteSchema>;
 export type GitHubManualConfigure = z.infer<typeof githubManualConfigureSchema>;
+export type GitHubPatConfigure = z.infer<typeof githubPatConfigureSchema>;
 export type GoogleDriveOAuthStart = z.infer<typeof googleDriveOAuthStartSchema>;
 export type GoogleDriveOAuthCallback = z.infer<typeof googleDriveOAuthCallbackSchema>;
 /** Input shape for token-issue (requestedAccess optional; defaults to read). */
