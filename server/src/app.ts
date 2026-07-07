@@ -181,7 +181,7 @@ export async function createApp(
     verify: captureRawBody,
   }));
   app.use(httpLogger);
-  app.use("/metrics", metricsRoutes());
+  app.use("/metrics", metricsRoutes(db));
   const privateHostnameGateEnabled = shouldEnablePrivateHostnameGuard({
     deploymentMode: opts.deploymentMode,
     deploymentExposure: opts.deploymentExposure,

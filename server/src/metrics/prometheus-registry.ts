@@ -43,6 +43,10 @@ export class CounterMetric {
     this.values.set(key, (this.values.get(key) ?? 0) + amount);
   }
 
+  set(labels: LabelSet, value: number) {
+    this.values.set(labelKey(labels), Math.max(0, value));
+  }
+
   snapshot(): Array<{ labels: LabelSet; value: number }> {
     return Array.from(this.values.entries()).map(([key, value]) => ({
       labels: labelsFromKey(key),

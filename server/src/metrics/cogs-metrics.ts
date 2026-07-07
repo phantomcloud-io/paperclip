@@ -87,6 +87,21 @@ export function incrementGovernanceEvent(input: {
   });
 }
 
+export function setGovernanceEventsTotal(input: {
+  companyId: string;
+  eventType: GovernanceEventType;
+  total: number;
+}) {
+  if (!isCogsMetricsEnabled()) return;
+  governanceEventsTotal.set(
+    {
+      company_id: input.companyId,
+      event_type: input.eventType,
+    },
+    Math.max(0, input.total),
+  );
+}
+
 export function setDbBytesGauge(input: {
   companyId: string;
   table: string;
@@ -161,6 +176,28 @@ function readSnapshotTimestamp(
   const parsed = new Date(raw);
   return Number.isFinite(parsed.getTime()) ? parsed : null;
 }
+
+function asExecuteRows<T>(result: unknown): T[] {
+  if (Array.isArray(result)) return result as T[];
+  if (
+    result &&
+    typeof result === "object" &&
+    "rows" in result &&
+    Array.isArray((result as { rows?: unknown }).rows)
+  ) {
+    return (result as { rows: T[] }).rows;
+  }
+  return [];
+}
+
+function mapInteractionGovernanceEventType(kind: string): GovernanceEventType {
+  if (kind === "request_confirmation" || kind === "request_checkbox_confirmation") {
+    return "board_confirmation";
+  }
+  return "interaction";
+}
+
+const AGENT_SLOT_STATUSES = ["running", "idle"] as const;
 
 export type CogsMetricsCollector = ReturnType<typeof createCogsMetricsCollector>;
 
@@ -284,11 +321,11 @@ export function createCogsMetricsCollector(db: Db) {
       FROM agents t GROUP BY company_id
     `);
 
-    for (const row of rows.rows as Array<{
+    for (const row of asExecuteRows<{
       company_id: string;
       table_name: string;
       byte_estimate: string | number;
-    }>) {
+    }>(rows)) {
       setDbBytesGauge({
         companyId: row.company_id,
         table: row.table_name,
@@ -306,11 +343,11 @@ export function createCogsMetricsCollector(db: Db) {
       GROUP BY company_id, split_part(object_key, '/', 2)
     `);
 
-    for (const row of rows.rows as Array<{
+    for (const row of asExecuteRows<{
       company_id: string;
       bucket_prefix: string;
       byte_total: string | number;
-    }>) {
+    }>(rows)) {
       setS3BytesGauge({
         companyId: row.company_id,
         bucketPrefix: row.bucket_prefix || "unknown",
@@ -329,16 +366,90 @@ export function createCogsMetricsCollector(db: Db) {
       GROUP BY company_id, status
     `);
 
-    for (const row of rows.rows as Array<{
+    const countsByCompany = new Map<string, Record<(typeof AGENT_SLOT_STATUSES)[number], number>>();
+
+    for (const row of asExecuteRows<{
       company_id: string;
       status: string;
       slot_count: string | number;
-    }>) {
-      setAgentSlotsGauge({
+    }>(rows)) {
+      const companyId = row.company_id;
+      const status = row.status;
+      if (status !== "running" && status !== "idle") continue;
+      const bucket =
+        countsByCompany.get(companyId) ??
+        Object.fromEntries(AGENT_SLOT_STATUSES.map((slotStatus) => [slotStatus, 0])) as Record<
+          (typeof AGENT_SLOT_STATUSES)[number],
+          number
+        >;
+      bucket[status] = Number(row.slot_count ?? 0);
+      countsByCompany.set(companyId, bucket);
+    }
+
+    for (const [companyId, counts] of countsByCompany.entries()) {
+      for (const status of AGENT_SLOT_STATUSES) {
+        setAgentSlotsGauge({
+          companyId,
+          status,
+          count: counts[status] ?? 0,
+        });
+      }
+    }
+  }
+
+  async function collectGovernanceEvents() {
+    const approvalRows = await db.execute(sql`
+      SELECT company_id::text AS company_id,
+             COUNT(*)::bigint AS event_count
+      FROM approvals
+      WHERE status IN ('approved', 'rejected', 'cancelled')
+      GROUP BY company_id
+    `);
+
+    for (const row of asExecuteRows<{
+      company_id: string;
+      event_count: string | number;
+    }>(approvalRows)) {
+      setGovernanceEventsTotal({
         companyId: row.company_id,
-        status: row.status,
-        count: Number(row.slot_count ?? 0),
+        eventType: "approval",
+        total: Number(row.event_count ?? 0),
       });
+    }
+
+    const interactionRows = await db.execute(sql`
+      SELECT company_id::text AS company_id,
+             kind,
+             COUNT(*)::bigint AS event_count
+      FROM issue_thread_interactions
+      WHERE status IN ('accepted', 'rejected', 'responded')
+      GROUP BY company_id, kind
+    `);
+
+    const interactionTotalsByCompany = new Map<
+      string,
+      Partial<Record<GovernanceEventType, number>>
+    >();
+
+    for (const row of asExecuteRows<{
+      company_id: string;
+      kind: string;
+      event_count: string | number;
+    }>(interactionRows)) {
+      const eventType = mapInteractionGovernanceEventType(row.kind);
+      const companyTotals =
+        interactionTotalsByCompany.get(row.company_id) ?? {};
+      companyTotals[eventType] =
+        (companyTotals[eventType] ?? 0) + Number(row.event_count ?? 0);
+      interactionTotalsByCompany.set(row.company_id, companyTotals);
+    }
+
+    for (const [companyId, totalsByType] of interactionTotalsByCompany.entries()) {
+      for (const [eventType, total] of Object.entries(totalsByType) as Array<
+        [GovernanceEventType, number]
+      >) {
+        setGovernanceEventsTotal({ companyId, eventType, total });
+      }
     }
   }
 
@@ -369,11 +480,11 @@ export function createCogsMetricsCollector(db: Db) {
       return blank;
     };
 
-    for (const row of activeRows.rows as Array<{
+    for (const row of asExecuteRows<{
       company_id: string;
       source_issue_id: string | null;
       active_count: string | number;
-    }>) {
+    }>(activeRows)) {
       const companyId = row.company_id;
       const count = Number(row.active_count ?? 0);
       const bucket = ensure(companyId);
@@ -404,6 +515,7 @@ export function createCogsMetricsCollector(db: Db) {
       collectDbBytes(),
       collectS3Bytes(),
       collectAgentSlots(),
+      collectGovernanceEvents(),
       collectOrphanExecutionWorkspaces(),
     ]);
   }
