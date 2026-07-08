@@ -19,14 +19,18 @@ function resolveBridgeCaller(
   if (req.actor.type !== "agent") {
     throw forbidden("Run-scoped agent credential required");
   }
-  assertCompanyAccess(req, req.actor.companyId);
+  const companyId = req.actor.companyId;
+  if (!companyId) {
+    throw unauthorized("Run-scoped agent credential required");
+  }
+  assertCompanyAccess(req, companyId);
   const info = getActorInfo(req);
   if (!info.agentId) {
     throw unauthorized("Run-scoped agent credential required");
   }
   return {
     agentId: info.agentId,
-    companyId: req.actor.companyId,
+    companyId,
     runId: info.runId,
     source: req.actor.source === "agent_jwt" ? "agent_jwt" : "agent_key",
     keyScopeKind: req.actor.keyScope?.kind,

@@ -111,6 +111,7 @@ export interface IssuedCredentialToken {
   scopes: {
     contents?: CredentialRefAccessLevel;
     drive?: CredentialRefAccessLevel;
+    actions?: CredentialRefAccessLevel;
   };
   provider: IntegrationProvider | string;
   integrationId: string;
