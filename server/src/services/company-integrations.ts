@@ -660,6 +660,7 @@ export function companyIntegrationService(
             id: integration.id,
             provider: integration.provider,
             externalRef: integration.externalRef,
+            requestedAccess: integration.provider === "aws" ? "read" : undefined,
           }),
         );
     },

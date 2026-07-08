@@ -16,6 +16,33 @@ const idLikeSchema = z
 
 const repoListSchema = z.array(z.string().trim().min(1).max(500)).max(500);
 
+const awsRoleArnSchema = z
+  .string()
+  .trim()
+  .min(20)
+  .max(500)
+  .regex(/^arn:aws:iam::\d{12}:role\/.+$/, { message: "must be a valid IAM role ARN" });
+
+export const awsIntegrationConfigSchema = z
+  .object({
+    workerPrincipalArn: awsRoleArnSchema.optional(),
+    externalId: z.string().trim().min(1).max(256),
+    region: z.string().trim().min(1).max(32).optional().default("us-east-1"),
+    sessionDurationSeconds: z.number().int().min(900).max(3600).optional().default(3600),
+    sessionTags: z.record(z.string().trim().min(1).max(128), z.string().trim().min(1).max(256)).optional(),
+  })
+  .strict();
+
+export const createAwsIntegrationSchema = z
+  .object({
+    provider: z.literal("aws"),
+    status: z.enum(INTEGRATION_STATUSES).optional().default("connected"),
+    externalRef: awsRoleArnSchema,
+    secretId: z.string().uuid().optional().nullable(),
+    config: awsIntegrationConfigSchema,
+  })
+  .strict();
+
 const pemPrivateKeySchema = z
   .string()
   .trim()
@@ -56,7 +83,16 @@ export const createCompanyIntegrationSchema = z
     secretId: z.string().uuid().optional().nullable(),
     config: z.record(z.string(), z.unknown()).optional().default({}),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.provider !== "aws") return;
+    const parsed = createAwsIntegrationSchema.safeParse(value);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        ctx.addIssue(issue);
+      }
+    }
+  });
 
 export const updateCompanyIntegrationSchema = z
   .object({
@@ -153,6 +189,7 @@ export const githubManualConfigureSchema = z
   .strict();
 
 export type CreateCompanyIntegration = z.infer<typeof createCompanyIntegrationSchema>;
+export type CreateAwsIntegration = z.infer<typeof createAwsIntegrationSchema>;
 export type UpdateCompanyIntegration = z.infer<typeof updateCompanyIntegrationSchema>;
 export type SetAgentIntegrationGrants = z.infer<typeof setAgentIntegrationGrantsSchema>;
 export type GitHubManifestStart = z.infer<typeof githubManifestStartSchema>;

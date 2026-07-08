@@ -14,8 +14,16 @@ describe("credentialRef helpers", () => {
     expect(defaultCredentialRefKind("google_drive")).toBe("oauth_connection");
   });
 
+  it("maps aws to sts_assume_role kind", () => {
+    expect(defaultCredentialRefKind("aws")).toBe("sts_assume_role");
+  });
+
   it("defaults github purpose to git", () => {
     expect(defaultCredentialRefPurpose("github")).toBe("git");
+  });
+
+  it("defaults aws purpose to aws_inventory_readonly", () => {
+    expect(defaultCredentialRefPurpose("aws")).toBe("aws_inventory_readonly");
   });
 
   it("builds credentialRef with purpose and without secret material", () => {

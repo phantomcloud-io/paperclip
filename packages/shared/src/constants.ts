@@ -1145,20 +1145,25 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "instance",
 ] as const;
 
-export const INTEGRATION_PROVIDERS = ["github", "google_drive"] as const;
+export const INTEGRATION_PROVIDERS = ["github", "google_drive", "aws"] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
 export const INTEGRATION_STATUSES = ["connected", "disconnected", "error"] as const;
 export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
 
-export const CREDENTIAL_REF_KINDS = ["github_app_installation", "oauth_connection"] as const;
+export const CREDENTIAL_REF_KINDS = [
+  "github_app_installation",
+  "oauth_connection",
+  "sts_assume_role",
+] as const;
 export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
 
 /**
  * Credential-ref purpose for Path B resolve (business credentials).
  * GitHub install defaults to `git`; `api` is supported for GitHub REST/GraphQL use.
+ * AWS STS inventory integrations emit `aws_inventory_readonly`.
  */
-export const CREDENTIAL_REF_PURPOSES = ["git", "api"] as const;
+export const CREDENTIAL_REF_PURPOSES = ["git", "api", "aws_inventory_readonly"] as const;
 export type CredentialRefPurpose = (typeof CREDENTIAL_REF_PURPOSES)[number];
 
 /** Access level requested when resolving a credentialRef (default: read / least privilege). */

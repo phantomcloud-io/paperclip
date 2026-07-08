@@ -20,7 +20,7 @@ import {
 } from "../services/company-integrations.js";
 import { logActivity } from "../services/activity-log.js";
 import { HttpError, forbidden, unauthorized } from "../errors.js";
-import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
 
 type MembershipLike = {
   companyId: string;
@@ -30,6 +30,29 @@ type MembershipLike = {
 
 function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string): CompanyIntegrationActor {
   assertBoard(req);
+  assertCompanyAccess(req, companyId);
+  const info = getActorInfo(req);
+  const memberships = (req.actor.type === "board" ? req.actor.memberships : null) as
+    | MembershipLike[]
+    | null
+    | undefined;
+  const membership = memberships?.find((item) => item.companyId === companyId) ?? null;
+  const isLocalImplicit = req.actor.type === "board" && req.actor.source === "local_implicit";
+  const isInstanceAdmin = req.actor.type === "board" && req.actor.isInstanceAdmin === true;
+
+  return {
+    actorType: info.actorType === "agent" ? ("agent" as const) : ("user" as const),
+    actorId: info.actorId,
+    userId: info.actorType === "user" ? info.actorId : null,
+    membershipRole: membership?.membershipRole ?? null,
+    isLocalImplicit,
+    isInstanceAdmin,
+  };
+}
+
+/** Read-only integration metadata for board users or run-scoped agents in the same company. */
+function resolveReadActor(req: Parameters<typeof getActorInfo>[0], companyId: string): CompanyIntegrationActor {
+  assertBoardOrAgent(req);
   assertCompanyAccess(req, companyId);
   const info = getActorInfo(req);
   const memberships = (req.actor.type === "board" ? req.actor.memberships : null) as
@@ -102,7 +125,7 @@ export function companyIntegrationRoutes(db: Db) {
 
   router.get("/companies/:companyId/integrations", async (req, res) => {
     const companyId = req.params.companyId as string;
-    resolveActor(req, companyId);
+    resolveReadActor(req, companyId);
     res.json(await svc.list(companyId));
   });
 
@@ -338,7 +361,7 @@ export function companyIntegrationRoutes(db: Db) {
   router.get("/companies/:companyId/integrations/:integrationId", async (req, res) => {
     const companyId = req.params.companyId as string;
     const integrationId = req.params.integrationId as string;
-    resolveActor(req, companyId);
+    resolveReadActor(req, companyId);
     res.json(await svc.get(companyId, integrationId));
   });
 

@@ -959,6 +959,7 @@ export type {
   CompanyIntegration,
   AgentIntegrationGrant,
   GitHubIntegrationConfig,
+  AwsIntegrationConfig,
   GitHubManifestStartResult,
   GitHubManifestCallbackResult,
   GitHubInstallCompleteResult,
@@ -1095,6 +1096,8 @@ export {
 
 export {
   credentialRefSchema,
+  awsIntegrationConfigSchema,
+  createAwsIntegrationSchema,
   createCompanyIntegrationSchema,
   updateCompanyIntegrationSchema,
   setAgentIntegrationGrantsSchema,
@@ -1105,6 +1108,7 @@ export {
   issueIntegrationCredentialTokenSchema,
   knownCredentialRefKindSchema,
   type CreateCompanyIntegration,
+  type CreateAwsIntegration,
   type UpdateCompanyIntegration,
   type SetAgentIntegrationGrants,
   type GitHubManifestStart,

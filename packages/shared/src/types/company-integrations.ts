@@ -59,6 +59,7 @@ export function defaultCredentialRefKind(
 ): CredentialRefKind | string {
   if (provider === "github") return "github_app_installation";
   if (provider === "google_drive") return "oauth_connection";
+  if (provider === "aws") return "sts_assume_role";
   return "oauth_connection";
 }
 
@@ -67,6 +68,7 @@ export function defaultCredentialRefPurpose(
   provider: IntegrationProvider | string,
 ): CredentialRefPurpose | string {
   if (provider === "github") return "git";
+  if (provider === "aws") return "aws_inventory_readonly";
   return "api";
 }
 
@@ -100,6 +102,17 @@ export interface IssuedCredentialToken {
   provider: IntegrationProvider | string;
   integrationId: string;
   externalRef: string | null;
+}
+
+/** Non-secret AWS STS assume-role metadata stored in company_integrations.config. */
+export interface AwsIntegrationConfig {
+  /** Worker principal allowed to assume the inventory role (trust policy reference). */
+  workerPrincipalArn?: string;
+  /** ExternalId required by the role trust policy (typically companyId). */
+  externalId: string;
+  region?: string;
+  sessionDurationSeconds?: number;
+  sessionTags?: Record<string, string>;
 }
 
 /** Non-secret GitHub App metadata stored in company_integrations.config. */
