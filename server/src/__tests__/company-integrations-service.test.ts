@@ -5,6 +5,7 @@ import {
   agents,
   companies,
   companyIntegrations,
+  companyModelProviders,
   companySecrets,
   companySecretVersions,
   createDb,
@@ -15,6 +16,7 @@ import {
   companyIntegrationService,
   githubAppManifestName,
 } from "../services/company-integrations.js";
+import { modelProviderService } from "../services/model-providers.js";
 import type { CompanyIntegrationActor } from "../services/company-integrations.js";
 import { HttpError } from "../errors.js";
 
@@ -53,6 +55,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     fetchFn.mockReset();
     await db.delete(heartbeatRuns);
     await db.delete(agentIntegrationGrants);
+    await db.delete(companyModelProviders);
     await db.delete(companyIntegrations);
     await db.delete(companySecretVersions);
     await db.delete(companySecrets);
@@ -1075,5 +1078,36 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
         { agentId, companyId, runId },
       ),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("issues a Path B llm token for a connected anthropic model provider", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const providers = modelProviderService(db);
+
+    const connected = await providers.connect(
+      companyId,
+      { provider: "anthropic", apiKey: "sk-ant-test-key", isDefault: true },
+      {
+        actorType: "user",
+        actorId: "user-admin",
+        userId: "user-admin",
+        membershipRole: "admin",
+        isLocalImplicit: false,
+      },
+    );
+
+    const issued = await svc.issueCredentialToken(
+      companyId,
+      connected.id,
+      { purpose: "llm", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+
+    expect(issued.provider).toBe("anthropic");
+    expect(issued.tokenType).toBe("llm_api_key");
+    expect(issued.token).toBe("sk-ant-test-key");
+    expect(issued.integrationId).toBe(connected.id);
   });
 });
