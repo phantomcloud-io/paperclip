@@ -7,6 +7,7 @@ import {
   updateModelProviderSchema,
 } from "@paperclipai/shared";
 import { modelProviderService, type ModelProviderActor } from "../services/model-providers.js";
+import { syncPhantomModelProviderPolicyForCompany } from "../services/phantom-model-provider-policy-sync.js";
 import { validate } from "../middleware/validate.js";
 import { logActivity } from "../services/activity-log.js";
 import { notFound } from "../errors.js";
@@ -50,6 +51,14 @@ async function getProviderRow(db: Db, id: string) {
   return row;
 }
 
+async function syncPhantomPolicyBestEffort(db: Db, companyId: string): Promise<void> {
+  try {
+    await syncPhantomModelProviderPolicyForCompany(db, companyId);
+  } catch {
+    // Policy sync is best-effort; connect/disconnect UX must not fail if Phantom is unavailable.
+  }
+}
+
 export function modelProviderRoutes(db: Db) {
   const router = Router();
   const service = modelProviderService(db);
@@ -81,6 +90,7 @@ export function modelProviderRoutes(db: Db) {
           entityId: provider.id,
           details: { provider: provider.provider },
         });
+        await syncPhantomPolicyBestEffort(db, companyId);
         res.status(201).json(provider);
       } catch (err) {
         next(err);
@@ -96,6 +106,7 @@ export function modelProviderRoutes(db: Db) {
         const row = await getProviderRow(db, String(req.params.id));
         const actor = resolveActor(req, row.companyId);
         const provider = await service.update(String(req.params.id), req.body, actor);
+        await syncPhantomPolicyBestEffort(db, row.companyId);
         res.json(provider);
       } catch (err) {
         next(err);
@@ -107,7 +118,9 @@ export function modelProviderRoutes(db: Db) {
     try {
       const row = await getProviderRow(db, String(req.params.id));
       const actor = resolveActor(req, row.companyId);
-      res.json(await service.setDefault(String(req.params.id), actor));
+      const provider = await service.setDefault(String(req.params.id), actor);
+      await syncPhantomPolicyBestEffort(db, row.companyId);
+      res.json(provider);
     } catch (err) {
       next(err);
     }
@@ -118,16 +131,17 @@ export function modelProviderRoutes(db: Db) {
       const row = await getProviderRow(db, String(req.params.id));
       const actor = resolveActor(req, row.companyId);
       const provider = await service.disconnect(String(req.params.id), actor);
-      await logActivity(db, {
-        companyId: row.companyId,
-        actorType: actor.actorType,
-        actorId: actor.actorId,
-        action: "model_provider.disconnected",
-        entityType: "model_provider",
-        entityId: provider.id,
-        details: { provider: provider.provider },
-      });
-      res.json(provider);
+        await logActivity(db, {
+          companyId: row.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          action: "model_provider.disconnected",
+          entityType: "model_provider",
+          entityId: provider.id,
+          details: { provider: provider.provider },
+        });
+        await syncPhantomPolicyBestEffort(db, row.companyId);
+        res.json(provider);
     } catch (err) {
       next(err);
     }
