@@ -179,4 +179,40 @@ else
   echo "Warning: public health check failed (${PUBLIC_HEALTH_URL}); local is healthy."
 fi
 
+
+deploy_monitoring_stack() {
+  local monitoring_compose="deploy/hosted/monitoring/docker-compose.monitoring.yml"
+  if [[ ! -f "$monitoring_compose" ]]; then
+    echo "==> Monitoring compose not found; skipping COGS stack"
+    return 0
+  fi
+  echo "==> Starting COGS monitoring stack (Prometheus + Grafana)"
+  local compose_args=()
+  if [[ -f "$LEGACY_COMPOSE_FILE" ]]; then
+    compose_args=(-f "$LEGACY_COMPOSE_FILE")
+  elif [[ -f "$COMPOSE_FILE" ]]; then
+    compose_args=(-f "$COMPOSE_FILE")
+  fi
+  compose_args+=(-f "$monitoring_compose")
+  docker compose "${compose_args[@]}" up -d prometheus grafana
+
+  echo "==> Verifying Prometheus target paperclip-api"
+  ok=0
+  for _ in $(seq 1 30); do
+    if curl -sf "http://127.0.0.1:${PROMETHEUS_PORT:-9090}/api/v1/targets" \
+      | jq -e '.data.activeTargets[] | select(.labels.job=="paperclip-api" and .health=="up")' >/dev/null 2>&1; then
+      ok=1
+      break
+    fi
+    sleep 2
+  done
+  if [[ "$ok" -eq 1 ]]; then
+    echo "Prometheus target paperclip-api: up"
+  else
+    echo "Warning: Prometheus target paperclip-api not healthy yet (check :9090/targets)"
+  fi
+}
+
+deploy_monitoring_stack
+
 echo "==> Deploy complete"

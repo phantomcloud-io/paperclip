@@ -1,0 +1,29 @@
+groups:
+  - name: paperclip_cogs
+    interval: 5m
+    rules:
+      - record: paperclip:heartbeat_count_24h:sum_by_company
+        expr: sum by (company_id) (increase(paperclip_heartbeat_duration_ms_count[24h]))
+      - record: paperclip:db_bytes_total:sum_by_company
+        expr: sum by (company_id) (paperclip_db_bytes)
+      - record: paperclip:s3_bytes_total:sum_by_company
+        expr: sum by (company_id) (paperclip_s3_bytes)
+      - record: paperclip:orphan_workspaces:sum
+        expr: sum by (company_id) (paperclip_orphan_execution_workspaces{classification="orphan"})
+
+  - name: paperclip_cost_protection
+    rules:
+      - alert: OrphanWorkspacesHigh
+        expr: paperclip_orphan_execution_workspaces{classification="orphan"} > 5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Orphan execution workspaces elevated for {{ $labels.company_id }}
+      - alert: OrphanWorkspacesCritical
+        expr: paperclip_orphan_execution_workspaces{classification="orphan"} > 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Critical orphan workspace count for {{ $labels.company_id }}
