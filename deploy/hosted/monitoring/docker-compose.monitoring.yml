@@ -13,7 +13,7 @@ services:
       - --storage.tsdb.retention.time=30d
       - --web.enable-lifecycle
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     restart: unless-stopped
 
   grafana:
@@ -29,7 +29,7 @@ services:
       - ./grafana-dashboards.yaml:/etc/grafana/provisioning/dashboards/paperclip.yaml:ro
       - ./grafana-dashboard.json:/etc/grafana/dashboards/paperclip-tenant-cogs.json:ro
     ports:
-      - "${GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     depends_on:
       - prometheus
     restart: unless-stopped
