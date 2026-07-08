@@ -1196,13 +1196,14 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "instance",
 ] as const;
 
-export const INTEGRATION_PROVIDERS = ["github", "google"] as const;
+export const INTEGRATION_PROVIDERS = ["github", "google", "aws"] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
 /** Human-readable integration names for UI (provider id stays machine-oriented). */
 export const INTEGRATION_DISPLAY_NAMES: Record<IntegrationProvider, string> = {
   github: "GitHub",
   google: "Google Drive",
+  aws: "AWS",
 };
 
 /** Per-file Drive scope (legacy v1 — superseded by {@link GOOGLE_DRIVE_SCOPE} for company connect). */
@@ -1232,12 +1233,14 @@ export const CREDENTIAL_REF_KINDS = [
   "github_personal_access_token",
   "oauth_connection",
   "llm_api_key",
+  "sts_assume_role",
 ] as const;
 export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
 
 /**
  * Credential-ref purpose for Path B resolve (business credentials).
  * GitHub install defaults to `git`; `api` is supported for GitHub REST/GraphQL use.
+ * AWS STS inventory integrations emit `aws_inventory_readonly`.
  */
 export const CREDENTIAL_REF_PURPOSES = [
   "git",
@@ -1245,6 +1248,7 @@ export const CREDENTIAL_REF_PURPOSES = [
   "llm",
   "drive_read",
   "drive_write",
+  "aws_inventory_readonly",
 ] as const;
 export type CredentialRefPurpose = (typeof CREDENTIAL_REF_PURPOSES)[number];
 

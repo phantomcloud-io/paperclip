@@ -160,6 +160,52 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     expect(listed[0].credentialRef.integrationId).toBe(created.id);
   });
 
+  it("creates AWS STS integrations and emits aws_inventory_readonly credentialRefs", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const roleArn = "arn:aws:iam::611987108860:role/paperclip-phantom-inventory-ro";
+
+    const created = await svc.create(
+      companyId,
+      {
+        provider: "aws",
+        externalRef: roleArn,
+        config: {
+          externalId: companyId,
+          region: "us-east-1",
+          sessionDurationSeconds: 3600,
+          workerPrincipalArn: "arn:aws:iam::611987108860:role/paperclip-worker-execution",
+          sessionTags: {
+            "paperclip:companyId": companyId,
+            "paperclip:purpose": "inventory",
+          },
+        },
+      },
+      adminActor(),
+    );
+
+    expect(created.provider).toBe("aws");
+    expect(created.credentialRef).toEqual({
+      provider: "aws",
+      integrationId: created.id,
+      kind: "sts_assume_role",
+      externalRef: roleArn,
+      purpose: "aws_inventory_readonly",
+    });
+
+    const refs = await svc.listCredentialRefsForAgent(companyId, agentId);
+    expect(refs).toEqual([
+      {
+        provider: "aws",
+        integrationId: created.id,
+        kind: "sts_assume_role",
+        externalRef: roleArn,
+        purpose: "aws_inventory_readonly",
+        requestedAccess: "read",
+      },
+    ]);
+  });
+
   it("rejects create/update/grant for non-admin membership", async () => {
     const companyId = await seedCompany();
 

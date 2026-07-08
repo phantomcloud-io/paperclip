@@ -199,6 +199,18 @@ function normalizeDriveAccess(
 }
 
 function credentialRefsForIntegration(row: typeof companyIntegrations.$inferSelect): CredentialRef[] {
+  if (row.provider === "aws") {
+    return [
+      toCredentialRef({
+        id: row.id,
+        provider: row.provider,
+        externalRef: row.externalRef,
+        purpose: "aws_inventory_readonly",
+        requestedAccess: "read",
+      }),
+    ];
+  }
+
   if (row.provider === GOOGLE_PROVIDER) {
     const refs: CredentialRef[] = [
       toCredentialRef({

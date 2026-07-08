@@ -643,6 +643,7 @@ export type {
   CompanyIntegration,
   AgentIntegrationGrant,
   GitHubIntegrationConfig,
+  AwsIntegrationConfig,
   GitHubManifestStartResult,
   GitHubManifestCallbackResult,
   GitHubInstallCompleteResult,

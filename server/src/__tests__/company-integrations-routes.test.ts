@@ -121,17 +121,51 @@ describe("company integration routes", () => {
     expect(JSON.stringify(res.body)).not.toMatch(/BEGIN RSA PRIVATE KEY|token_value|plaintext/i);
   });
 
-  it("rejects non-board actors", async () => {
+  it("rejects non-board actors on mutating routes", async () => {
     const res = await request(
       createApp({
         type: "agent",
         agentId: "agent-1",
         companyId,
       }),
-    ).get(`/api/companies/${companyId}/integrations`);
+    ).post(`/api/companies/${companyId}/integrations`).send({ provider: "github" });
 
     expect(res.status).toBe(403);
-    expect(mockService.list).not.toHaveBeenCalled();
+    expect(mockService.create).not.toHaveBeenCalled();
+  });
+
+  it("allows agent callers to list integrations read-only", async () => {
+    mockService.list.mockResolvedValue([sampleIntegration]);
+
+    const res = await request(
+      createApp({
+        type: "agent",
+        agentId,
+        companyId,
+        source: "agent_jwt",
+      }),
+    ).get(`/api/companies/${companyId}/integrations`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([sampleIntegration]);
+    expect(mockService.list).toHaveBeenCalledWith(companyId);
+  });
+
+  it("allows agent callers to get a single integration read-only", async () => {
+    mockService.get.mockResolvedValue(sampleIntegration);
+
+    const res = await request(
+      createApp({
+        type: "agent",
+        agentId,
+        companyId,
+        source: "agent_jwt",
+      }),
+    ).get(`/api/companies/${companyId}/integrations/${integrationId}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(sampleIntegration);
+    expect(mockService.get).toHaveBeenCalledWith(companyId, integrationId);
   });
 
   it("rejects cross-company access", async () => {
