@@ -53,8 +53,9 @@ ENV NODE_OPTIONS=--max-old-space-size=2048
 COPY --from=deps /app /app
 COPY . .
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-  pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/server -r run build \
-  && test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1)
+  pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/plugin-llm-wiki --filter @paperclipai/server -r run build \
+  && test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1) \
+  && test -f packages/plugins/plugin-llm-wiki/dist/manifest.js || (echo "ERROR: plugin-llm-wiki build output missing" && exit 1)
 
 # Cached separately from app builds — only rebuilds when CLI package list changes.
 FROM base AS agent-clis

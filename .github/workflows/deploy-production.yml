@@ -44,8 +44,9 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=2048
         run: |
-          pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/server -r run build
+          pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/plugin-llm-wiki --filter @paperclipai/server -r run build
           test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1)
+          test -f packages/plugins/plugin-llm-wiki/dist/manifest.js || (echo "ERROR: plugin-llm-wiki build output missing" && exit 1)
 
   build-and-push:
     name: Build and push to ACR
