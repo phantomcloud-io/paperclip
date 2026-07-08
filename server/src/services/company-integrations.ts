@@ -254,6 +254,7 @@ function buildManifest(input: {
       metadata: "read",
       pull_requests: "write",
       issues: "write",
+      actions: "read",
     },
     default_events: [
       "issues",
