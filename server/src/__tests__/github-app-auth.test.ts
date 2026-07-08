@@ -4,6 +4,7 @@ import {
   createGitHubAppJwt,
   createGitHubInstallationAccessToken,
   parseGitHubAppSecretMaterial,
+  updateGitHubAppDefaultPermissions,
   verifyGitHubWebhookSignature,
 } from "../services/github-app-auth.js";
 
@@ -124,6 +125,29 @@ describe("createGitHubInstallationAccessToken", () => {
     expect(issued?.permissions).toEqual({ contents: "read", metadata: "read" });
   });
 
+  it("requests explicit installation permissions when provided", async () => {
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("https://api.github.com/app/installations/987654/access_tokens");
+      expect(init?.method).toBe("POST");
+      expect(init?.body).toBe(JSON.stringify({ permissions: { actions: "write" } }));
+      return new Response(JSON.stringify({ token: "ghs_install_token_abc" }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const issued = await createGitHubInstallationAccessToken(
+      { appId: "4242", privateKey },
+      "987654",
+      {
+        fetchFn: fetchFn as unknown as typeof fetch,
+        permissions: { actions: "write" },
+      },
+    );
+
+    expect(issued?.token).toBe("ghs_install_token_abc");
+  });
+
   it("returns null when GitHub rejects the exchange", async () => {
     const issued = await createGitHubInstallationAccessToken(
       { appId: "4242", privateKey },
@@ -133,5 +157,45 @@ describe("createGitHubInstallationAccessToken", () => {
       },
     );
     expect(issued).toBeNull();
+  });
+});
+
+describe("updateGitHubAppDefaultPermissions", () => {
+  it("PATCHes /app with merged default_permissions", async () => {
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe("https://api.github.com/app");
+      expect(init?.method).toBe("PATCH");
+      expect(init?.body).toBe(
+        JSON.stringify({
+          default_permissions: {
+            contents: "read",
+            metadata: "read",
+            actions: "write",
+          },
+        }),
+      );
+      return new Response(
+        JSON.stringify({
+          permissions: {
+            contents: "read",
+            metadata: "read",
+            actions: "write",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const permissions = await updateGitHubAppDefaultPermissions(
+      { appId: "4242", privateKey },
+      { contents: "read", metadata: "read", actions: "write" },
+      { fetchFn: fetchFn as unknown as typeof fetch },
+    );
+
+    expect(permissions).toEqual({
+      contents: "read",
+      metadata: "read",
+      actions: "write",
+    });
   });
 });

@@ -58,9 +58,11 @@ import {
 import type { GoogleDriveOAuthClientConfig } from "../auth/google-drive-oauth.js";
 import {
   createGitHubInstallationAccessToken,
+  getGitHubAppDefaultPermissions,
   GITHUB_PAT_EXTERNAL_REF,
   parseGitHubAppSecretMaterial,
   parseGitHubPatSecretMaterial,
+  updateGitHubAppDefaultPermissions,
   verifyGitHubWebhookSignature,
   type GitHubAppSecretMaterial,
   type GitHubPatSecretMaterial,
@@ -72,7 +74,7 @@ const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 const GITHUB_PROVIDER = "github";
 const GOOGLE_PROVIDER = "google";
 const DEFAULT_GITHUB_HOST = "github.com";
-const GITHUB_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["git", "api"]);
+const GITHUB_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["git", "api", "actions"]);
 const GOOGLE_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["drive_read", "drive_write"]);
 const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "scheduled_retry"]);
 /** Runs finished within this window still count as recently active for token issue. */
@@ -254,6 +256,13 @@ function credentialRefsForIntegration(row: typeof companyIntegrations.$inferSele
       provider: row.provider,
       externalRef: row.externalRef,
     }),
+    toCredentialRef({
+      id: row.id,
+      provider: row.provider,
+      externalRef: row.externalRef,
+      purpose: "actions",
+      requestedAccess: "read",
+    }),
   ];
 }
 
@@ -368,6 +377,29 @@ function normalizeContentsPermission(
   value: GitHubIntegrationConfig["contentsPermission"] | undefined,
 ): NonNullable<GitHubIntegrationConfig["contentsPermission"]> {
   return value === "write" ? "write" : "read";
+}
+
+function githubInstallationTokenPermissions(input: {
+  purpose: CredentialRefPurpose;
+  requestedAccess: CredentialRefAccessLevel;
+}): Record<string, string> | undefined {
+  if (input.purpose === "actions") {
+    return { actions: input.requestedAccess };
+  }
+  if (input.purpose === "git" || input.purpose === "api") {
+    return { contents: input.requestedAccess };
+  }
+  return undefined;
+}
+
+function githubIssuedTokenScopes(input: {
+  purpose: CredentialRefPurpose;
+  requestedAccess: CredentialRefAccessLevel;
+}): IssuedCredentialToken["scopes"] {
+  if (input.purpose === "actions") {
+    return { actions: input.requestedAccess };
+  }
+  return { contents: input.requestedAccess };
 }
 
 function githubAuthHeaders(token: string): HeadersInit {
@@ -520,6 +552,7 @@ function buildManifest(input: {
       metadata: "read",
       pull_requests: "write",
       issues: "write",
+      actions: "write",
     },
     default_events: [
       "issues",
@@ -1323,7 +1356,11 @@ export function companyIntegrationService(
           throw unprocessable(`Unsupported purpose for provider: ${input.purpose}`);
         }
         const contentsPermission = normalizeContentsPermission(asGitHubConfig(row).contentsPermission);
-        if (requestedAccess === "write" && contentsPermission !== "write") {
+        if (
+          input.purpose !== "actions" &&
+          requestedAccess === "write" &&
+          contentsPermission !== "write"
+        ) {
           throw forbidden("Write access is not enabled for this integration");
         }
       } else {
@@ -1399,6 +1436,10 @@ export function companyIntegrationService(
           issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
             githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
             fetchFn,
+            permissions: githubInstallationTokenPermissions({
+              purpose: input.purpose,
+              requestedAccess,
+            }),
           });
         } catch {
           issued = null;
@@ -1411,7 +1452,7 @@ export function companyIntegrationService(
           token: issued.token,
           tokenType: "github_installation",
           expiresAt: issued.expiresAt.toISOString(),
-          scopes: { contents: requestedAccess },
+          scopes: githubIssuedTokenScopes({ purpose: input.purpose, requestedAccess }),
           provider: row.provider,
           integrationId: row.id,
           externalRef: row.externalRef,
@@ -2122,6 +2163,83 @@ export function companyIntegrationService(
         accountLogin: config.accountLogin ?? null,
         configuredRepos: config.repos ?? [],
       });
+    },
+
+    /**
+     * Upgrade an existing GitHub App installation to include Actions read/write.
+     * Org owners may need to approve the permission change on the installation.
+     */
+    syncGitHubAppActionsPermissions: async (
+      companyId: string,
+      integrationId: string,
+      actor: CompanyIntegrationActor,
+    ): Promise<{
+      ok: boolean;
+      previousPermissions: Record<string, string>;
+      permissions: Record<string, string>;
+      requiresInstallationApproval: boolean;
+      error?: string;
+    }> => {
+      assertCanManage(actor);
+
+      const row = await getIntegrationOrThrow(companyId, integrationId);
+      if (row.provider !== GITHUB_PROVIDER) {
+        throw unprocessable("Only GitHub integrations support Actions permission sync");
+      }
+      if (row.status !== "connected" || !row.secretId) {
+        throw unprocessable("GitHub integration is not connected");
+      }
+
+      const config = asGitHubConfig(row);
+      if (config.flow === "pat") {
+        throw unprocessable("Personal access token integrations cannot sync GitHub App permissions");
+      }
+
+      let materialRaw: string;
+      try {
+        materialRaw = await secrets.resolveSecretValue(companyId, row.secretId, "latest");
+      } catch {
+        throw unprocessable("Integration secret material is unavailable");
+      }
+
+      const material = parseGitHubAppSecretMaterial(materialRaw);
+      if (!material) {
+        throw unprocessable("Integration secret material is invalid");
+      }
+
+      const githubHost = config.githubHost ?? DEFAULT_GITHUB_HOST;
+      const previousPermissions =
+        (await getGitHubAppDefaultPermissions(material, { githubHost, fetchFn })) ?? {};
+      const contentsPermission = normalizeContentsPermission(config.contentsPermission);
+      const nextPermissions = {
+        ...previousPermissions,
+        contents: previousPermissions.contents ?? contentsPermission,
+        metadata: previousPermissions.metadata ?? "read",
+        pull_requests: previousPermissions.pull_requests ?? "write",
+        issues: previousPermissions.issues ?? "write",
+        actions: "write",
+      };
+
+      const permissions = await updateGitHubAppDefaultPermissions(material, nextPermissions, {
+        githubHost,
+        fetchFn,
+      });
+      if (!permissions) {
+        return {
+          ok: false,
+          previousPermissions,
+          permissions: previousPermissions,
+          requiresInstallationApproval: false,
+          error: "GitHub rejected the app permission update",
+        };
+      }
+
+      return {
+        ok: true,
+        previousPermissions,
+        permissions,
+        requiresInstallationApproval: permissions.actions !== previousPermissions.actions,
+      };
     },
 
     handleGitHubWebhook: async (input: GitHubWebhookHandleInput): Promise<GitHubWebhookHandleResult> => {

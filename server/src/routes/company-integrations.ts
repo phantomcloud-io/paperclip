@@ -461,6 +461,34 @@ export function companyIntegrationRoutes(
   );
 
   router.post(
+    "/companies/:companyId/integrations/:integrationId/github/sync-actions-permissions",
+    async (req, res) => {
+      const companyId = req.params.companyId as string;
+      const integrationId = req.params.integrationId as string;
+      const actor = resolveActor(req, companyId);
+      const result = await svc.syncGitHubAppActionsPermissions(companyId, integrationId, actor);
+
+      await logActivity(db, {
+        companyId,
+        actorType: "user",
+        actorId: actor.actorId,
+        action: "company_integration.github_actions_permissions_synced",
+        entityType: "company_integration",
+        entityId: integrationId,
+        details: {
+          ok: result.ok,
+          requiresInstallationApproval: result.requiresInstallationApproval,
+          previousActionsPermission: result.previousPermissions.actions ?? null,
+          actionsPermission: result.permissions.actions ?? null,
+          error: result.error ?? null,
+        },
+      });
+
+      res.json(result);
+    },
+  );
+
+  router.post(
     "/companies/:companyId/integrations/google/oauth/start",
     validate(googleDriveOAuthStartSchema),
     async (req, res) => {

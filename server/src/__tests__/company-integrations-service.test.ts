@@ -370,8 +370,8 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       metadata: "read",
       pull_requests: "write",
       issues: "write",
+      actions: "write",
     });
-    expect(started.manifest.default_permissions).not.toHaveProperty("actions");
     expect(started.integration.status).toBe("disconnected");
     expect(started.integration.config).toMatchObject({
       contentsPermission: "read",

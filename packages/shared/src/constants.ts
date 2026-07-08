@@ -1240,11 +1240,13 @@ export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
 /**
  * Credential-ref purpose for Path B resolve (business credentials).
  * GitHub install defaults to `git`; `api` is supported for GitHub REST/GraphQL use.
+ * `actions` supports workflow run observability and workflow_dispatch remediation.
  * AWS STS inventory integrations emit `aws_inventory_readonly`.
  */
 export const CREDENTIAL_REF_PURPOSES = [
   "git",
   "api",
+  "actions",
   "llm",
   "drive_read",
   "drive_write",

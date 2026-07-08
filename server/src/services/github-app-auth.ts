@@ -96,6 +96,15 @@ export function createGitHubAppJwt(appId: string, privateKeyPem: string, nowSec 
 export type CreateInstallationAccessTokenOptions = {
   githubHost?: string;
   fetchFn?: typeof fetch;
+  /** Subset of installation permissions to request on the minted token. */
+  permissions?: Record<string, string>;
+};
+
+export type GitHubAppDefaultPermissions = Record<string, string>;
+
+export type UpdateGitHubAppDefaultPermissionsOptions = {
+  githubHost?: string;
+  fetchFn?: typeof fetch;
 };
 
 /** Short-lived GitHub App installation token. Never persist into run metadata. */
@@ -201,6 +210,90 @@ export async function updateGitHubAppWebhookConfig(
   return response.ok;
 }
 
+/**
+ * Read the GitHub App default_permissions (JWT auth).
+ */
+export async function getGitHubAppDefaultPermissions(
+  material: Pick<GitHubAppSecretMaterial, "appId" | "privateKey">,
+  options: UpdateGitHubAppDefaultPermissionsOptions = {},
+): Promise<GitHubAppDefaultPermissions | null> {
+  const githubHost = options.githubHost?.trim() || "github.com";
+  const fetchFn = options.fetchFn ?? fetch;
+  const jwt = createGitHubAppJwt(material.appId, material.privateKey);
+  const url = `${gitHubApiBase(githubHost)}/app`;
+
+  const response = await fetchFn(url, {
+    method: "GET",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${jwt}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "paperclip-github-app-auth",
+    },
+  });
+
+  if (!response.ok) return null;
+
+  try {
+    const body = (await response.json()) as { permissions?: unknown };
+    const permissions: GitHubAppDefaultPermissions = {};
+    if (body.permissions && typeof body.permissions === "object" && !Array.isArray(body.permissions)) {
+      for (const [key, value] of Object.entries(body.permissions as Record<string, unknown>)) {
+        if (typeof value === "string" && value.trim().length > 0) {
+          permissions[key] = value.trim();
+        }
+      }
+    }
+    return permissions;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Merge and PATCH GitHub App default_permissions (JWT auth).
+ * Existing installations may require org approval before new scopes take effect.
+ */
+export async function updateGitHubAppDefaultPermissions(
+  material: Pick<GitHubAppSecretMaterial, "appId" | "privateKey">,
+  defaultPermissions: GitHubAppDefaultPermissions,
+  options: UpdateGitHubAppDefaultPermissionsOptions = {},
+): Promise<GitHubAppDefaultPermissions | null> {
+  const githubHost = options.githubHost?.trim() || "github.com";
+  const fetchFn = options.fetchFn ?? fetch;
+  const jwt = createGitHubAppJwt(material.appId, material.privateKey);
+  const url = `${gitHubApiBase(githubHost)}/app`;
+
+  const response = await fetchFn(url, {
+    method: "PATCH",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${jwt}`,
+      "Content-Type": "application/json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "paperclip-github-app-auth",
+    },
+    body: JSON.stringify({ default_permissions: defaultPermissions }),
+  });
+
+  if (!response.ok) return null;
+
+  try {
+    const body = (await response.json()) as { permissions?: unknown };
+    const permissions: GitHubAppDefaultPermissions = {};
+    if (body.permissions && typeof body.permissions === "object" && !Array.isArray(body.permissions)) {
+      for (const [key, value] of Object.entries(body.permissions as Record<string, unknown>)) {
+        if (typeof value === "string" && value.trim().length > 0) {
+          permissions[key] = value.trim();
+        }
+      }
+    }
+    return permissions;
+  } catch {
+    return null;
+  }
+}
+
 export async function createGitHubInstallationAccessToken(
   material: Pick<GitHubAppSecretMaterial, "appId" | "privateKey">,
   installationId: string,
@@ -214,7 +307,7 @@ export async function createGitHubInstallationAccessToken(
   const jwt = createGitHubAppJwt(material.appId, material.privateKey);
   const url = `${gitHubApiBase(githubHost)}/app/installations/${encodeURIComponent(installation)}/access_tokens`;
 
-  const response = await fetchFn(url, {
+  const init: RequestInit = {
     method: "POST",
     headers: {
       Accept: "application/vnd.github+json",
@@ -222,7 +315,16 @@ export async function createGitHubInstallationAccessToken(
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": "paperclip-github-app-auth",
     },
-  });
+  };
+  if (options.permissions && Object.keys(options.permissions).length > 0) {
+    init.headers = {
+      ...init.headers,
+      "Content-Type": "application/json",
+    };
+    init.body = JSON.stringify({ permissions: options.permissions });
+  }
+
+  const response = await fetchFn(url, init);
 
   if (!response.ok) return null;
 
