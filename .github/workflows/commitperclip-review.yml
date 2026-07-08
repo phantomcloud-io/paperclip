@@ -1,11 +1,9 @@
 name: commitperclip PR Review
 
+# Disabled: commitperclip GitHub App (COMMITPERCLIP_KEY) is not configured for this fork.
+# Re-enable after installing a GitHub App and setting secrets.COMMITPERCLIP_KEY.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
-
-# Always runs from base branch context — never executes PR code.
-# pull_request_target gives access to secrets for untrusted fork PRs.
+  workflow_dispatch:
 
 permissions:
   pull-requests: write
