@@ -1,0 +1,11 @@
+apiVersion: 1
+providers:
+  - name: paperclip-cogs
+    orgId: 1
+    folder: Hosted Paperclip
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards
