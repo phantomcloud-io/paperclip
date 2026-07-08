@@ -1,0 +1,151 @@
+import { Router } from "express";
+import { eq } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import { companyModelProviders } from "@paperclipai/db";
+import {
+  connectModelProviderSchema,
+  updateModelProviderSchema,
+} from "@paperclipai/shared";
+import { modelProviderService, type ModelProviderActor } from "../services/model-providers.js";
+import { syncPhantomModelProviderPolicyForCompany } from "../services/phantom-model-provider-policy-sync.js";
+import { validate } from "../middleware/validate.js";
+import { logActivity } from "../services/activity-log.js";
+import { notFound } from "../errors.js";
+import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+
+type MembershipLike = {
+  companyId: string;
+  membershipRole?: string | null;
+  status?: string;
+};
+
+function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string): ModelProviderActor {
+  assertBoard(req);
+  assertCompanyAccess(req, companyId);
+  const info = getActorInfo(req);
+  const memberships = (req.actor.type === "board" ? req.actor.memberships : null) as
+    | MembershipLike[]
+    | null
+    | undefined;
+  const membership = memberships?.find((item) => item.companyId === companyId) ?? null;
+  const isLocalImplicit = req.actor.type === "board" && req.actor.source === "local_implicit";
+  const isInstanceAdmin = req.actor.type === "board" && req.actor.isInstanceAdmin === true;
+
+  return {
+    actorType: info.actorType === "agent" ? ("agent" as const) : ("user" as const),
+    actorId: info.actorId,
+    userId: info.actorType === "user" ? info.actorId : null,
+    membershipRole: membership?.membershipRole ?? null,
+    isLocalImplicit,
+    isInstanceAdmin,
+  };
+}
+
+async function getProviderRow(db: Db, id: string) {
+  const row = await db
+    .select()
+    .from(companyModelProviders)
+    .where(eq(companyModelProviders.id, id))
+    .then((rows) => rows[0] ?? null);
+  if (!row) throw notFound("Model provider not found");
+  return row;
+}
+
+async function syncPhantomPolicyBestEffort(db: Db, companyId: string): Promise<void> {
+  try {
+    await syncPhantomModelProviderPolicyForCompany(db, companyId);
+  } catch {
+    // Policy sync is best-effort; connect/disconnect UX must not fail if Phantom is unavailable.
+  }
+}
+
+export function modelProviderRoutes(db: Db) {
+  const router = Router();
+  const service = modelProviderService(db);
+
+  router.get("/companies/:companyId/model-providers", async (req, res, next) => {
+    try {
+      const companyId = String(req.params.companyId);
+      const actor = resolveActor(req, companyId);
+      res.json(await service.list(companyId, actor));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    "/companies/:companyId/model-providers",
+    validate(connectModelProviderSchema),
+    async (req, res, next) => {
+      try {
+        const companyId = String(req.params.companyId);
+        const actor = resolveActor(req, companyId);
+        const provider = await service.connect(companyId, req.body, actor);
+        await logActivity(db, {
+          companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          action: "model_provider.connected",
+          entityType: "model_provider",
+          entityId: provider.id,
+          details: { provider: provider.provider },
+        });
+        await syncPhantomPolicyBestEffort(db, companyId);
+        res.status(201).json(provider);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    "/model-providers/:id",
+    validate(updateModelProviderSchema),
+    async (req, res, next) => {
+      try {
+        const row = await getProviderRow(db, String(req.params.id));
+        const actor = resolveActor(req, row.companyId);
+        const provider = await service.update(String(req.params.id), req.body, actor);
+        await syncPhantomPolicyBestEffort(db, row.companyId);
+        res.json(provider);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post("/model-providers/:id/default", async (req, res, next) => {
+    try {
+      const row = await getProviderRow(db, String(req.params.id));
+      const actor = resolveActor(req, row.companyId);
+      const provider = await service.setDefault(String(req.params.id), actor);
+      await syncPhantomPolicyBestEffort(db, row.companyId);
+      res.json(provider);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/model-providers/:id/disconnect", async (req, res, next) => {
+    try {
+      const row = await getProviderRow(db, String(req.params.id));
+      const actor = resolveActor(req, row.companyId);
+      const provider = await service.disconnect(String(req.params.id), actor);
+        await logActivity(db, {
+          companyId: row.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          action: "model_provider.disconnected",
+          entityType: "model_provider",
+          entityId: provider.id,
+          details: { provider: provider.provider },
+        });
+        await syncPhantomPolicyBestEffort(db, row.companyId);
+        res.json(provider);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}
