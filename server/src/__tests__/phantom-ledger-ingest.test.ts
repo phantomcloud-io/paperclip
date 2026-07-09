@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ingestPhantomLedgerCostEvents,
   ingestPhantomLedgerFinanceEvents,
   readPhantomLedgerFromResultJson,
 } from "../services/phantom-ledger-ingest.ts";
@@ -32,6 +33,34 @@ describe("readPhantomLedgerFromResultJson", () => {
           quantity: 45,
         }),
       ],
+    });
+  });
+
+  it("reads cost event drafts from phantom_ledger", () => {
+    const ledger = readPhantomLedgerFromResultJson({
+      phantom_ledger: {
+        executionId: "exec-2",
+        costEvent: {
+          provider: "anthropic",
+          biller: "anthropic",
+          billingType: "metered_api",
+          model: "claude-sonnet-4-20250514",
+          inputTokens: 8029,
+          cachedInputTokens: 0,
+          outputTokens: 136,
+          costCents: 26,
+          estimated: true,
+        },
+      },
+    });
+
+    expect(ledger).toMatchObject({
+      executionId: "exec-2",
+      costEvent: {
+        provider: "anthropic",
+        costCents: 26,
+        estimated: true,
+      },
     });
   });
 
@@ -154,5 +183,53 @@ describe("ingestPhantomLedgerFinanceEvents", () => {
         quantity: null,
       }),
     );
+  });
+});
+
+describe("ingestPhantomLedgerCostEvents", () => {
+  it("writes cost_events rows via costService.createEvent", async () => {
+    const createEvent = vi.fn().mockResolvedValue({ id: "cost-1" });
+    const occurredAt = new Date("2026-07-09T03:21:48.441Z");
+
+    const created = await ingestPhantomLedgerCostEvents(
+      { createEvent },
+      {
+        companyId: "company-1",
+        agentId: "agent-1",
+        heartbeatRunId: "run-1",
+        issueId: "issue-1",
+        projectId: "project-1",
+        phantomExecutionId: "exec-1",
+        occurredAt,
+        costEvent: {
+          provider: "anthropic",
+          biller: "anthropic",
+          billingType: "metered_api",
+          model: "claude-sonnet-4-6",
+          inputTokens: 8029,
+          cachedInputTokens: 0,
+          outputTokens: 136,
+          costCents: 26,
+          estimated: true,
+        },
+      },
+    );
+
+    expect(created).toBe(1);
+    expect(createEvent).toHaveBeenCalledWith("company-1", {
+      heartbeatRunId: "run-1",
+      agentId: "agent-1",
+      issueId: "issue-1",
+      projectId: "project-1",
+      provider: "anthropic",
+      biller: "anthropic",
+      billingType: "metered_api",
+      model: "claude-sonnet-4-6",
+      inputTokens: 8029,
+      cachedInputTokens: 0,
+      outputTokens: 136,
+      costCents: 26,
+      occurredAt,
+    });
   });
 });

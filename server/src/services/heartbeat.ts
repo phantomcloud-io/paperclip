@@ -85,6 +85,7 @@ import { parseObject, asBoolean, asNumber, appendWithByteCap, MAX_EXCERPT_BYTES 
 import { costService } from "./costs.js";
 import { financeService } from "./finance.js";
 import {
+  ingestPhantomLedgerCostEvents,
   ingestPhantomLedgerFinanceEvents,
   readPhantomLedgerFromResultJson,
 } from "./phantom-ledger-ingest.js";
@@ -9987,37 +9988,52 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       .where(eq(agentRuntimeState.agentId, agent.id));
 
     if (additionalCostCents > 0 || hasTokenUsage) {
-      const costs = costService(db, budgetHooks);
-      await costs.createEvent(agent.companyId, {
-        heartbeatRunId: run.id,
-        agentId: agent.id,
-        issueId: ledgerScope.issueId,
-        projectId: ledgerScope.projectId,
-        provider,
-        biller,
-        billingType,
-        model: result.model ?? "unknown",
-        inputTokens,
-        cachedInputTokens,
-        outputTokens,
-        costCents: additionalCostCents,
-        occurredAt: new Date(),
-      });
+      const phantomLedgerPreview = readPhantomLedgerFromResultJson(run.resultJson);
+      if (!phantomLedgerPreview?.costEvent) {
+        const costs = costService(db, budgetHooks);
+        await costs.createEvent(agent.companyId, {
+          heartbeatRunId: run.id,
+          agentId: agent.id,
+          issueId: ledgerScope.issueId,
+          projectId: ledgerScope.projectId,
+          provider,
+          biller,
+          billingType,
+          model: result.model ?? "unknown",
+          inputTokens,
+          cachedInputTokens,
+          outputTokens,
+          costCents: additionalCostCents,
+          occurredAt: new Date(),
+        });
+      }
     }
 
     const phantomLedger = readPhantomLedgerFromResultJson(run.resultJson);
+    const ledgerIngestBase = {
+      companyId: agent.companyId,
+      agentId: agent.id,
+      heartbeatRunId: run.id,
+      issueId: ledgerScope.issueId,
+      projectId: ledgerScope.projectId,
+      executionAdapterType: agent.adapterType,
+      phantomExecutionId: phantomLedger?.executionId ?? null,
+      occurredAt: new Date(),
+    };
+
+    if (phantomLedger?.costEvent) {
+      const costs = costService(db, budgetHooks);
+      await ingestPhantomLedgerCostEvents(costs, {
+        ...ledgerIngestBase,
+        costEvent: phantomLedger.costEvent,
+      });
+    }
+
     if (phantomLedger?.financeEvents?.length) {
       const finance = financeService(db);
       await ingestPhantomLedgerFinanceEvents(finance, {
-        companyId: agent.companyId,
-        agentId: agent.id,
-        heartbeatRunId: run.id,
-        issueId: ledgerScope.issueId,
-        projectId: ledgerScope.projectId,
-        executionAdapterType: agent.adapterType,
-        phantomExecutionId: phantomLedger.executionId ?? null,
+        ...ledgerIngestBase,
         financeEvents: phantomLedger.financeEvents,
-        occurredAt: new Date(),
       });
     }
   }
