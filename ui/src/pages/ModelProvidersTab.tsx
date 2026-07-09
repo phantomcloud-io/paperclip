@@ -176,12 +176,12 @@ function ModelProviderCard({
 
   return (
     <section className="rounded-lg border border-border p-5 space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <div className="mt-0.5 rounded-md border border-border bg-background p-2">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div className="mt-0.5 shrink-0 rounded-md border border-border bg-background p-2">
             <Icon className="h-6 w-6 text-muted-foreground" aria-hidden />
           </div>
-          <div className="space-y-1">
+          <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold">{displayName}</h2>
               {row?.isDefault ? (
@@ -209,7 +209,7 @@ function ModelProviderCard({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           {connected && !row?.isDefault ? (
             <Button
               type="button"
