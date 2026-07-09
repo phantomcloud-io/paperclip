@@ -134,6 +134,7 @@ describe("IssueRecoveryActionCard", () => {
     const node = render(
       <IssueRecoveryActionCard
         action={buildAction()}
+        detailLevel="operator"
         agentMap={new Map([
           [ownerAgent.id, ownerAgent],
           [returnAgent.id, returnAgent],
@@ -153,16 +154,29 @@ describe("IssueRecoveryActionCard", () => {
     expect(node.textContent).toContain("Corrective wake queued");
   });
 
+  it("renders founder-friendly copy by default", () => {
+    const node = render(
+      <IssueRecoveryActionCard action={buildAction()} onResolve={() => {}} />,
+    );
+    expect(node.textContent).toContain("ACTION NEEDED");
+    expect(node.textContent).not.toContain("Missing Disposition");
+    expect(node.textContent).not.toContain("clear_next_step");
+    expect(node.textContent).toContain("Technical details");
+  });
+
   it("falls back to em dash when wake policy is absent", () => {
     const node = render(
-      <IssueRecoveryActionCard action={buildAction({ wakePolicy: null })} />,
+      <IssueRecoveryActionCard action={buildAction({ wakePolicy: null })} detailLevel="operator" />,
     );
     expect(node.textContent).toContain("—");
   });
 
   it("renders observe_only tone for active_run_watchdog", () => {
     const node = render(
-      <IssueRecoveryActionCard action={buildAction({ kind: "active_run_watchdog" })} />,
+      <IssueRecoveryActionCard
+        action={buildAction({ kind: "active_run_watchdog" })}
+        detailLevel="operator"
+      />,
     );
     const section = node.querySelector("section[aria-label]");
     expect(section?.getAttribute("aria-label")).toBe("Recovery action: observing active run");
@@ -183,6 +197,7 @@ describe("IssueRecoveryActionCard", () => {
             latestRunErrorCode: "workspace_validation_failed",
           },
         })}
+        detailLevel="operator"
       />,
     );
     const section = node.querySelector("section[aria-label]");
@@ -198,7 +213,10 @@ describe("IssueRecoveryActionCard", () => {
 
   it("renders the resolved label and outcome when resolved", () => {
     const node = render(
-      <IssueRecoveryActionCard action={buildAction({ status: "resolved", outcome: "restored", resolvedAt: "2026-05-09T19:35:00.000Z" })} />,
+      <IssueRecoveryActionCard
+        action={buildAction({ status: "resolved", outcome: "restored", resolvedAt: "2026-05-09T19:35:00.000Z" })}
+        detailLevel="operator"
+      />,
     );
     expect(node.textContent).toContain("RECOVERY RESOLVED");
     expect(node.textContent).toContain("Resolved as restored");

@@ -36,6 +36,8 @@ export type SystemNoticeProps = {
   metadata?: SystemNoticeMetadataSection[];
   /** Force the details panel open initially. Defaults to false (collapsed). */
   detailsDefaultOpen?: boolean;
+  /** Label for the metadata toggle. Defaults to "Details". */
+  detailsToggleLabel?: string;
   /** Optional ISO timestamp shown next to the label. */
   timestamp?: string;
   className?: string;
@@ -213,6 +215,7 @@ export function SystemNotice({
   source,
   metadata,
   detailsDefaultOpen = false,
+  detailsToggleLabel = "Details",
   timestamp,
   className,
 }: SystemNoticeProps) {
@@ -294,7 +297,7 @@ export function SystemNotice({
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
             )}
           >
-            <span>{open ? "Hide details" : "Details"}</span>
+            <span>{open ? `Hide ${detailsToggleLabel.toLowerCase()}` : detailsToggleLabel}</span>
             <ChevronDown
               className={cn(
                 "h-3.5 w-3.5 transition-transform duration-150",

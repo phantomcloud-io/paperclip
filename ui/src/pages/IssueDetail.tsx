@@ -9,6 +9,7 @@ import { activityApi, type RunForIssue } from "../api/activity";
 import { heartbeatsApi, type ActiveRunForIssue, type LiveRunForIssue } from "../api/heartbeats";
 import { instanceSettingsApi } from "../api/instanceSettings";
 import { accessApi, type CurrentBoardAccess } from "../api/access";
+import { resolveRecoveryDetailLevel } from "../lib/recovery-detail-level";
 import { agentsApi } from "../api/agents";
 import { authApi } from "../api/auth";
 import { projectsApi } from "../api/projects";
@@ -959,6 +960,7 @@ type IssueDetailChatTabProps = {
   onResumeFromBacklog?: () => Promise<void> | void;
   resumeFromBacklogPending?: boolean;
   externalReferences?: MarkdownExternalReferenceMap;
+  recoveryDetailLevel?: import("../lib/recovery-detail-level").RecoveryDetailLevel;
 };
 
 const IssueDetailChatTab = memo(function IssueDetailChatTab({
@@ -1027,6 +1029,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
   onResumeFromBacklog,
   resumeFromBacklogPending,
   externalReferences,
+  recoveryDetailLevel = "founder",
 }: IssueDetailChatTabProps) {
   const ThreadComponent = IssueChatThread;
   const { data: activity } = useQuery({
@@ -1205,6 +1208,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
         reconcileRecoveryActionPending={reconcileRecoveryActionPending}
         canFalsePositiveRecoveryAction={canFalsePositiveRecoveryAction}
         legacyRecoverySourceIssue={legacyRecoverySourceIssue ?? null}
+        recoveryDetailLevel={recoveryDetailLevel}
         companyId={companyId}
         projectId={projectId}
         issueStatus={issueStatus}
@@ -1757,6 +1761,7 @@ export function IssueDetail() {
   // The break-glass override reconcile is `runtime:manage`-gated server-side, not gated on the
   // recovery-resolution permission — so hide its affordance behind the matching client check.
   const canManageBoardRuntime = canBoardManageRuntime(selectedCompanyId, boardAccess);
+  const recoveryDetailLevel = resolveRecoveryDetailLevel(selectedCompanyId, boardAccess ?? null);
   const { data: feedbackVotes } = useQuery({
     queryKey: queryKeys.issues.feedbackVotes(issueId!),
     queryFn: () => issuesApi.listFeedbackVotes(issueId!),
@@ -4676,6 +4681,7 @@ export function IssueDetail() {
               reconcileRecoveryActionPending={reconcileRecoveryAction.isPending}
               canFalsePositiveRecoveryAction={canResolveBoardRecoveryAction}
               legacyRecoverySourceIssue={legacyRecoverySourceIssue}
+              recoveryDetailLevel={recoveryDetailLevel}
               comments={threadComments}
               locallyQueuedCommentRunIds={locallyQueuedCommentRunIds}
               interactions={interactions}
