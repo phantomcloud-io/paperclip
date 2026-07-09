@@ -1248,6 +1248,7 @@ export const CREDENTIAL_REF_PURPOSES = [
   "api",
   "actions",
   "llm",
+  "agent_runtime",
   "drive_read",
   "drive_write",
   "aws_inventory_readonly",

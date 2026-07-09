@@ -17,6 +17,7 @@ import {
   githubAppManifestName,
 } from "../services/company-integrations.js";
 import { modelProviderService } from "../services/model-providers.js";
+import { runtimeProviderService } from "../services/runtime-providers.js";
 import type { CompanyIntegrationActor } from "../services/company-integrations.js";
 import { HttpError } from "../errors.js";
 
@@ -941,6 +942,37 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     expect(issued.provider).toBe("anthropic");
     expect(issued.tokenType).toBe("llm_api_key");
     expect(issued.token).toBe("sk-ant-test-key");
+    expect(issued.integrationId).toBe(connected.id);
+  });
+
+  it("issues a Path B agent_runtime token for a connected cursor runtime provider", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const providers = runtimeProviderService(db);
+
+    const connected = await providers.connect(
+      companyId,
+      { provider: "cursor", apiKey: "sk-cursor-test-key", isDefault: true },
+      {
+        actorType: "user",
+        actorId: "user-admin",
+        userId: "user-admin",
+        membershipRole: "admin",
+        isLocalImplicit: false,
+      },
+    );
+
+    const issued = await svc.issueCredentialToken(
+      companyId,
+      connected.id,
+      { purpose: "agent_runtime", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+
+    expect(issued.provider).toBe("cursor");
+    expect(issued.tokenType).toBe("agent_runtime_api_key");
+    expect(issued.token).toBe("sk-cursor-test-key");
     expect(issued.integrationId).toBe(connected.id);
   });
 });
