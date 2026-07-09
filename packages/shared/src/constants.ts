@@ -1193,6 +1193,8 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "invites",
   "secrets",
   "integrations",
+  "ai-providers",
+  "model-providers",
   "instance",
 ] as const;
 
