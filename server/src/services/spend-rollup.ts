@@ -111,11 +111,12 @@ function mergeSlices(
     .sort((a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name));
 }
 
-function rollupTotals(rows: SpendRollup[]): Omit<SpendRollup, "children" | "dimension"> {
+function rollupTotals(rows: SpendRollup[]): Pick<
+  SpendRollup,
+  "inferenceCents" | "platformCents" | "totalCents" | "tokenCount" | "runtimeSeconds"
+> {
   return rows.reduce(
     (acc, row) => ({
-      id: acc.id,
-      name: acc.name,
       inferenceCents: acc.inferenceCents + row.inferenceCents,
       platformCents: acc.platformCents + row.platformCents,
       totalCents: acc.totalCents + row.totalCents,
@@ -123,8 +124,6 @@ function rollupTotals(rows: SpendRollup[]): Omit<SpendRollup, "children" | "dime
       runtimeSeconds: acc.runtimeSeconds + row.runtimeSeconds,
     }),
     {
-      id: "",
-      name: "",
       inferenceCents: 0,
       platformCents: 0,
       totalCents: 0,
@@ -338,7 +337,7 @@ export function spendRollupService(db: Db) {
   }
 
   async function agentSubtreeIds(companyId: string, rootAgentId: string) {
-    const result = await db.execute<{ id: string }>(sql`
+    const result = await db.execute(sql`
       WITH RECURSIVE agent_tree(id) AS (
         SELECT ${rootAgentId}::uuid AS id
         UNION ALL
@@ -349,8 +348,21 @@ export function spendRollupService(db: Db) {
       )
       SELECT id::text AS id FROM agent_tree
     `);
-    const rows = Array.isArray(result) ? result : (result.rows as { id: string }[]);
+    const rows = asExecuteRows<{ id: string }>(result);
     return rows.map((row) => row.id);
+  }
+
+  function asExecuteRows<T>(result: unknown): T[] {
+    if (Array.isArray(result)) return result as T[];
+    if (
+      result &&
+      typeof result === "object" &&
+      "rows" in result &&
+      Array.isArray((result as { rows?: unknown }).rows)
+    ) {
+      return (result as { rows: T[] }).rows;
+    }
+    return [];
   }
 
   return {
