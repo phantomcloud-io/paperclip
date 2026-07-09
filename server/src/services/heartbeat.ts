@@ -89,6 +89,12 @@ import {
   ingestPhantomLedgerFinanceEvents,
   readPhantomLedgerFromResultJson,
 } from "./phantom-ledger-ingest.js";
+import {
+  issueBlockedExecutionMessage,
+  readForceExecuteFlag,
+  shouldBlockBillableExecutionForIssue,
+} from "./execution-safety.js";
+import { resolveLedgerScopeForRun } from "./ledger-run-scope.js";
 import { trackAgentFirstHeartbeat } from "@paperclipai/shared/telemetry";
 import { getTelemetryClient } from "../telemetry.js";
 import { companySkillService } from "./company-skills.js";
@@ -2318,37 +2324,6 @@ function normalizeBilledCostCents(costUsd: number | null | undefined, billingTyp
   if (billingType === "subscription_included") return 0;
   if (typeof costUsd !== "number" || !Number.isFinite(costUsd)) return 0;
   return Math.max(0, Math.round(costUsd * 100));
-}
-
-async function resolveLedgerScopeForRun(
-  db: Db,
-  companyId: string,
-  run: typeof heartbeatRuns.$inferSelect,
-) {
-  const context = parseObject(run.contextSnapshot);
-  const contextIssueId = readNonEmptyString(context.issueId);
-  const contextProjectId = readNonEmptyString(context.projectId);
-
-  if (!contextIssueId) {
-    return {
-      issueId: null,
-      projectId: contextProjectId,
-    };
-  }
-
-  const issue = await db
-    .select({
-      id: issues.id,
-      projectId: issues.projectId,
-    })
-    .from(issues)
-    .where(and(eq(issues.id, contextIssueId), eq(issues.companyId, companyId)))
-    .then((rows) => rows[0] ?? null);
-
-  return {
-    issueId: issue?.id ?? null,
-    projectId: issue?.projectId ?? contextProjectId,
-  };
 }
 
 type ResumeSessionRow = {
@@ -9307,6 +9282,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       };
     }
 
+    if (
+      shouldBlockBillableExecutionForIssue({
+        issueStatus: issue.status,
+        forceExecute: readForceExecuteFlag(context, null),
+      })
+    ) {
+      return {
+        stale: true,
+        errorCode: "issue_blocked",
+        reason: "Cancelled because issue status is blocked",
+        details: { issueId, currentStatus: issue.status },
+      };
+    }
+
     const wakeCommentId = deriveCommentId(context, null);
     const isInteractionWake = allowsIssueInteractionWake(context);
     const resumeIntent = context.resumeIntent === true || context.followUpRequested === true;
@@ -13647,6 +13636,32 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           return { kind: "skipped" as const };
         }
 
+        if (
+          shouldBlockBillableExecutionForIssue({
+            issueStatus: issue.status,
+            forceExecute: readForceExecuteFlag(enrichedContextSnapshot, payload),
+          })
+        ) {
+          await tx.insert(agentWakeupRequests).values({
+            companyId: agent.companyId,
+            agentId,
+            source,
+            triggerDetail,
+            reason: "issue_blocked",
+            payload: {
+              ...(payload ?? {}),
+              issueId,
+              issueStatus: issue.status,
+            },
+            status: "skipped",
+            requestedByActorType: opts.requestedByActorType ?? null,
+            requestedByActorId: opts.requestedByActorId ?? null,
+            idempotencyKey: opts.idempotencyKey ?? null,
+            finishedAt: new Date(),
+          });
+          return { kind: "issue_blocked" as const, issueId: issue.id };
+        }
+
         const cancelStaleScheduledRetry = async (scheduledRun: typeof heartbeatRuns.$inferSelect) => {
           const issueCancelled = issue.status === "cancelled";
           if (
@@ -14116,6 +14131,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         return { kind: "queued" as const, run: newRun };
       });
 
+      if (outcome.kind === "issue_blocked") {
+        if (opts.requestedByActorType === "user") {
+          throw conflict(issueBlockedExecutionMessage(outcome.issueId), {
+            code: "issue_blocked",
+            issueId: outcome.issueId,
+          });
+        }
+        return null;
+      }
       if (outcome.kind === "deferred" || outcome.kind === "skipped") return null;
       if (outcome.kind === "coalesced") {
         await startNextQueuedRunForAgent(agent.id);
