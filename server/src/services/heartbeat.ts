@@ -72,6 +72,11 @@ import type {
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { parseObject, asBoolean, asNumber, appendWithByteCap, MAX_EXCERPT_BYTES } from "../adapters/utils.js";
 import { costService } from "./costs.js";
+import { financeService } from "./finance.js";
+import {
+  ingestPhantomLedgerFinanceEvents,
+  readPhantomLedgerFromResultJson,
+} from "./phantom-ledger-ingest.js";
 import { trackAgentFirstHeartbeat } from "@paperclipai/shared/telemetry";
 import { getTelemetryClient } from "../telemetry.js";
 import { companySkillService } from "./company-skills.js";
@@ -9421,6 +9426,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         cachedInputTokens,
         outputTokens,
         costCents: additionalCostCents,
+        occurredAt: new Date(),
+      });
+    }
+
+    const phantomLedger = readPhantomLedgerFromResultJson(run.resultJson);
+    if (phantomLedger?.financeEvents?.length) {
+      const finance = financeService(db);
+      await ingestPhantomLedgerFinanceEvents(finance, {
+        companyId: agent.companyId,
+        agentId: agent.id,
+        heartbeatRunId: run.id,
+        issueId: ledgerScope.issueId,
+        projectId: ledgerScope.projectId,
+        executionAdapterType: agent.adapterType,
+        phantomExecutionId: phantomLedger.executionId ?? null,
+        financeEvents: phantomLedger.financeEvents,
         occurredAt: new Date(),
       });
     }
