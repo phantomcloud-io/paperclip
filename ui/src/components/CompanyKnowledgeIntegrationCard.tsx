@@ -253,18 +253,18 @@ export function CompanyKnowledgeIntegrationCard({ companyId, githubIntegration, 
     : { label: "Not enabled", variant: "outline" as const };
 
   return (
-    <section className="rounded-lg border border-border bg-card p-5 space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="mt-0.5 rounded-md border border-border p-2">
-            <BookOpen className="h-5 w-5" />
+    <section className="rounded-lg border border-border p-5 space-y-5">
+      <div className="flex items-start justify-between gap-4">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div className="mt-0.5 shrink-0 rounded-md border border-border bg-background p-2">
+            <BookOpen className="h-6 w-6 text-muted-foreground" aria-hidden />
           </div>
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-semibold">{KNOWLEDGE_BASE_TITLE}</h2>
               <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
             </div>
-            <p className="text-sm text-muted-foreground max-w-2xl">
+            <p className="text-sm text-muted-foreground">
               Company wiki indexed for fast agent retrieval. Canonical content stays in your GitHub repo or blob storage;
               Paperclip stores only a bounded search index.
             </p>
@@ -283,6 +283,7 @@ export function CompanyKnowledgeIntegrationCard({ companyId, githubIntegration, 
           type="button"
           variant="outline"
           size="sm"
+          className="shrink-0"
           onClick={() => setExpanded((value) => !value)}
           aria-expanded={expanded}
         >
