@@ -3388,7 +3388,10 @@ export function agentRoutes(
       payload: unknown;
       idempotencyKey: unknown;
       forceFreshSession: unknown;
+      forceExecute: unknown;
       triggerDetail: unknown;
+      issueId: unknown;
+      projectId: unknown;
     }>;
     const contextSnapshot: Record<string, unknown> = {
       triggeredBy: req.actor.type,
@@ -3396,6 +3399,28 @@ export function agentRoutes(
     };
     if (body.forceFreshSession === true) {
       contextSnapshot.forceFreshSession = true;
+    }
+    if (body.forceExecute === true) {
+      contextSnapshot.forceExecute = true;
+    }
+    if (typeof body.issueId === "string" && body.issueId.length > 0) {
+      contextSnapshot.issueId = body.issueId;
+    }
+    if (typeof body.projectId === "string" && body.projectId.length > 0) {
+      contextSnapshot.projectId = body.projectId;
+    }
+    const invokePayload: Record<string, unknown> =
+      body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+        ? { ...(body.payload as Record<string, unknown>) }
+        : {};
+    if (typeof body.issueId === "string" && body.issueId.length > 0) {
+      invokePayload.issueId = body.issueId;
+    }
+    if (typeof body.projectId === "string" && body.projectId.length > 0) {
+      invokePayload.projectId = body.projectId;
+    }
+    if (body.forceExecute === true) {
+      invokePayload.forceExecute = true;
     }
     const wakeOpts: Parameters<typeof heartbeat.wakeup>[1] = {
       source: "on_demand",
@@ -3407,8 +3432,8 @@ export function agentRoutes(
     if (typeof body.reason === "string" && body.reason.length > 0) {
       wakeOpts.reason = body.reason;
     }
-    if (body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)) {
-      wakeOpts.payload = body.payload as Record<string, unknown>;
+    if (Object.keys(invokePayload).length > 0) {
+      wakeOpts.payload = invokePayload;
     }
     if (typeof body.idempotencyKey === "string" && body.idempotencyKey.length > 0) {
       wakeOpts.idempotencyKey = body.idempotencyKey;

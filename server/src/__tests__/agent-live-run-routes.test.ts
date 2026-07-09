@@ -623,6 +623,39 @@ describe("agent live run routes", () => {
     });
   });
 
+  it("forwards top-level issueId, projectId, and forceExecute on legacy invoke", async () => {
+    const res = await requestApp(
+      await createApp(),
+      (baseUrl) => request(baseUrl)
+        .post(`/api/agents/${routeAgentId}/heartbeat/invoke?companyId=company-1`)
+        .send({
+          issueId: "issue-2",
+          projectId: "project-2",
+          forceExecute: true,
+        }),
+    );
+
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(routeAgentId, {
+      source: "on_demand",
+      triggerDetail: "manual",
+      requestedByActorType: "user",
+      requestedByActorId: "local-board",
+      payload: {
+        issueId: "issue-2",
+        projectId: "project-2",
+        forceExecute: true,
+      },
+      contextSnapshot: {
+        triggeredBy: "board",
+        actorId: "local-board",
+        issueId: "issue-2",
+        projectId: "project-2",
+        forceExecute: true,
+      },
+    });
+  });
+
   it("calls heartbeat.wakeup with the legacy minimal shape when the body is empty", async () => {
     const res = await requestApp(
       await createApp(),
