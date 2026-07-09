@@ -45,6 +45,7 @@ import { CompanyInvites } from "./pages/CompanyInvites";
 import { CompanySkills } from "./pages/CompanySkills";
 import { Secrets } from "./pages/Secrets";
 import { CompanyIntegrations } from "./pages/CompanyIntegrations";
+import { AiProviders, AiProvidersIndexRedirect, ModelProvidersRedirect } from "./pages/AiProviders";
 import { CompanyExport } from "./pages/CompanyExport";
 import { CompanyImport } from "./pages/CompanyImport";
 import { DesignGuide } from "./pages/DesignGuide";
@@ -93,6 +94,13 @@ function boardRoutes() {
       <Route path="company/import" element={<CompanyImport />} />
       <Route path="company/settings/secrets" element={<Secrets />} />
       <Route path="company/settings/integrations" element={<CompanyIntegrations />} />
+      <Route path="company/settings/ai-providers" element={<AiProvidersIndexRedirect />} />
+      <Route path="company/settings/ai-providers/model-providers" element={<AiProviders />} />
+      <Route
+        path="company/settings/ai-providers/agent-runtime-providers"
+        element={<AiProviders />}
+      />
+      <Route path="company/settings/model-providers" element={<ModelProvidersRedirect />} />
       <Route path="company/settings/instance" element={<Navigate to="general" replace />} />
       <Route path="company/settings/instance/profile" element={<ProfileSettings />} />
       <Route path="company/settings/instance/general" element={<InstanceGeneralSettings />} />
