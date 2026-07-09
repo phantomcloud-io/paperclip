@@ -118,4 +118,41 @@ describe("ingestPhantomLedgerFinanceEvents", () => {
     expect(created).toBe(0);
     expect(createEvent).not.toHaveBeenCalled();
   });
+
+  it("ingests estimated cold-start drafts with zero amount and no quantity", async () => {
+    const createEvent = vi.fn().mockResolvedValue({ id: "fin-2" });
+    const occurredAt = new Date("2026-07-09T00:00:00.000Z");
+
+    const created = await ingestPhantomLedgerFinanceEvents(
+      { createEvent },
+      {
+        companyId: "company-1",
+        agentId: "agent-1",
+        heartbeatRunId: "run-2",
+        occurredAt,
+        financeEvents: [
+          {
+            eventKind: "provisioned_capacity_charge",
+            biller: "phantom",
+            provider: "aws",
+            amountCents: 0,
+            quantity: null,
+            unit: null,
+            estimated: true,
+            description: "Phantom platform compute (burst, cold start)",
+          },
+        ],
+      },
+    );
+
+    expect(created).toBe(1);
+    expect(createEvent).toHaveBeenCalledWith(
+      "company-1",
+      expect.objectContaining({
+        amountCents: 0,
+        estimated: true,
+        quantity: null,
+      }),
+    );
+  });
 });
