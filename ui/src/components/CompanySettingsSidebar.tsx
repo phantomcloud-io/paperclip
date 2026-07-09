@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   Clock3,
   CloudUpload,
+  Cpu,
   Sparkles,
   FlaskConical,
   KeyRound,
