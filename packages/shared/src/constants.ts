@@ -78,6 +78,20 @@ export const AGENT_ROLE_LABELS: Record<AgentRole, string> = {
 export const AGENT_DEFAULT_MAX_CONCURRENT_RUNS = 20;
 export const WORKSPACE_BRANCH_ROUTINE_VARIABLE = "workspaceBranch";
 
+// Config keys owned by Paperclip/company state rather than one concrete adapter.
+// `paperclipSkillSync` is persisted in adapterConfig but must survive adapter swaps.
+export const ADAPTER_AGNOSTIC_KEYS = [
+  "env",
+  "promptTemplate",
+  "instructionsFilePath",
+  "cwd",
+  "timeoutSec",
+  "graceSec",
+  "bootstrapPromptTemplate",
+  "paperclipSkillSync",
+] as const;
+export type AdapterAgnosticKey = (typeof ADAPTER_AGNOSTIC_KEYS)[number];
+
 export const MODEL_PROFILE_KEYS = ["cheap"] as const;
 export type ModelProfileKey = (typeof MODEL_PROFILE_KEYS)[number];
 
@@ -268,6 +282,8 @@ export const ISSUE_ORIGIN_KINDS = [
   "task_watchdog",
   TASK_WATCHDOG_PRODUCT_BUG_ORIGIN_KIND,
   "conference_room_decision",
+  "conference_room_recommendation",
+  "conference_room_standing",
 ] as const;
 export type BuiltInIssueOriginKind = (typeof ISSUE_ORIGIN_KINDS)[number];
 export type PluginIssueOriginKind = `plugin:${string}`;
@@ -619,6 +635,9 @@ export type SecretProviderConfigHealthStatus =
 export const SECRET_STATUSES = ["active", "disabled", "archived", "deleted"] as const;
 export type SecretStatus = (typeof SECRET_STATUSES)[number];
 
+export const SECRET_SCOPES = ["company", "user"] as const;
+export type SecretScope = (typeof SECRET_SCOPES)[number];
+
 export const SECRET_MANAGED_MODES = ["paperclip_managed", "external_reference"] as const;
 export type SecretManagedMode = (typeof SECRET_MANAGED_MODES)[number];
 
@@ -643,7 +662,15 @@ export const SECRET_BINDING_TARGET_TYPES = [
 ] as const;
 export type SecretBindingTargetType = (typeof SECRET_BINDING_TARGET_TYPES)[number];
 
-export const SECRET_ACCESS_OUTCOMES = ["success", "failure"] as const;
+export const SECRET_ACCESS_OUTCOMES = [
+  "success",
+  "failure",
+  "missing",
+  "inactive",
+  "not_allowed",
+  "optional_omitted",
+  "provider_error",
+] as const;
 export type SecretAccessOutcome = (typeof SECRET_ACCESS_OUTCOMES)[number];
 
 export const STORAGE_PROVIDERS = ["local_disk", "s3"] as const;
@@ -787,6 +814,7 @@ export const COMPANY_MEMBERSHIP_ROLES = [
   "admin",
   "operator",
   "viewer",
+  "consultant",
   "member",
 ] as const;
 export type CompanyMembershipRole = (typeof COMPANY_MEMBERSHIP_ROLES)[number];
@@ -796,6 +824,7 @@ export const HUMAN_COMPANY_MEMBERSHIP_ROLES = [
   "admin",
   "operator",
   "viewer",
+  "consultant",
 ] as const;
 export type HumanCompanyMembershipRole = (typeof HUMAN_COMPANY_MEMBERSHIP_ROLES)[number];
 
@@ -804,6 +833,7 @@ export const HUMAN_COMPANY_MEMBERSHIP_ROLE_LABELS: Record<HumanCompanyMembership
   admin: "Admin",
   operator: "Operator",
   viewer: "Viewer",
+  consultant: "Consultant",
 };
 
 export const ROOM_KINDS = ["conference", "executive", "engineering", "marketing", "sales", "rnd"] as const;
@@ -814,6 +844,26 @@ export type RoomStatus = (typeof ROOM_STATUSES)[number];
 
 export const ROOM_MEMBER_ROLES = ["host", "member", "guest"] as const;
 export type RoomMemberRole = (typeof ROOM_MEMBER_ROLES)[number];
+
+export const ROOM_PARTICIPANT_TYPES = ["human", "agent"] as const;
+export type RoomParticipantType = (typeof ROOM_PARTICIPANT_TYPES)[number];
+
+export const ROOM_PARTICIPANT_ROLES = ["facilitator", "advisor"] as const;
+export type RoomParticipantRole = (typeof ROOM_PARTICIPANT_ROLES)[number];
+
+/** Max seated advisor agents per room (presence); streaming is capped separately. */
+export const MAX_ROOM_ADVISOR_PARTICIPANTS = 4;
+/** Max simultaneous advisor SSE streams per room (Phase D thin slice). */
+export const MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM = 1;
+/** Max chained agent @mention follow-ups after a single human message (CEO ↔ advisor ping-pong). */
+export const MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH = 6;
+/** Global cap for facilitator + advisor SSE streams across all companies/rooms. */
+export const MAX_CONCURRENT_CONFERENCE_ROOM_STREAMS_GLOBAL = 50;
+
+export const CONFERENCE_ROOM_MESSAGE_WAKE_REASON = "conference_room_message" as const;
+
+/** AbortSignal.reason when a brainstorm Force Stop cancels in-flight room streams. */
+export const CONFERENCE_ROOM_FORCE_STOP_ABORT_REASON = "conference_room_force_stop" as const;
 
 export const ROOM_MESSAGE_AUTHOR_TYPES = ["user", "agent", "system"] as const;
 export type RoomMessageAuthorType = (typeof ROOM_MESSAGE_AUTHOR_TYPES)[number];
@@ -855,6 +905,7 @@ export const ROOM_LIVE_EVENT_TYPES = [
   "timeline.appended",
   "presence.joined",
   "presence.left",
+  "room.mode_changed",
 ] as const;
 export type RoomLiveEventType = (typeof ROOM_LIVE_EVENT_TYPES)[number];
 
@@ -1142,18 +1193,48 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "invites",
   "secrets",
   "integrations",
+  "ai-providers",
+  "model-providers",
   "instance",
 ] as const;
 
-export const INTEGRATION_PROVIDERS = ["github", "google_drive", "aws"] as const;
+export const INTEGRATION_PROVIDERS = ["github", "google", "aws"] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
+
+/** Human-readable integration names for UI (provider id stays machine-oriented). */
+export const INTEGRATION_DISPLAY_NAMES: Record<IntegrationProvider, string> = {
+  github: "GitHub",
+  google: "Google Drive",
+  aws: "AWS",
+};
+
+/** Per-file Drive scope (legacy v1 — superseded by {@link GOOGLE_DRIVE_SCOPE} for company connect). */
+export const GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+
+/** Full Google Drive scope — read/write shared drives and My Drive (company connect). */
+export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
+
+/** OpenID scopes so the connect callback can load the connected account email. */
+export const GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES = ["openid", "email"] as const;
+
+/** Full OAuth scope string for company Google Drive connect. */
+export const GOOGLE_DRIVE_OAUTH_SCOPE_STRING = [
+  GOOGLE_DRIVE_SCOPE,
+  ...GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES,
+].join(" ");
+
+/** Company integration access level for Google Drive connect + token issue. */
+export const GOOGLE_DRIVE_ACCESS_LEVELS = ["read", "write"] as const;
+export type GoogleDriveAccessLevel = (typeof GOOGLE_DRIVE_ACCESS_LEVELS)[number];
 
 export const INTEGRATION_STATUSES = ["connected", "disconnected", "error"] as const;
 export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
 
 export const CREDENTIAL_REF_KINDS = [
   "github_app_installation",
+  "github_personal_access_token",
   "oauth_connection",
+  "llm_api_key",
   "sts_assume_role",
 ] as const;
 export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
@@ -1161,9 +1242,19 @@ export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
 /**
  * Credential-ref purpose for Path B resolve (business credentials).
  * GitHub install defaults to `git`; `api` is supported for GitHub REST/GraphQL use.
+ * `actions` supports workflow run observability and workflow_dispatch remediation.
  * AWS STS inventory integrations emit `aws_inventory_readonly`.
  */
-export const CREDENTIAL_REF_PURPOSES = ["git", "api", "aws_inventory_readonly"] as const;
+export const CREDENTIAL_REF_PURPOSES = [
+  "git",
+  "api",
+  "actions",
+  "llm",
+  "agent_runtime",
+  "drive_read",
+  "drive_write",
+  "aws_inventory_readonly",
+] as const;
 export type CredentialRefPurpose = (typeof CREDENTIAL_REF_PURPOSES)[number];
 
 /** Access level requested when resolving a credentialRef (default: read / least privilege). */
@@ -1173,6 +1264,81 @@ export type CredentialRefAccessLevel = (typeof CREDENTIAL_REF_ACCESS_LEVELS)[num
 /** GitHub App `contents` permission requested at connect time. */
 export const GITHUB_CONTENTS_PERMISSIONS = ["read", "write"] as const;
 export type GitHubContentsPermission = (typeof GITHUB_CONTENTS_PERMISSIONS)[number];
+
+/** Built-in LLM vendors for Conference Room fast lane. */
+export const MODEL_PROVIDER_IDS = ["anthropic", "openai", "bedrock"] as const;
+export type ModelProviderId = (typeof MODEL_PROVIDER_IDS)[number];
+
+/** Wire protocol used to stream chat from a model provider. */
+export const MODEL_PROVIDER_STREAM_PROTOCOLS = [
+  "anthropic_messages",
+  "openai_chat_completions",
+  "bedrock_converse",
+] as const;
+export type ModelProviderStreamProtocol = (typeof MODEL_PROVIDER_STREAM_PROTOCOLS)[number];
+
+export const MODEL_PROVIDER_STREAM_PROTOCOL: Record<
+  ModelProviderId,
+  ModelProviderStreamProtocol
+> = {
+  anthropic: "anthropic_messages",
+  openai: "openai_chat_completions",
+  bedrock: "bedrock_converse",
+};
+
+export const MODEL_PROVIDER_STATUSES = ["connected", "disconnected", "error"] as const;
+export type ModelProviderStatus = (typeof MODEL_PROVIDER_STATUSES)[number];
+
+/** Fixed company secret keys for Model Provider credentials. */
+export const MODEL_PROVIDER_SECRET_KEYS: Record<ModelProviderId, string> = {
+  anthropic: "paperclip_llm_anthropic",
+  openai: "paperclip_llm_openai",
+  bedrock: "paperclip_llm_bedrock",
+};
+
+export const DEFAULT_MODEL_BY_PROVIDER: Record<ModelProviderId, string> = {
+  anthropic: "claude-sonnet-4-6",
+  openai: "gpt-4o",
+  bedrock: "anthropic.claude-3-5-sonnet-20241022-v2:0",
+};
+
+/** Agent runtime vendors (BYOK) synced to Phantom RuntimeProviderPolicy. */
+export const RUNTIME_PROVIDER_IDS = ["cursor", "codex", "claude_code"] as const;
+export type RuntimeProviderId = (typeof RUNTIME_PROVIDER_IDS)[number];
+
+export const RUNTIME_PROVIDER_STATUSES = ["connected", "disconnected", "error"] as const;
+export type RuntimeProviderStatus = (typeof RUNTIME_PROVIDER_STATUSES)[number];
+
+export const RUNTIME_PROVIDER_SECRET_KEYS: Record<RuntimeProviderId, string> = {
+  cursor: "paperclip_runtime_cursor",
+  codex: "paperclip_runtime_codex",
+  claude_code: "paperclip_runtime_claude_code",
+};
+
+export const DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER: Record<RuntimeProviderId, string> = {
+  cursor: "cursor-agent",
+  codex: "codex-agent",
+  claude_code: "claude-code-agent",
+};
+
+/** Retired provider model ids → current API aliases (Conference Room / Model Provider). */
+export const RETIRED_MODEL_ALIASES: Partial<Record<ModelProviderId, Record<string, string>>> = {
+  anthropic: {
+    "claude-sonnet-4-20250514": "claude-sonnet-4-6",
+  },
+};
+
+export function normalizeModelForProvider(provider: ModelProviderId, model: string): string {
+  const alias = RETIRED_MODEL_ALIASES[provider]?.[model];
+  return alias ?? model;
+}
+
+/** Server-side API bases — not exposed in Company Settings UI. */
+export const DEFAULT_API_BASE_BY_PROVIDER: Partial<Record<ModelProviderId, string>> = {
+  anthropic: "https://api.anthropic.com",
+  openai: "https://api.openai.com/v1",
+};
+
 export type PluginReservedCompanySettingsRouteSegment =
   (typeof PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS)[number];
 

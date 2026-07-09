@@ -10,6 +10,11 @@ const items = [
   { value: "invites", label: "Invites", href: "/company/settings/invites" },
   { value: "secrets", label: "Secrets", href: "/company/settings/secrets" },
   { value: "integrations", label: "Integrations", href: "/company/settings/integrations" },
+  {
+    value: "ai-providers",
+    label: "AI Providers",
+    href: "/company/settings/ai-providers/model-providers",
+  },
   { value: "instance-profile", label: "Instance profile", href: `${INSTANCE_SETTINGS_PATH_PREFIX}/profile` },
   { value: "instance-general", label: "Instance general", href: `${INSTANCE_SETTINGS_PATH_PREFIX}/general` },
   { value: "instance-environments", label: "Instance environments", href: `${INSTANCE_SETTINGS_PATH_PREFIX}/environments` },
@@ -77,6 +82,14 @@ export function getCompanySettingsTab(pathname: string): CompanySettingsTab {
 
   if (pathname.includes("/company/settings/integrations")) {
     return "integrations";
+  }
+
+  if (pathname.includes("/company/settings/ai-providers")) {
+    return "ai-providers";
+  }
+
+  if (pathname.includes("/company/settings/model-providers")) {
+    return "ai-providers";
   }
 
   return "general";

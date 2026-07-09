@@ -6,6 +6,8 @@ import {
   agents,
   companies,
   companyIntegrations,
+  companyModelProviders,
+  companyRuntimeProviders,
   companySecrets,
   heartbeatRuns,
 } from "@paperclipai/db";
@@ -42,7 +44,16 @@ import { secretService } from "./secrets.js";
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 const GITHUB_PROVIDER = "github";
 const DEFAULT_GITHUB_HOST = "github.com";
-const GITHUB_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["git", "api"]);
+const GITHUB_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["git", "api", "actions"]);
+const GOOGLE_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["drive_read", "drive_write"]);
+const LLM_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["llm"]);
+const AGENT_RUNTIME_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["agent_runtime"]);
+const PHANTOM_LLM_MODEL_PROVIDERS = new Set<string>(["anthropic", "openai"]);
+const PHANTOM_RUNTIME_PROVIDERS = new Set<string>(["cursor", "codex", "claude_code"]);
+/** Ephemeral Path B TTL for model provider API keys (custody remains in Paperclip). */
+const LLM_MODEL_PROVIDER_TOKEN_TTL_MS = 60 * 60 * 1000;
+/** Ephemeral Path B TTL for agent runtime provider API keys (custody remains in Paperclip). */
+const AGENT_RUNTIME_PROVIDER_TOKEN_TTL_MS = 60 * 60 * 1000;
 const ACTIVE_RUN_STATUSES = new Set(["queued", "running", "scheduled_retry"]);
 /** Runs finished within this window still count as recently active for token issue. */
 const RECENTLY_ACTIVE_RUN_MS = 15 * 60 * 1000;
@@ -756,6 +767,98 @@ export function companyIntegrationService(
         .then((rows) => rows[0] ?? null);
       if (!run || !isRunActiveOrRecent(run)) {
         throw forbidden("Run is not active for this agent and company");
+      }
+
+      if (LLM_TOKEN_PURPOSES.has(input.purpose)) {
+        const modelProviderRow = await db
+          .select()
+          .from(companyModelProviders)
+          .where(
+            and(
+              eq(companyModelProviders.id, integrationId),
+              eq(companyModelProviders.companyId, companyId),
+            ),
+          )
+          .then((rows) => rows[0] ?? null);
+
+        if (modelProviderRow) {
+          if (!PHANTOM_LLM_MODEL_PROVIDERS.has(modelProviderRow.provider)) {
+            throw unprocessable(
+              `Unsupported model provider for llm token issue: ${modelProviderRow.provider}`,
+            );
+          }
+          if (modelProviderRow.status !== "connected" || !modelProviderRow.secretId) {
+            throw unprocessable("Model provider is not connected");
+          }
+
+          let tokenRaw: string;
+          try {
+            tokenRaw = (
+              await secrets.resolveSecretValue(companyId, modelProviderRow.secretId, "latest")
+            ).trim();
+          } catch {
+            throw unprocessable("Model provider secret material is unavailable");
+          }
+          if (!tokenRaw) {
+            throw unprocessable("Model provider secret material is unavailable");
+          }
+
+          return {
+            token: tokenRaw,
+            tokenType: "llm_api_key",
+            expiresAt: new Date(Date.now() + LLM_MODEL_PROVIDER_TOKEN_TTL_MS).toISOString(),
+            scopes: {},
+            provider: modelProviderRow.provider,
+            integrationId: modelProviderRow.id,
+            externalRef: null,
+          };
+        }
+      }
+
+      if (AGENT_RUNTIME_TOKEN_PURPOSES.has(input.purpose)) {
+        const runtimeProviderRow = await db
+          .select()
+          .from(companyRuntimeProviders)
+          .where(
+            and(
+              eq(companyRuntimeProviders.id, integrationId),
+              eq(companyRuntimeProviders.companyId, companyId),
+            ),
+          )
+          .then((rows) => rows[0] ?? null);
+
+        if (runtimeProviderRow) {
+          if (!PHANTOM_RUNTIME_PROVIDERS.has(runtimeProviderRow.provider)) {
+            throw unprocessable(
+              `Unsupported runtime provider for agent_runtime token issue: ${runtimeProviderRow.provider}`,
+            );
+          }
+          if (runtimeProviderRow.status !== "connected" || !runtimeProviderRow.secretId) {
+            throw unprocessable("Runtime provider is not connected");
+          }
+
+          let tokenRaw: string;
+          try {
+            tokenRaw = (
+              await secrets.resolveSecretValue(companyId, runtimeProviderRow.secretId, "latest")
+            ).trim();
+          } catch {
+            throw unprocessable("Runtime provider secret material is unavailable");
+          }
+          if (!tokenRaw) {
+            throw unprocessable("Runtime provider secret material is unavailable");
+          }
+
+          return {
+            token: tokenRaw,
+            tokenType: "agent_runtime_api_key",
+            expiresAt: new Date(Date.now() + AGENT_RUNTIME_PROVIDER_TOKEN_TTL_MS).toISOString(),
+            scopes: {},
+            provider: runtimeProviderRow.provider,
+            integrationId: runtimeProviderRow.id,
+            externalRef: null,
+          };
+        }
       }
 
       const row = await db

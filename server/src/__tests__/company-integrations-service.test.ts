@@ -5,6 +5,7 @@ import {
   agents,
   companies,
   companyIntegrations,
+  companyModelProviders,
   companySecrets,
   companySecretVersions,
   createDb,
@@ -15,6 +16,8 @@ import {
   companyIntegrationService,
   githubAppManifestName,
 } from "../services/company-integrations.js";
+import { modelProviderService } from "../services/model-providers.js";
+import { runtimeProviderService } from "../services/runtime-providers.js";
 import type { CompanyIntegrationActor } from "../services/company-integrations.js";
 import { HttpError } from "../errors.js";
 
@@ -53,6 +56,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     fetchFn.mockReset();
     await db.delete(heartbeatRuns);
     await db.delete(agentIntegrationGrants);
+    await db.delete(companyModelProviders);
     await db.delete(companyIntegrations);
     await db.delete(companySecretVersions);
     await db.delete(companySecrets);
@@ -727,5 +731,248 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
         { agentId, companyId, runId },
       ),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("starts and completes Google Drive OAuth without leaking refresh tokens", async () => {
+    process.env.GOOGLE_CLIENT_ID = "test-client-id";
+    process.env.GOOGLE_CLIENT_SECRET = "test-client-secret";
+
+    const companyId = await seedCompany();
+    fetchFn
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: "access-123",
+            expires_in: 3600,
+            refresh_token: "refresh-123",
+            scope: "https://www.googleapis.com/auth/drive",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ sub: "google-subject", email: "ops@example.com" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const started = await svc.startGoogleDriveOAuth(
+      companyId,
+      {
+        driveAccess: "write",
+        rootFolderId: "folder-1",
+        clientId: "test-client-id",
+        clientSecret: "test-client-secret",
+      },
+      adminActor(),
+    );
+
+    expect(started.authorizationUrl).toContain("accounts.google.com");
+    expect(started.integration.provider).toBe("google");
+    expect(started.integration.config).toMatchObject({
+      phase: "awaiting_oauth_callback",
+      driveAccess: "write",
+      rootFolderId: "folder-1",
+    });
+
+    const completed = await svc.completeGoogleDriveOAuthCallback(
+      companyId,
+      { code: "auth-code", state: started.state },
+      adminActor(),
+    );
+
+    expect(completed.integration.status).toBe("connected");
+    expect(completed.integration.externalRef).toBe("google-subject");
+    expect(completed.integration.config).toMatchObject({
+      connectedEmail: "ops@example.com",
+      driveAccess: "write",
+    });
+    expect(JSON.stringify(completed)).not.toMatch(/refresh-123|refresh_token/i);
+
+    const agentId = await seedAgent(companyId);
+    const refs = await svc.listCredentialRefsForAgent(companyId, agentId);
+    expect(refs).toHaveLength(2);
+    expect(refs.map((ref) => ref.purpose)).toEqual(["drive_read", "drive_write"]);
+  });
+
+  it("issues Google Drive access tokens for drive_read", async () => {
+    process.env.GOOGLE_CLIENT_ID = "test-client-id";
+    process.env.GOOGLE_CLIENT_SECRET = "test-client-secret";
+
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+
+    fetchFn
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: "access-123",
+            expires_in: 3600,
+            refresh_token: "refresh-123",
+            scope: "https://www.googleapis.com/auth/drive",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ sub: "google-subject", email: "ops@example.com" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const started = await svc.startGoogleDriveOAuth(
+      companyId,
+      {
+        driveAccess: "read",
+        clientId: "test-client-id",
+        clientSecret: "test-client-secret",
+      },
+      adminActor(),
+    );
+    const connected = await svc.completeGoogleDriveOAuthCallback(
+      companyId,
+      { code: "auth-code", state: started.state },
+      adminActor(),
+    );
+
+    fetchFn.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          access_token: "google-access-token",
+          expires_in: 3600,
+          scope: "https://www.googleapis.com/auth/drive",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const issued = await svc.issueCredentialToken(
+      companyId,
+      connected.integration.id,
+      { purpose: "drive_read", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+
+    expect(issued.token).toBe("google-access-token");
+    expect(issued.tokenType).toBe("google_oauth");
+    expect(issued.scopes).toEqual({ drive: "read" });
+    expect(JSON.stringify(issued)).not.toMatch(/refresh-123|refresh_token/i);
+  });
+
+  it("denies drive_write token issue when integration is read-only", async () => {
+    process.env.GOOGLE_CLIENT_ID = "test-client-id";
+    process.env.GOOGLE_CLIENT_SECRET = "test-client-secret";
+
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+
+    fetchFn
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: "access-123",
+            expires_in: 3600,
+            refresh_token: "refresh-123",
+            scope: "https://www.googleapis.com/auth/drive",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ sub: "google-subject", email: "ops@example.com" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const started = await svc.startGoogleDriveOAuth(
+      companyId,
+      {
+        driveAccess: "read",
+        clientId: "test-client-id",
+        clientSecret: "test-client-secret",
+      },
+      adminActor(),
+    );
+    const connected = await svc.completeGoogleDriveOAuthCallback(
+      companyId,
+      { code: "auth-code", state: started.state },
+      adminActor(),
+    );
+
+    await expect(
+      svc.issueCredentialToken(
+        companyId,
+        connected.integration.id,
+        { purpose: "drive_write", requestedAccess: "write", agentId },
+        { agentId, companyId, runId },
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("issues a Path B llm token for a connected anthropic model provider", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const providers = modelProviderService(db);
+
+    const connected = await providers.connect(
+      companyId,
+      { provider: "anthropic", apiKey: "sk-ant-test-key", isDefault: true },
+      {
+        actorType: "user",
+        actorId: "user-admin",
+        userId: "user-admin",
+        membershipRole: "admin",
+        isLocalImplicit: false,
+      },
+    );
+
+    const issued = await svc.issueCredentialToken(
+      companyId,
+      connected.id,
+      { purpose: "llm", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+
+    expect(issued.provider).toBe("anthropic");
+    expect(issued.tokenType).toBe("llm_api_key");
+    expect(issued.token).toBe("sk-ant-test-key");
+    expect(issued.integrationId).toBe(connected.id);
+  });
+
+  it("issues a Path B agent_runtime token for a connected cursor runtime provider", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const providers = runtimeProviderService(db);
+
+    const connected = await providers.connect(
+      companyId,
+      { provider: "cursor", apiKey: "sk-cursor-test-key", isDefault: true },
+      {
+        actorType: "user",
+        actorId: "user-admin",
+        userId: "user-admin",
+        membershipRole: "admin",
+        isLocalImplicit: false,
+      },
+    );
+
+    const issued = await svc.issueCredentialToken(
+      companyId,
+      connected.id,
+      { purpose: "agent_runtime", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+
+    expect(issued.provider).toBe("cursor");
+    expect(issued.tokenType).toBe("agent_runtime_api_key");
+    expect(issued.token).toBe("sk-cursor-test-key");
+    expect(issued.integrationId).toBe(connected.id);
   });
 });
