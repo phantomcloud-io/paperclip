@@ -33,6 +33,7 @@ import { registerConferenceRoomLifecycleHooks } from "./features/conference-room
 import { companyIntegrationRoutes } from "./routes/company-integrations.js";
 import { companyKnowledgeRoutes } from "./routes/company-knowledge.js";
 import { modelProviderRoutes } from "./routes/model-providers.js";
+import { runtimeProviderRoutes } from "./routes/runtime-providers.js";
 import { approvalRoutes } from "./routes/approvals.js";
 import { secretRoutes } from "./routes/secrets.js";
 import { costRoutes } from "./routes/costs.js";
@@ -267,6 +268,7 @@ export async function createApp(
   api.use(companyIntegrationRoutes(db, { deploymentMode: opts.deploymentMode }));
   api.use(companyKnowledgeRoutes(db));
   api.use(modelProviderRoutes(db));
+  api.use(runtimeProviderRoutes(db));
   api.use(approvalRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(secretRoutes(db));
   api.use(costRoutes(db, { pluginWorkerManager: workerManager }));

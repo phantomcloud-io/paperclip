@@ -1299,6 +1299,25 @@ export const DEFAULT_MODEL_BY_PROVIDER: Record<ModelProviderId, string> = {
   bedrock: "anthropic.claude-3-5-sonnet-20241022-v2:0",
 };
 
+/** Agent runtime vendors (BYOK) synced to Phantom RuntimeProviderPolicy. */
+export const RUNTIME_PROVIDER_IDS = ["cursor", "codex", "claude_code"] as const;
+export type RuntimeProviderId = (typeof RUNTIME_PROVIDER_IDS)[number];
+
+export const RUNTIME_PROVIDER_STATUSES = ["connected", "disconnected", "error"] as const;
+export type RuntimeProviderStatus = (typeof RUNTIME_PROVIDER_STATUSES)[number];
+
+export const RUNTIME_PROVIDER_SECRET_KEYS: Record<RuntimeProviderId, string> = {
+  cursor: "paperclip_runtime_cursor",
+  codex: "paperclip_runtime_codex",
+  claude_code: "paperclip_runtime_claude_code",
+};
+
+export const DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER: Record<RuntimeProviderId, string> = {
+  cursor: "cursor-agent",
+  codex: "codex-agent",
+  claude_code: "claude-code-agent",
+};
+
 /** Retired provider model ids → current API aliases (Conference Room / Model Provider). */
 export const RETIRED_MODEL_ALIASES: Partial<Record<ModelProviderId, Record<string, string>>> = {
   anthropic: {

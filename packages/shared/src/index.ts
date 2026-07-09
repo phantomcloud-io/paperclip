@@ -279,6 +279,12 @@ export {
   type ModelProviderId,
   type ModelProviderStreamProtocol,
   type ModelProviderStatus,
+  RUNTIME_PROVIDER_IDS,
+  RUNTIME_PROVIDER_STATUSES,
+  RUNTIME_PROVIDER_SECRET_KEYS,
+  DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER,
+  type RuntimeProviderId,
+  type RuntimeProviderStatus,
   PLUGIN_LAUNCHER_PLACEMENT_ZONES,
   PLUGIN_LAUNCHER_ACTIONS,
   PLUGIN_LAUNCHER_BOUNDS,
@@ -1055,6 +1061,8 @@ export type {
   CompanyKnowledgeWikiRootReadiness,
   CompanyModelProvider,
   ModelProviderConfig,
+  CompanyRuntimeProvider,
+  RuntimeProviderConfig,
 } from "./types/index.js";
 export {
   COMPANY_SEARCH_SCOPES,
@@ -1063,6 +1071,8 @@ export {
   integrationDisplayName,
   toCredentialRef,
   toModelProviderCredentialRef,
+  toRuntimeProviderCredentialRef,
+  runtimeProviderDisplayName,
   modelProviderDisplayName,
   modelProviderStreamProtocol,
   modelProviderSupportsChatStream,
@@ -1348,6 +1358,12 @@ export {
   type UpdateModelProviderInput,
   type BedrockModelProviderSecret,
 } from "./validators/model-providers.js";
+export {
+  connectRuntimeProviderSchema,
+  updateRuntimeProviderSchema,
+  type ConnectRuntimeProviderInput,
+  type UpdateRuntimeProviderInput,
+} from "./validators/runtime-providers.js";
 
 export {
   qaBoardSessionBridgeRequestSchema,
