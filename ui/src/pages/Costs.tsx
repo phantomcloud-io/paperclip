@@ -28,7 +28,7 @@ import { useBreadcrumbs } from "../context/BreadcrumbContext";
 import { useCompany } from "../context/CompanyContext";
 import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
 import { queryKeys } from "../lib/queryKeys";
-import { billingTypeDisplayName, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
+import { billingTypeDisplayName, cn, formatCents, formatRuntimeSeconds, formatTokens, providerDisplayName, spendKindDisplayName } from "../lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -240,6 +240,12 @@ export function Costs() {
       ]);
       return { summary, byAgent, byProject, byAgentModel };
     },
+    enabled: !!selectedCompanyId && customReady,
+  });
+
+  const { data: spendRollup, isLoading: spendRollupLoading } = useQuery({
+    queryKey: ["costs", "spend-rollup", companyId, from || undefined, to || undefined],
+    queryFn: () => costsApi.spendRollup(companyId, "company", from || undefined, to || undefined),
     enabled: !!selectedCompanyId && customReady,
   });
 
@@ -533,7 +539,7 @@ export function Costs() {
   }
 
   const showCustomPrompt = preset === "custom" && !customReady;
-  const showOverviewLoading = (spendLoading || financeLoading) && customReady;
+  const showOverviewLoading = (spendLoading || financeLoading || spendRollupLoading) && customReady;
   const overviewError = spendError ?? financeError;
 
   return (
@@ -805,20 +811,35 @@ export function Costs() {
                 <div className="space-y-4">
                   <Card>
                     <CardHeader className="px-5 pt-5 pb-2">
-                      <CardTitle className="text-base">By project</CardTitle>
-                      <CardDescription>Run costs attributed through project-linked tasks.</CardDescription>
+                      <CardTitle className="text-base">Project spend</CardTitle>
+                      <CardDescription>
+                        Unified inference and AI compute by project for the selected period.
+                      </CardDescription>
                     </CardHeader>
-                    <CardContent className="space-y-2 px-5 pb-5 pt-2">
-                      {(spendData?.byProject.length ?? 0) === 0 ? (
-                        <p className="text-sm text-muted-foreground">No project-attributed run costs yet.</p>
+                    <CardContent className="space-y-3 px-5 pb-5 pt-2">
+                      {(spendRollup?.children?.length ?? 0) === 0 ? (
+                        <p className="text-sm text-muted-foreground">No attributed spend yet.</p>
                       ) : (
-                        spendData?.byProject.map((row, index) => (
-                          <div
-                            key={row.projectId ?? `unattributed-${index}`}
-                            className="flex items-center justify-between gap-3 border border-border px-3 py-2 text-sm"
-                          >
-                            <span className="truncate">{row.projectName ?? row.projectId ?? "Unattributed"}</span>
-                            <span className="font-medium tabular-nums">{formatCents(row.costCents)}</span>
+                        spendRollup?.children?.map((row) => (
+                          <div key={row.id} className="border border-border px-3 py-3 text-sm">
+                            <div className="flex items-center justify-between gap-3">
+                              <span className="truncate font-medium">{row.name}</span>
+                              <span className="font-semibold tabular-nums">{formatCents(row.totalCents)}</span>
+                            </div>
+                            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                              <div className="flex items-center justify-between gap-3 text-muted-foreground">
+                                <span>{spendKindDisplayName("inference")}</span>
+                                <span className="tabular-nums text-foreground">{formatCents(row.inferenceCents)}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-3 text-muted-foreground">
+                                <span>{spendKindDisplayName("platform")}</span>
+                                <span className="tabular-nums text-foreground">{formatCents(row.platformCents)}</span>
+                              </div>
+                            </div>
+                            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                              <span>{formatTokens(row.tokenCount)} tokens</span>
+                              {row.runtimeSeconds > 0 ? <span>{formatRuntimeSeconds(row.runtimeSeconds)} compute</span> : null}
+                            </div>
                           </div>
                         ))
                       )}

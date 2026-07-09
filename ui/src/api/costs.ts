@@ -11,6 +11,8 @@ import type {
   FinanceByKind,
   FinanceEvent,
   ProviderQuotaResult,
+  SpendRollup,
+  SpendRollupDimension,
 } from "@paperclipai/shared";
 import { api } from "./client";
 
@@ -31,6 +33,22 @@ export const costsApi = {
     api.get<CostByAgentModel[]>(`/companies/${companyId}/costs/by-agent-model${dateParams(from, to)}`),
   byProject: (companyId: string, from?: string, to?: string) =>
     api.get<CostByProject[]>(`/companies/${companyId}/costs/by-project${dateParams(from, to)}`),
+  spendRollup: (
+    companyId: string,
+    dimension: SpendRollupDimension,
+    from?: string,
+    to?: string,
+    scope?: { projectId?: string; agentId?: string; heartbeatRunId?: string },
+  ) => {
+    const params = new URLSearchParams();
+    params.set("dimension", dimension);
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    if (scope?.projectId) params.set("projectId", scope.projectId);
+    if (scope?.agentId) params.set("agentId", scope.agentId);
+    if (scope?.heartbeatRunId) params.set("heartbeatRunId", scope.heartbeatRunId);
+    return api.get<SpendRollup>(`/companies/${companyId}/costs/spend-rollup?${params.toString()}`);
+  },
   byProvider: (companyId: string, from?: string, to?: string) =>
     api.get<CostByProviderModel[]>(`/companies/${companyId}/costs/by-provider${dateParams(from, to)}`),
   byBiller: (companyId: string, from?: string, to?: string) =>

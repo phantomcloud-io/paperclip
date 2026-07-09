@@ -61,8 +61,14 @@ export { routineService } from "./routines.js";
 
 export { costService } from "./costs.js";
 export { financeService } from "./finance.js";
+<<<<<<< Updated upstream
 export { cogsUsageService } from "./cogs-usage.js";
 export { heartbeatService } from "./heartbeat.js";
+=======
+export { spendRollupService } from "./spend-rollup.js";
+export type { SpendRollup, SpendRollupDimension, SpendRollupQuery } from "./spend-rollup.js";
+export { heartbeatService, resolveHeartbeatSchedulingSuppression } from "./heartbeat.js";
+>>>>>>> Stashed changes
 export {
   productivityReviewService,
   PRODUCTIVITY_REVIEW_ORIGIN_KIND,
