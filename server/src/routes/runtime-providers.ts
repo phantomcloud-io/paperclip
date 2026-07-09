@@ -1,0 +1,151 @@
+import { Router } from "express";
+import { eq } from "drizzle-orm";
+import type { Db } from "@paperclipai/db";
+import { companyRuntimeProviders } from "@paperclipai/db";
+import {
+  connectRuntimeProviderSchema,
+  updateRuntimeProviderSchema,
+} from "@paperclipai/shared";
+import { runtimeProviderService, type RuntimeProviderActor } from "../services/runtime-providers.js";
+import { syncPhantomRuntimeProviderPolicyForCompany } from "../services/phantom-runtime-provider-policy-sync.js";
+import { validate } from "../middleware/validate.js";
+import { logActivity } from "../services/activity-log.js";
+import { notFound } from "../errors.js";
+import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+
+type MembershipLike = {
+  companyId: string;
+  membershipRole?: string | null;
+  status?: string;
+};
+
+function resolveActor(req: Parameters<typeof getActorInfo>[0], companyId: string): RuntimeProviderActor {
+  assertBoard(req);
+  assertCompanyAccess(req, companyId);
+  const info = getActorInfo(req);
+  const memberships = (req.actor.type === "board" ? req.actor.memberships : null) as
+    | MembershipLike[]
+    | null
+    | undefined;
+  const membership = memberships?.find((item) => item.companyId === companyId) ?? null;
+  const isLocalImplicit = req.actor.type === "board" && req.actor.source === "local_implicit";
+  const isInstanceAdmin = req.actor.type === "board" && req.actor.isInstanceAdmin === true;
+
+  return {
+    actorType: info.actorType === "agent" ? ("agent" as const) : ("user" as const),
+    actorId: info.actorId,
+    userId: info.actorType === "user" ? info.actorId : null,
+    membershipRole: membership?.membershipRole ?? null,
+    isLocalImplicit,
+    isInstanceAdmin,
+  };
+}
+
+async function getProviderRow(db: Db, id: string) {
+  const row = await db
+    .select()
+    .from(companyRuntimeProviders)
+    .where(eq(companyRuntimeProviders.id, id))
+    .then((rows) => rows[0] ?? null);
+  if (!row) throw notFound("Runtime provider not found");
+  return row;
+}
+
+async function syncPhantomPolicyBestEffort(db: Db, companyId: string): Promise<void> {
+  try {
+    await syncPhantomRuntimeProviderPolicyForCompany(db, companyId);
+  } catch {
+    // Policy sync is best-effort; connect/disconnect UX must not fail if Phantom is unavailable.
+  }
+}
+
+export function runtimeProviderRoutes(db: Db) {
+  const router = Router();
+  const service = runtimeProviderService(db);
+
+  router.get("/companies/:companyId/runtime-providers", async (req, res, next) => {
+    try {
+      const companyId = String(req.params.companyId);
+      const actor = resolveActor(req, companyId);
+      res.json(await service.list(companyId, actor));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post(
+    "/companies/:companyId/runtime-providers",
+    validate(connectRuntimeProviderSchema),
+    async (req, res, next) => {
+      try {
+        const companyId = String(req.params.companyId);
+        const actor = resolveActor(req, companyId);
+        const provider = await service.connect(companyId, req.body, actor);
+        await logActivity(db, {
+          companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          action: "runtime_provider.connected",
+          entityType: "runtime_provider",
+          entityId: provider.id,
+          details: { provider: provider.provider },
+        });
+        await syncPhantomPolicyBestEffort(db, companyId);
+        res.status(201).json(provider);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    "/runtime-providers/:id",
+    validate(updateRuntimeProviderSchema),
+    async (req, res, next) => {
+      try {
+        const row = await getProviderRow(db, String(req.params.id));
+        const actor = resolveActor(req, row.companyId);
+        const provider = await service.update(String(req.params.id), req.body, actor);
+        await syncPhantomPolicyBestEffort(db, row.companyId);
+        res.json(provider);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post("/runtime-providers/:id/default", async (req, res, next) => {
+    try {
+      const row = await getProviderRow(db, String(req.params.id));
+      const actor = resolveActor(req, row.companyId);
+      const provider = await service.setDefault(String(req.params.id), actor);
+      await syncPhantomPolicyBestEffort(db, row.companyId);
+      res.json(provider);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/runtime-providers/:id/disconnect", async (req, res, next) => {
+    try {
+      const row = await getProviderRow(db, String(req.params.id));
+      const actor = resolveActor(req, row.companyId);
+      const provider = await service.disconnect(String(req.params.id), actor);
+      await logActivity(db, {
+        companyId: row.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "runtime_provider.disconnected",
+        entityType: "runtime_provider",
+        entityId: provider.id,
+        details: { provider: provider.provider },
+      });
+      await syncPhantomPolicyBestEffort(db, row.companyId);
+      res.json(provider);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

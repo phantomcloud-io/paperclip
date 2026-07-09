@@ -677,6 +677,14 @@ export type {
   CompanyModelProvider,
   ModelProviderConfig,
 } from "./model-providers.js";
+export type {
+  CompanyRuntimeProvider,
+  RuntimeProviderConfig,
+} from "./runtime-providers.js";
+export {
+  toRuntimeProviderCredentialRef,
+  runtimeProviderDisplayName,
+} from "./runtime-providers.js";
 export {
   defaultCredentialRefKind,
   defaultCredentialRefPurpose,

@@ -99,6 +99,7 @@ export { userSecretDefinitions } from "./user_secret_definitions.js";
 export { companySecrets } from "./company_secrets.js";
 export { companyIntegrations, agentIntegrationGrants } from "./company_integrations.js";
 export { companyModelProviders } from "./company_model_providers.js";
+export { companyRuntimeProviders } from "./company_runtime_providers.js";
 export { companySecretVersions } from "./company_secret_versions.js";
 export { companySecretBindings } from "./company_secret_bindings.js";
 export { userSecretDeclarations } from "./user_secret_declarations.js";
