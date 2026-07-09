@@ -61,6 +61,9 @@ export { routineService } from "./routines.js";
 
 export { costService } from "./costs.js";
 export { financeService } from "./finance.js";
+export { cogsUsageService } from "./cogs-usage.js";
+export { spendRollupService } from "./spend-rollup.js";
+export type { SpendRollup, SpendRollupDimension, SpendRollupQuery } from "./spend-rollup.js";
 export { heartbeatService, resolveHeartbeatSchedulingSuppression } from "./heartbeat.js";
 export {
   productivityReviewService,

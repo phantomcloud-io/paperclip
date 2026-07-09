@@ -13,6 +13,7 @@ import {
   budgetService,
   costService,
   financeService,
+  spendRollupService,
   companyService,
   agentService,
   issueService,
@@ -45,6 +46,26 @@ export function parseCostLimit(query: Record<string, unknown>) {
   return limit;
 }
 
+const SPEND_ROLLUP_DIMENSIONS = ["company", "project", "agent", "agentSubtree", "execution"] as const;
+
+export function parseSpendRollupDimension(query: Record<string, unknown>) {
+  const raw = Array.isArray(query.dimension) ? query.dimension[0] : query.dimension;
+  const dimension = typeof raw === "string" ? raw.trim() : "";
+  if (!SPEND_ROLLUP_DIMENSIONS.includes(dimension as (typeof SPEND_ROLLUP_DIMENSIONS)[number])) {
+    throw badRequest(`invalid 'dimension' value; expected one of ${SPEND_ROLLUP_DIMENSIONS.join(", ")}`);
+  }
+  return dimension as (typeof SPEND_ROLLUP_DIMENSIONS)[number];
+}
+
+export function parseOptionalUuidQuery(query: Record<string, unknown>, key: string) {
+  const raw = Array.isArray(query[key]) ? query[key][0] : query[key];
+  if (raw == null || raw === "") return undefined;
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw badRequest(`invalid '${key}' value`);
+  }
+  return raw.trim();
+}
+
 export function costRoutes(
   db: Db,
   options: { pluginWorkerManager?: PluginWorkerManager } = {},
@@ -58,6 +79,7 @@ export function costRoutes(
   };
   const costs = costService(db, budgetHooks);
   const finance = financeService(db);
+  const spendRollup = spendRollupService(db);
   const budgets = budgetService(db, budgetHooks);
   const companies = companyService(db);
   const agents = agentService(db);
@@ -329,6 +351,26 @@ export function costRoutes(
     const range = parseCostDateRange(req.query);
     const rows = await costs.byProject(companyId, range);
     res.json(rows);
+  });
+
+  router.get("/companies/:companyId/costs/spend-rollup", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
+    const range = parseCostDateRange(req.query);
+    const dimension = parseSpendRollupDimension(req.query);
+    const projectId = parseOptionalUuidQuery(req.query, "projectId");
+    const agentId = parseOptionalUuidQuery(req.query, "agentId");
+    const heartbeatRunId = parseOptionalUuidQuery(req.query, "heartbeatRunId");
+    const rollup = await spendRollup.rollup({
+      companyId,
+      dimension,
+      range,
+      projectId,
+      agentId,
+      heartbeatRunId,
+    });
+    res.json(rollup);
   });
 
   router.patch("/companies/:companyId/budgets", validate(updateBudgetSchema), async (req, res) => {
