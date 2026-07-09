@@ -3,7 +3,7 @@ import {
   ChevronLeft,
   Clock3,
   CloudUpload,
-  Cpu,
+  Sparkles,
   FlaskConical,
   KeyRound,
   MailPlus,
@@ -136,10 +136,9 @@ export function CompanySettingsSidebar() {
           <SidebarNavItem to="/company/settings/secrets" label="Secrets" icon={KeyRound} end />
           <SidebarNavItem to="/company/settings/integrations" label="Integrations" icon={Plug} end />
           <SidebarNavItem
-            to="/company/settings/model-providers"
-            label="Model Providers"
-            icon={Cpu}
-            end
+            to="/company/settings/ai-providers"
+            label="AI Providers"
+            icon={Sparkles}
           />
         </div>
         <div className="mt-5 px-3 pb-1 text-(length:--text-micro) font-semibold uppercase tracking-wide text-muted-foreground">
