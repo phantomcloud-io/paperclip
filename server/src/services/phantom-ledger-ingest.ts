@@ -104,7 +104,7 @@ export async function ingestPhantomLedgerFinanceEvents(
         ? Math.round(draft.quantity)
         : null;
 
-    if (amountCents <= 0 && quantity == null) {
+    if (amountCents <= 0 && quantity == null && !draft.estimated) {
       continue;
     }
 
