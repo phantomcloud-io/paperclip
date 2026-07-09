@@ -126,3 +126,18 @@ export interface CostByProject {
   cachedInputTokens: number;
   outputTokens: number;
 }
+
+export type SpendRollupDimension = "company" | "project" | "agent" | "agentSubtree" | "execution";
+
+/** Unified inference + platform spend rollup across both ledgers */
+export interface SpendRollup {
+  id: string;
+  name: string;
+  dimension: SpendRollupDimension;
+  inferenceCents: number;
+  platformCents: number;
+  totalCents: number;
+  tokenCount: number;
+  runtimeSeconds: number;
+  children?: SpendRollup[];
+}

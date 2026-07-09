@@ -834,6 +834,8 @@ export type {
   CostByAgentModel,
   CostWindowSpendRow,
   CostByProject,
+  SpendRollup,
+  SpendRollupDimension,
   FinanceEvent,
   FinanceSummary,
   FinanceByBiller,

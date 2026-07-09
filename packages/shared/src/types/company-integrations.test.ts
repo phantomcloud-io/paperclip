@@ -22,6 +22,10 @@ describe("credentialRef helpers", () => {
     expect(defaultCredentialRefKind("aws")).toBe("sts_assume_role");
   });
 
+  it("maps aws to sts_assume_role kind", () => {
+    expect(defaultCredentialRefKind("aws")).toBe("sts_assume_role");
+  });
+
   it("defaults github purpose to git", () => {
     expect(defaultCredentialRefPurpose("github")).toBe("git");
   });
