@@ -13,6 +13,7 @@ import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, Coins, DollarSi
 import { budgetsApi } from "../api/budgets";
 import { costsApi } from "../api/costs";
 import { BillerSpendCard } from "../components/BillerSpendCard";
+import { CostInsightWhyCard } from "../components/CostInsightWhyCard";
 import { BudgetIncidentCard } from "../components/BudgetIncidentCard";
 import { BudgetPolicyCard } from "../components/BudgetPolicyCard";
 import { EmptyState } from "../components/EmptyState";
@@ -227,6 +228,15 @@ export function Costs() {
     mutationFn: (input: { incidentId: string; action: "keep_paused" | "raise_budget_and_resume"; amount?: number }) =>
       budgetsApi.resolveIncident(companyId, input.incidentId, input),
     onSuccess: invalidateBudgetViews,
+  });
+
+  const insightsReady = customReady && !!from && !!to;
+
+  const { data: insightData, isLoading: insightLoading, error: insightError } = useQuery({
+    queryKey: ["costs", "insights-summary", companyId, from, to],
+    queryFn: () => costsApi.insightsSummary(companyId, from, to),
+    enabled: !!selectedCompanyId && insightsReady,
+    staleTime: 30_000,
   });
 
   const { data: spendData, isLoading: spendLoading, error: spendError } = useQuery({
@@ -660,6 +670,13 @@ export function Costs() {
                   ))}
                 </div>
               ) : null}
+
+              <CostInsightWhyCard
+                data={insightData}
+                isLoading={insightLoading}
+                error={insightError as Error | null}
+                showUnavailable={!insightsReady}
+              />
 
               <div className="grid gap-4 xl:grid-cols-(--gtc-31)">
                 <Card>

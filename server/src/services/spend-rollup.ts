@@ -524,8 +524,8 @@ export function spendRollupService(db: Db) {
 
         const children = mergeSlices(
           "agent",
-          await inferenceByAgent(companyId, range),
-          await platformByAgent(companyId, range),
+          await inferenceByAgent(companyId, range, { projectId }),
+          await platformByAgent(companyId, range, { projectId }),
         );
         const totals = rollupTotals(children);
         return {

@@ -14,6 +14,7 @@ import {
   costService,
   financeService,
   spendRollupService,
+  costInsightService,
   companyService,
   agentService,
   issueService,
@@ -48,6 +49,31 @@ export function parseCostLimit(query: Record<string, unknown>) {
 
 const SPEND_ROLLUP_DIMENSIONS = ["company", "project", "agent", "agentSubtree", "execution"] as const;
 
+const COST_INSIGHT_DRIVER_DIMENSIONS = ["model", "agent", "project", "ledger"] as const;
+
+export function parseCostInsightDateRange(query: Record<string, unknown>) {
+  const fromRaw = query.from as string | undefined;
+  const toRaw = query.to as string | undefined;
+  if (!fromRaw || !toRaw) {
+    throw badRequest("'from' and 'to' are required for cost insights");
+  }
+  const from = new Date(fromRaw);
+  const to = new Date(toRaw);
+  if (isNaN(from.getTime())) throw badRequest("invalid 'from' date");
+  if (isNaN(to.getTime())) throw badRequest("invalid 'to' date");
+  if (from.getTime() > to.getTime()) throw badRequest("'from' must be before 'to'");
+  return { from, to };
+}
+
+export function parseCostInsightDriverDimension(query: Record<string, unknown>) {
+  const raw = Array.isArray(query.dimension) ? query.dimension[0] : query.dimension;
+  const dimension = typeof raw === "string" ? raw.trim() : "model";
+  if (!COST_INSIGHT_DRIVER_DIMENSIONS.includes(dimension as (typeof COST_INSIGHT_DRIVER_DIMENSIONS)[number])) {
+    throw badRequest(`invalid 'dimension' value; expected one of ${COST_INSIGHT_DRIVER_DIMENSIONS.join(", ")}`);
+  }
+  return dimension as (typeof COST_INSIGHT_DRIVER_DIMENSIONS)[number];
+}
+
 export function parseSpendRollupDimension(query: Record<string, unknown>) {
   const raw = Array.isArray(query.dimension) ? query.dimension[0] : query.dimension;
   const dimension = typeof raw === "string" ? raw.trim() : "";
@@ -80,6 +106,7 @@ export function costRoutes(
   const costs = costService(db, budgetHooks);
   const finance = financeService(db);
   const spendRollup = spendRollupService(db);
+  const costInsights = costInsightService(db);
   const budgets = budgetService(db, budgetHooks);
   const companies = companyService(db);
   const agents = agentService(db);
@@ -371,6 +398,27 @@ export function costRoutes(
       heartbeatRunId,
     });
     res.json(rollup);
+  });
+
+  router.get("/companies/:companyId/costs/insights/summary", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
+    const range = parseCostInsightDateRange(req.query);
+    const projectId = parseOptionalUuidQuery(req.query, "projectId");
+    const result = await costInsights.summary({ companyId, range, projectId });
+    res.json(result);
+  });
+
+  router.get("/companies/:companyId/costs/insights/drivers", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
+    const range = parseCostInsightDateRange(req.query);
+    const projectId = parseOptionalUuidQuery(req.query, "projectId");
+    const dimension = parseCostInsightDriverDimension(req.query);
+    const result = await costInsights.drivers({ companyId, range, projectId }, dimension);
+    res.json(result);
   });
 
   router.patch("/companies/:companyId/budgets", validate(updateBudgetSchema), async (req, res) => {
