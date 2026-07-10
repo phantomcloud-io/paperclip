@@ -13,6 +13,7 @@ import type {
   ProviderQuotaResult,
   SpendRollup,
   SpendRollupDimension,
+  CostInsightSummaryResult,
 } from "@paperclipai/shared";
 import { api } from "./client";
 
@@ -65,6 +66,15 @@ export const costsApi = {
     api.get<CostWindowSpendRow[]>(`/companies/${companyId}/costs/window-spend`),
   quotaWindows: (companyId: string) =>
     api.get<ProviderQuotaResult[]>(`/companies/${companyId}/costs/quota-windows`),
+  insightsSummary: (companyId: string, from: string, to: string, projectId?: string) => {
+    const params = new URLSearchParams();
+    params.set("from", from);
+    params.set("to", to);
+    if (projectId) params.set("projectId", projectId);
+    return api.get<CostInsightSummaryResult>(
+      `/companies/${companyId}/costs/insights/summary?${params.toString()}`,
+    );
+  },
 };
 
 function dateParamsWithLimit(from?: string, to?: string, limit?: number): string {

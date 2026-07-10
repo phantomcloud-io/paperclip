@@ -141,3 +141,32 @@ export interface SpendRollup {
   runtimeSeconds: number;
   children?: SpendRollup[];
 }
+
+export type CostInsightKind = "spend_change" | "top_driver" | "dimension_breakdown";
+
+export type CostInsightDimension = "model" | "agent" | "project" | "ledger";
+
+export interface CostInsightDriver {
+  id: string;
+  name: string;
+  cents: number;
+  sharePercent: number;
+  runCount?: number;
+  deltaCents?: number;
+}
+
+export interface CostInsight {
+  kind: CostInsightKind;
+  headline: string;
+  detail?: string;
+  deltaCents?: number;
+  deltaPercent?: number;
+  dimension?: CostInsightDimension;
+  drivers?: CostInsightDriver[];
+}
+
+export interface CostInsightSummaryResult {
+  insights: CostInsight[];
+  period: { from: string; to: string };
+  comparePeriod: { from: string; to: string };
+}
