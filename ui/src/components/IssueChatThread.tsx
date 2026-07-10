@@ -146,6 +146,11 @@ import {
   buildSystemNoticeProps,
   mapCommentMetadataToSystemNoticeSections,
 } from "../lib/system-notice-comment";
+import type { RecoveryDetailLevel } from "../lib/recovery-detail-level";
+import {
+  systemNoticeBodyForDetailLevel,
+  systemNoticeWhyForDetailLevel,
+} from "../lib/recovery-presentations";
 import type {
   IssueCommentMetadata,
   IssueCommentPresentation,
@@ -223,6 +228,7 @@ interface IssueChatMessageContext {
   onUploadImage?: (file: File) => Promise<string>;
   issueStatus?: string;
   successfulRunHandoff?: SuccessfulRunHandoffState | null;
+  recoveryDetailLevel?: RecoveryDetailLevel;
   externalReferences?: MarkdownExternalReferenceMap;
 }
 
@@ -231,6 +237,7 @@ const IssueChatCtx = createContext<IssueChatMessageContext>({
   feedbackTermsUrl: null,
   issueStatus: undefined,
   successfulRunHandoff: null,
+  recoveryDetailLevel: "founder",
 });
 
 const AGENT_COMMENT_BUBBLE_WIDTH_CLASS = "max-w-(--sz-calc-7) sm:max-w-(--pct-85)";
@@ -2543,7 +2550,8 @@ function SystemNoticeCommentRow({
   message: ThreadMessage;
   anchorId?: string;
 }) {
-  const { onImageClick, agentMap, issueStatus, successfulRunHandoff } = useContext(IssueChatCtx);
+  const { onImageClick, agentMap, issueStatus, successfulRunHandoff, recoveryDetailLevel = "founder" } =
+    useContext(IssueChatCtx);
   const toastActions = useOptionalToastActions();
   const custom = message.metadata.custom as Record<string, unknown>;
   const presentation = isIssueCommentPresentation(custom.presentation) ? custom.presentation : null;
@@ -2580,17 +2588,26 @@ function SystemNoticeCommentRow({
     return undefined;
   })();
 
+  const displayBodyText = systemNoticeBodyForDetailLevel(bodyText, recoveryDetailLevel);
+  const whyText = systemNoticeWhyForDetailLevel(bodyText, recoveryDetailLevel);
+
   const props = buildSystemNoticeProps({
     presentation,
     metadata: commentMetadata,
     body: (
-      <MarkdownBody className="text-sm leading-6" softBreaks onImageClick={onImageClick}>
-        {bodyText}
-      </MarkdownBody>
+      <>
+        <MarkdownBody className="text-sm leading-6" softBreaks onImageClick={onImageClick}>
+          {displayBodyText}
+        </MarkdownBody>
+        {whyText ? (
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">{whyText}</p>
+        ) : null}
+      </>
     ),
     timestamp: message.createdAt ? new Date(message.createdAt).toISOString() : undefined,
     source,
     runAgentId,
+    detailLevel: recoveryDetailLevel,
   });
 
   const handleCopy = () => {
@@ -4175,6 +4192,7 @@ export function IssueChatThread({
   canBreakGlassRecoveryAction = false,
   reconcileRecoveryActionPending = false,
   canFalsePositiveRecoveryAction = false,
+  recoveryDetailLevel = "founder",
   legacyRecoverySourceIssue = null,
   companyId,
   projectId,
@@ -4768,6 +4786,7 @@ export function IssueChatThread({
       onUploadImage: stableOnUploadImage,
       issueStatus,
       successfulRunHandoff,
+      recoveryDetailLevel,
       externalReferences,
     }),
     [
@@ -4794,6 +4813,7 @@ export function IssueChatThread({
       stableOnUploadImage,
       issueStatus,
       successfulRunHandoff,
+      recoveryDetailLevel,
       externalReferences,
     ],
   );
@@ -4886,6 +4906,7 @@ export function IssueChatThread({
                     <IssueRecoveryActionCard
                       action={recoveryAction}
                       agentMap={agentMap}
+                      detailLevel={recoveryDetailLevel}
                       onResolve={onResolveRecoveryAction}
                       onReissueIsolated={onReissueIsolatedRecoveryAction}
                       reissuePending={reissueIsolatedRecoveryActionPending}

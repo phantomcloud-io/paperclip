@@ -9,6 +9,11 @@ import type {
   SystemNoticeProps,
   SystemNoticeTone,
 } from "../components/SystemNotice";
+import type { RecoveryDetailLevel } from "./recovery-detail-level";
+import {
+  presentationTitleForDetailLevel,
+  recoveryDetailsToggleLabel,
+} from "./recovery-presentations";
 
 const TONE_LABEL: Record<SystemNoticeTone, string> = {
   neutral: "System notice",
@@ -93,9 +98,12 @@ export function mapCommentMetadataToSystemNoticeSections(
 export function systemNoticeLabelForTone(
   tone: SystemNoticeTone,
   presentationTitle?: string | null,
+  detailLevel: RecoveryDetailLevel = "operator",
 ): string {
   const trimmed = presentationTitle?.trim();
-  if (trimmed && trimmed.length > 0) return trimmed;
+  if (trimmed && trimmed.length > 0) {
+    return presentationTitleForDetailLevel(trimmed, detailLevel) ?? trimmed;
+  }
   return TONE_LABEL[tone];
 }
 
@@ -106,10 +114,13 @@ export function buildSystemNoticeProps(input: {
   timestamp?: string;
   source?: SystemNoticeProps["source"];
   runAgentId?: string | null;
+  detailLevel?: RecoveryDetailLevel;
 }): SystemNoticeProps {
+  const detailLevel = input.detailLevel ?? "founder";
   const tone: SystemNoticeTone = input.presentation?.tone ?? "neutral";
-  const label = systemNoticeLabelForTone(tone, input.presentation?.title);
-  const detailsDefaultOpen = Boolean(input.presentation?.detailsDefaultOpen);
+  const label = systemNoticeLabelForTone(tone, input.presentation?.title, detailLevel);
+  const detailsDefaultOpen =
+    detailLevel === "operator" && Boolean(input.presentation?.detailsDefaultOpen);
   const sections = mapCommentMetadataToSystemNoticeSections(input.metadata, {
     runAgentId: input.runAgentId ?? null,
   });
@@ -119,6 +130,7 @@ export function buildSystemNoticeProps(input: {
     body: input.body,
     metadata: sections.length > 0 ? sections : undefined,
     detailsDefaultOpen,
+    detailsToggleLabel: recoveryDetailsToggleLabel(detailLevel),
     timestamp: input.timestamp,
     source: input.source,
   };

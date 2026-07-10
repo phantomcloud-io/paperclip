@@ -9,6 +9,7 @@ import type {
 } from "@paperclipai/shared";
 import {
   Eye,
+  ChevronDown,
   GitBranch,
   GitBranchPlus,
   Loader2,
@@ -32,6 +33,14 @@ import {
   deriveRecoveryDisplayState,
   type RecoveryDisplayState,
 } from "@/lib/recovery-display";
+import type { RecoveryDetailLevel } from "@/lib/recovery-detail-level";
+import {
+  recoveryCardStateLabel,
+  recoveryDetailsToggleLabel,
+  recoveryKindHeadline,
+  showRecoveryKindChip,
+  showRecoveryTechnicalMetadata,
+} from "@/lib/recovery-presentations";
 
 export type RecoveryCardCardState = RecoveryDisplayState;
 export const deriveRecoveryCardState = deriveRecoveryDisplayState;
@@ -93,6 +102,8 @@ export interface IssueRecoveryActionCardProps {
   reconcilePending?: boolean;
   /** Whether the viewer can run destructive board-only actions (e.g. false-positive dismissal). */
   canFalsePositive?: boolean;
+  /** Controls plain-language vs operator diagnostic copy. Presentation only. */
+  detailLevel?: RecoveryDetailLevel;
   className?: string;
 }
 
@@ -673,19 +684,26 @@ export function IssueRecoveryActionCard({
   canBreakGlass = false,
   reconcilePending = false,
   canFalsePositive = false,
+  detailLevel = "founder",
   className,
 }: IssueRecoveryActionCardProps) {
   const cardState: RecoveryCardCardState = forcedState ?? deriveRecoveryCardState(action);
   const tone = STATE_TONE[cardState];
   const ToneIcon = tone.Icon;
+  const stateLabel = recoveryCardStateLabel(cardState, tone.label, detailLevel);
+  const detailsToggleLabel = recoveryDetailsToggleLabel(detailLevel);
+  const showTechnicalMetadata = showRecoveryTechnicalMetadata(detailLevel);
+  const showKindChip = showRecoveryKindChip(detailLevel);
+  const [technicalOpen, setTechnicalOpen] = useState(false);
   const divergence = useMemo(() => readWorkspaceDivergence(action), [action]);
 
   const headline = useMemo(() => {
     if (cardState === "resolved" && action.outcome) {
       return `Recovery resolved as ${OUTCOME_LABEL[action.outcome] ?? action.outcome}.`;
     }
-    return KIND_HEADLINE[action.kind] ?? KIND_HEADLINE.missing_disposition;
-  }, [action.kind, action.outcome, cardState]);
+    const operatorHeadline = KIND_HEADLINE[action.kind] ?? KIND_HEADLINE.missing_disposition;
+    return recoveryKindHeadline(action.kind, operatorHeadline, detailLevel);
+  }, [action.kind, action.outcome, cardState, detailLevel]);
 
   const wakeSummary = readWakePolicySummary(action);
   const evidenceSummary = pickEvidenceSummary(action);
@@ -767,11 +785,15 @@ export function IssueRecoveryActionCard({
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-(length:--text-micro) font-semibold uppercase tracking-(--tracking-eyebrow)">
-            <span className={tone.labelClass}>{tone.label}</span>
-            <span className="text-muted-foreground/60" aria-hidden>·</span>
-            <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-(length:--text-micro) tracking-normal text-muted-foreground">
-              {KIND_LABEL[action.kind] ?? action.kind}
-            </code>
+            <span className={tone.labelClass}>{stateLabel}</span>
+            {showKindChip ? (
+              <>
+                <span className="text-muted-foreground/60" aria-hidden>·</span>
+                <code className="rounded bg-background/70 px-1.5 py-0.5 font-mono text-(length:--text-micro) tracking-normal text-muted-foreground">
+                  {KIND_LABEL[action.kind] ?? action.kind}
+                </code>
+              </>
+            ) : null}
             {updatedAtLabel ? (
               <>
                 <span className="text-muted-foreground/60" aria-hidden>·</span>
@@ -783,7 +805,28 @@ export function IssueRecoveryActionCard({
           </div>
           <p className="mt-1 text-sm leading-6">{headline}</p>
         </div>
+        {!showTechnicalMetadata && (
+          <button
+            type="button"
+            onClick={() => setTechnicalOpen((value) => !value)}
+            aria-expanded={technicalOpen}
+            className={cn(
+              "ml-1 inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-transparent px-2 text-(length:--text-micro) font-medium uppercase tracking-(--tracking-eyebrow) text-muted-foreground transition-(--tp-background-color-border-color-color)",
+              "hover:border-border/70 hover:bg-background/70 hover:text-foreground",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            )}
+          >
+            <span>{technicalOpen ? `Hide ${detailsToggleLabel.toLowerCase()}` : detailsToggleLabel}</span>
+            <ChevronDown
+              className={cn(
+                "h-3.5 w-3.5 transition-transform duration-150",
+                technicalOpen && "rotate-180",
+              )}
+            />
+          </button>
+        )}
       </header>
+      {(showTechnicalMetadata || technicalOpen) ? (
       <dl className={cn("border-t bg-background/40 dark:bg-background/20", tone.divider)}>
         <MetadataRow label="Owner">
           <span className="inline-flex flex-wrap items-center gap-1.5">
@@ -851,6 +894,7 @@ export function IssueRecoveryActionCard({
           </MetadataRow>
         ) : null}
       </dl>
+      ) : null}
       {divergence ? <DivergenceDiagnosis divergence={divergence} dividerClass={tone.divider} /> : null}
       {showFooter ? (
         <div className={cn("flex flex-wrap items-center gap-2 border-t px-3 py-2.5 sm:px-4", tone.divider)}>

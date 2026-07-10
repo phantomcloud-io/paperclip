@@ -101,6 +101,7 @@ describe("buildSystemNoticeProps", () => {
       },
       body: "Body text",
       runAgentId: "agent-1",
+      detailLevel: "operator",
     });
 
     expect(props.tone).toBe("warning");
@@ -135,9 +136,25 @@ describe("buildSystemNoticeProps", () => {
       },
       metadata: null,
       body: "boom",
+      detailLevel: "operator",
     });
 
     expect(props.label).toBe("System alert");
     expect(props.detailsDefaultOpen).toBe(true);
+  });
+
+  it("uses founder-friendly titles when detailLevel is founder", () => {
+    const props = buildSystemNoticeProps({
+      presentation: {
+        kind: "system_notice",
+        tone: "warning",
+        title: "Missing issue disposition",
+      },
+      metadata: null,
+      body: "body",
+      detailLevel: "founder",
+    });
+    expect(props.label).toBe("The AI needs guidance on what to do next");
+    expect(props.detailsToggleLabel).toBe("Technical details");
   });
 });
