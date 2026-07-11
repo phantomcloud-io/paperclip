@@ -13,6 +13,14 @@ import { badRequest, notFound } from "../errors.js";
 
 export type SpendRollupDimension = "company" | "project" | "agent" | "agentSubtree" | "execution";
 
+// Stable synthetic bucket for cost/finance events that cannot be resolved to a project
+// (no direct projectId and no run->issue->project link). Company-dimension totals must
+// include this spend so downstream consumers (e.g. cost-insight sharePercent math) divide
+// by the true company total instead of a project-linked subset. See inferenceByProject /
+// platformByProject below.
+export const UNATTRIBUTED_PROJECT_ID = "unattributed";
+export const UNATTRIBUTED_PROJECT_NAME = "Unattributed";
+
 export interface SpendRollupDateRange {
   from?: Date;
   to?: Date;
@@ -157,10 +165,37 @@ export function spendRollupService(db: Db) {
   async function inferenceByProject(companyId: string, range?: SpendRollupDateRange, projectId?: string) {
     const runProjectLinks = buildRunProjectLinksSubquery(db, companyId);
     const effectiveProjectId = sql<string>`coalesce(${costEvents.projectId}, ${runProjectLinks.projectId})`;
-    const conditions = [...costRangeConditions(companyId, range), sql`${effectiveProjectId} is not null`];
-    if (projectId) conditions.push(eq(effectiveProjectId, projectId));
+    const baseConditions = costRangeConditions(companyId, range);
 
-    const rows = await db
+    if (projectId) {
+      const rows = await db
+        .select({
+          id: effectiveProjectId,
+          name: projects.name,
+          inferenceCents: sumAsNumber(costEvents.costCents),
+          tokenCount: tokenCountExpr,
+        })
+        .from(costEvents)
+        .leftJoin(runProjectLinks, eq(costEvents.heartbeatRunId, runProjectLinks.runId))
+        .innerJoin(projects, sql`${projects.id} = ${effectiveProjectId}`)
+        .where(and(...baseConditions, sql`${effectiveProjectId} is not null`, eq(effectiveProjectId, projectId)))
+        .groupBy(effectiveProjectId, projects.name);
+
+      return rows.map((row) => ({
+        id: String(row.id),
+        name: row.name ?? String(row.id),
+        inferenceCents: Number(row.inferenceCents ?? 0),
+        platformCents: 0,
+        tokenCount: Number(row.tokenCount ?? 0),
+        runtimeSeconds: 0,
+      }));
+    }
+
+    // Company-wide breakdown: every cost event must land in exactly one bucket so the
+    // per-project rows sum to the true company total. Events that cannot be resolved to
+    // a project (no direct projectId, no run->issue->project link) land in the
+    // "Unattributed" bucket instead of being silently dropped.
+    const resolvedRows = await db
       .select({
         id: effectiveProjectId,
         name: projects.name,
@@ -170,10 +205,19 @@ export function spendRollupService(db: Db) {
       .from(costEvents)
       .leftJoin(runProjectLinks, eq(costEvents.heartbeatRunId, runProjectLinks.runId))
       .innerJoin(projects, sql`${projects.id} = ${effectiveProjectId}`)
-      .where(and(...conditions))
+      .where(and(...baseConditions, sql`${effectiveProjectId} is not null`))
       .groupBy(effectiveProjectId, projects.name);
 
-    return rows.map((row) => ({
+    const [unattributedRow] = await db
+      .select({
+        inferenceCents: sumAsNumber(costEvents.costCents),
+        tokenCount: tokenCountExpr,
+      })
+      .from(costEvents)
+      .leftJoin(runProjectLinks, eq(costEvents.heartbeatRunId, runProjectLinks.runId))
+      .where(and(...baseConditions, sql`${effectiveProjectId} is null`));
+
+    const mapped = resolvedRows.map((row) => ({
       id: String(row.id),
       name: row.name ?? String(row.id),
       inferenceCents: Number(row.inferenceCents ?? 0),
@@ -181,15 +225,56 @@ export function spendRollupService(db: Db) {
       tokenCount: Number(row.tokenCount ?? 0),
       runtimeSeconds: 0,
     }));
+
+    const unattributedInferenceCents = Number(unattributedRow?.inferenceCents ?? 0);
+    const unattributedTokenCount = Number(unattributedRow?.tokenCount ?? 0);
+    if (unattributedInferenceCents !== 0 || unattributedTokenCount !== 0) {
+      mapped.push({
+        id: UNATTRIBUTED_PROJECT_ID,
+        name: UNATTRIBUTED_PROJECT_NAME,
+        inferenceCents: unattributedInferenceCents,
+        platformCents: 0,
+        tokenCount: unattributedTokenCount,
+        runtimeSeconds: 0,
+      });
+    }
+
+    return mapped;
   }
 
   async function platformByProject(companyId: string, range?: SpendRollupDateRange, projectId?: string) {
     const runProjectLinks = buildRunProjectLinksSubquery(db, companyId);
     const effectiveProjectId = sql<string>`coalesce(${financeEvents.projectId}, ${runProjectLinks.projectId})`;
-    const conditions = [...financeRangeConditions(companyId, range), sql`${effectiveProjectId} is not null`];
-    if (projectId) conditions.push(eq(effectiveProjectId, projectId));
+    const baseConditions = financeRangeConditions(companyId, range);
 
-    const rows = await db
+    if (projectId) {
+      const rows = await db
+        .select({
+          id: effectiveProjectId,
+          name: projects.name,
+          platformCents: platformNetExpr,
+          runtimeSeconds: runtimeSecondsExpr,
+        })
+        .from(financeEvents)
+        .leftJoin(runProjectLinks, eq(financeEvents.heartbeatRunId, runProjectLinks.runId))
+        .innerJoin(projects, sql`${projects.id} = ${effectiveProjectId}`)
+        .where(and(...baseConditions, sql`${effectiveProjectId} is not null`, eq(effectiveProjectId, projectId)))
+        .groupBy(effectiveProjectId, projects.name);
+
+      return rows.map((row) => ({
+        id: String(row.id),
+        name: row.name ?? String(row.id),
+        inferenceCents: 0,
+        platformCents: Number(row.platformCents ?? 0),
+        tokenCount: 0,
+        runtimeSeconds: Number(row.runtimeSeconds ?? 0),
+      }));
+    }
+
+    // Company-wide breakdown: same "Unattributed" bucket treatment as inferenceByProject,
+    // so platform/runtime spend that can't be tied to a project still counts toward the
+    // company total instead of being excluded.
+    const resolvedRows = await db
       .select({
         id: effectiveProjectId,
         name: projects.name,
@@ -199,10 +284,19 @@ export function spendRollupService(db: Db) {
       .from(financeEvents)
       .leftJoin(runProjectLinks, eq(financeEvents.heartbeatRunId, runProjectLinks.runId))
       .innerJoin(projects, sql`${projects.id} = ${effectiveProjectId}`)
-      .where(and(...conditions))
+      .where(and(...baseConditions, sql`${effectiveProjectId} is not null`))
       .groupBy(effectiveProjectId, projects.name);
 
-    return rows.map((row) => ({
+    const [unattributedRow] = await db
+      .select({
+        platformCents: platformNetExpr,
+        runtimeSeconds: runtimeSecondsExpr,
+      })
+      .from(financeEvents)
+      .leftJoin(runProjectLinks, eq(financeEvents.heartbeatRunId, runProjectLinks.runId))
+      .where(and(...baseConditions, sql`${effectiveProjectId} is null`));
+
+    const mapped = resolvedRows.map((row) => ({
       id: String(row.id),
       name: row.name ?? String(row.id),
       inferenceCents: 0,
@@ -210,6 +304,21 @@ export function spendRollupService(db: Db) {
       tokenCount: 0,
       runtimeSeconds: Number(row.runtimeSeconds ?? 0),
     }));
+
+    const unattributedPlatformCents = Number(unattributedRow?.platformCents ?? 0);
+    const unattributedRuntimeSeconds = Number(unattributedRow?.runtimeSeconds ?? 0);
+    if (unattributedPlatformCents !== 0 || unattributedRuntimeSeconds !== 0) {
+      mapped.push({
+        id: UNATTRIBUTED_PROJECT_ID,
+        name: UNATTRIBUTED_PROJECT_NAME,
+        inferenceCents: 0,
+        platformCents: unattributedPlatformCents,
+        tokenCount: 0,
+        runtimeSeconds: unattributedRuntimeSeconds,
+      });
+    }
+
+    return mapped;
   }
 
   async function inferenceByAgent(

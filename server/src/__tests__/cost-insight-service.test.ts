@@ -348,4 +348,85 @@ describeEmbeddedPostgres("costInsightService", () => {
     expect(marketingAgent?.detail).toContain("100%");
     expect(marketingAgent?.drivers?.[0]?.cents).toBe(40);
   });
+
+  it("keeps model and agent sharePercent at or below 100% when spend is unattributed to a project", async () => {
+    // Regression test for the hosted P2.1 bug: "Claude Sonnet = 270.7% of inference" and
+    // "CEO = 152.9% of total spend". Root cause was spend-rollup.ts's company-dimension
+    // totals (used as the sharePercent denominator here) excluding cost/finance events
+    // with no resolvable project, while inferenceByModel() and the agent-dimension rollup
+    // (the numerators) summed ALL events unfiltered. Project-link an event AND leave one
+    // fully unattributed (no projectId, no heartbeatRunId) to reproduce the mismatch.
+    await seedFixture();
+
+    const linkedRunId = randomUUID();
+    await db.insert(heartbeatRuns).values({
+      id: linkedRunId,
+      companyId,
+      agentId: ceoAgentId,
+      invocationSource: "on_demand",
+      status: "completed",
+      startedAt: new Date("2026-07-01T12:00:00.000Z"),
+      finishedAt: new Date("2026-07-01T12:02:00.000Z"),
+    });
+    await db.insert(costEvents).values({
+      companyId,
+      agentId: ceoAgentId,
+      projectId: marketingProjectId,
+      heartbeatRunId: linkedRunId,
+      provider: "anthropic",
+      biller: "anthropic",
+      billingType: "metered_api",
+      model: "claude-sonnet-4-6",
+      inputTokens: 1000,
+      cachedInputTokens: 0,
+      outputTokens: 100,
+      costCents: 100,
+      occurredAt: new Date("2026-07-01T12:00:00.000Z"),
+    });
+
+    // Unattributed: no projectId, no heartbeatRunId at all.
+    await db.insert(costEvents).values({
+      companyId,
+      agentId: ceoAgentId,
+      provider: "anthropic",
+      biller: "anthropic",
+      billingType: "metered_api",
+      model: "claude-sonnet-4-6",
+      inputTokens: 2000,
+      cachedInputTokens: 0,
+      outputTokens: 200,
+      costCents: 260,
+      occurredAt: new Date("2026-07-01T13:00:00.000Z"),
+    });
+
+    const range = {
+      from: new Date("2026-07-01T00:00:00.000Z"),
+      to: new Date("2026-07-07T23:59:59.999Z"),
+    };
+
+    const summary = await costInsights.summary({ companyId, range });
+
+    const modelInsight = summary.insights.find((item) => item.dimension === "model");
+    for (const driver of modelInsight?.drivers ?? []) {
+      expect(driver.sharePercent).toBeLessThanOrEqual(100);
+    }
+    expect(modelInsight?.drivers?.[0]?.sharePercent).toBe(100);
+    expect(modelInsight?.headline).toContain("100%");
+
+    const agentInsight = summary.insights.find((item) => item.dimension === "agent");
+    for (const driver of agentInsight?.drivers ?? []) {
+      expect(driver.sharePercent).toBeLessThanOrEqual(100);
+    }
+    expect(agentInsight?.detail).toContain("100%");
+
+    const modelDrivers = await costInsights.drivers({ companyId, range }, "model");
+    for (const driver of modelDrivers.drivers) {
+      expect(driver.sharePercent).toBeLessThanOrEqual(100);
+    }
+
+    const agentDrivers = await costInsights.drivers({ companyId, range }, "agent");
+    for (const driver of agentDrivers.drivers) {
+      expect(driver.sharePercent).toBeLessThanOrEqual(100);
+    }
+  });
 });
