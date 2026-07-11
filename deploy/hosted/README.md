@@ -1,10 +1,10 @@
 # Hosted Paperclip deploy (GitHub Actions + ACR)
 
-Deploys `production` to the EC2 control plane at `paperclip.phantomagent.io`.
+Deploys `main` to the EC2 control plane at `paperclip.phantomagent.io`.
 
 ## How it works
 
-1. Push to `production` (or run **Actions → Deploy production → Run workflow**).
+1. Push to `main` (or run **Actions → Deploy production → Run workflow**).
 2. **Job 1 — Build:** GHA builds a native `linux/arm64` Docker image on `ubuntu-24.04-arm`
    (matches Graviton EC2; avoids slow QEMU cross-builds on x86) and pushes to ACR:
    `phantomagent.azurecr.io/paperclip:<sha>` and `:production` (~5–10 min warm cache).
@@ -15,13 +15,9 @@ Deploys `production` to the EC2 control plane at `paperclip.phantomagent.io`.
 
 Same pattern as `PhantomOrganization/orchestrator` (Azure login → ACR push → deploy hook).
 
-There is **no** auto-deploy from `main`. Promote with:
-
-```bash
-git checkout production
-git merge main
-git push origin production
-```
+Deploys automatically on every push to `main` — no separate promotion step.
+(`main` and `production` were made identical and the deploy trigger now
+points at `main`; the `production` branch itself is not yet deleted.)
 
 ## One-time setup
 
