@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRuntimeProviderPolicyBody } from "./phantom-runtime-provider-policy-sync.js";
+import { buildRuntimeProviderPolicyBody } from "../services/phantom-runtime-provider-policy-sync.js";
 
 describe("buildRuntimeProviderPolicyBody", () => {
   it("builds cursor runtime provider policy for Phantom sync", () => {

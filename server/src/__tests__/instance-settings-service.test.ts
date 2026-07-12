@@ -35,6 +35,8 @@ describe("instance settings service", () => {
       enableIssueGraphLivenessAutoRecovery: true,
       enableWorkspaceBranchReconcileForward: true,
       issueGraphLivenessAutoRecoveryLookbackHours: 48,
+      enableQaBoardSessionBridge: false,
+      qaBoardSessionBridgeMemberUserIds: [],
     });
   });
 

@@ -371,6 +371,7 @@ describeEmbeddedPostgres("plugin database namespaces", () => {
       "001_llm_wiki.sql",
       "002_paperclip_distillation.sql",
       "003_spaces.sql",
+      "004_company_knowledge.sql",
     ]);
 
     const constraintRows = Array.from(
