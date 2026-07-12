@@ -7798,6 +7798,11 @@ export function issueRoutes(
             issueId: input.dependentIssueId,
             taskId: input.dependentIssueId,
             wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+            // Dependency-resolution wakes must be able to reach a still-blocked
+            // parent issue; the P1.6a blocked-issue guard is exempted for this
+            // wake reason at the guard sites, but stamping it here too keeps the
+            // exemption visible on the persisted wake record for auditability.
+            forceExecute: true,
             source: input.source,
             resolvedBlockerIssueId: input.resolvedBlockerIssueId,
             blockerIssueIds: input.blockerIssueIds,
@@ -9319,6 +9324,9 @@ export function issueRoutes(
             issueId: input.dependentIssueId,
             taskId: input.dependentIssueId,
             wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+            // See addDependencyResolvedWakeup above: keep the guard exemption
+            // visible on the persisted wake record for auditability.
+            forceExecute: true,
             source: "issue.blockers_resolved",
             resolvedBlockerIssueId: input.resolvedBlockerIssueId,
             blockerIssueIds: input.blockerIssueIds,

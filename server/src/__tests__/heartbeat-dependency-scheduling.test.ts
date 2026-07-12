@@ -1104,4 +1104,264 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       },
     });
   });
+
+  it("wakes a still-blocked parent when its last child resolves (P1.6a guard exemption)", async () => {
+    // Regression test for the fork-introduced bug where shouldBlockBillableExecutionForIssue
+    // (P1.6a) silently ate every automatic issue_blockers_resolved wake, because the guard
+    // was applied reason-agnostically: a wake whose entire purpose is to notify a
+    // STILL-BLOCKED parent that its last child finished was being skipped as "issue_blocked",
+    // so blocked parents never advanced without a human manually toggling status.
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const resolvedBlockerIssueId = randomUUID();
+    const blockedParentIssueId = randomUUID();
+    const idempotencyKey = `issue_blockers_resolved:${blockedParentIssueId}:${resolvedBlockerIssueId}`;
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {
+        heartbeat: {
+          wakeOnDemand: true,
+          maxConcurrentRuns: 1,
+        },
+      },
+      permissions: {},
+    });
+    // The parent's `status` column is still "blocked" — this is the exact state the
+    // dependency wake exists to advance out of. No issueRelations are inserted, so
+    // dependency-readiness reports zero unresolved blockers (the last child already
+    // finished); the only thing standing between this wake and a real run is the
+    // P1.6a guard reading issue.status === "blocked".
+    await db.insert(issues).values({
+      id: blockedParentIssueId,
+      companyId,
+      title: "Still-blocked parent",
+      status: "blocked",
+      priority: "high",
+      assigneeAgentId: agentId,
+      responsibleUserId: "responsible-user",
+    });
+
+    const dependencyWake = await heartbeat.wakeup(agentId, {
+      source: "automation",
+      triggerDetail: "system",
+      reason: "issue_blockers_resolved",
+      payload: { issueId: blockedParentIssueId, resolvedBlockerIssueId },
+      idempotencyKey,
+      contextSnapshot: {
+        issueId: blockedParentIssueId,
+        wakeReason: "issue_blockers_resolved",
+        resolvedBlockerIssueId,
+      },
+    });
+
+    // The core assertion: this must be a real queued/running run, not a skipped
+    // "issue_blocked" row.
+    expect(dependencyWake).not.toBeNull();
+
+    await waitForCondition(async () => {
+      const run = await db
+        .select({ status: heartbeatRuns.status })
+        .from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, dependencyWake!.id))
+        .then((rows) => rows[0] ?? null);
+      return run?.status === "succeeded";
+    });
+
+    const dependencyRun = await db
+      .select({ status: heartbeatRuns.status })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, dependencyWake!.id))
+      .then((rows) => rows[0] ?? null);
+    expect(dependencyRun?.status).toBe("succeeded");
+
+    const wakeupRequest = await db
+      .select({
+        status: agentWakeupRequests.status,
+        reason: agentWakeupRequests.reason,
+      })
+      .from(agentWakeupRequests)
+      .where(eq(agentWakeupRequests.idempotencyKey, idempotencyKey))
+      .then((rows) => rows[0] ?? null);
+    expect(wakeupRequest?.status).not.toBe("skipped");
+    expect(wakeupRequest?.reason).not.toBe("issue_blocked");
+  });
+
+  it("still skips ordinary automatic wakes on a blocked issue (P1.6a guard intact)", async () => {
+    // Companion assertion: the P1.6a guard exemption is scoped to issue_blockers_resolved
+    // wakes only. Every other automatic wake reason must still be blocked while the issue
+    // status is "blocked", exactly as P1.6a intended.
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const blockedIssueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {
+        heartbeat: {
+          wakeOnDemand: true,
+          maxConcurrentRuns: 1,
+        },
+      },
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: blockedIssueId,
+      companyId,
+      title: "Blocked issue",
+      status: "blocked",
+      priority: "high",
+      assigneeAgentId: agentId,
+      responsibleUserId: "responsible-user",
+    });
+
+    const ordinaryWake = await heartbeat.wakeup(agentId, {
+      source: "assignment",
+      triggerDetail: "system",
+      reason: "issue_assigned",
+      payload: { issueId: blockedIssueId },
+      contextSnapshot: { issueId: blockedIssueId, wakeReason: "issue_assigned" },
+    });
+    expect(ordinaryWake).toBeNull();
+
+    const skippedWakeRequest = await waitForCondition(async () => {
+      const wakeup = await db
+        .select({
+          status: agentWakeupRequests.status,
+          reason: agentWakeupRequests.reason,
+        })
+        .from(agentWakeupRequests)
+        .where(
+          and(
+            eq(agentWakeupRequests.agentId, agentId),
+            sql`${agentWakeupRequests.payload} ->> 'issueId' = ${blockedIssueId}`,
+          ),
+        )
+        .orderBy(agentWakeupRequests.requestedAt)
+        .then((rows) => rows[0] ?? null);
+      return Boolean(
+        wakeup && wakeup.status === "skipped" && wakeup.reason === "issue_blocked",
+      );
+    });
+    expect(skippedWakeRequest).toBe(true);
+  });
+
+  it("does not cancel a queued issue_blockers_resolved run as stale while the issue is still blocked", async () => {
+    // Regression test for the second copy of the guard, inside evaluateQueuedRunStaleness:
+    // resumeQueuedRuns() must not treat an already-queued dependency wake as stale just
+    // because the parent it's waking is still in "blocked" status.
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const resolvedBlockerIssueId = randomUUID();
+    const blockedParentIssueId = randomUUID();
+    const wakeupRequestId = randomUUID();
+    const queuedRunId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {
+        heartbeat: {
+          wakeOnDemand: true,
+          maxConcurrentRuns: 1,
+        },
+      },
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: blockedParentIssueId,
+      companyId,
+      title: "Still-blocked parent (queued staleness check)",
+      status: "blocked",
+      priority: "high",
+      assigneeAgentId: agentId,
+      responsibleUserId: "responsible-user",
+    });
+    await db.insert(agentWakeupRequests).values({
+      id: wakeupRequestId,
+      companyId,
+      agentId,
+      source: "automation",
+      triggerDetail: "system",
+      reason: "issue_blockers_resolved",
+      payload: { issueId: blockedParentIssueId, resolvedBlockerIssueId },
+      status: "queued",
+    });
+    await db.insert(heartbeatRuns).values({
+      id: queuedRunId,
+      companyId,
+      agentId,
+      invocationSource: "automation",
+      triggerDetail: "system",
+      status: "queued",
+      wakeupRequestId,
+      contextSnapshot: {
+        issueId: blockedParentIssueId,
+        wakeReason: "issue_blockers_resolved",
+        resolvedBlockerIssueId,
+      },
+    });
+    await db
+      .update(agentWakeupRequests)
+      .set({ runId: queuedRunId })
+      .where(eq(agentWakeupRequests.id, wakeupRequestId));
+
+    await heartbeat.resumeQueuedRuns();
+
+    await waitForCondition(async () => {
+      const run = await db
+        .select({ status: heartbeatRuns.status })
+        .from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, queuedRunId))
+        .then((rows) => rows[0] ?? null);
+      return run?.status === "succeeded" || run?.status === "cancelled";
+    });
+
+    const queuedRun = await db
+      .select({ status: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, queuedRunId))
+      .then((rows) => rows[0] ?? null);
+
+    expect(queuedRun?.status).toBe("succeeded");
+    expect(queuedRun?.errorCode).not.toBe("issue_blocked");
+  });
 });

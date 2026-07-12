@@ -9286,7 +9286,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     if (
       shouldBlockBillableExecutionForIssue({
         issueStatus: issue.status,
-        forceExecute: readForceExecuteFlag(context, null),
+        // Same dependency-resolution exemption as enqueueWakeup: a queued
+        // issue_blockers_resolved wake must not be cancelled as "stale" just
+        // because the parent it's waking is still blocked — that's its purpose.
+        forceExecute:
+          readForceExecuteFlag(context, null) ||
+          readNonEmptyString(context.wakeReason) === ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
       })
     ) {
       return {
@@ -12258,6 +12263,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     issueId: dependent.id,
                     taskId: dependent.id,
                     wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+                    // See addDependencyResolvedWakeup in routes/issues.ts: keep the
+                    // guard exemption visible on the persisted wake record for
+                    // auditability.
+                    forceExecute: true,
                     source: "workspace.finalize",
                     resolvedBlockerIssueId: issueId,
                     blockerIssueIds: dependent.blockerIssueIds,
@@ -13645,7 +13654,12 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (
           shouldBlockBillableExecutionForIssue({
             issueStatus: issue.status,
-            forceExecute: readForceExecuteFlag(enrichedContextSnapshot, payload),
+            // Dependency-resolution wakes exist specifically to wake a STILL-BLOCKED
+            // parent issue once its last blocker completes; the P1.6a blocked-issue
+            // guard must not eat them, or blocked parents never advance automatically.
+            forceExecute:
+              readForceExecuteFlag(enrichedContextSnapshot, payload) ||
+              reason === ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
           })
         ) {
           await tx.insert(agentWakeupRequests).values({
