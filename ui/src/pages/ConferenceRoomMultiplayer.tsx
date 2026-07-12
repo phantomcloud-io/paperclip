@@ -2134,11 +2134,15 @@ export function ConferenceRoomMultiplayer() {
       }
 
       const chainDepth = input.chainDepth ?? 0;
+      // followUp is reassigned inside the SSE event callback above; TS narrows it to
+      // never here (a known control-flow-analysis limitation for let vars mutated inside
+      // an awaited callback within try/finally), so re-bind through its declared type.
+      const resolvedFollowUp = followUp as ConferenceRoomStreamFollowUp | null;
       if (chainDepth < MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH) {
-        if (followUp?.kind === "advisors") {
-          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1, agentChainSpeakerTrigger());
-        } else if (followUp?.kind === "facilitator" && !serverRanFacilitatorHandoff) {
-          await executeStreamFollowUpRef.current?.(followUp, chainDepth + 1, agentChainSpeakerTrigger());
+        if (resolvedFollowUp?.kind === "advisors") {
+          await executeStreamFollowUpRef.current?.(resolvedFollowUp, chainDepth + 1, agentChainSpeakerTrigger());
+        } else if (resolvedFollowUp?.kind === "facilitator" && !serverRanFacilitatorHandoff) {
+          await executeStreamFollowUpRef.current?.(resolvedFollowUp, chainDepth + 1, agentChainSpeakerTrigger());
         } else if (!followUp && accumulated.trim()) {
           const triggerMessageId = assistantMessageId ?? input.inReplyToRoomMessageId;
           await chainAgentFollowUpsRef.current?.({
@@ -2178,7 +2182,12 @@ export function ConferenceRoomMultiplayer() {
   );
 
   const executeStreamFollowUpRef = useRef<
-    ((followUp: ConferenceRoomStreamFollowUp, depth: number) => Promise<void>) | null
+    | ((
+        followUp: ConferenceRoomStreamFollowUp,
+        depth: number,
+        speakerTriggerKind?: ConferenceRoomSpeakerTriggerKind,
+      ) => Promise<void>)
+    | null
   >(null);
 
   const chainAgentFollowUpsRef = useRef<
@@ -2366,8 +2375,8 @@ export function ConferenceRoomMultiplayer() {
       queryClient.setQueryData<RoomMessage[]>(["conference-room-messages", roomId], (current) => {
         const rows = current ?? [];
         if (rows.some((row) => row.id === message.id)) return rows;
-        return [...rows, message].sort((left, right) =>
-          left.createdAt.localeCompare(right.createdAt),
+        return [...rows, message].sort(
+          (left, right) => new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
         );
       });
     },
@@ -2850,7 +2859,7 @@ export function ConferenceRoomMultiplayer() {
     postMessage.isPending;
 
   const inviteMember = useMutation({
-    mutationFn: (userId: string) => conferenceRoomsApi.inviteMember(roomId!, { userId }),
+    mutationFn: (userId: string) => conferenceRoomsApi.inviteMember(roomId!, { userId, role: "member" }),
     onSuccess: async () => {
       setStatusText("Member invited");
       setErrorText("");

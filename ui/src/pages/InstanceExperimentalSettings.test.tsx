@@ -68,6 +68,8 @@ function defaultExperimentalSettings(): InstanceExperimentalSettingsPayload {
     enableIssueGraphLivenessAutoRecovery: false,
     issueGraphLivenessAutoRecoveryLookbackHours: 24,
     enableWorkspaceBranchReconcileForward: false,
+    enableQaBoardSessionBridge: false,
+    qaBoardSessionBridgeMemberUserIds: [],
   };
 }
 

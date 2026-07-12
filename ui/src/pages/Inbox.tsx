@@ -250,7 +250,12 @@ export function formatJoinRequestInboxLabel(
 
 type NonIssueUnreadState = "visible" | "fading" | "hidden" | null;
 
-const EMPTY_EXECUTION_WORKSPACES: { id: string; name: string; mode: string }[] = [];
+const EMPTY_EXECUTION_WORKSPACES: {
+  id: string;
+  name: string;
+  mode: "shared_workspace" | "isolated_workspace" | "operator_branch" | "adapter_managed" | "cloud_sandbox";
+  projectWorkspaceId: string | null;
+}[] = [];
 const EMPTY_ISSUES: Issue[] = [];
 const EMPTY_JOIN_REQUESTS: JoinRequest[] = [];
 const EMPTY_ISSUE_SEARCH_RESULTS: Issue[] = [];
@@ -268,7 +273,12 @@ type InboxListMobileToolbarProps = {
   currentUserId: string | null;
   externalObjectsEnabled: boolean;
   isolatedWorkspacesEnabled: boolean;
-  executionWorkspaces: { id: string; name: string; mode: string }[];
+  executionWorkspaces: {
+    id: string;
+    name: string;
+    mode: "shared_workspace" | "isolated_workspace" | "operator_branch" | "adapter_managed" | "cloud_sandbox";
+    projectWorkspaceId: string | null;
+  }[];
   blockedGroupBy: BlockedInboxGroupBy;
   setBlockedGroupBy: (value: BlockedInboxGroupBy) => void;
   blockedSortBy: BlockedInboxSort;
@@ -2271,7 +2281,7 @@ export function Inbox() {
       setMobileToolbarRender(null);
       return;
     }
-    setMobileToolbarRender(() => renderInboxMobileToolbar);
+    setMobileToolbarRender(renderInboxMobileToolbar);
     return () => setMobileToolbarRender(null);
   }, [isMobile, selectedCompanyId, renderInboxMobileToolbar, setMobileToolbarRender]);
 

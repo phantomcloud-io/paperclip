@@ -440,6 +440,7 @@ interface IssueChatThreadProps {
   canBreakGlassRecoveryAction?: boolean;
   reconcileRecoveryActionPending?: boolean;
   canFalsePositiveRecoveryAction?: boolean;
+  recoveryDetailLevel?: RecoveryDetailLevel;
   legacyRecoverySourceIssue?: {
     identifier: string | null;
     href: string;

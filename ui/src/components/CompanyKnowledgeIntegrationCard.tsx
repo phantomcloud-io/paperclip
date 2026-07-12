@@ -195,7 +195,14 @@ export function CompanyKnowledgeIntegrationCard({ companyId, githubIntegration, 
       }
       return companyKnowledgeApi.probe(companyId, {
         storageType: "github",
-        storageConfig: buildGitHubStorageConfig(),
+        storageConfig: {
+          github: {
+            integrationId: githubIntegration.id,
+            repo: selectedRepo.trim(),
+            branch: branch.trim() || "main",
+            rootPath: rootPath.trim() || undefined,
+          },
+        },
       });
     },
     onSuccess: (result) => {

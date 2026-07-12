@@ -149,6 +149,7 @@ describe("buildSystemNoticeProps", () => {
         kind: "system_notice",
         tone: "warning",
         title: "Missing issue disposition",
+        detailsDefaultOpen: false,
       },
       metadata: null,
       body: "body",
