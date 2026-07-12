@@ -10,6 +10,7 @@ import { runtimeProviderService, type RuntimeProviderActor } from "../services/r
 import { syncPhantomRuntimeProviderPolicyForCompany } from "../services/phantom-runtime-provider-policy-sync.js";
 import { validate } from "../middleware/validate.js";
 import { logActivity } from "../services/activity-log.js";
+import { logger } from "../middleware/logger.js";
 import { notFound } from "../errors.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 
@@ -51,11 +52,20 @@ async function getProviderRow(db: Db, id: string) {
   return row;
 }
 
-async function syncPhantomPolicyBestEffort(db: Db, companyId: string): Promise<void> {
+async function syncPhantomPolicyBestEffort(
+  db: Db,
+  companyId: string,
+  context: { route: string; providerId?: string },
+): Promise<void> {
   try {
     await syncPhantomRuntimeProviderPolicyForCompany(db, companyId);
-  } catch {
+  } catch (err) {
     // Policy sync is best-effort; connect/disconnect UX must not fail if Phantom is unavailable.
+    // Still log so policy drift between Paperclip and Phantom is observable.
+    logger.warn(
+      { err, companyId, providerId: context.providerId, route: context.route },
+      "Phantom runtime provider policy sync failed",
+    );
   }
 }
 
@@ -90,7 +100,10 @@ export function runtimeProviderRoutes(db: Db) {
           entityId: provider.id,
           details: { provider: provider.provider },
         });
-        await syncPhantomPolicyBestEffort(db, companyId);
+        await syncPhantomPolicyBestEffort(db, companyId, {
+          route: "POST /companies/:companyId/runtime-providers",
+          providerId: provider.id,
+        });
         res.status(201).json(provider);
       } catch (err) {
         next(err);
@@ -106,7 +119,10 @@ export function runtimeProviderRoutes(db: Db) {
         const row = await getProviderRow(db, String(req.params.id));
         const actor = resolveActor(req, row.companyId);
         const provider = await service.update(String(req.params.id), req.body, actor);
-        await syncPhantomPolicyBestEffort(db, row.companyId);
+        await syncPhantomPolicyBestEffort(db, row.companyId, {
+          route: "PATCH /runtime-providers/:id",
+          providerId: row.id,
+        });
         res.json(provider);
       } catch (err) {
         next(err);
@@ -119,7 +135,10 @@ export function runtimeProviderRoutes(db: Db) {
       const row = await getProviderRow(db, String(req.params.id));
       const actor = resolveActor(req, row.companyId);
       const provider = await service.setDefault(String(req.params.id), actor);
-      await syncPhantomPolicyBestEffort(db, row.companyId);
+      await syncPhantomPolicyBestEffort(db, row.companyId, {
+        route: "POST /runtime-providers/:id/default",
+        providerId: row.id,
+      });
       res.json(provider);
     } catch (err) {
       next(err);
@@ -140,7 +159,10 @@ export function runtimeProviderRoutes(db: Db) {
         entityId: provider.id,
         details: { provider: provider.provider },
       });
-      await syncPhantomPolicyBestEffort(db, row.companyId);
+      await syncPhantomPolicyBestEffort(db, row.companyId, {
+        route: "POST /runtime-providers/:id/disconnect",
+        providerId: row.id,
+      });
       res.json(provider);
     } catch (err) {
       next(err);
