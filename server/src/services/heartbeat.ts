@@ -457,6 +457,31 @@ const RUNNING_ISSUE_WAKE_REASONS_REQUIRING_FOLLOWUP = new Set([
   "approval_approved",
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
 ]);
+// P1.6a blocked-issue guard exemptions. These system wake reasons exist
+// specifically to advance an issue that is (or may legitimately still be) in
+// "blocked" status, so the guard in enqueueWakeup / evaluateQueuedRunStaleness
+// must not eat them. Every other reason (issue_assigned, timers, ...) stays
+// blocked, exactly as P1.6a intends.
+const BLOCKED_ISSUE_GUARD_EXEMPT_WAKE_REASONS = new Set<string>([
+  // Wakes a still-blocked parent when its last blocker completes.
+  ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+  // Watchdog continuation: the watchdog's own instructions can tell an agent
+  // to mark the issue blocked, which must not defeat the next watchdog wake.
+  RUN_LIVENESS_CONTINUATION_REASON,
+  // Successful-run handoff follow-up after a run that reported progress.
+  FINISH_SUCCESSFUL_RUN_HANDOFF_REASON,
+]);
+function isBlockedIssueGuardExemptWake(
+  reason: string | null | undefined,
+  contextSnapshot: Record<string, unknown> | null | undefined,
+): boolean {
+  if (reason && BLOCKED_ISSUE_GUARD_EXEMPT_WAKE_REASONS.has(reason)) return true;
+  // Interaction-resolution continuations (queueResolvedInteractionContinuationWakeup)
+  // stamp interactionId into the wake context: when a human answers a pending
+  // interaction, the issue being blocked is exactly when that answer must wake
+  // the assignee.
+  return Boolean(readNonEmptyString(contextSnapshot?.interactionId));
+}
 const ISSUE_RESPONSIBLE_USER_WAKE_REASONS = new Set([
   "issue_assigned",
   "issue_checked_out",
@@ -9286,7 +9311,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     if (
       shouldBlockBillableExecutionForIssue({
         issueStatus: issue.status,
-        forceExecute: readForceExecuteFlag(context, null),
+        // Same exemptions as the enqueueWakeup guard: a queued wake whose
+        // purpose is to advance a still-blocked issue (dependency resolution,
+        // watchdog continuation, run handoff, interaction continuation) must
+        // not be cancelled as "stale" just because the issue is still blocked.
+        forceExecute:
+          readForceExecuteFlag(context, null) ||
+          isBlockedIssueGuardExemptWake(readNonEmptyString(context.wakeReason), context),
       })
     ) {
       return {
@@ -12258,6 +12289,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     issueId: dependent.id,
                     taskId: dependent.id,
                     wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
+                    // See addDependencyResolvedWakeup in routes/issues.ts: keep the
+                    // guard exemption visible on the persisted wake record for
+                    // auditability.
+                    forceExecute: true,
                     source: "workspace.finalize",
                     resolvedBlockerIssueId: issueId,
                     blockerIssueIds: dependent.blockerIssueIds,
@@ -12269,7 +12304,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     actorId: "heartbeat_finalize",
                     agentId: dependent.assigneeAgentId,
                     runId: finalizedRun.id,
-                    action: "issue.blockers_resolved_wake_emitted",
+                    // Only claim "emitted" when the wake actually produced a run;
+                    // a skipped/deferred wake gets its own distinct action.
+                    action: wakeRun
+                      ? "issue.blockers_resolved_wake_emitted"
+                      : "issue.blockers_resolved_wake_skipped",
                     entityType: "issue",
                     entityId: dependent.id,
                     details: {
@@ -13645,9 +13684,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (
           shouldBlockBillableExecutionForIssue({
             issueStatus: issue.status,
-            forceExecute: readForceExecuteFlag(enrichedContextSnapshot, payload),
+            // Exempt system wakes whose purpose is to advance a still-blocked
+            // issue (dependency resolution, watchdog continuation, run handoff,
+            // interaction-resolution continuation) — see
+            // BLOCKED_ISSUE_GUARD_EXEMPT_WAKE_REASONS. All other reasons stay
+            // blocked, as P1.6a intends.
+            forceExecute:
+              readForceExecuteFlag(enrichedContextSnapshot, payload) ||
+              isBlockedIssueGuardExemptWake(reason, enrichedContextSnapshot),
           })
         ) {
+          logger.warn(
+            { agentId, issueId, issueStatus: issue.status, wakeReason: reason, source },
+            "enqueueWakeup: skipped wake because issue is blocked (P1.6a guard)",
+          );
           await tx.insert(agentWakeupRequests).values({
             companyId: agent.companyId,
             agentId,
