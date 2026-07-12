@@ -34,6 +34,7 @@ import { Field, adapterLabels } from "../components/agent-config-primitives";
 import { getAdapterLabel } from "../adapters/adapter-display-registry";
 import { defaultCreateValues } from "../components/agent-config-defaults";
 import { getUIAdapter, listUIAdapters } from "../adapters";
+import { useDisabledAdaptersSync } from "../adapters/use-disabled-adapters";
 import type { CreateConfigValues } from "@paperclipai/adapter-utils";
 import {
   type FileTreeNode,
@@ -513,10 +514,14 @@ function ConflictResolutionList({
 
 // ── Adapter type options for import ───────────────────────────────────
 
-const IMPORT_ADAPTER_OPTIONS: { value: string; label: string }[] = listUIAdapters().map((adapter) => ({
-  value: adapter.type,
-  label: adapterLabels[adapter.type] ?? getAdapterLabel(adapter.type),
-}));
+function buildImportAdapterOptions(disabledTypes: Set<string>): { value: string; label: string }[] {
+  return listUIAdapters()
+    .filter((adapter) => !disabledTypes.has(adapter.type))
+    .map((adapter) => ({
+      value: adapter.type,
+      label: adapterLabels[adapter.type] ?? getAdapterLabel(adapter.type),
+    }));
+}
 
 // ── Adapter picker for imported agents ───────────────────────────────
 
@@ -543,6 +548,9 @@ function AdapterPickerList({
   onToggleExpand: (slug: string) => void;
   onChangeConfig: (slug: string, patch: Partial<CreateConfigValues>) => void;
 }) {
+  const disabledTypes = useDisabledAdaptersSync();
+  const adapterOptions = useMemo(() => buildImportAdapterOptions(disabledTypes), [disabledTypes]);
+
   if (agents.length === 0) return null;
 
   return (
@@ -574,12 +582,15 @@ function AdapterPickerList({
                   </span>
                   <ArrowRight className="h-3 w-3 shrink-0 text-muted-foreground" />
                   <select
-                    className="min-w-0 flex-1 rounded-md border border-border bg-transparent px-2 py-1 text-xs outline-none focus:border-foreground"
+                    className="min-w-0 flex-1 rounded-md border border-border bg-background text-foreground px-2 py-1 text-xs outline-none focus:border-foreground"
                     value={selectedType}
                     onChange={(e) => onChangeAdapter(agent.slug, e.target.value)}
                   >
-                    {IMPORT_ADAPTER_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
+                    {(adapterOptions.some((opt) => opt.value === selectedType)
+                      ? adapterOptions
+                      : [...adapterOptions, { value: selectedType, label: getAdapterLabel(selectedType) }]
+                    ).map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-background text-foreground">
                         {opt.label}
                       </option>
                     ))}
