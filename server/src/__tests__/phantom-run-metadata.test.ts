@@ -182,6 +182,14 @@ describeEmbeddedPostgres("attachObserveModeRunMetadata", () => {
         externalRef: "987654",
         purpose: "git",
       },
+      {
+        provider: "github",
+        integrationId,
+        kind: "github_app_installation",
+        externalRef: "987654",
+        purpose: "actions",
+        requestedAccess: "read",
+      },
     ]);
     expect(attachment.credentialRefs[0]?.requestedAccess).toBeUndefined();
 

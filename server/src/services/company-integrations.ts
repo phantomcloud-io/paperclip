@@ -448,12 +448,13 @@ async function verifyConfiguredGitHubRepos(
   apiBase: string,
   headers: HeadersInit,
   repos: string[],
+  fetchFn: typeof fetch = ghFetch,
 ): Promise<string[]> {
   const accessible: string[] = [];
   for (const repoValue of repos.slice(0, 5)) {
     const parsed = parseGitHubOwnerRepo(repoValue);
     if (!parsed) continue;
-    const response = await ghFetch(`${apiBase}/repos/${parsed.owner}/${parsed.repo}`, { headers });
+    const response = await fetchFn(`${apiBase}/repos/${parsed.owner}/${parsed.repo}`, { headers });
     if (response.ok) accessible.push(repoValue);
   }
   return accessible;
@@ -463,9 +464,11 @@ async function probeGitHubPatToken(input: {
   token: string;
   apiBase: string;
   configuredRepos: string[];
+  fetchFn?: typeof fetch;
 }): Promise<GitHubConnectionTestResult> {
+  const fetchFn = input.fetchFn ?? ghFetch;
   const headers = githubAuthHeaders(input.token);
-  const userResponse = await ghFetch(`${input.apiBase}/user`, { headers });
+  const userResponse = await fetchFn(`${input.apiBase}/user`, { headers });
   if (!userResponse.ok) {
     return {
       ok: false,
@@ -480,6 +483,7 @@ async function probeGitHubPatToken(input: {
     input.apiBase,
     headers,
     input.configuredRepos,
+    fetchFn,
   );
   return {
     ok: true,
@@ -497,9 +501,11 @@ async function probeGitHubAppToken(input: {
   flow?: GitHubIntegrationConfig["flow"];
   accountLogin?: string | null;
   configuredRepos: string[];
+  fetchFn?: typeof fetch;
 }): Promise<GitHubConnectionTestResult> {
+  const fetchFn = input.fetchFn ?? ghFetch;
   const headers = githubAuthHeaders(input.token);
-  const installResponse = await ghFetch(`${input.apiBase}/installation/repositories?per_page=1`, {
+  const installResponse = await fetchFn(`${input.apiBase}/installation/repositories?per_page=1`, {
     headers,
   });
   if (!installResponse.ok) {
@@ -517,6 +523,7 @@ async function probeGitHubAppToken(input: {
     input.apiBase,
     headers,
     input.configuredRepos,
+    fetchFn,
   );
 
   return {
@@ -2220,6 +2227,7 @@ export function companyIntegrationService(
           token: input.token.trim(),
           apiBase,
           configuredRepos: [],
+          fetchFn,
         });
       }
 
@@ -2255,12 +2263,14 @@ export function companyIntegrationService(
           token,
           apiBase,
           configuredRepos: config.repos ?? [],
+          fetchFn,
         });
       }
 
       return probeGitHubAppToken({
         token,
         apiBase,
+        fetchFn,
         flow: config.flow,
         accountLogin: config.accountLogin ?? null,
         configuredRepos: config.repos ?? [],

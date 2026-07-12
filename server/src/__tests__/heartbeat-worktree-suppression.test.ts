@@ -42,12 +42,20 @@ describeEmbeddedPostgres("heartbeat worktree suppression", () => {
   }, 20_000);
 
   afterEach(async () => {
+    // heartbeatRunEvents can still be written by the background execution
+    // machinery for a short window after a run reaches a terminal status
+    // (waitForRuntimeStateLastRun only confirms agentRuntimeState caught up,
+    // not that every trailing event write has landed) -- delete it a second
+    // time immediately before heartbeatRuns, right next to the runs delete,
+    // to close that race window instead of leaving 5 unrelated deletes
+    // between the two and risking an orphaned insert violating the FK.
     await db.delete(heartbeatRunEvents);
     await db.delete(issueComments);
     await db.delete(issueDocuments);
     await db.delete(documentRevisions);
     await db.delete(documents);
     await db.delete(activityLog);
+    await db.delete(heartbeatRunEvents);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
     await db.delete(issues);
@@ -132,6 +140,10 @@ describeEmbeddedPostgres("heartbeat worktree suppression", () => {
       if (state?.lastRunId === runId) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    throw new Error(
+      `agentRuntimeState.lastRunId never caught up to run ${runId} for agent ${agentId} within 5s -- ` +
+      "background execution may still be writing heartbeat_run_events when teardown runs.",
+    );
   }
 
   it("suppresses new assignment wakes in worktree instances without creating heartbeat runs", async () => {

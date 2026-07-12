@@ -195,6 +195,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       kind: "sts_assume_role",
       externalRef: roleArn,
       purpose: "aws_inventory_readonly",
+      requestedAccess: "read",
     });
 
     const refs = await svc.listCredentialRefsForAgent(companyId, agentId);
@@ -269,6 +270,14 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
         kind: "github_app_installation",
         externalRef: "inst-9",
         purpose: "git",
+      },
+      {
+        provider: "github",
+        integrationId: created.id,
+        kind: "github_app_installation",
+        externalRef: "inst-9",
+        purpose: "actions",
+        requestedAccess: "read",
       },
     ]);
     expect(JSON.stringify(refs)).not.toMatch(/ghs_|BEGIN RSA|privateKey|client_secret/i);

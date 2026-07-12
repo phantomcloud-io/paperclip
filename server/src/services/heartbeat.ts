@@ -470,17 +470,27 @@ const BLOCKED_ISSUE_GUARD_EXEMPT_WAKE_REASONS = new Set<string>([
   RUN_LIVENESS_CONTINUATION_REASON,
   // Successful-run handoff follow-up after a run that reported progress.
   FINISH_SUCCESSFUL_RUN_HANDOFF_REASON,
+  // Max-turn continuation: resuming a run already split across turns, not a
+  // fresh dispatch. Same category as the watchdog/handoff exemptions above.
+  MAX_TURN_CONTINUATION_WAKE_REASON,
 ]);
 function isBlockedIssueGuardExemptWake(
   reason: string | null | undefined,
   contextSnapshot: Record<string, unknown> | null | undefined,
+  hasActiveExecutionRun = false,
 ): boolean {
   if (reason && BLOCKED_ISSUE_GUARD_EXEMPT_WAKE_REASONS.has(reason)) return true;
   // Interaction-resolution continuations (queueResolvedInteractionContinuationWakeup)
   // stamp interactionId into the wake context: when a human answers a pending
   // interaction, the issue being blocked is exactly when that answer must wake
   // the assignee.
-  return Boolean(readNonEmptyString(contextSnapshot?.interactionId));
+  if (readNonEmptyString(contextSnapshot?.interactionId)) return true;
+  // approval_approved is conditionally exempt: only when the issue already has
+  // a live execution to defer against (activeExecutionRun below). A blocked
+  // issue with no active run must stay blocked here, exactly as P1.6a intends
+  // -- otherwise this would let a fresh billable dispatch through unguarded.
+  if (reason === "approval_approved" && hasActiveExecutionRun) return true;
+  return false;
 }
 const ISSUE_RESPONSIBLE_USER_WAKE_REASONS = new Set([
   "issue_assigned",
@@ -13681,17 +13691,32 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           return { kind: "skipped" as const };
         }
 
+        const issueHasActiveExecutionRun = issue.executionRunId
+          ? await tx
+            .select({ status: heartbeatRuns.status })
+            .from(heartbeatRuns)
+            .where(eq(heartbeatRuns.id, issue.executionRunId))
+            .then((rows) =>
+              rows[0]
+                ? EXECUTION_PATH_HEARTBEAT_RUN_STATUSES.includes(
+                    rows[0].status as (typeof EXECUTION_PATH_HEARTBEAT_RUN_STATUSES)[number],
+                  )
+                : false,
+            )
+          : false;
+
         if (
           shouldBlockBillableExecutionForIssue({
             issueStatus: issue.status,
             // Exempt system wakes whose purpose is to advance a still-blocked
             // issue (dependency resolution, watchdog continuation, run handoff,
-            // interaction-resolution continuation) — see
+            // interaction-resolution continuation, approval_approved when a run
+            // is already active to defer against) — see
             // BLOCKED_ISSUE_GUARD_EXEMPT_WAKE_REASONS. All other reasons stay
             // blocked, as P1.6a intends.
             forceExecute:
               readForceExecuteFlag(enrichedContextSnapshot, payload) ||
-              isBlockedIssueGuardExemptWake(reason, enrichedContextSnapshot),
+              isBlockedIssueGuardExemptWake(reason, enrichedContextSnapshot, issueHasActiveExecutionRun),
           })
         ) {
           logger.warn(
