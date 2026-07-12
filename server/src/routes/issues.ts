@@ -8033,7 +8033,11 @@ export function issueRoutes(
               actorId: "issue_update",
               agentId,
               runId: actor.runId,
-              action: "issue.blockers_resolved_wake_emitted",
+              // Only claim "emitted" when the wake actually produced a run;
+              // a skipped/deferred wake gets its own distinct action.
+              action: wakeRun
+                ? "issue.blockers_resolved_wake_emitted"
+                : "issue.blockers_resolved_wake_skipped",
               entityType: "issue",
               entityId: dependentIssueId,
               details: {
@@ -9502,7 +9506,11 @@ export function issueRoutes(
               actorId: "issue_comment",
               agentId,
               runId: actor.runId,
-              action: "issue.blockers_resolved_wake_emitted",
+              // Only claim "emitted" when the wake actually produced a run;
+              // a skipped/deferred wake gets its own distinct action.
+              action: wakeRun
+                ? "issue.blockers_resolved_wake_emitted"
+                : "issue.blockers_resolved_wake_skipped",
               entityType: "issue",
               entityId: dependentIssueId,
               details: {
