@@ -341,7 +341,7 @@ jobs:
         env:
           USED_ARTIFACT_LOCKFILE: ${{ needs.policy.outputs.lockfile_regenerated || '0' }}
         run: |
-          git checkout -B master HEAD
+          git checkout -B main HEAD
           if [ "$USED_ARTIFACT_LOCKFILE" = "1" ]; then
             git add pnpm-lock.yaml
             if ! git diff --cached --quiet; then
