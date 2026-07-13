@@ -567,7 +567,10 @@ function buildManifest(input: {
     default_permissions: {
       contents: contentsPermission,
       metadata: "read",
-      pull_requests: "write",
+      // PR permission tracks the configured access level (least privilege):
+      // a write-configured integration gets pull_requests:write (push branch → open PR),
+      // a read-only one gets pull_requests:read (cannot open PRs).
+      pull_requests: contentsPermission,
       issues: "write",
       actions: "write",
     },
