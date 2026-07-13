@@ -381,7 +381,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     expect(started.manifest.default_permissions).toMatchObject({
       contents: "read",
       metadata: "read",
-      pull_requests: "write",
+      pull_requests: "read",
       issues: "write",
       actions: "write",
     });
@@ -778,7 +778,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
         JSON.stringify({
           token: "ghs_install_token_xyz",
           expires_at: expiresAt,
-          permissions: { contents: "read" },
+          permissions: { contents: "read", pull_requests: "read" },
         }),
         { status: 201, headers: { "Content-Type": "application/json" } },
       ),
@@ -795,7 +795,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       token: "ghs_install_token_xyz",
       tokenType: "github_installation",
       expiresAt,
-      scopes: { contents: "read" },
+      scopes: { contents: "read", pull_requests: "read", issues: "write", actions: "write" },
       provider: "github",
       integrationId: configured.integration.id,
       externalRef: "987654",
