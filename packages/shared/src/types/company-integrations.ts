@@ -112,6 +112,8 @@ export interface IssuedCredentialToken {
     contents?: CredentialRefAccessLevel;
     drive?: CredentialRefAccessLevel;
     actions?: CredentialRefAccessLevel;
+    pull_requests?: CredentialRefAccessLevel;
+    issues?: CredentialRefAccessLevel;
   };
   provider: IntegrationProvider | string;
   integrationId: string;

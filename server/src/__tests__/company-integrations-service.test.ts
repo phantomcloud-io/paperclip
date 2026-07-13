@@ -795,7 +795,7 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       token: "ghs_install_token_xyz",
       tokenType: "github_installation",
       expiresAt,
-      scopes: { contents: "read", pull_requests: "read" },
+      scopes: { contents: "read", pull_requests: "read", issues: "write", actions: "write" },
       provider: "github",
       integrationId: configured.integration.id,
       externalRef: "987654",

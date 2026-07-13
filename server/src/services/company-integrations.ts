@@ -389,31 +389,35 @@ function normalizeContentsPermission(
   return value === "write" ? "write" : "read";
 }
 
-function githubInstallationTokenPermissions(input: {
-  purpose: CredentialRefPurpose;
-  requestedAccess: CredentialRefAccessLevel;
-}): Record<string, string> | undefined {
-  if (input.purpose === "actions") {
-    return { actions: input.requestedAccess };
-  }
-  if (input.purpose === "git" || input.purpose === "api") {
-    // PR creation needs contents (push branch) AND pull_requests (open PR) on the
-    // MINTED token — GitHub grants the intersection of installation perms and token
-    // request, so omitting pull_requests here blocks PR creation regardless of the
-    // installation's scopes.
-    return { contents: input.requestedAccess, pull_requests: input.requestedAccess };
-  }
-  return undefined;
+/**
+ * SINGLE SOURCE OF TRUTH for GitHub App permissions — used by BOTH the app manifest
+ * and the minted installation token so they can never drift or silently drop a
+ * configured scope. Adding a permission here flows to the manifest, the minted token,
+ * and the audit scopes at once. Never hardcode a per-purpose subset (that drops the
+ * rest); the token carries the full configured set, least-privilege at the configured
+ * access level.
+ */
+function githubConfiguredTokenPermissions(
+  contentsAccess: CredentialRefAccessLevel,
+): Record<string, string> {
+  return {
+    contents: contentsAccess,
+    metadata: "read",
+    pull_requests: contentsAccess,
+    issues: "write",
+    actions: "write",
+  };
 }
 
-function githubIssuedTokenScopes(input: {
-  purpose: CredentialRefPurpose;
-  requestedAccess: CredentialRefAccessLevel;
-}): IssuedCredentialToken["scopes"] {
-  if (input.purpose === "actions") {
-    return { actions: input.requestedAccess };
-  }
-  return { contents: input.requestedAccess, pull_requests: input.requestedAccess };
+function githubConfiguredTokenScopes(
+  contentsAccess: CredentialRefAccessLevel,
+): IssuedCredentialToken["scopes"] {
+  return {
+    contents: contentsAccess,
+    pull_requests: contentsAccess,
+    issues: "write",
+    actions: "write",
+  };
 }
 
 function githubAuthHeaders(token: string): HeadersInit {
@@ -568,16 +572,7 @@ function buildManifest(input: {
     description:
       "Paperclip company integration powered by Phantom Agent for repository access",
     public: false,
-    default_permissions: {
-      contents: contentsPermission,
-      metadata: "read",
-      // PR permission tracks the configured access level (least privilege):
-      // a write-configured integration gets pull_requests:write (push branch → open PR),
-      // a read-only one gets pull_requests:read (cannot open PRs).
-      pull_requests: contentsPermission,
-      issues: "write",
-      actions: "write",
-    },
+    default_permissions: githubConfiguredTokenPermissions(contentsPermission),
     default_events: [
       "issues",
       "issue_comment",
@@ -1547,15 +1542,16 @@ export function companyIntegrationService(
         if (!row.externalRef) {
           throw unprocessable("Integration is not ready for credential issue");
         }
+        const appContentsPermission = normalizeContentsPermission(config.contentsPermission);
+        if (requestedAccess === "write" && appContentsPermission !== "write") {
+          throw forbidden("Write access is not enabled for this integration");
+        }
         let issued;
         try {
           issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
             githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
             fetchFn,
-            permissions: githubInstallationTokenPermissions({
-              purpose: input.purpose,
-              requestedAccess,
-            }),
+            permissions: githubConfiguredTokenPermissions(appContentsPermission),
           });
         } catch {
           issued = null;
@@ -1568,7 +1564,7 @@ export function companyIntegrationService(
           token: issued.token,
           tokenType: "github_installation",
           expiresAt: issued.expiresAt.toISOString(),
-          scopes: githubIssuedTokenScopes({ purpose: input.purpose, requestedAccess }),
+          scopes: githubConfiguredTokenScopes(appContentsPermission),
           provider: row.provider,
           integrationId: row.id,
           externalRef: row.externalRef,
