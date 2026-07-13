@@ -8,30 +8,75 @@ import {
   type CompanyRuntimeProvider,
   type RuntimeProviderId,
 } from "@paperclipai/shared";
-import { Bot, ChevronDown, Code2, KeyRound, MousePointer2, Star, Terminal } from "lucide-react";
+import {
+  Bot,
+  ChevronDown,
+  KeyRound,
+  MousePointer2,
+  SquareTerminal,
+  Star,
+  Wind,
+  type LucideIcon,
+} from "lucide-react";
 import { runtimeProvidersApi } from "@/api/runtimeProviders";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Link } from "@/lib/router";
 import { useCompany } from "@/context/CompanyContext";
 import { useToast } from "@/context/ToastContext";
 import { queryKeys } from "@/lib/queryKeys";
 
-const RUNTIME_PROVIDER_DESCRIPTIONS: Record<RuntimeProviderId, string> = {
+// Model Providers tab path — mirrors aiProvidersTabHref("model-providers") in
+// AiProviders.tsx, inlined to avoid a circular import (that page imports this tab).
+const MODEL_PROVIDERS_HREF = "/company/settings/ai-providers/model-providers";
+
+// Shape-A runtimes authenticate with their own product account, so they keep a
+// real credential tile. Shape-B runtimes (Codex, Claude Code, …) broker their
+// key from the connected Model Provider (CTO-001) and are intentionally excluded
+// here — they remain selectable as executors in the agent runtime picker.
+const SHAPE_A_CREDENTIAL_PROVIDER_IDS: readonly RuntimeProviderId[] = ["cursor"];
+
+const RUNTIME_PROVIDER_DESCRIPTIONS: Partial<Record<RuntimeProviderId, string>> = {
   cursor:
     "Powers Cursor-based agent execution on Phantom. Used when agents run on the cursor-agent runtime with your company's subscription.",
-  codex: "Powers OpenAI Codex-based agent execution for company agents on Phantom.",
-  claude_code: "Powers Claude Code-based agent execution for company agents on Phantom.",
 };
 
-function runtimeProviderIcon(providerId: RuntimeProviderId) {
+// Shape-A runtimes that own their account but aren't wired up yet. Purely
+// informational — no connect flow, no API calls. Add more entries here as they
+// land; keep them Shape-A (own product account, not a brokered model key).
+type ComingSoonRuntimeProvider = {
+  id: string;
+  name: string;
+  description: string;
+  icon: LucideIcon;
+};
+
+const COMING_SOON_RUNTIME_PROVIDERS: readonly ComingSoonRuntimeProvider[] = [
+  {
+    id: "windsurf",
+    name: "Windsurf",
+    description: "Codeium's agentic IDE runtime — authenticates with a Windsurf account.",
+    icon: Wind,
+  },
+  {
+    id: "devin",
+    name: "Devin",
+    description: "Cognition's autonomous engineer — authenticates with a Devin account.",
+    icon: Bot,
+  },
+  {
+    id: "replit_agent",
+    name: "Replit Agent",
+    description: "Replit's build-and-deploy agent — authenticates with a Replit account.",
+    icon: SquareTerminal,
+  },
+];
+
+function runtimeProviderIcon(providerId: RuntimeProviderId): LucideIcon {
   switch (providerId) {
     case "cursor":
       return MousePointer2;
-    case "codex":
-      return Terminal;
-    case "claude_code":
-      return Code2;
     default:
       return Bot;
   }
@@ -270,7 +315,8 @@ export function AgentRuntimeProvidersTab() {
         Connect the AI runtime or subscription that executes agent work on Phantom — separate from
         model providers used for Board chat and inference routing.
       </p>
-      {RUNTIME_PROVIDER_IDS.map((providerId) => (
+
+      {SHAPE_A_CREDENTIAL_PROVIDER_IDS.map((providerId) => (
         <RuntimeProviderCard
           key={providerId}
           companyId={selectedCompanyId}
@@ -280,6 +326,57 @@ export function AgentRuntimeProvidersTab() {
           onChanged={invalidateProviders}
         />
       ))}
+
+      <div className="rounded-lg border border-dashed border-border bg-muted/20 p-4 text-sm text-muted-foreground">
+        Looking for <span className="font-medium text-foreground">Codex</span> or{" "}
+        <span className="font-medium text-foreground">Claude Code</span>? They use your OpenAI /
+        Anthropic Model Provider connection — configure them under{" "}
+        <Link
+          to={MODEL_PROVIDERS_HREF}
+          className="font-medium text-foreground underline underline-offset-4"
+        >
+          Model Providers
+        </Link>
+        . Both stay selectable as an agent's runtime.
+      </div>
+
+      <ComingSoonRuntimeProviders />
     </div>
+  );
+}
+
+function ComingSoonRuntimeProviders() {
+  return (
+    <section className="space-y-3">
+      <div className="space-y-0.5">
+        <h3 className="text-sm font-semibold">Coming soon</h3>
+        <p className="text-xs text-muted-foreground">
+          Additional runtimes that authenticate with their own product account.
+        </p>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {COMING_SOON_RUNTIME_PROVIDERS.map((provider) => {
+          const Icon = provider.icon;
+          return (
+            <div
+              key={provider.id}
+              aria-disabled
+              className="flex items-start gap-3 rounded-lg border border-border bg-muted/10 p-4 opacity-60"
+            >
+              <div className="mt-0.5 shrink-0 rounded-md border border-border bg-background p-2">
+                <Icon className="h-5 w-5 text-muted-foreground" aria-hidden />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold">{provider.name}</span>
+                  <Badge variant="outline">Coming soon</Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">{provider.description}</p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }
