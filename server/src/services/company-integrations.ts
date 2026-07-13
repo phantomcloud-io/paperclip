@@ -397,7 +397,11 @@ function githubInstallationTokenPermissions(input: {
     return { actions: input.requestedAccess };
   }
   if (input.purpose === "git" || input.purpose === "api") {
-    return { contents: input.requestedAccess };
+    // PR creation needs contents (push branch) AND pull_requests (open PR) on the
+    // MINTED token — GitHub grants the intersection of installation perms and token
+    // request, so omitting pull_requests here blocks PR creation regardless of the
+    // installation's scopes.
+    return { contents: input.requestedAccess, pull_requests: input.requestedAccess };
   }
   return undefined;
 }
@@ -409,7 +413,7 @@ function githubIssuedTokenScopes(input: {
   if (input.purpose === "actions") {
     return { actions: input.requestedAccess };
   }
-  return { contents: input.requestedAccess };
+  return { contents: input.requestedAccess, pull_requests: input.requestedAccess };
 }
 
 function githubAuthHeaders(token: string): HeadersInit {
