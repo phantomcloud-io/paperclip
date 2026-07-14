@@ -11,6 +11,8 @@ import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 
 const PAPERCLIP_APPLICATION_ID = "paperclip";
+// Providers Phantom can broker as Shape-B agent-runtime credentials today.
+// Provider-agnostic: adding a provider here (e.g. "bedrock") is data-only.
 const PHANTOM_LLM_PROVIDER_IDS = new Set<ModelProviderId>(["anthropic", "openai"]);
 
 type PhantomPluginConfig = {
@@ -22,7 +24,7 @@ type PhantomPluginConfig = {
 type PhantomModelProviderPolicyBody = {
   version: 1;
   providerClass: "model_provider";
-  provider: "anthropic" | "openai";
+  provider: ModelProviderId;
   model: string;
   credentialRef: {
     provider: "paperclip";
@@ -34,6 +36,12 @@ type PhantomModelProviderPolicyBody = {
   requireByok: true;
   allowAppOverride: false;
   status: "active";
+};
+
+/** CTO-004: the full multi-provider policy set synced to Phantom. */
+export type PhantomModelProviderPolicySet = {
+  policies: PhantomModelProviderPolicyBody[];
+  defaultProvider: ModelProviderId | null;
 };
 
 function isPhantomConfigReady(config: PhantomPluginConfig | null | undefined): config is Required<
@@ -82,9 +90,9 @@ async function authenticateApplicationClient(config: Required<
 
 function buildPolicyBody(provider: CompanyModelProvider): PhantomModelProviderPolicyBody | null {
   if (provider.status !== "connected") return null;
-  if (provider.provider !== "anthropic" && provider.provider !== "openai") return null;
+  if (!PHANTOM_LLM_PROVIDER_IDS.has(provider.provider as ModelProviderId)) return null;
 
-  const vendor = provider.provider;
+  const vendor = provider.provider as ModelProviderId;
   const model = normalizeModelForProvider(
     vendor,
     provider.config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[vendor],
@@ -108,10 +116,34 @@ function buildPolicyBody(provider: CompanyModelProvider): PhantomModelProviderPo
   };
 }
 
-async function resolveDefaultLlmProvider(
+/**
+ * CTO-004: build the full set of Phantom model-provider policies from every
+ * connected supported provider (not just the default). Provider-agnostic — one
+ * policy per connected provider, plus the default for inference routing.
+ */
+export function buildModelProviderPolicySet(
+  providers: readonly CompanyModelProvider[],
+): PhantomModelProviderPolicySet {
+  const policies: PhantomModelProviderPolicyBody[] = [];
+  let defaultProvider: ModelProviderId | null = null;
+  for (const provider of providers) {
+    const body = buildPolicyBody(provider);
+    if (!body) continue;
+    policies.push(body);
+    if (provider.isDefault && defaultProvider == null) {
+      defaultProvider = body.provider;
+    }
+  }
+  if (defaultProvider == null && policies.length > 0) {
+    defaultProvider = policies[0].provider;
+  }
+  return { policies, defaultProvider };
+}
+
+async function resolveConnectedLlmProviders(
   db: Db,
   companyId: string,
-): Promise<CompanyModelProvider | null> {
+): Promise<CompanyModelProvider[]> {
   const rows = await db
     .select()
     .from(companyModelProviders)
@@ -123,31 +155,29 @@ async function resolveDefaultLlmProvider(
     )
     .orderBy(desc(companyModelProviders.isDefault), desc(companyModelProviders.updatedAt));
 
-  const preferred =
-    rows.find((row) => row.isDefault && PHANTOM_LLM_PROVIDER_IDS.has(row.provider as ModelProviderId))
-    ?? rows.find((row) => PHANTOM_LLM_PROVIDER_IDS.has(row.provider as ModelProviderId))
-    ?? null;
-
-  if (!preferred?.secretId) return null;
-
-  return {
-    id: preferred.id,
-    companyId: preferred.companyId,
-    provider: preferred.provider,
-    status: preferred.status,
-    secretId: preferred.secretId,
-    config: (preferred.config ?? {}) as CompanyModelProvider["config"],
-    isDefault: preferred.isDefault,
-    createdAt: preferred.createdAt,
-    updatedAt: preferred.updatedAt,
-    credentialRef: {
-      provider: preferred.provider,
-      integrationId: preferred.id,
-      kind: "llm_api_key",
-      externalRef: null,
-      purpose: "llm",
-    },
-  };
+  return rows
+    .filter(
+      (row) =>
+        PHANTOM_LLM_PROVIDER_IDS.has(row.provider as ModelProviderId) && Boolean(row.secretId),
+    )
+    .map((row) => ({
+      id: row.id,
+      companyId: row.companyId,
+      provider: row.provider,
+      status: row.status,
+      secretId: row.secretId,
+      config: (row.config ?? {}) as CompanyModelProvider["config"],
+      isDefault: row.isDefault,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      credentialRef: {
+        provider: row.provider,
+        integrationId: row.id,
+        kind: "llm_api_key",
+        externalRef: null,
+        purpose: "llm",
+      },
+    }));
 }
 
 export async function syncPhantomModelProviderPolicyForCompany(
@@ -160,11 +190,12 @@ export async function syncPhantomModelProviderPolicyForCompany(
     return { synced: false, reason: "phantom_plugin_unconfigured" };
   }
 
-  const defaultProvider = await resolveDefaultLlmProvider(db, companyId);
+  const providers = await resolveConnectedLlmProviders(db, companyId);
+  const { policies, defaultProvider } = buildModelProviderPolicySet(providers);
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
 
-  if (!defaultProvider) {
+  if (policies.length === 0) {
     const response = await fetchImpl(`${baseUrl}/v1/internal/application-tenant-ous/model-provider-policy`, {
       method: "DELETE",
       headers: {
@@ -184,11 +215,6 @@ export async function syncPhantomModelProviderPolicyForCompany(
     return { synced: true, reason: "policy_removed" };
   }
 
-  const policy = buildPolicyBody(defaultProvider);
-  if (!policy) {
-    return { synced: false, reason: "unsupported_default_provider" };
-  }
-
   const response = await fetchImpl(`${baseUrl}/v1/internal/application-tenant-ous/model-provider-policy`, {
     method: "PUT",
     headers: {
@@ -200,7 +226,8 @@ export async function syncPhantomModelProviderPolicyForCompany(
     body: JSON.stringify({
       applicationId: PAPERCLIP_APPLICATION_ID,
       tenantId: companyId,
-      policy,
+      policies,
+      defaultProvider,
     }),
   });
   if (!response.ok) {
