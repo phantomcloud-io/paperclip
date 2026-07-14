@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER,
@@ -116,29 +116,45 @@ function RuntimeProviderCard({
   const status = statusLabel(row);
   const connected = row?.status === "connected";
   const [expanded, setExpanded] = useState(false);
-  const [apiKey, setApiKey] = useState("");
+  const [keyEntered, setKeyEntered] = useState(false);
+  const apiKeyInputRef = useRef<HTMLInputElement>(null);
+
+  const resetKeyInput = () => {
+    if (apiKeyInputRef.current) apiKeyInputRef.current.value = "";
+    setKeyEntered(false);
+  };
 
   useEffect(() => {
-    setApiKey("");
+    resetKeyInput();
   }, [providerId, row?.id]);
 
   const saveMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (): Promise<{ keyUpdated: boolean }> => {
+      // Read the live DOM value (uncontrolled input) so a password-manager
+      // autofill is captured even when it does not fire React's onChange.
+      const enteredKey = (apiKeyInputRef.current?.value ?? "").trim();
       if (row) {
-        return runtimeProvidersApi.update(row.id, {
-          ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-        });
+        if (!enteredKey) {
+          return { keyUpdated: false };
+        }
+        await runtimeProvidersApi.update(row.id, { apiKey: enteredKey });
+        return { keyUpdated: true };
       }
-      return runtimeProvidersApi.connect(companyId, {
+      await runtimeProvidersApi.connect(companyId, {
         provider: providerId,
-        apiKey: apiKey.trim(),
+        apiKey: enteredKey,
         agentRuntimeSlug: DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER[providerId],
         isDefault: makeDefaultOnConnect,
       });
+      return { keyUpdated: true };
     },
-    onSuccess: async () => {
-      setApiKey("");
-      pushToast({ title: `${displayName} saved`, tone: "success" });
+    onSuccess: async (result) => {
+      resetKeyInput();
+      pushToast(
+        result.keyUpdated
+          ? { title: `${displayName} saved`, tone: "success" }
+          : { title: "No changes: API key left unchanged", tone: "info" },
+      );
       await onChanged();
     },
     onError: (err: Error) => pushToast({ title: err.message, tone: "error" }),
@@ -163,7 +179,7 @@ function RuntimeProviderCard({
     onError: (err: Error) => pushToast({ title: err.message, tone: "error" }),
   });
 
-  const canSave = Boolean(row) || Boolean(apiKey.trim());
+  const canSave = Boolean(row) || keyEntered;
   const defaultSlug =
     row?.config.agentRuntimeSlug ?? DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER[providerId];
 
@@ -243,11 +259,12 @@ function RuntimeProviderCard({
                 API key {row ? "(leave blank to keep current)" : ""}
               </label>
               <Input
+                ref={apiKeyInputRef}
                 type="password"
                 autoComplete="off"
                 placeholder={row ? "••••••••" : "Enter API key"}
-                value={apiKey}
-                onChange={(event) => setApiKey(event.target.value)}
+                defaultValue=""
+                onChange={(event) => setKeyEntered(Boolean(event.target.value.trim()))}
               />
             </div>
             <p className="text-xs text-muted-foreground">
