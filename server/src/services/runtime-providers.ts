@@ -255,7 +255,12 @@ export function runtimeProviderService(db: Db) {
       const [updated] = await db
         .update(companyRuntimeProviders)
         .set({
-          ...(input.status ? { status: input.status } : {}),
+          // Saving a new key reconnects the provider; an explicit status still wins.
+          ...(input.status
+            ? { status: input.status }
+            : input.apiKey
+              ? { status: "connected" as const }
+              : {}),
           config: config as Record<string, unknown>,
           secretId,
           updatedAt: new Date(),

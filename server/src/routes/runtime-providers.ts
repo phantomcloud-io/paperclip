@@ -8,6 +8,8 @@ import {
 } from "@paperclipai/shared";
 import { runtimeProviderService, type RuntimeProviderActor } from "../services/runtime-providers.js";
 import { syncPhantomRuntimeProviderPolicyForCompany } from "../services/phantom-runtime-provider-policy-sync.js";
+import { secretService } from "../services/secrets.js";
+import { testRuntimeProviderKey } from "../services/runtime-provider-test.js";
 import { validate } from "../middleware/validate.js";
 import { logActivity } from "../services/activity-log.js";
 import { logger } from "../middleware/logger.js";
@@ -72,6 +74,7 @@ async function syncPhantomPolicyBestEffort(
 export function runtimeProviderRoutes(db: Db) {
   const router = Router();
   const service = runtimeProviderService(db);
+  const secrets = secretService(db);
 
   router.get("/companies/:companyId/runtime-providers", async (req, res, next) => {
     try {
@@ -129,6 +132,27 @@ export function runtimeProviderRoutes(db: Db) {
       }
     },
   );
+
+  // Live "test connection": validate the stored (or a just-typed) BYOK key against
+  // the vendor. Reads the key server-side only; never returns it.
+  router.post("/runtime-providers/:id/test", async (req, res, next) => {
+    try {
+      const row = await getProviderRow(db, String(req.params.id));
+      resolveActor(req, row.companyId);
+      const provided = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : "";
+      let key = provided;
+      if (!key) {
+        if (!row.secretId) {
+          res.json({ ok: false, message: "No API key is configured for this provider." });
+          return;
+        }
+        key = await secrets.resolveSecretValue(row.companyId, row.secretId, "latest");
+      }
+      res.json(await testRuntimeProviderKey(row.provider, key));
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.post("/runtime-providers/:id/default", async (req, res, next) => {
     try {
