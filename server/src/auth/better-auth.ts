@@ -1,6 +1,7 @@
 import type { Request, RequestHandler } from "express";
 import type { IncomingHttpHeaders } from "node:http";
 import { betterAuth, type Auth } from "better-auth";
+import { expo } from "@better-auth/expo";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { toNodeHandler } from "better-auth/node";
 import type { Db } from "@paperclipai/db";
@@ -120,6 +121,15 @@ export function deriveAuthTrustedOrigins(config: Config, opts?: { listenPort?: n
     }
   }
 
+  // Mobile clients (paperclip-mobile). The app scheme is always trusted; Expo Go
+  // dev origins (exp://…) are environment-specific and come from env.
+  trustedOrigins.add("paperclip://");
+  const mobileExtra = process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS ?? "";
+  for (const origin of mobileExtra.split(",")) {
+    const trimmed = origin.trim();
+    if (trimmed) trustedOrigins.add(trimmed);
+  }
+
   return Array.from(trustedOrigins);
 }
 
@@ -177,6 +187,7 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
           },
         }
       : {}),
+    plugins: [expo()],
     advanced: buildBetterAuthAdvancedOptions({ disableSecureCookies }),
   };
 
