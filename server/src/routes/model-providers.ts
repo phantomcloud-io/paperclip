@@ -8,6 +8,8 @@ import {
 } from "@paperclipai/shared";
 import { modelProviderService, type ModelProviderActor } from "../services/model-providers.js";
 import { syncPhantomModelProviderPolicyForCompany } from "../services/phantom-model-provider-policy-sync.js";
+import { secretService } from "../services/secrets.js";
+import { testModelProviderKey } from "../services/model-provider-test.js";
 import { validate } from "../middleware/validate.js";
 import { logActivity } from "../services/activity-log.js";
 import { logger } from "../middleware/logger.js";
@@ -72,6 +74,7 @@ async function syncPhantomPolicyBestEffort(
 export function modelProviderRoutes(db: Db) {
   const router = Router();
   const service = modelProviderService(db);
+  const secrets = secretService(db);
 
   router.get("/companies/:companyId/model-providers", async (req, res, next) => {
     try {
@@ -129,6 +132,26 @@ export function modelProviderRoutes(db: Db) {
       }
     },
   );
+
+  // Live "test connection": validate the stored (or a just-typed) key against the vendor.
+  router.post("/model-providers/:id/test", async (req, res, next) => {
+    try {
+      const row = await getProviderRow(db, String(req.params.id));
+      resolveActor(req, row.companyId);
+      const provided = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : "";
+      let key = provided;
+      if (!key) {
+        if (!row.secretId) {
+          res.json({ ok: false, message: "No API key is configured for this provider." });
+          return;
+        }
+        key = await secrets.resolveSecretValue(row.companyId, row.secretId, "latest");
+      }
+      res.json(await testModelProviderKey(row.provider, key));
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.post("/model-providers/:id/default", async (req, res, next) => {
     try {
