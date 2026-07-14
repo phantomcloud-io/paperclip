@@ -294,7 +294,7 @@ function RuntimeProviderCard({
               {row ? (
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="ghost"
                   disabled={testMutation.isPending || saveMutation.isPending}
                   onClick={() => testMutation.mutate(undefined)}
                 >

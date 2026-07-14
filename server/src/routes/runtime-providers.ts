@@ -142,7 +142,7 @@ export function runtimeProviderRoutes(db: Db) {
       const provided = typeof req.body?.apiKey === "string" ? req.body.apiKey.trim() : "";
       let key = provided;
       if (!key) {
-        if (row.status !== "connected" || !row.secretId) {
+        if (!row.secretId) {
           res.json({ ok: false, message: "No API key is configured for this provider." });
           return;
         }
