@@ -116,12 +116,10 @@ function RuntimeProviderCard({
   const status = statusLabel(row);
   const connected = row?.status === "connected";
   const [expanded, setExpanded] = useState(false);
-  const [keyEntered, setKeyEntered] = useState(false);
   const apiKeyInputRef = useRef<HTMLInputElement>(null);
 
   const resetKeyInput = () => {
     if (apiKeyInputRef.current) apiKeyInputRef.current.value = "";
-    setKeyEntered(false);
   };
 
   useEffect(() => {
@@ -139,6 +137,9 @@ function RuntimeProviderCard({
         }
         await runtimeProvidersApi.update(row.id, { apiKey: enteredKey });
         return { keyUpdated: true };
+      }
+      if (!enteredKey) {
+        throw new Error("Enter an API key to connect.");
       }
       await runtimeProvidersApi.connect(companyId, {
         provider: providerId,
@@ -179,7 +180,6 @@ function RuntimeProviderCard({
     onError: (err: Error) => pushToast({ title: err.message, tone: "error" }),
   });
 
-  const canSave = Boolean(row) || keyEntered;
   const defaultSlug =
     row?.config.agentRuntimeSlug ?? DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER[providerId];
 
@@ -264,7 +264,6 @@ function RuntimeProviderCard({
                 autoComplete="off"
                 placeholder={row ? "••••••••" : "Enter API key"}
                 defaultValue=""
-                onChange={(event) => setKeyEntered(Boolean(event.target.value.trim()))}
               />
             </div>
             <p className="text-xs text-muted-foreground">
@@ -275,7 +274,7 @@ function RuntimeProviderCard({
             </p>
             <Button
               size="sm"
-              disabled={saveMutation.isPending || !canSave}
+              disabled={saveMutation.isPending}
               onClick={() => saveMutation.mutate()}
             >
               {row ? "Update connection" : "Connect"}
