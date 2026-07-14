@@ -90,6 +90,7 @@ async function authPatch<T>(path: string, body: Record<string, unknown>, parse: 
 
 export type AuthProviders = {
   google: boolean;
+  apple: boolean;
   /** When false, public email/password registration is disabled. */
   emailSignUp: boolean;
 };
@@ -104,16 +105,17 @@ export const authApi = {
     if (!res.ok) {
       throw new Error(`Failed to load auth providers (${res.status})`);
     }
-    const body = payload as { google?: unknown; emailSignUp?: unknown } | null;
+    const body = payload as { google?: unknown; apple?: unknown; emailSignUp?: unknown } | null;
     return {
       google: Boolean(body?.google),
+      apple: Boolean(body?.apple),
       // Default true for older servers that omit the field.
       emailSignUp: body?.emailSignUp !== false,
     };
   },
 
   signInSocial: async (input: {
-    provider: "google";
+    provider: "google" | "apple";
     callbackURL: string;
     errorCallbackURL?: string;
   }): Promise<{ url: string }> => {
@@ -126,7 +128,8 @@ export const authApi = {
         ? (payload as { url: string }).url
         : null;
     if (!url) {
-      throw new Error("Google sign-in did not return a redirect URL");
+      const label = input.provider === "apple" ? "Apple" : "Google";
+      throw new Error(`${label} sign-in did not return a redirect URL`);
     }
     return { url };
   },

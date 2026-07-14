@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/shared";
 import { unauthorized } from "../errors.js";
 import { validate } from "../middleware/validate.js";
+import { isAppleOAuthConfigured } from "../auth/apple-oauth.js";
 import { isGoogleOAuthConfigured } from "../auth/google-oauth.js";
 
 async function loadCurrentUserProfile(db: Db, userId: string) {
@@ -48,6 +49,9 @@ export function authRoutes(
   router.get("/providers", (_req, res) => {
     res.json({
       google: isGoogleOAuthConfigured({
+        deploymentMode: opts.deploymentMode ?? "local_trusted",
+      }),
+      apple: isAppleOAuthConfigured({
         deploymentMode: opts.deploymentMode ?? "local_trusted",
       }),
       // When false, hide public email/password registration (invite + Google still OK).

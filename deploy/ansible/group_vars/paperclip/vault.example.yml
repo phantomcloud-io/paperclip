@@ -14,3 +14,13 @@
 vault_better_auth_secret: "REPLACE_ME"
 vault_google_client_id: "REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID"
 vault_google_client_secret: "REPLACE_WITH_GOOGLE_OAUTH_CLIENT_SECRET"
+
+# Sign in with Apple (developer portal): Services ID, Team ID, Key ID, and the
+# full contents of the downloaded .p8 key.
+vault_apple_client_id: "REPLACE_WITH_APPLE_SERVICES_ID"
+vault_apple_team_id: "REPLACE_WITH_APPLE_TEAM_ID"
+vault_apple_key_id: "REPLACE_WITH_APPLE_KEY_ID"
+vault_apple_private_key: |
+  -----BEGIN PRIVATE KEY-----
+  REPLACE_WITH_APPLE_PRIVATE_KEY_CONTENTS
+  -----END PRIVATE KEY-----
