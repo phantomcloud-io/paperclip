@@ -87,6 +87,13 @@ function ModelProviderCard({
     setAwsRegion(row?.config.awsRegion ?? "");
   }, [providerId, row?.id, row?.config.defaultModel, row?.config.awsRegion]);
 
+  const testMutation = useMutation({
+    mutationFn: () => modelProvidersApi.test(row!.id),
+    onSuccess: (result) =>
+      pushToast({ title: result.message, tone: result.ok ? "success" : "error" }),
+    onError: (err: Error) => pushToast({ title: err.message, tone: "error" }),
+  });
+
   const saveMutation = useMutation({
     mutationFn: async () => {
       const trimmedModel = defaultModel.trim() || undefined;
@@ -230,6 +237,17 @@ function ModelProviderCard({
               onClick={() => disconnectMutation.mutate()}
             >
               Disconnect
+            </Button>
+          ) : null}
+          {connected ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={testMutation.isPending}
+              onClick={() => testMutation.mutate()}
+            >
+              {testMutation.isPending ? "Testing…" : "Test connection"}
             </Button>
           ) : null}
           <Button
