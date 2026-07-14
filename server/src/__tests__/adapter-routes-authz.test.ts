@@ -34,6 +34,12 @@ const mocks = vi.hoisted(() => {
     reloadExternalAdapter: vi.fn(),
     getUiParserSource: vi.fn(),
     getOrExtractUiParserSource: vi.fn(),
+    buildAdapterNpmInstallSpec: vi.fn((packageName: string, version?: string) => {
+      const trimmedVersion = version?.trim();
+      return trimmedVersion && trimmedVersion !== "latest"
+        ? `${packageName}@${trimmedVersion}`
+        : `${packageName}@latest`;
+    }),
   };
 });
 
@@ -49,6 +55,7 @@ vi.mock("../services/adapter-plugin-store.js", () => ({
   getAdapterPluginsDir: mocks.getAdapterPluginsDir,
   getDisabledAdapterTypes: mocks.getDisabledAdapterTypes,
   setAdapterDisabled: mocks.setAdapterDisabled,
+  buildAdapterNpmInstallSpec: mocks.buildAdapterNpmInstallSpec,
 }));
 
 vi.mock("../adapters/plugin-loader.js", () => ({
@@ -72,6 +79,7 @@ function registerRouteMocks() {
     getAdapterPluginsDir: mocks.getAdapterPluginsDir,
     getDisabledAdapterTypes: mocks.getDisabledAdapterTypes,
     setAdapterDisabled: mocks.setAdapterDisabled,
+    buildAdapterNpmInstallSpec: mocks.buildAdapterNpmInstallSpec,
   }));
 
   vi.doMock("../adapters/plugin-loader.js", () => ({
