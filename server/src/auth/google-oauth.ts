@@ -12,7 +12,7 @@ export type ResolveGoogleOAuthConfigInput = {
   googleHd?: string;
 };
 
-function parseBooleanEnv(value: string | undefined): boolean | undefined {
+export function parseBooleanEnv(value: string | undefined): boolean | undefined {
   if (value === undefined) return undefined;
   const normalized = value.trim().toLowerCase();
   if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") return true;

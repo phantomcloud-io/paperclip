@@ -13,6 +13,7 @@ import {
 } from "@paperclipai/db";
 import type { Config } from "../config.js";
 import { resolvePaperclipInstanceId } from "../home-paths.js";
+import { resolveAppleOAuthProviderConfig } from "./apple-oauth.js";
 import { resolveGoogleOAuthProviderConfig } from "./google-oauth.js";
 
 export type BetterAuthSessionUser = {
@@ -154,11 +155,44 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
   const google = resolveGoogleOAuthProviderConfig({
     deploymentMode: config.deploymentMode,
   });
+  const apple = resolveAppleOAuthProviderConfig({
+    deploymentMode: config.deploymentMode,
+  });
+
+  // Apple delivers its OAuth callback as a form POST from appleid.apple.com,
+  // which Better Auth rejects unless the origin is trusted.
+  const effectiveTrustedOrigins = apple
+    ? Array.from(new Set([...trustedOrigins, "https://appleid.apple.com"]))
+    : trustedOrigins;
+
+  const socialProviders = {
+    ...(google
+      ? {
+          google: {
+            clientId: google.clientId,
+            clientSecret: google.clientSecret,
+            prompt: google.prompt,
+            ...(google.hd ? { hd: google.hd } : {}),
+          },
+        }
+      : {}),
+    ...(apple
+      ? {
+          apple: {
+            clientId: apple.clientId,
+            clientSecret: apple.clientSecret,
+            ...(apple.appBundleIdentifier
+              ? { appBundleIdentifier: apple.appBundleIdentifier }
+              : {}),
+          },
+        }
+      : {}),
+  };
 
   const authConfig = {
     baseURL: baseUrl,
     secret,
-    trustedOrigins,
+    trustedOrigins: effectiveTrustedOrigins,
     database: drizzleAdapter(db, {
       provider: "pg",
       schema: {
@@ -175,18 +209,7 @@ export function createBetterAuthInstance(db: Db, config: Config, trustedOrigins:
       // first-time @hd users; non-Google users join via invite + sign-in.
       disableSignUp: config.authDisableSignUp,
     },
-    ...(google
-      ? {
-          socialProviders: {
-            google: {
-              clientId: google.clientId,
-              clientSecret: google.clientSecret,
-              prompt: google.prompt,
-              ...(google.hd ? { hd: google.hd } : {}),
-            },
-          },
-        }
-      : {}),
+    ...(Object.keys(socialProviders).length > 0 ? { socialProviders } : {}),
     plugins: [expo()],
     advanced: buildBetterAuthAdvancedOptions({ disableSecureCookies }),
   };

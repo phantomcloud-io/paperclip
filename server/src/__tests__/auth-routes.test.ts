@@ -76,7 +76,7 @@ describe.sequential("auth routes", () => {
     const res = await request(app).get("/api/auth/providers");
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ google: false, emailSignUp: true });
+    expect(res.body).toEqual({ google: false, apple: false, emailSignUp: true });
   });
 
   it("reports google as enabled when credentials are configured", async () => {
@@ -97,7 +97,7 @@ describe.sequential("auth routes", () => {
       const res = await request(app).get("/api/auth/providers");
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ google: true, emailSignUp: false });
+      expect(res.body).toEqual({ google: true, apple: false, emailSignUp: false });
     } finally {
       if (previous.GOOGLE_CLIENT_ID === undefined) delete process.env.GOOGLE_CLIENT_ID;
       else process.env.GOOGLE_CLIENT_ID = previous.GOOGLE_CLIENT_ID;

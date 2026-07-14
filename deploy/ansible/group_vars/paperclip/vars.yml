@@ -48,6 +48,8 @@ paperclip_deployment_exposure: public
 # Google Workspace SSO (@phantomagent.io). Credentials live in vault.yml.
 paperclip_google_sso_enabled: true
 paperclip_google_hd: phantomagent.io
+paperclip_apple_sso_enabled: true
+paperclip_apple_app_bundle_identifier: io.phantomagent.paperclip
 # Invite-only email registration; Google SSO still allows first-time @hd users.
 paperclip_auth_disable_sign_up: true
 

@@ -47,8 +47,12 @@ export function AuthPage() {
   useEffect(() => {
     if (!oauthError) return;
     setError(oauthError === "access_denied"
-      ? "Google sign-in was cancelled or denied."
-      : `Google sign-in failed: ${oauthError}`);
+      ? "Sign-in was cancelled or denied."
+      : oauthError === "apple_sign_in_failed"
+        ? "Apple sign-in failed."
+        : oauthError === "google_sign_in_failed"
+          ? "Google sign-in failed."
+          : `Sign-in failed: ${oauthError}`);
   }, [oauthError]);
 
   const emailSignUpEnabled = providers?.emailSignUp !== false;
@@ -82,15 +86,17 @@ export function AuthPage() {
     },
   });
 
+  const socialSignIn = (provider: "google" | "apple") => async () => {
+    const callbackURL = nextPath.startsWith("/") ? nextPath : `/${nextPath}`;
+    return authApi.signInSocial({
+      provider,
+      callbackURL,
+      errorCallbackURL: `/auth?error=${provider}_sign_in_failed&next=${encodeURIComponent(callbackURL)}`,
+    });
+  };
+
   const googleMutation = useMutation({
-    mutationFn: async () => {
-      const callbackURL = nextPath.startsWith("/") ? nextPath : `/${nextPath}`;
-      return authApi.signInSocial({
-        provider: "google",
-        callbackURL,
-        errorCallbackURL: `/auth?error=google_sign_in_failed&next=${encodeURIComponent(callbackURL)}`,
-      });
-    },
+    mutationFn: socialSignIn("google"),
     onSuccess: ({ url }) => {
       window.location.assign(url);
     },
@@ -98,6 +104,18 @@ export function AuthPage() {
       setError(err instanceof Error ? err.message : "Google sign-in failed");
     },
   });
+
+  const appleMutation = useMutation({
+    mutationFn: socialSignIn("apple"),
+    onSuccess: ({ url }) => {
+      window.location.assign(url);
+    },
+    onError: (err) => {
+      setError(err instanceof Error ? err.message : "Apple sign-in failed");
+    },
+  });
+
+  const ssoPending = googleMutation.isPending || appleMutation.isPending;
 
   const canSubmit =
     email.trim().length > 0 &&
@@ -140,20 +158,36 @@ export function AuthPage() {
               : "Create an account for this instance. Email confirmation is not required in v1."}
           </p>
 
-          {providers?.google && (
+          {(providers?.google || providers?.apple) && (
             <div className="mt-6 space-y-3">
-              <Button
-                type="button"
-                variant="outline"
-                className="w-full"
-                disabled={googleMutation.isPending || mutation.isPending}
-                onClick={() => {
-                  setError(null);
-                  googleMutation.mutate();
-                }}
-              >
-                {googleMutation.isPending ? "Redirecting to Google…" : "Continue with Google"}
-              </Button>
+              {providers?.google && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={ssoPending || mutation.isPending}
+                  onClick={() => {
+                    setError(null);
+                    googleMutation.mutate();
+                  }}
+                >
+                  {googleMutation.isPending ? "Redirecting to Google…" : "Continue with Google"}
+                </Button>
+              )}
+              {providers?.apple && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={ssoPending || mutation.isPending}
+                  onClick={() => {
+                    setError(null);
+                    appleMutation.mutate();
+                  }}
+                >
+                  {appleMutation.isPending ? "Redirecting to Apple…" : "Continue with Apple"}
+                </Button>
+              )}
               <div className="flex items-center gap-3 text-xs text-muted-foreground">
                 <div className="h-px flex-1 bg-border" />
                 <span>or continue with email</span>
@@ -168,7 +202,7 @@ export function AuthPage() {
             action={mode === "sign_up" ? "/api/auth/sign-up/email" : "/api/auth/sign-in/email"}
             onSubmit={(event) => {
               event.preventDefault();
-              if (mutation.isPending || googleMutation.isPending) return;
+              if (mutation.isPending || ssoPending) return;
               if (!canSubmit) {
                 setError("Please fill in all required fields.");
                 return;
