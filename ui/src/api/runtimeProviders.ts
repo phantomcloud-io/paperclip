@@ -16,11 +16,23 @@ export const runtimeProvidersApi = {
   update: (id: string, data: UpdateRuntimeProviderInput) =>
     api.patch<CompanyRuntimeProvider>(`/runtime-providers/${id}`, data),
 
+  test: (id: string, apiKey?: string) =>
+    api.post<RuntimeProviderTestResult>(
+      `/runtime-providers/${id}/test`,
+      apiKey ? { apiKey } : {},
+    ),
+
   setDefault: (id: string) =>
     api.post<CompanyRuntimeProvider>(`/runtime-providers/${id}/default`, {}),
 
   disconnect: (id: string) =>
     api.post<CompanyRuntimeProvider>(`/runtime-providers/${id}/disconnect`, {}),
+};
+
+export type RuntimeProviderTestResult = {
+  ok: boolean;
+  message: string;
+  detail?: Record<string, unknown>;
 };
 
 export type { RuntimeProviderId };

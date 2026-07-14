@@ -126,6 +126,13 @@ function RuntimeProviderCard({
     resetKeyInput();
   }, [providerId, row?.id]);
 
+  const testMutation = useMutation({
+    mutationFn: (apiKey?: string) => runtimeProvidersApi.test(row!.id, apiKey),
+    onSuccess: (result) =>
+      pushToast({ title: result.message, tone: result.ok ? "success" : "error" }),
+    onError: (err: Error) => pushToast({ title: err.message, tone: "error" }),
+  });
+
   const saveMutation = useMutation({
     mutationFn: async (): Promise<{ keyUpdated: boolean }> => {
       // Read the live DOM value (uncontrolled input) so a password-manager
@@ -157,6 +164,10 @@ function RuntimeProviderCard({
           : { title: "No changes: API key left unchanged", tone: "info" },
       );
       await onChanged();
+      // Validate the key we just stored so a bad key surfaces now, not at first run.
+      if (row && result.keyUpdated) {
+        testMutation.mutate(undefined);
+      }
     },
     onError: (err: Error) => pushToast({ title: err.message, tone: "error" }),
   });
@@ -272,13 +283,25 @@ function RuntimeProviderCard({
               RuntimeProviderPolicy to Phantom for agent execution BYOK (
               <code className="font-mono">purpose=agent_runtime</code>).
             </p>
-            <Button
-              size="sm"
-              disabled={saveMutation.isPending}
-              onClick={() => saveMutation.mutate()}
-            >
-              {row ? "Update connection" : "Connect"}
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                disabled={saveMutation.isPending}
+                onClick={() => saveMutation.mutate()}
+              >
+                {row ? "Update connection" : "Connect"}
+              </Button>
+              {row ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={testMutation.isPending || saveMutation.isPending}
+                  onClick={() => testMutation.mutate(undefined)}
+                >
+                  {testMutation.isPending ? "Testing…" : "Test connection"}
+                </Button>
+              ) : null}
+            </div>
           </div>
         </div>
       ) : null}
