@@ -752,10 +752,20 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
   }
 
   async function findCeoAgent(companyId: string) {
+    // No ORDER BY here meant Postgres row order wasn't guaranteed stable
+    // across calls for a company with more than one role="ceo" agent
+    // (e.g. a leftover duplicate from testing/re-onboarding). Different
+    // requests could then resolve a *different* "the CEO" and each one
+    // gets ensureCeoParticipant'd in — since that check is scoped to the
+    // specific agentId, not "is any facilitator already seated", the
+    // result was two distinct facilitator participants in the same room.
+    // Deterministic pick: the oldest role="ceo" agent always wins.
     const ceo = await db
       .select()
       .from(agents)
       .where(and(eq(agents.companyId, companyId), eq(agents.role, "ceo")))
+      .orderBy(asc(agents.createdAt))
+      .limit(1)
       .then((rows) => rows[0] ?? null);
     if (!ceo) throw unprocessable("Company has no CEO agent to assign");
     return ceo;
