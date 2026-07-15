@@ -53,5 +53,15 @@ paperclip_apple_app_bundle_identifier: io.phantomagent.paperclip
 # Invite-only email registration; Google SSO still allows first-time @hd users.
 paperclip_auth_disable_sign_up: true
 
+# Mobile app (Expo Go) better-auth trusted origins. The exp:// origin is the
+# dev tunnel; its subdomain comes from paperclip-mobile/.expo/settings.json
+# urlRandomness and is stable per checkout. Matching is prefix-based for
+# custom schemes, so no wildcard is needed (and exp://*.exp.direct would NOT
+# match callback URLs that carry a path). If the tunnel URL ever changes,
+# update here and re-run the playbook. WHY this exists: this value was
+# originally a manual host-file edit and the Apple SSO ansible run silently
+# regenerated paperclip.env without it, breaking mobile Google SSO (2026-07-15).
+paperclip_mobile_trusted_origins: "exp://808gssc-anonymous-8081.exp.direct"
+
 paperclip_port: 3100
 caddy_email: admin@phantomagent.io
