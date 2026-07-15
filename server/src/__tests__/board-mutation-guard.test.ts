@@ -128,6 +128,42 @@ describe("boardMutationGuard", () => {
     });
   });
 
+  it("allows board mutations from the mobile app's expo-origin header", async () => {
+    const app = createApp("board");
+    const res = await request(app)
+      .post("/mutate")
+      .set("expo-origin", "paperclip://")
+      .send({ ok: true });
+    expect([200, 204]).toContain(res.status);
+  });
+
+  it("allows board mutations from an Expo Go dev-tunnel expo-origin when configured", async () => {
+    const prev = process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS;
+    process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS = "exp://808gssc-anonymous-8081.exp.direct";
+    try {
+      const app = createApp("board");
+      const res = await request(app)
+        .post("/mutate")
+        // Expo Go's real origin carries a path suffix (e.g. /--/); the
+        // match must not require an exact string match.
+        .set("expo-origin", "exp://808gssc-anonymous-8081.exp.direct/--/")
+        .send({ ok: true });
+      expect([200, 204]).toContain(res.status);
+    } finally {
+      if (prev === undefined) delete process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS;
+      else process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS = prev;
+    }
+  });
+
+  it("blocks board mutations from an untrusted expo-origin", async () => {
+    const app = createApp("board");
+    const res = await request(app)
+      .post("/mutate")
+      .set("expo-origin", "exp://some-attacker-tunnel.exp.direct")
+      .send({ ok: true });
+    expect(res.status).toBe(403);
+  });
+
   it("does not block authenticated agent mutations", async () => {
     const middleware = boardMutationGuard();
     const req = {
