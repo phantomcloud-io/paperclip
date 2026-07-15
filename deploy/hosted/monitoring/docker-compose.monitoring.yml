@@ -5,8 +5,8 @@ services:
   prometheus:
     image: prom/prometheus:v2.55.1
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./prometheus-rules.yaml:/etc/prometheus/rules/paperclip-cogs.yaml:ro
+      - ../deploy/hosted/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../deploy/hosted/monitoring/prometheus-rules.yaml:/etc/prometheus/rules/paperclip-cogs.yaml:ro
       - prometheus-data:/prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -25,9 +25,9 @@ services:
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/paperclip-tenant-cogs.json
     volumes:
       - grafana-data:/var/lib/grafana
-      - ./grafana-datasource.yaml:/etc/grafana/provisioning/datasources/paperclip.yaml:ro
-      - ./grafana-dashboards.yaml:/etc/grafana/provisioning/dashboards/paperclip.yaml:ro
-      - ./grafana-dashboard.json:/etc/grafana/dashboards/paperclip-tenant-cogs.json:ro
+      - ../deploy/hosted/monitoring/grafana-datasource.yaml:/etc/grafana/provisioning/datasources/paperclip.yaml:ro
+      - ../deploy/hosted/monitoring/grafana-dashboards.yaml:/etc/grafana/provisioning/dashboards/paperclip.yaml:ro
+      - ../deploy/hosted/monitoring/grafana-dashboard.json:/etc/grafana/dashboards/paperclip-tenant-cogs.json:ro
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     depends_on:
