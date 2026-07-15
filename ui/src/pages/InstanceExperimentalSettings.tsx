@@ -31,8 +31,9 @@ function formatRecoveryState(state: string) {
   return state.replace(/_/g, " ");
 }
 
-// PAP-11233: keep Conference Room code intact, but hide the user-facing opt-in for now.
-const SHOW_CONFERENCE_ROOM_EXPERIMENTAL_SETTING = false;
+// PAP-11233 hid this pending Conference Room Chat's return (#8237); re-enabled here because
+// the mobile app's CEO stage now depends on this flag to stream board-chat replies.
+const SHOW_CONFERENCE_ROOM_EXPERIMENTAL_SETTING = true;
 const SHOW_CONFERENCE_ROOM_MULTIPLAYER_SETTING = true;
 
 function RecoveryPreviewDialog({
