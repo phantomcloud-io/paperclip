@@ -427,5 +427,34 @@ export function modelProviderService(db: Db) {
         DEFAULT_API_BASE_BY_PROVIDER[provider] ?? DEFAULT_API_BASE_BY_PROVIDER.openai!;
       return { row, provider, model, apiKey: secretRaw, apiBaseUrl };
     },
+
+    /**
+     * Resolve a specific connected provider's raw API key, independent of
+     * which provider is set as the company's chat default. Whisper
+     * transcription is OpenAI-only regardless of what the company uses for
+     * chat, so this can't reuse resolveDefaultForConcierge's
+     * default-or-any-chat-capable-provider logic.
+     */
+    resolveConnectedProvider: async (
+      companyId: string,
+      provider: ModelProviderId,
+    ): Promise<{ apiKey: string } | null> => {
+      const [row] = await db
+        .select()
+        .from(companyModelProviders)
+        .where(
+          and(
+            eq(companyModelProviders.companyId, companyId),
+            eq(companyModelProviders.provider, provider),
+            eq(companyModelProviders.status, "connected"),
+          ),
+        )
+        .orderBy(desc(companyModelProviders.updatedAt))
+        .limit(1);
+      if (!row?.secretId) return null;
+      const apiKey = (await secrets.resolveSecretValue(companyId, row.secretId, "latest")).trim();
+      if (!apiKey) return null;
+      return { apiKey };
+    },
   };
 }

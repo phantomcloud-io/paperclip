@@ -29,6 +29,7 @@ import { executionWorkspaceRoutes } from "./routes/execution-workspaces.js";
 import { goalRoutes } from "./routes/goals.js";
 import { boardChatRoutes } from "./routes/board-chat.js";
 import { conferenceRoomRoutes } from "./routes/conference-rooms.js";
+import { voiceRoutes } from "./routes/voice.js";
 import { registerConferenceRoomLifecycleHooks } from "./features/conference-room/register-lifecycle-hooks.js";
 import { companyIntegrationRoutes } from "./routes/company-integrations.js";
 import { companyKnowledgeRoutes } from "./routes/company-knowledge.js";
@@ -260,6 +261,7 @@ export async function createApp(
   api.use(executionWorkspaceRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(goalRoutes(db));
   api.use(boardChatRoutes(db, { deploymentMode: opts.deploymentMode }));
+  api.use(voiceRoutes(db));
   api.use(conferenceRoomRoutes(db, {
     pluginWorkerManager: workerManager,
     deploymentMode: opts.deploymentMode,
