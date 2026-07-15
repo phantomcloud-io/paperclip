@@ -33,6 +33,43 @@ function trustedOriginsForRequest(req: Request) {
   return origins;
 }
 
+/**
+ * Same mobile-origin trust source as auth/better-auth.ts's
+ * deriveAuthTrustedOrigins: the paperclip:// app scheme (always trusted)
+ * plus PAPERCLIP_MOBILE_TRUSTED_ORIGINS (Expo Go dev-tunnel origins,
+ * environment-specific). Kept in sync manually since this guard has no
+ * access to that computed list — see PAPERCLIP_MOBILE_TRUSTED_ORIGINS
+ * usage in better-auth.ts if this ever needs to change.
+ */
+function mobileTrustedOrigins(): string[] {
+  const origins = ["paperclip://"];
+  const mobileExtra = process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS ?? "";
+  for (const origin of mobileExtra.split(",")) {
+    const trimmed = origin.trim().toLowerCase();
+    if (trimmed) origins.push(trimmed);
+  }
+  return origins;
+}
+
+/**
+ * A native app has no browser "page origin," so paperclip-mobile's
+ * @better-auth/expo client cannot send a meaningful Origin/Referer header —
+ * it sends this custom header on every request instead (see
+ * @better-auth/expo's client.js init(). Without recognizing it, every
+ * mutation (POST/PATCH/DELETE) from an authenticated mobile session 403s
+ * here, silently, while reads (GET) sail through untouched — which is
+ * exactly why the app can look fully live while every write quietly fails.
+ */
+function isTrustedExpoOrigin(req: Request): boolean {
+  const expoOrigin = req.header("expo-origin")?.trim().toLowerCase();
+  if (!expoOrigin) return false;
+  // exp:// dev-tunnel origins carry a path suffix (e.g. /--/); paperclip://
+  // does not. Prefix match covers both without needing to know which.
+  return mobileTrustedOrigins().some(
+    (allowed) => expoOrigin === allowed || expoOrigin.startsWith(allowed),
+  );
+}
+
 function isTrustedBoardMutationRequest(req: Request) {
   const allowedOrigins = trustedOriginsForRequest(req);
   const origin = parseOrigin(req.header("origin"));
@@ -40,6 +77,8 @@ function isTrustedBoardMutationRequest(req: Request) {
 
   const refererOrigin = parseOrigin(req.header("referer"));
   if (refererOrigin && allowedOrigins.has(refererOrigin)) return true;
+
+  if (isTrustedExpoOrigin(req)) return true;
 
   return false;
 }
