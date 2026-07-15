@@ -247,7 +247,7 @@ vi.mock("@paperclipai/db", () => ({
     "status",
     "membershipRole",
   ]),
-  agents: table("agents", ["id", "companyId", "role", "name"]),
+  agents: table("agents", ["id", "companyId", "role", "name", "createdAt"]),
 }));
 
 vi.mock("drizzle-orm", () => ({
