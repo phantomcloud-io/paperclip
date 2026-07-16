@@ -1,6 +1,6 @@
 import type { Db } from "@paperclipai/db";
 import { and, desc, eq } from "drizzle-orm";
-import { companyRuntimeProviders } from "@paperclipai/db";
+import { companies, companyRuntimeProviders } from "@paperclipai/db";
 import {
   DEFAULT_AGENT_RUNTIME_SLUG_BY_RUNTIME_PROVIDER,
   type CompanyRuntimeProvider,
@@ -160,6 +160,16 @@ async function resolveDefaultRuntimeProvider(
   };
 }
 
+async function resolveCompanyName(db: Db, companyId: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ name: companies.name })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .limit(1);
+
+  return row?.name?.trim() || undefined;
+}
+
 export async function syncPhantomRuntimeProviderPolicyForCompany(
   db: Db,
   companyId: string,
@@ -171,6 +181,7 @@ export async function syncPhantomRuntimeProviderPolicyForCompany(
   }
 
   const defaultProvider = await resolveDefaultRuntimeProvider(db, companyId);
+  const tenantName = await resolveCompanyName(db, companyId);
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
 
@@ -186,6 +197,7 @@ export async function syncPhantomRuntimeProviderPolicyForCompany(
       body: JSON.stringify({
         applicationId: PAPERCLIP_APPLICATION_ID,
         tenantId: companyId,
+        tenantName,
       }),
     });
     if (!response.ok) {
@@ -210,6 +222,7 @@ export async function syncPhantomRuntimeProviderPolicyForCompany(
     body: JSON.stringify({
       applicationId: PAPERCLIP_APPLICATION_ID,
       tenantId: companyId,
+      tenantName,
       policy,
     }),
   });
