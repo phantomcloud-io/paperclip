@@ -3,6 +3,7 @@ import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockGetExperimental = vi.hoisted(() => vi.fn());
+const mockSpawn = vi.hoisted(() => vi.fn());
 
 vi.mock("../services/instance-settings.js", () => ({
   instanceSettingsService: () => ({ getExperimental: mockGetExperimental }),
@@ -13,6 +14,35 @@ vi.mock("../services/conference-rooms.js", () => ({
     listRooms: vi.fn(),
   }),
 }));
+
+// heartbeatService is instantiated synchronously when conferenceRoomRoutes() is
+// called; mock it to prevent the real module from loading node:child_process and
+// adapters/registry at test time.
+vi.mock("../services/heartbeat.js", () => ({
+  heartbeatService: () => ({ wakeup: vi.fn() }),
+}));
+
+// Prevent transitive load of adapters/registry → claude-local → execFile.
+vi.mock("../services/stream-via-phantom.js", () => ({
+  resolvePhantomRouting: vi.fn(),
+  streamViaPhantom: vi.fn(),
+  PhantomTrialExhaustedError: class PhantomTrialExhaustedError extends Error {},
+  PhantomCredentialMissingError: class PhantomCredentialMissingError extends Error {},
+}));
+
+vi.mock("../services/trial-balance.js", () => ({
+  isTrialActive: vi.fn(),
+}));
+
+vi.mock("../services/phantom-trial-budget-sync.js", () => ({
+  syncTrialBudgetToPhantomFireAndForget: vi.fn(),
+}));
+
+vi.mock("../services/costs.js", () => ({
+  costService: () => ({ createEvent: vi.fn() }),
+}));
+
+vi.mock("node:child_process", () => ({ spawn: mockSpawn }));
 
 vi.mock("../routes/authz.js", () => ({
   getActorInfo: () => ({ actorType: "user", actorId: "user-1", agentId: null, runId: null }),

@@ -88,8 +88,19 @@ describe("CompanyIntegrations", () => {
     return root;
   }
 
+  async function expandSetupPanel() {
+    const setupButton = Array.from(container.querySelectorAll("button")).find(
+      (el) => el.textContent?.trim() === "Set up" || el.getAttribute("aria-expanded") === "false",
+    );
+    await act(async () => {
+      setupButton?.click();
+    });
+    await flushReact();
+  }
+
   it("lists GitHub as not connected and offers organization, personal, and manual paths", async () => {
     const root = await renderPage();
+    await expandSetupPanel();
 
     expect(container.textContent).toContain("Integrations");
     expect(container.textContent).toContain("GitHub");
@@ -118,6 +129,7 @@ describe("CompanyIntegrations", () => {
     });
 
     const root = await renderPage();
+    await expandSetupPanel();
 
     const personalCard = Array.from(container.querySelectorAll('[role="radio"]')).find((el) =>
       el.textContent?.includes("Personal account"),
@@ -159,6 +171,7 @@ describe("CompanyIntegrations", () => {
     });
 
     const root = await renderPage();
+    await expandSetupPanel();
 
     const writeCard = Array.from(container.querySelectorAll('[role="radio"]')).find((el) =>
       el.textContent?.includes("Read & write"),
@@ -202,6 +215,7 @@ describe("CompanyIntegrations", () => {
     });
 
     const root = await renderPage();
+    await expandSetupPanel();
 
     const orgInput = container.querySelector(
       'input[placeholder="my-org"]',

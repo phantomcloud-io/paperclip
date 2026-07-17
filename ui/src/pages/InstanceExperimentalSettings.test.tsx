@@ -125,12 +125,12 @@ describe("InstanceExperimentalSettings — Conference Room Chat card (PAP-11233)
     expect(warning?.textContent).toContain("no compatibility guarantees");
   });
 
-  it("does not render the Conference Room Chat experimental setting for now", async () => {
+  it("renders the Conference Room Chat experimental setting (re-enabled, PAP-11233)", async () => {
     await renderPage();
 
     const headings = [...container.querySelectorAll("section h2")].map((h) => h.textContent);
-    expect(headings).not.toContain("Conference Room Chat");
-    expect(container.querySelector(CONFERENCE_TOGGLE_SELECTOR)).toBeNull();
+    expect(headings).toContain("Conference Room Chat");
+    expect(container.querySelector(CONFERENCE_TOGGLE_SELECTOR)).not.toBeNull();
   });
 
   it("does not render the Pipelines experimental setting for now", async () => {
@@ -141,7 +141,7 @@ describe("InstanceExperimentalSettings — Conference Room Chat card (PAP-11233)
     expect(container.querySelector('button[aria-label="Toggle pipelines experimental setting"]')).toBeNull();
   });
 
-  it("does not render the toggle even when the stored flag is currently enabled", async () => {
+  it("renders the toggle when the stored flag is currently enabled", async () => {
     currentExperimentalSettings = {
       ...currentExperimentalSettings,
       enableConferenceRoomChat: true,
@@ -149,8 +149,8 @@ describe("InstanceExperimentalSettings — Conference Room Chat card (PAP-11233)
     await renderPage();
 
     const toggle = container.querySelector(CONFERENCE_TOGGLE_SELECTOR);
-    expect(toggle).toBeNull();
-    expect(mockInstanceSettingsApi.updateExperimental).not.toHaveBeenCalled();
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
   });
 
   it("no longer renders the Streamlined Left Navigation toggle (opt-out retired, PAP-12472)", async () => {
