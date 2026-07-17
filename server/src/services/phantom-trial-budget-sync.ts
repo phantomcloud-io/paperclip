@@ -84,7 +84,7 @@ export async function syncTrialBudgetToPhantom(
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
 
-  await fetchImpl(`${baseUrl}/v1/internal/application-tenant-ous/budget-policy`, {
+  const resp = await fetchImpl(`${baseUrl}/v1/internal/application-tenant-ous/budget-policy`, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -100,6 +100,9 @@ export async function syncTrialBudgetToPhantom(
       totalCapCents: cap,
     }),
   });
+  if (!resp.ok) {
+    throw new Error(`Phantom budget sync PUT failed with status ${resp.status}`);
+  }
 }
 
 /**

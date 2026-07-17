@@ -363,12 +363,10 @@ export function boardChatRoutes(
             /* best effort */
           }
           await finalizePhantomStream("Trial balance exhausted.", "TRIAL_EXHAUSTED");
-          res.status(422);
           return;
         }
         if (err instanceof PhantomCredentialMissingError) {
           await finalizePhantomStream("Platform credential not configured.", "PLATFORM_CREDENTIAL_MISSING");
-          res.status(502);
           return;
         }
         const message = err instanceof Error ? err.message : "Phantom stream failed";
