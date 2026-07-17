@@ -24,6 +24,7 @@ import type {
 } from "@paperclipai/shared";
 import { notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
+import { isTrialActive, getRemainingTrialBalanceCents } from "./trial-balance.js";
 
 type ScopeRecord = {
   companyId: string;
@@ -750,8 +751,24 @@ export function budgetService(db: Db, hooks: BudgetServiceHooks = {}) {
           reason:
             company.pauseReason === "budget"
               ? "Company is paused because its budget hard-stop was reached."
-              : "Company is paused and cannot start new work.",
+              : company.pauseReason === "trial_exhausted"
+                ? "Trial balance exhausted. Please connect a model provider to continue."
+                : "Company is paused and cannot start new work.",
         };
+      }
+
+      // Trial gate: if trial is active and balance is exhausted, block invocation.
+      const trialActive = await isTrialActive(db, companyId);
+      if (trialActive) {
+        const remaining = await getRemainingTrialBalanceCents(db, companyId);
+        if (remaining <= 0) {
+          return {
+            scopeType: "company" as const,
+            scopeId: companyId,
+            scopeName: company.name,
+            reason: "Trial balance exhausted. Please connect a model provider to continue.",
+          };
+        }
       }
 
       const companyPolicy = await db

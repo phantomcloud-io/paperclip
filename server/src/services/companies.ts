@@ -33,6 +33,7 @@ import { notFound, unprocessable } from "../errors.js";
 import { environmentService } from "./environments.js";
 import { heartbeatService } from "./heartbeat.js";
 import { logActivity } from "./activity-log.js";
+import { syncTrialBudgetToPhantomFireAndForget } from "./phantom-trial-budget-sync.js";
 
 export interface CompanyActivityActor {
   actorType: "user" | "agent" | "system" | "plugin";
@@ -261,13 +262,18 @@ export function companyService(db: Db) {
     },
 
     create: async (data: typeof companies.$inferInsert) => {
-      const created = await createCompanyWithUniquePrefix(data);
+      const created = await createCompanyWithUniquePrefix({
+        ...data,
+        trialStartedAt: data.trialStartedAt ?? new Date(),
+      });
       await environmentsSvc.ensureLocalEnvironment(created.id);
       const row = await getCompanyQuery(db)
         .where(eq(companies.id, created.id))
         .then((rows) => rows[0] ?? null);
       if (!row) throw notFound("Company not found after creation");
       const [hydrated] = await hydrateCompanySpend([row], db);
+      // Provision initial trial balance in Phantom (fire-and-forget).
+      syncTrialBudgetToPhantomFireAndForget(db, created.id);
       return enrichCompany(hydrated);
     },
 
