@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { companyModelProviders } from "@paperclipai/db";
+import { companies, companyModelProviders } from "@paperclipai/db";
 import {
   connectModelProviderSchema,
   updateModelProviderSchema,
@@ -54,6 +54,13 @@ async function getProviderRow(db: Db, id: string) {
   return row;
 }
 
+async function clearTrialExhaustedPauseIfNeeded(db: Db, companyId: string): Promise<void> {
+  await db
+    .update(companies)
+    .set({ status: "active", pauseReason: null, pausedAt: null, updatedAt: new Date() })
+    .where(and(eq(companies.id, companyId), eq(companies.pauseReason, "trial_exhausted")));
+}
+
 async function syncPhantomPolicyBestEffort(
   db: Db,
   companyId: string,
@@ -103,6 +110,7 @@ export function modelProviderRoutes(db: Db) {
           entityId: provider.id,
           details: { provider: provider.provider },
         });
+        await clearTrialExhaustedPauseIfNeeded(db, companyId);
         await syncPhantomPolicyBestEffort(db, companyId, {
           route: "POST /companies/:companyId/model-providers",
           providerId: provider.id,
@@ -122,6 +130,7 @@ export function modelProviderRoutes(db: Db) {
         const row = await getProviderRow(db, String(req.params.id));
         const actor = resolveActor(req, row.companyId);
         const provider = await service.update(String(req.params.id), req.body, actor);
+        await clearTrialExhaustedPauseIfNeeded(db, row.companyId);
         await syncPhantomPolicyBestEffort(db, row.companyId, {
           route: "PATCH /model-providers/:id",
           providerId: row.id,

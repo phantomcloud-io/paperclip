@@ -3,7 +3,7 @@ import { companies } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
-import { getTrialBalanceCapCents, getRemainingTrialBalanceCents } from "./trial-balance.js";
+import { getRemainingTrialBalanceCents } from "./trial-balance.js";
 
 const PAPERCLIP_APPLICATION_ID = "paperclip";
 
@@ -79,7 +79,6 @@ export async function syncTrialBudgetToPhantom(
   if (!isPhantomConfigReady(config)) return;
 
   const remaining = await getRemainingTrialBalanceCents(db, companyId);
-  const cap = getTrialBalanceCapCents();
   const tenantName = await resolveCompanyName(db, companyId);
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
@@ -96,8 +95,7 @@ export async function syncTrialBudgetToPhantom(
       applicationId: PAPERCLIP_APPLICATION_ID,
       tenantId: companyId,
       tenantName,
-      budgetCents: remaining,
-      totalCapCents: cap,
+      aiMonthlyLimitUsd: remaining / 100,
     }),
   });
   if (!resp.ok) {

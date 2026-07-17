@@ -25,6 +25,7 @@ import type {
 import { notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { isTrialActive, getRemainingTrialBalanceCents } from "./trial-balance.js";
+import { isPhantomPluginConfigured } from "./stream-via-phantom.js";
 
 type ScopeRecord = {
   companyId: string;
@@ -757,9 +758,10 @@ export function budgetService(db: Db, hooks: BudgetServiceHooks = {}) {
         };
       }
 
-      // Trial gate: if trial is active and balance is exhausted, block invocation.
+      // Trial gate: only applies when Phantom plugin is configured AND trial is active.
+      // Instances without the plugin have zero trial behavior.
       const trialActive = await isTrialActive(db, companyId);
-      if (trialActive) {
+      if (trialActive && await isPhantomPluginConfigured(db)) {
         const remaining = await getRemainingTrialBalanceCents(db, companyId);
         if (remaining <= 0) {
           return {

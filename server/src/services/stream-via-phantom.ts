@@ -1,6 +1,4 @@
 import type { Db } from "@paperclipai/db";
-import { companyModelProviders } from "@paperclipai/db";
-import { and, desc, eq } from "drizzle-orm";
 import type { ModelProviderId } from "@paperclipai/shared";
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
@@ -96,29 +94,6 @@ async function authenticateApplicationClient(
   return body.accessToken.trim();
 }
 
-async function resolveConnectedLlmProvider(
-  db: Db,
-  companyId: string,
-): Promise<ModelProviderId | null> {
-  const rows = await db
-    .select({ provider: companyModelProviders.provider, isDefault: companyModelProviders.isDefault })
-    .from(companyModelProviders)
-    .where(
-      and(
-        eq(companyModelProviders.companyId, companyId),
-        eq(companyModelProviders.status, "connected"),
-      ),
-    )
-    .orderBy(desc(companyModelProviders.isDefault), desc(companyModelProviders.updatedAt));
-
-  for (const row of rows) {
-    if (PHANTOM_LLM_PROVIDER_IDS.has(row.provider as ModelProviderId)) {
-      return row.provider as ModelProviderId;
-    }
-  }
-  return null;
-}
-
 /**
  * Determine routing: phantom (trial or BYOK) vs direct.
  * Returns null when Phantom plugin is not configured (direct path).
@@ -143,6 +118,15 @@ export async function resolvePhantomRouting(
 }
 
 /**
+ * Returns true when the Phantom plugin is installed and fully configured.
+ * Used by budget gates to ensure trial behavior is absent on unconfigured instances.
+ */
+export async function isPhantomPluginConfigured(db: Db): Promise<boolean> {
+  const config = await readPhantomPluginConfig(db);
+  return isPhantomConfigReady(config);
+}
+
+/**
  * Stream a chat request via Phantom /v1/chat/stream.
  * Calls onChunk for each text delta and onUsage with the terminal usage event.
  * Maps Phantom errors trial_exhausted -> PhantomTrialExhaustedError,
@@ -157,19 +141,12 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
 
-  const provider = await resolveConnectedLlmProvider(input.db, input.companyId);
-  const useTrial = provider === null;
-
   const requestBody: Record<string, unknown> = {
     applicationId: PAPERCLIP_APPLICATION_ID,
     tenantId: input.companyId,
-    systemPrompt: input.systemPrompt,
+    system: input.systemPrompt,
     messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
   };
-
-  if (!useTrial && provider !== null) {
-    requestBody.credentialHint = { provider };
-  }
 
   const response = await fetch(`${baseUrl}/v1/chat/stream`, {
     method: "POST",
@@ -184,17 +161,17 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
   });
 
   if (!response.ok) {
-    let errorBody: { code?: string; error?: string } = {};
+    let errorBody: { error?: string; message?: string } = {};
     try {
       errorBody = (await response.json()) as typeof errorBody;
     } catch {
       // ignore parse errors
     }
-    const code = errorBody.code ?? "";
+    const code = errorBody.error ?? "";
     if (code === "trial_exhausted") throw new PhantomTrialExhaustedError();
     if (code === "platform_credential_missing") throw new PhantomCredentialMissingError();
     throw new Error(
-      `Phantom chat stream failed with status ${response.status}${errorBody.error ? `: ${errorBody.error}` : ""}`,
+      `Phantom chat stream failed with status ${response.status}${errorBody.message ? `: ${errorBody.message}` : ""}`,
     );
   }
 
