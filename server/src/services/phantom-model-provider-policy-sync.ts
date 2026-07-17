@@ -1,6 +1,6 @@
 import type { Db } from "@paperclipai/db";
 import { and, desc, eq } from "drizzle-orm";
-import { companyModelProviders } from "@paperclipai/db";
+import { companies, companyModelProviders } from "@paperclipai/db";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   normalizeModelForProvider,
@@ -180,6 +180,16 @@ async function resolveConnectedLlmProviders(
     }));
 }
 
+async function resolveCompanyName(db: Db, companyId: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ name: companies.name })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .limit(1);
+
+  return row?.name?.trim() || undefined;
+}
+
 export async function syncPhantomModelProviderPolicyForCompany(
   db: Db,
   companyId: string,
@@ -192,6 +202,7 @@ export async function syncPhantomModelProviderPolicyForCompany(
 
   const providers = await resolveConnectedLlmProviders(db, companyId);
   const { policies, defaultProvider } = buildModelProviderPolicySet(providers);
+  const tenantName = await resolveCompanyName(db, companyId);
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
 
@@ -207,6 +218,7 @@ export async function syncPhantomModelProviderPolicyForCompany(
       body: JSON.stringify({
         applicationId: PAPERCLIP_APPLICATION_ID,
         tenantId: companyId,
+        tenantName,
       }),
     });
     if (!response.ok) {
@@ -226,6 +238,7 @@ export async function syncPhantomModelProviderPolicyForCompany(
     body: JSON.stringify({
       applicationId: PAPERCLIP_APPLICATION_ID,
       tenantId: companyId,
+      tenantName,
       policies,
       defaultProvider,
     }),
