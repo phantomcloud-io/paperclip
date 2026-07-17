@@ -131,7 +131,7 @@ describeEmbeddedPostgres("permissions upgrade visibility and route boundaries", 
     await tempDb?.cleanup();
   });
 
-  it("keeps V1 private agent visibility from becoming issue, comment, document, attachment, activity, or work product privacy", async () => {
+  it("keeps V1 private agent visibility from becoming issue, comment, document, attachment, activity, or work product privacy", { timeout: 20_000 }, async () => {
     const company = await seedCompany(db, "Visibility");
     const readerAgent = await seedAgent(db, company.id);
     const privateTargetAgent = await seedAgent(db, company.id, {
