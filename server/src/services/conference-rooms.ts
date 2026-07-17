@@ -474,7 +474,18 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     room: typeof rooms.$inferSelect,
     actor: ActorContext,
   ) {
-    const ceo = await findCeoAgent(room.companyId);
+    // Optional lookup: findCeoAgent throws when absent, but newly-created
+    // companies have no CEO agent yet. Return null silently so company
+    // creation and first-user room bootstrap can proceed; the CEO is seeded
+    // on the next ensureCeoParticipant call once one is hired.
+    const ceo = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, room.companyId), eq(agents.role, "ceo")))
+      .orderBy(asc(agents.createdAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (!ceo) return null;
     const existing = await getActiveAgentParticipant(room.id, ceo.id);
     if (existing) return existing;
 

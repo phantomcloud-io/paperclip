@@ -53,6 +53,12 @@ import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import {
+  streamViaPhantom,
+  resolvePhantomRouting,
+  PhantomTrialExhaustedError,
+  PhantomCredentialMissingError,
+} from "../services/stream-via-phantom.js";
+import {
   buildFacilitatorKnowledgeQuery,
   formatKnowledgeContextForPrompt,
   hashKnowledgeQuery,
@@ -581,7 +587,14 @@ export function conferenceRoomRoutes(
     }
 
     const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(room.companyId);
-    if (!resolvedLlm && opts.deploymentMode !== "local_trusted") {
+    const phantomRouteFacilitator = await resolvePhantomRouting(
+      db,
+      room.companyId,
+      resolvedLlm?.provider ?? null,
+    );
+    const useFacilitatorPhantom =
+      phantomRouteFacilitator === "phantom_trial" || phantomRouteFacilitator === "phantom_byok";
+    if (!resolvedLlm && !useFacilitatorPhantom && opts.deploymentMode !== "local_trusted") {
       res.status(422).json({
         error:
           "Connect a Model Provider in Company Settings to use Conference Room chat on hosted Paperclip.",
@@ -589,7 +602,7 @@ export function conferenceRoomRoutes(
       });
       return;
     }
-    if (!resolvedLlm) {
+    if (!resolvedLlm && !useFacilitatorPhantom) {
       res.status(422).json({
         error: "Connect a Model Provider in Company Settings to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
@@ -862,34 +875,54 @@ export function conferenceRoomRoutes(
       }
     };
 
+    const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
+      room.title,
+      companyStateMarkdown,
+      knowledgeMarkdown,
+      {
+        conversationMode,
+        modeObjective,
+        endingBrainstorm,
+        mentionedSkillsMarkdown,
+        presentHumanParticipants,
+        facilitatingSeatedAdvisors,
+        respondingToAdvisorHandoff,
+        completedIssueContext,
+      },
+    );
     try {
-      await streamBoardChatLlm({
-        provider: resolvedLlm.provider,
-        model: resolvedLlm.model,
-        apiKey: resolvedLlm.apiKey,
-        apiBaseUrl: resolvedLlm.apiBaseUrl,
-        bedrock: resolvedLlm.bedrock,
-        systemPrompt: buildFacilitatorSystemPrompt(
-          room.title,
-          companyStateMarkdown,
-          knowledgeMarkdown,
-          {
-            conversationMode,
-            modeObjective,
-            endingBrainstorm,
-            mentionedSkillsMarkdown,
-            presentHumanParticipants,
-            facilitatingSeatedAdvisors,
-            respondingToAdvisorHandoff,
-            completedIssueContext,
-          },
-        ),
-        messages: llmMessages,
-        signal: abortController.signal,
-        onChunk: writeChunk,
-      });
+      if (useFacilitatorPhantom) {
+        await streamViaPhantom({
+          db,
+          companyId: room.companyId,
+          systemPrompt: facilitatorSystemPrompt,
+          messages: llmMessages,
+          signal: abortController.signal,
+          onChunk: writeChunk,
+        });
+      } else {
+        await streamBoardChatLlm({
+          provider: resolvedLlm!.provider,
+          model: resolvedLlm!.model,
+          apiKey: resolvedLlm!.apiKey,
+          apiBaseUrl: resolvedLlm!.apiBaseUrl,
+          bedrock: resolvedLlm!.bedrock,
+          systemPrompt: facilitatorSystemPrompt,
+          messages: llmMessages,
+          signal: abortController.signal,
+          onChunk: writeChunk,
+        });
+      }
       await finalize();
     } catch (err) {
+      if (err instanceof PhantomTrialExhaustedError) {
+        await finalize("Trial balance exhausted.");
+        return;
+      }
+      if (err instanceof PhantomCredentialMissingError) {
+        await finalize("Platform credential not configured.");
+        return;
+      }
       if (isConferenceRoomForceStopAbort(abortController.signal)) {
         await finalize(undefined, { forceStopped: true });
         return;
@@ -910,7 +943,14 @@ export function conferenceRoomRoutes(
     await service.assertActiveAdvisorParticipant(roomId, agentId, actor);
 
     const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(room.companyId);
-    if (!resolvedLlm) {
+    const phantomRouteAdvisor = await resolvePhantomRouting(
+      db,
+      room.companyId,
+      resolvedLlm?.provider ?? null,
+    );
+    const useAdvisorPhantom =
+      phantomRouteAdvisor === "phantom_trial" || phantomRouteAdvisor === "phantom_byok";
+    if (!resolvedLlm && !useAdvisorPhantom) {
       res.status(422).json({
         error: "Connect a Model Provider in Company Settings to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
@@ -1114,27 +1154,47 @@ export function conferenceRoomRoutes(
       }
     };
 
+    const advisorSystemPrompt = buildAdvisorSystemPrompt({
+      roomTitle: room.title,
+      advisorName: advisor.name,
+      advisorTitle: advisor.title,
+      advisorRole: advisor.role,
+      instructionExcerpt,
+      companyStateMarkdown,
+    });
     try {
-      await streamBoardChatLlm({
-        provider: resolvedLlm.provider,
-        model: resolvedLlm.model,
-        apiKey: resolvedLlm.apiKey,
-        apiBaseUrl: resolvedLlm.apiBaseUrl,
-        bedrock: resolvedLlm.bedrock,
-        systemPrompt: buildAdvisorSystemPrompt({
-          roomTitle: room.title,
-          advisorName: advisor.name,
-          advisorTitle: advisor.title,
-          advisorRole: advisor.role,
-          instructionExcerpt,
-          companyStateMarkdown,
-        }),
-        messages: llmMessages,
-        signal: abortController.signal,
-        onChunk: writeChunk,
-      });
+      if (useAdvisorPhantom) {
+        await streamViaPhantom({
+          db,
+          companyId: room.companyId,
+          systemPrompt: advisorSystemPrompt,
+          messages: llmMessages,
+          signal: abortController.signal,
+          onChunk: writeChunk,
+        });
+      } else {
+        await streamBoardChatLlm({
+          provider: resolvedLlm!.provider,
+          model: resolvedLlm!.model,
+          apiKey: resolvedLlm!.apiKey,
+          apiBaseUrl: resolvedLlm!.apiBaseUrl,
+          bedrock: resolvedLlm!.bedrock,
+          systemPrompt: advisorSystemPrompt,
+          messages: llmMessages,
+          signal: abortController.signal,
+          onChunk: writeChunk,
+        });
+      }
       await finalize();
     } catch (err) {
+      if (err instanceof PhantomTrialExhaustedError) {
+        await finalize("Trial balance exhausted.");
+        return;
+      }
+      if (err instanceof PhantomCredentialMissingError) {
+        await finalize("Platform credential not configured.");
+        return;
+      }
       if (isConferenceRoomForceStopAbort(abortController.signal)) {
         await finalize(undefined, { forceStopped: true });
         return;

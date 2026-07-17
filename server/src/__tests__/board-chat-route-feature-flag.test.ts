@@ -15,6 +15,10 @@ const mockModelProviderService = vi.hoisted(() => ({
 }));
 const mockStreamBoardChatLlm = vi.hoisted(() => vi.fn());
 const mockSpawn = vi.hoisted(() => vi.fn());
+const mockResolvePhantomRouting = vi.hoisted(() => vi.fn());
+const mockStreamViaPhantom = vi.hoisted(() => vi.fn());
+const mockIsTrialActive = vi.hoisted(() => vi.fn());
+const mockSyncTrialBudgetToPhantomFireAndForget = vi.hoisted(() => vi.fn());
 
 vi.mock("../services/index.js", () => ({
   instanceSettingsService: () => ({ getExperimental: mockGetExperimental }),
@@ -27,6 +31,27 @@ vi.mock("../services/model-providers.js", () => ({
 
 vi.mock("../services/board-chat-llm-stream.js", () => ({
   streamBoardChatLlm: mockStreamBoardChatLlm,
+}));
+
+// Prevent transitive load of adapters/registry → claude-local → execFile,
+// which would violate the strict node:child_process mock below.
+vi.mock("../services/stream-via-phantom.js", () => ({
+  resolvePhantomRouting: mockResolvePhantomRouting,
+  streamViaPhantom: mockStreamViaPhantom,
+  PhantomTrialExhaustedError: class PhantomTrialExhaustedError extends Error {},
+  PhantomCredentialMissingError: class PhantomCredentialMissingError extends Error {},
+}));
+
+vi.mock("../services/trial-balance.js", () => ({
+  isTrialActive: mockIsTrialActive,
+}));
+
+vi.mock("../services/phantom-trial-budget-sync.js", () => ({
+  syncTrialBudgetToPhantomFireAndForget: mockSyncTrialBudgetToPhantomFireAndForget,
+}));
+
+vi.mock("../services/costs.js", () => ({
+  costService: () => ({ createEvent: vi.fn() }),
 }));
 
 vi.mock("node:child_process", () => ({ spawn: mockSpawn }));
@@ -48,6 +73,9 @@ describe("POST /api/board/chat/stream feature flag guard (PAP-137)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
+    mockResolvePhantomRouting.mockResolvedValue("direct");
+    mockIsTrialActive.mockResolvedValue(false);
+    mockSyncTrialBudgetToPhantomFireAndForget.mockReturnValue(undefined);
   });
 
   it("returns 403 FEATURE_DISABLED when enableConferenceRoomChat is off", async () => {
@@ -139,6 +167,9 @@ describe("board-chat client disconnect", () => {
 
   beforeEach(() => {
     mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
+    mockResolvePhantomRouting.mockResolvedValue("direct");
+    mockIsTrialActive.mockResolvedValue(false);
+    mockSyncTrialBudgetToPhantomFireAndForget.mockReturnValue(undefined);
   });
 
   it("kills the spawned subprocess when the client disconnects mid-stream", async () => {

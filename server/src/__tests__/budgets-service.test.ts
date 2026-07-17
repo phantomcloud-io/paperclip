@@ -17,9 +17,21 @@ import {
 } from "./helpers/embedded-postgres.js";
 
 const mockLogActivity = vi.hoisted(() => vi.fn());
+const mockIsTrialActive = vi.hoisted(() => vi.fn().mockResolvedValue(false));
+const mockGetRemainingTrialBalanceCents = vi.hoisted(() => vi.fn().mockResolvedValue(500));
+const mockIsPhantomPluginConfigured = vi.hoisted(() => vi.fn().mockResolvedValue(true));
 
 vi.mock("../services/activity-log.js", () => ({
   logActivity: mockLogActivity,
+}));
+
+vi.mock("../services/trial-balance.js", () => ({
+  isTrialActive: mockIsTrialActive,
+  getRemainingTrialBalanceCents: mockGetRemainingTrialBalanceCents,
+}));
+
+vi.mock("../services/stream-via-phantom.js", () => ({
+  isPhantomPluginConfigured: mockIsPhantomPluginConfigured,
 }));
 
 type SelectResult = unknown[];
@@ -322,6 +334,124 @@ describe("budgetService", () => {
         updatedAt: expect.any(Date),
       }),
     );
+  });
+});
+
+describe("getInvocationBlock trial cases", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockLogActivity.mockReset();
+    mockIsPhantomPluginConfigured.mockResolvedValue(true);
+  });
+
+  it("blocks when trial is active, Phantom plugin configured, and remaining balance is zero", async () => {
+    mockIsTrialActive.mockResolvedValue(true);
+    mockGetRemainingTrialBalanceCents.mockResolvedValue(0);
+
+    const dbStub = createDbStub([
+      [{
+        status: "idle",
+        pauseReason: null,
+        companyId: "company-1",
+        name: "Agent 1",
+      }],
+      [{
+        status: "active",
+        pauseReason: null,
+        name: "Company 1",
+      }],
+    ]);
+
+    const service = budgetService(dbStub.db as any);
+    const block = await service.getInvocationBlock("company-1", "agent-1");
+
+    expect(block).toEqual({
+      scopeType: "company",
+      scopeId: "company-1",
+      scopeName: "Company 1",
+      reason: "Trial balance exhausted. Please connect a model provider to continue.",
+    });
+  });
+
+  it("does not block when trial is active but balance remains", async () => {
+    mockIsTrialActive.mockResolvedValue(true);
+    mockGetRemainingTrialBalanceCents.mockResolvedValue(250);
+
+    const dbStub = createDbStub([
+      [{
+        status: "idle",
+        pauseReason: null,
+        companyId: "company-1",
+        name: "Agent 1",
+      }],
+      [{
+        status: "active",
+        pauseReason: null,
+        name: "Company 1",
+      }],
+      // no company budget policy
+      [],
+      // no agent budget policy
+      [],
+    ]);
+
+    const service = budgetService(dbStub.db as any);
+    const block = await service.getInvocationBlock("company-1", "agent-1");
+    expect(block).toBeNull();
+  });
+
+  it("does not check trial when provider is connected (isTrialActive = false)", async () => {
+    mockIsTrialActive.mockResolvedValue(false);
+
+    const dbStub = createDbStub([
+      [{
+        status: "idle",
+        pauseReason: null,
+        companyId: "company-1",
+        name: "Agent 1",
+      }],
+      [{
+        status: "active",
+        pauseReason: null,
+        name: "Company 1",
+      }],
+      [],
+      [],
+    ]);
+
+    const service = budgetService(dbStub.db as any);
+    const block = await service.getInvocationBlock("company-1", "agent-1");
+    expect(block).toBeNull();
+    expect(mockGetRemainingTrialBalanceCents).not.toHaveBeenCalled();
+  });
+
+  it("does not block when trial is active but Phantom plugin is not configured (zero trial behavior without plugin)", async () => {
+    mockIsTrialActive.mockResolvedValue(true);
+    mockIsPhantomPluginConfigured.mockResolvedValue(false);
+    mockGetRemainingTrialBalanceCents.mockResolvedValue(0);
+
+    const dbStub = createDbStub([
+      [{
+        status: "idle",
+        pauseReason: null,
+        companyId: "company-1",
+        name: "Agent 1",
+      }],
+      [{
+        status: "active",
+        pauseReason: null,
+        name: "Company 1",
+      }],
+      // no company budget policy
+      [],
+      // no agent budget policy
+      [],
+    ]);
+
+    const service = budgetService(dbStub.db as any);
+    const block = await service.getInvocationBlock("company-1", "agent-1");
+    expect(block).toBeNull();
+    expect(mockGetRemainingTrialBalanceCents).not.toHaveBeenCalled();
   });
 });
 

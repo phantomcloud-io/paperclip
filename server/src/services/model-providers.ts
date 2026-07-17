@@ -20,6 +20,7 @@ import {
 } from "@paperclipai/shared";
 import { forbidden, notFound, unprocessable } from "../errors.js";
 import { secretService } from "./secrets.js";
+import { syncPhantomModelProviderPolicyForCompany } from "./phantom-model-provider-policy-sync.js";
 
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 
@@ -262,6 +263,28 @@ export function modelProviderService(db: Db) {
           .where(eq(companyModelProviders.id, row!.id))
           .returning();
       }
+
+      // Sync model-provider policy to Phantom on connect (2-3 retries, backoff).
+      // Never blocks the user action — log and continue on failure.
+      (async () => {
+        const maxAttempts = 3;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          try {
+            await syncPhantomModelProviderPolicyForCompany(db, companyId);
+            break;
+          } catch (err) {
+            const willRetry = attempt < maxAttempts;
+            if (willRetry) {
+              await new Promise((resolve) => setTimeout(resolve, attempt * 500));
+            } else {
+              console.error(
+                `[model-providers] Phantom policy sync failed after ${maxAttempts} attempts:`,
+                err instanceof Error ? err.message : String(err),
+              );
+            }
+          }
+        }
+      })().catch(() => {/* fire-and-forget — errors already logged above */});
 
       return toPublic(row!);
     },

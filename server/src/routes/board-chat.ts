@@ -4,13 +4,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Db } from "@paperclipai/db";
+import { agents, companies } from "@paperclipai/db";
+import { and, asc, eq } from "drizzle-orm";
 import type { DeploymentMode } from "@paperclipai/shared";
 import { instanceSettingsService, issueService } from "../services/index.js";
 import { modelProviderService } from "../services/model-providers.js";
+import { costService } from "../services/costs.js";
 import {
   streamBoardChatLlm,
   type LlmChatMessage,
 } from "../services/board-chat-llm-stream.js";
+import {
+  streamViaPhantom,
+  resolvePhantomRouting,
+  PhantomTrialExhaustedError,
+  PhantomCredentialMissingError,
+} from "../services/stream-via-phantom.js";
+import { syncTrialBudgetToPhantomFireAndForget } from "../services/phantom-trial-budget-sync.js";
+import { isTrialActive } from "../services/trial-balance.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
 /**
@@ -129,10 +140,17 @@ export function boardChatRoutes(
     assertCompanyAccess(req, companyId);
 
     const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(companyId);
-    if (!resolvedLlm && opts.deploymentMode !== "local_trusted") {
+    const phantomRoute = await resolvePhantomRouting(
+      db,
+      companyId,
+      resolvedLlm?.provider ?? null,
+    );
+    // Allow the request when Phantom is available (trial or BYOK) OR the direct LLM is resolved.
+    const usePhantom = phantomRoute === "phantom_trial" || phantomRoute === "phantom_byok";
+    if (!resolvedLlm && !usePhantom && opts.deploymentMode !== "local_trusted") {
       res.status(422).json({
         error:
-          "Connect a Model Provider in Company Settings to use Conference Room chat on hosted Paperclip.",
+          "Connect a Model Provider in Company Settings to use Board chat on hosted Paperclip.",
         code: "MODEL_PROVIDER_REQUIRED",
       });
       return;
@@ -236,6 +254,126 @@ export function boardChatRoutes(
       slotReleased = true;
       liveBoardChats -= 1;
     };
+
+    if (usePhantom) {
+      // Resolve CEO agentId for cost row attribution on the Phantom path.
+      // Board-chat has no room participant list, so query by role directly.
+      // TRIPWIRE: if no CEO agent exists, skip the cost row (logged below).
+      const ceoAgentRow = await db
+        .select({ id: agents.id })
+        .from(agents)
+        .where(and(eq(agents.companyId, companyId), eq(agents.role, "ceo")))
+        .orderBy(asc(agents.createdAt))
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+      const ceoAgentId: string | null = ceoAgentRow?.id ?? null;
+
+      const abortController = new AbortController();
+      const llmTimeout = setTimeout(() => abortController.abort(), 120000);
+      res.on("close", () => abortController.abort());
+
+      let fullResponse = "";
+      const writeChunk = (text: string) => {
+        fullResponse += text;
+        if (res.writable) {
+          res.write(`data: ${JSON.stringify({ type: "chunk", text })}\n\n`);
+        }
+      };
+
+      const finalizePhantomStream = async (errorMessage?: string, errorCode?: string) => {
+        clearTimeout(llmTimeout);
+        releaseSlot();
+        const cleanedResponse = stripActionSignals(fullResponse);
+        if (cleanedResponse) {
+          try {
+            await issueSvc.addComment(resolvedIssueId, cleanedResponse, {
+              userId: "board-concierge",
+            });
+          } catch {
+            /* best effort */
+          }
+        }
+        if (res.writable) {
+          if (errorMessage) {
+            res.write(
+              `data: ${JSON.stringify({ type: "error", message: errorMessage, code: errorCode })}\n\n`,
+            );
+          } else {
+            res.write(
+              `data: ${JSON.stringify({ type: "done", issueId: resolvedIssueId })}\n\n`,
+            );
+          }
+          res.end();
+        }
+      };
+
+      try {
+        await streamViaPhantom({
+          db,
+          companyId,
+          systemPrompt,
+          messages: llmMessages,
+          signal: abortController.signal,
+          onChunk: writeChunk,
+          onUsage: async (usage) => {
+            if (ceoAgentId === null) {
+              console.warn("[board/chat/stream] company has no CEO agent, skipping cost row", {
+                companyId,
+              });
+              return;
+            }
+            const costCents = usage.costUsd !== null ? Math.round(usage.costUsd * 100) : 0;
+            if (costCents <= 0 && usage.inputTokens === 0 && usage.outputTokens === 0) return;
+            try {
+              await costService(db).createEvent(companyId, {
+                heartbeatRunId: null,
+                agentId: ceoAgentId,
+                issueId: resolvedIssueId,
+                projectId: null,
+                provider: usage.provider,
+                biller: usage.provider,
+                billingType: "metered_api",
+                model: usage.model,
+                inputTokens: usage.inputTokens,
+                cachedInputTokens: 0,
+                outputTokens: usage.outputTokens,
+                costCents,
+                occurredAt: new Date(),
+              });
+              // Update Phantom trial balance after writing cost event (fire-and-forget).
+              const trialActive = await isTrialActive(db, companyId);
+              if (trialActive) {
+                syncTrialBudgetToPhantomFireAndForget(db, companyId);
+              }
+            } catch (err) {
+              console.error("[board/chat/stream] cost event write failed:", err instanceof Error ? err.message : String(err));
+            }
+          },
+        });
+        await finalizePhantomStream();
+      } catch (err) {
+        if (err instanceof PhantomTrialExhaustedError) {
+          // On first sight: set company.pauseReason = 'trial_exhausted'
+          try {
+            await db
+              .update(companies)
+              .set({ status: "paused", pauseReason: "trial_exhausted", pausedAt: new Date(), updatedAt: new Date() })
+              .where(eq(companies.id, companyId));
+          } catch {
+            /* best effort */
+          }
+          await finalizePhantomStream("Trial balance exhausted.", "TRIAL_EXHAUSTED");
+          return;
+        }
+        if (err instanceof PhantomCredentialMissingError) {
+          await finalizePhantomStream("Platform credential not configured.", "PLATFORM_CREDENTIAL_MISSING");
+          return;
+        }
+        const message = err instanceof Error ? err.message : "Phantom stream failed";
+        await finalizePhantomStream(message);
+      }
+      return;
+    }
 
     if (resolvedLlm) {
       const abortController = new AbortController();
