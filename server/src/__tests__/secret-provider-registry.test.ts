@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkSecretProviders, listSecretProviders } from "../secrets/provider-registry.js";
+import { canLoadAwsSecretsManagerConfig } from "../secrets/aws-secrets-manager-provider.js";
 
 describe("secret provider registry", () => {
   const previousKeyFile = process.env.PAPERCLIP_SECRETS_MASTER_KEY_FILE;
@@ -28,6 +29,7 @@ describe("secret provider registry", () => {
 
   it("describes managed and external-reference provider capabilities", () => {
     const descriptors = listSecretProviders();
+    const awsConfigured = canLoadAwsSecretsManagerConfig();
 
     expect(descriptors).toEqual(
       expect.arrayContaining([
@@ -37,11 +39,16 @@ describe("secret provider registry", () => {
           supportsExternalReferences: false,
           configured: true,
         }),
+        // aws_secrets_manager serves the real provider descriptor when AWS config
+        // is present and the external-stub descriptor when it is not; assert the
+        // env-dependent fields against the actual readiness instead of hardcoding
+        // one variant (this test was runner-dependent before: green with AWS env,
+        // red without).
         expect.objectContaining({
           id: "aws_secrets_manager",
-          supportsManagedValues: true,
+          supportsManagedValues: awsConfigured,
           supportsExternalReferences: true,
-          configured: false,
+          configured: awsConfigured,
         }),
       ]),
     );
