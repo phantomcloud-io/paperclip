@@ -217,18 +217,6 @@ export function boardChatRoutes(
       .map((c) => serializeTurn(isConciergeReply(c) ? "assistant" : "user", c.body))
       .join("\n\n");
 
-    // Resolve CEO agentId for cost row attribution on the Phantom path.
-    // Board-chat has no room participant list, so query by role directly.
-    // TRIPWIRE: if no CEO agent exists, skip the cost row (logged below).
-    const ceoAgentRow = await db
-      .select({ id: agents.id })
-      .from(agents)
-      .where(and(eq(agents.companyId, companyId), eq(agents.role, "ceo")))
-      .orderBy(asc(agents.createdAt))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
-    const ceoAgentId: string | null = ceoAgentRow?.id ?? null;
-
     const systemPrompt = loadBoardSkill();
     const llmMessages: LlmChatMessage[] = recent.map((c) => ({
       role: isConciergeReply(c) ? "assistant" : "user",
@@ -268,6 +256,18 @@ export function boardChatRoutes(
     };
 
     if (usePhantom) {
+      // Resolve CEO agentId for cost row attribution on the Phantom path.
+      // Board-chat has no room participant list, so query by role directly.
+      // TRIPWIRE: if no CEO agent exists, skip the cost row (logged below).
+      const ceoAgentRow = await db
+        .select({ id: agents.id })
+        .from(agents)
+        .where(and(eq(agents.companyId, companyId), eq(agents.role, "ceo")))
+        .orderBy(asc(agents.createdAt))
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+      const ceoAgentId: string | null = ceoAgentRow?.id ?? null;
+
       const abortController = new AbortController();
       const llmTimeout = setTimeout(() => abortController.abort(), 120000);
       res.on("close", () => abortController.abort());
