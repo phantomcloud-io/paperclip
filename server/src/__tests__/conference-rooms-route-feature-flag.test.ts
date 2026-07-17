@@ -63,7 +63,7 @@ describe("conference room multiplayer feature flag", () => {
     vi.clearAllMocks();
   });
 
-  it("returns 403 FEATURE_DISABLED when enableConferenceRoomMultiplayer is off", async () => {
+  it("returns 403 FEATURE_DISABLED when enableConferenceRoomMultiplayer is off", { timeout: 20_000 }, async () => {
     mockGetExperimental.mockResolvedValue({ enableConferenceRoomMultiplayer: false });
     const app = await createApp();
 

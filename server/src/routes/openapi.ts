@@ -58,6 +58,14 @@ import {
   setAgentIntegrationGrantsSchema,
   issueIntegrationCredentialTokenSchema,
   githubManifestStartSchema,
+  githubPatConfigureSchema,
+  githubConnectionTestSchema,
+  googleDriveOAuthStartSchema,
+  googleDriveOAuthCallbackSchema,
+  connectModelProviderSchema,
+  updateModelProviderSchema,
+  connectRuntimeProviderSchema,
+  updateRuntimeProviderSchema,
   githubManifestCallbackSchema,
   githubInstallCompleteSchema,
   githubManualConfigureSchema,
@@ -5457,6 +5465,73 @@ for (const route of [
     ...(route[0] === "post" || route[0] === "put" ? { body: pluginLocalFolderRequestSchema } : {}),
   });
 }
+
+// ─── Conference room advisors, modes, and message actions ────────────────────
+
+registerCurrentRoute({ method: "patch", path: "/api/conference-rooms/{roomId}", tags: ["conference-rooms"], summary: "Update conference room settings (e.g. title)" });
+registerCurrentRoute({ method: "patch", path: "/api/conference-rooms/{roomId}/mode", tags: ["conference-rooms"], summary: "Switch the room mode (e.g. brainstorm on/off)" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/brainstorm/force-stop", tags: ["conference-rooms"], summary: "Force-stop an in-progress brainstorm session" });
+registerCurrentRoute({ method: "get", path: "/api/conference-rooms/{roomId}/advisors", tags: ["conference-rooms"], summary: "List advisor agents attached to the room" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/advisors", tags: ["conference-rooms"], summary: "Attach an advisor agent to the room", responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound } });
+registerCurrentRoute({ method: "delete", path: "/api/conference-rooms/{roomId}/advisors/{agentId}", tags: ["conference-rooms"], summary: "Detach an advisor agent from the room" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/advisors/{agentId}/stream", tags: ["conference-rooms"], summary: "Stream an advisor agent reply into the room (SSE)" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/facilitator/stream", tags: ["conference-rooms"], summary: "Stream a facilitator reply into the room (SSE)" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/attachments", tags: ["conference-rooms"], summary: "Upload an attachment to the room" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/messages/{messageId}/recommendation/accept", tags: ["conference-rooms"], summary: "Accept a message recommendation" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/messages/{messageId}/recommendation/dismiss", tags: ["conference-rooms"], summary: "Dismiss a message recommendation" });
+registerCurrentRoute({ method: "post", path: "/api/conference-rooms/{roomId}/messages/{messageId}/completion-summary/dismiss", tags: ["conference-rooms"], summary: "Dismiss a message completion summary" });
+registerCurrentRoute({ method: "delete", path: "/api/proposals/{proposalId}", tags: ["conference-rooms"], summary: "Delete a proposal" });
+
+// ─── Cost insights and spend rollup ──────────────────────────────────────────
+
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/costs/spend-rollup", tags: ["costs"], summary: "Get rolled-up spend for a company" });
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/costs/insights/summary", tags: ["costs"], summary: "Get cost insights summary" });
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/costs/insights/drivers", tags: ["costs"], summary: "Get cost insight drivers by dimension" });
+
+// ─── GitHub PAT / webhook and Google Drive OAuth integrations ────────────────
+
+registerCurrentRoute({ method: "post", path: "/api/integrations/github/webhook", tags: ["company-integrations"], summary: "Receive GitHub webhook events", responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized } });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/github/pat", tags: ["company-integrations"], summary: "Configure a GitHub personal access token connection", body: githubPatConfigureSchema });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/github/test", tags: ["company-integrations"], summary: "Test a GitHub connection", body: githubConnectionTestSchema });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/{integrationId}/github/sync-actions-permissions", tags: ["company-integrations"], summary: "Sync GitHub Actions workflow permissions for the integration" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/google/oauth/start", tags: ["company-integrations"], summary: "Start the Google Drive OAuth flow", body: googleDriveOAuthStartSchema });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/google/oauth/callback", tags: ["company-integrations"], summary: "Complete the Google Drive OAuth flow", body: googleDriveOAuthCallbackSchema });
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/integrations/google/oauth/callback", tags: ["company-integrations"], summary: "Google Drive OAuth browser redirect callback" });
+
+// ─── Consultant invites ──────────────────────────────────────────────────────
+
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/invites/consultant", tags: ["access"], summary: "Create a consultant invite", responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 422: r.unprocessable } });
+
+// ─── Company knowledge base ──────────────────────────────────────────────────
+
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/knowledge/status", tags: ["company-knowledge"], summary: "Get knowledge base status" });
+registerCurrentRoute({ method: "put", path: "/api/companies/{companyId}/knowledge/config", tags: ["company-knowledge"], summary: "Update knowledge base configuration" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/knowledge/sync", tags: ["company-knowledge"], summary: "Trigger a knowledge base sync" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/knowledge/probe", tags: ["company-knowledge"], summary: "Probe knowledge base connectivity" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/knowledge/retrieve", tags: ["company-knowledge"], summary: "Retrieve knowledge base results for a query" });
+
+// ─── Model providers ─────────────────────────────────────────────────────────
+
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/model-providers", tags: ["model-providers"], summary: "List model providers for a company" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/model-providers", tags: ["model-providers"], summary: "Connect a model provider", body: connectModelProviderSchema, responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 422: r.unprocessable } });
+registerCurrentRoute({ method: "patch", path: "/api/model-providers/{id}", tags: ["model-providers"], summary: "Update a model provider connection", body: updateModelProviderSchema });
+registerCurrentRoute({ method: "post", path: "/api/model-providers/{id}/test", tags: ["model-providers"], summary: "Test a model provider connection" });
+registerCurrentRoute({ method: "post", path: "/api/model-providers/{id}/default", tags: ["model-providers"], summary: "Set a model provider as the company default" });
+registerCurrentRoute({ method: "post", path: "/api/model-providers/{id}/disconnect", tags: ["model-providers"], summary: "Disconnect a model provider" });
+
+// ─── Runtime providers ───────────────────────────────────────────────────────
+
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/runtime-providers", tags: ["runtime-providers"], summary: "List runtime providers for a company" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/runtime-providers", tags: ["runtime-providers"], summary: "Connect a runtime provider", body: connectRuntimeProviderSchema, responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 422: r.unprocessable } });
+registerCurrentRoute({ method: "patch", path: "/api/runtime-providers/{id}", tags: ["runtime-providers"], summary: "Update a runtime provider connection", body: updateRuntimeProviderSchema });
+registerCurrentRoute({ method: "post", path: "/api/runtime-providers/{id}/test", tags: ["runtime-providers"], summary: "Test a runtime provider connection" });
+registerCurrentRoute({ method: "post", path: "/api/runtime-providers/{id}/default", tags: ["runtime-providers"], summary: "Set a runtime provider as the company default" });
+registerCurrentRoute({ method: "post", path: "/api/runtime-providers/{id}/disconnect", tags: ["runtime-providers"], summary: "Disconnect a runtime provider" });
+
+// ─── Usage and voice ─────────────────────────────────────────────────────────
+
+registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/usage/cogs", tags: ["usage"], summary: "Get COGS usage metrics for a company" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/voice/transcribe", tags: ["voice"], summary: "Transcribe a voice recording" });
 
 // ─── Spec builder ─────────────────────────────────────────────────────────────
 

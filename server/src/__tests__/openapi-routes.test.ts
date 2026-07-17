@@ -22,6 +22,7 @@ const apiPrefixes: Record<string, string> = {
   "cloud-upstreams.ts": "/api",
   "companies.ts": "/api/companies",
   "company-integrations.ts": "/api",
+  "company-knowledge.ts": "/api",
   "company-skills.ts": "/api",
   "conference-rooms.ts": "/api",
   "costs.ts": "/api",
@@ -34,6 +35,11 @@ const apiPrefixes: Record<string, string> = {
   "inbox-dismissals.ts": "/api",
   "instance-database-backups.ts": "/api",
   "instance-settings.ts": "/api",
+  "model-providers.ts": "/api",
+  "qa-board-session-bridge.ts": "/api",
+  "runtime-providers.ts": "/api",
+  "usage.ts": "/api",
+  "voice.ts": "/api",
   "issues.ts": "/api",
   "issue-tree-control.ts": "/api",
   "llms.ts": "/api",
@@ -60,6 +66,9 @@ const explicitOpenApiCoverageExclusions = new Set([
   "context-engine.ts",
   "context-snapshots.ts",
   "engineering-program.ts",
+  // Operational Prometheus scrape endpoint mounted at /metrics (outside /api);
+  // not part of the public API document.
+  "metrics.ts",
 ]);
 
 function createApp() {

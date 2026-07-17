@@ -395,9 +395,17 @@ describeEmbeddedPostgres("pipeline routes", () => {
       runId,
       source: "agent_key",
     };
+    // Phase A denies agents pipelines:write (deny_organizational_authority), so a
+    // board actor provisions the pipeline + case; the agent only works the links.
+    const boardHttp = request(app({
+      type: "board",
+      userId: "board-user",
+      source: "local_implicit",
+      isInstanceAdmin: true,
+    }));
     const http = request(app(agentActor));
-    const pipeline = await http.post(`/api/companies/${company.id}/pipelines`).send({ key: "unlink", name: "Unlink audit" }).expect(201);
-    const created = await http
+    const pipeline = await boardHttp.post(`/api/companies/${company.id}/pipelines`).send({ key: "unlink", name: "Unlink audit" }).expect(201);
+    const created = await boardHttp
       .post(`/api/pipelines/${pipeline.body.id}/cases`)
       .send({ caseKey: "unlink", title: "Unlink audit" })
       .expect(201);
