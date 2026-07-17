@@ -524,7 +524,9 @@ export function createCogsMetricsCollector(db: Db) {
     collectAll,
     start(intervalMs = 24 * 60 * 60 * 1000) {
       if (interval) return;
-      void collectAll();
+      void collectAll().catch((err) => {
+        console.error("[paperclip] COGS metrics collector failed", err);
+      });
       interval = setInterval(() => {
         void collectAll().catch((err) => {
           console.error("[paperclip] COGS metrics collector failed", err);

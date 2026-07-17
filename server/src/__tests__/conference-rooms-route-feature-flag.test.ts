@@ -42,7 +42,7 @@ vi.mock("../services/costs.js", () => ({
   costService: () => ({ createEvent: vi.fn() }),
 }));
 
-vi.mock("node:child_process", () => ({ spawn: mockSpawn }));
+vi.mock("node:child_process", () => ({ spawn: mockSpawn, execFile: vi.fn(), exec: vi.fn(), execSync: vi.fn(), execFileSync: vi.fn() }));
 
 vi.mock("../routes/authz.js", () => ({
   getActorInfo: () => ({ actorType: "user", actorId: "user-1", agentId: null, runId: null }),
