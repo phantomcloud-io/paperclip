@@ -4179,36 +4179,48 @@ function LogViewer({ run, adapterType }: { run: HeartbeatRun; adapterType: strin
 
       {(run.status === "failed" || run.status === "timed_out") && (
         <div className="rounded-lg border border-red-300 dark:border-red-500/30 bg-red-50 dark:bg-red-950/20 p-3 space-y-2">
-          <div className="text-xs font-medium text-red-700 dark:text-red-300">Failure details</div>
+          <div className="flex items-center gap-1.5 text-xs font-medium text-red-700 dark:text-red-300">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            Run failed
+          </div>
           {run.error && (
-            <div className="text-xs text-red-600 dark:text-red-200">
-              <span className="text-red-700 dark:text-red-300">Error: </span>
+            <p className="text-sm leading-relaxed text-red-800 dark:text-red-100">
               {redactPathText(run.error, censorUsernameInLogs)}
-            </div>
+            </p>
           )}
-          {run.stderrExcerpt && run.stderrExcerpt.trim() && (
-            <div>
-              <div className="text-xs text-red-700 dark:text-red-300 mb-1">stderr excerpt</div>
-              <pre className="bg-red-50 dark:bg-neutral-950 rounded-md p-2 text-xs overflow-x-auto whitespace-pre-wrap text-red-800 dark:text-red-100">
-                {redactPathText(run.stderrExcerpt, censorUsernameInLogs)}
-              </pre>
-            </div>
-          )}
-          {run.resultJson && (
-            <div>
-              <div className="text-xs text-red-700 dark:text-red-300 mb-1">adapter result JSON</div>
-              <pre className="bg-red-50 dark:bg-neutral-950 rounded-md p-2 text-xs overflow-x-auto whitespace-pre-wrap text-red-800 dark:text-red-100">
-                {JSON.stringify(redactPathValue(run.resultJson, censorUsernameInLogs), null, 2)}
-              </pre>
-            </div>
-          )}
-          {run.stdoutExcerpt && run.stdoutExcerpt.trim() && !run.resultJson && (
-            <div>
-              <div className="text-xs text-red-700 dark:text-red-300 mb-1">stdout excerpt</div>
-              <pre className="bg-red-50 dark:bg-neutral-950 rounded-md p-2 text-xs overflow-x-auto whitespace-pre-wrap text-red-800 dark:text-red-100">
-                {redactPathText(run.stdoutExcerpt, censorUsernameInLogs)}
-              </pre>
-            </div>
+          {(run.stderrExcerpt?.trim() || run.resultJson || run.stdoutExcerpt?.trim()) && (
+            <Collapsible>
+              <CollapsibleTrigger className="flex items-center gap-1 text-xs text-red-700/80 dark:text-red-300/80 hover:text-red-700 dark:hover:text-red-300 transition-colors group">
+                <ChevronRight className="h-3 w-3 transition-transform group-data-[state=open]:rotate-90" />
+                Show full diagnostic details
+              </CollapsibleTrigger>
+              <CollapsibleContent className="pt-2 space-y-2">
+                {run.stderrExcerpt && run.stderrExcerpt.trim() && (
+                  <div>
+                    <div className="text-xs text-red-700 dark:text-red-300 mb-1">stderr excerpt</div>
+                    <pre className="bg-red-50 dark:bg-neutral-950 rounded-md p-2 text-xs overflow-x-auto whitespace-pre-wrap text-red-800 dark:text-red-100">
+                      {redactPathText(run.stderrExcerpt, censorUsernameInLogs)}
+                    </pre>
+                  </div>
+                )}
+                {run.resultJson && (
+                  <div>
+                    <div className="text-xs text-red-700 dark:text-red-300 mb-1">adapter result JSON</div>
+                    <pre className="bg-red-50 dark:bg-neutral-950 rounded-md p-2 text-xs overflow-x-auto whitespace-pre-wrap text-red-800 dark:text-red-100">
+                      {JSON.stringify(redactPathValue(run.resultJson, censorUsernameInLogs), null, 2)}
+                    </pre>
+                  </div>
+                )}
+                {run.stdoutExcerpt && run.stdoutExcerpt.trim() && !run.resultJson && (
+                  <div>
+                    <div className="text-xs text-red-700 dark:text-red-300 mb-1">stdout excerpt</div>
+                    <pre className="bg-red-50 dark:bg-neutral-950 rounded-md p-2 text-xs overflow-x-auto whitespace-pre-wrap text-red-800 dark:text-red-100">
+                      {redactPathText(run.stdoutExcerpt, censorUsernameInLogs)}
+                    </pre>
+                  </div>
+                )}
+              </CollapsibleContent>
+            </Collapsible>
           )}
         </div>
       )}
