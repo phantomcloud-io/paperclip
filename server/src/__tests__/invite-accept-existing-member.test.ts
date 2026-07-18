@@ -13,6 +13,14 @@ const accessServiceMock = vi.hoisted(() => ({
 }));
 const logActivityMock = vi.hoisted(() => vi.fn());
 
+// The invite-accept flow triggers conference-room auto-join as a side effect;
+// that service has its own coverage. Mock the seam so the minimal db stub here
+// only has to serve the invite/access queries under test.
+vi.mock("../services/company-membership-room.js", () => ({
+  applyCompanyMembershipRoomSideEffects: vi.fn(async () => null),
+  applyConsultantInviteSideEffects: vi.fn(async () => null),
+}));
+
 vi.mock("../services/index.js", () => ({
   accessService: () => accessServiceMock,
   agentService: () => ({

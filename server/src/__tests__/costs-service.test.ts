@@ -118,6 +118,11 @@ function registerModuleMocks() {
     agentService: () => mockAgentService,
     issueService: () => mockIssueService,
     heartbeatService: () => mockHeartbeatService,
+    spendRollupService: () => ({ rollup: vi.fn().mockResolvedValue([]) }),
+    costInsightService: () => ({
+      summary: vi.fn().mockResolvedValue({}),
+      drivers: vi.fn().mockResolvedValue([]),
+    }),
     logActivity: mockLogActivity,
   }));
 

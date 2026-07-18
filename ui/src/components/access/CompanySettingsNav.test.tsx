@@ -105,6 +105,7 @@ describe("CompanySettingsNav", () => {
           { value: "invites", label: "Invites" },
           { value: "secrets", label: "Secrets" },
           { value: "integrations", label: "Integrations" },
+          { value: "ai-providers", label: "AI Providers" },
           { value: "instance-profile", label: "Instance profile" },
           { value: "instance-general", label: "Instance general" },
           { value: "instance-environments", label: "Instance environments" },

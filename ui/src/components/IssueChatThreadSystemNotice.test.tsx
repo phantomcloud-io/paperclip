@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IssueChatThread } from "./IssueChatThread";
 import type { IssueChatComment } from "../lib/issue-chat-messages";
 import type { Agent, SuccessfulRunHandoffState } from "@paperclipai/shared";
+import type { RecoveryDetailLevel } from "../lib/recovery-detail-level";
 
 vi.mock("@assistant-ui/react", () => ({
   AssistantRuntimeProvider: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -76,6 +77,7 @@ function renderThread(
     agentMap?: Map<string, Agent>;
     issueStatus?: string;
     successfulRunHandoff?: SuccessfulRunHandoffState | null;
+    recoveryDetailLevel?: RecoveryDetailLevel;
   } = {},
 ) {
   act(() => {
@@ -92,6 +94,7 @@ function renderThread(
           agentMap={options.agentMap}
           issueStatus={options.issueStatus}
           successfulRunHandoff={options.successfulRunHandoff}
+          recoveryDetailLevel={options.recoveryDetailLevel}
         />
       </MemoryRouter>,
     );
@@ -134,7 +137,7 @@ describe("IssueChatThread system notice routing", () => {
       ...baseTimestamps,
     };
 
-    renderThread([comment]);
+    renderThread([comment], { recoveryDetailLevel: "operator" });
 
     const row = container.querySelector('[data-message-role="system"]');
     expect(row).not.toBeNull();
@@ -176,7 +179,7 @@ describe("IssueChatThread system notice routing", () => {
       ...baseTimestamps,
     };
 
-    renderThread([comment]);
+    renderThread([comment], { recoveryDetailLevel: "operator" });
 
     const status = container.querySelector('[role="status"]');
     expect(status?.getAttribute("aria-label")).toBe("System alert");

@@ -473,6 +473,10 @@ const BLOCKED_ISSUE_GUARD_EXEMPT_WAKE_REASONS = new Set<string>([
   // Max-turn continuation: resuming a run already split across turns, not a
   // fresh dispatch. Same category as the watchdog/handoff exemptions above.
   MAX_TURN_CONTINUATION_WAKE_REASON,
+  // Recovery action dispatched by reconcileStrandedAssignedIssues: the recovery
+  // system itself just set the issue to "blocked", so the resulting wakeup must
+  // not be eaten by the same guard it just tripped.
+  "source_scoped_recovery_action",
 ]);
 function isBlockedIssueGuardExemptWake(
   reason: string | null | undefined,
