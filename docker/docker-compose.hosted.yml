@@ -1,21 +1,6 @@
 # Production hosted overlay: pull pre-built image from ACR (no on-host build).
 # Requires PAPERCLIP_IMAGE (e.g. phantomagent.azurecr.io/paperclip:<sha>).
 services:
-  db:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_USER: paperclip
-      POSTGRES_PASSWORD: paperclip
-      POSTGRES_DB: paperclip
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U paperclip -d paperclip"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    restart: unless-stopped
-
   paperclip:
     image: ${PAPERCLIP_IMAGE:?Set PAPERCLIP_IMAGE to the ACR tag to deploy}
     ports:
@@ -49,6 +34,3 @@ services:
     volumes:
       - "${PAPERCLIP_DATA_DIR:-../data/docker-paperclip}:/paperclip"
     restart: unless-stopped
-
-volumes:
-  pgdata:
