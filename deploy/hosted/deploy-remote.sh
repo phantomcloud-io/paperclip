@@ -136,7 +136,6 @@ if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
   echo "==> Pull deploy (${COMPOSE_FILE})"
   echo "    Image: ${PAPERCLIP_IMAGE}"
   acr_login
-  free_docker_disk
   echo "==> Pulling image"
   docker pull "$PAPERCLIP_IMAGE"
   docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
@@ -170,6 +169,16 @@ fi
 echo "Local health OK:"
 curl -sS "$HEALTH_URL"
 echo
+
+# Cleanup runs AFTER the new container is confirmed healthy, not before: free_docker_disk's
+# stale-image removal only works once the OLD image is actually orphaned (no container
+# referencing it). Running it pre-deploy (the previous position) meant the old image was
+# still in active use at prune time, so docker rmi always silently no-op'd (swallowed by
+# `|| true`) and dead tags accumulated every single deploy - confirmed via disk usage
+# (82% full, ~3.66GB/deploy) before this fix.
+if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
+  free_docker_disk
+fi
 
 if curl -sf "$PUBLIC_HEALTH_URL" >/dev/null; then
   echo "Public health OK: ${PUBLIC_HEALTH_URL}"
