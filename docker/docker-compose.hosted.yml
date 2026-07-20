@@ -23,7 +23,7 @@ services:
     environment:
       HOST: "0.0.0.0"
       PAPERCLIP_HOME: "/paperclip"
-      DATABASE_URL: postgres://paperclip:paperclip@db:5432/paperclip
+      DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL to the Postgres connection string}"
       PAPERCLIP_MIGRATION_AUTO_APPLY: "true"
       PORT: "3100"
       SERVE_UI: "true"
@@ -48,9 +48,6 @@ services:
       PAPERCLIP_MOBILE_TRUSTED_ORIGINS: "${PAPERCLIP_MOBILE_TRUSTED_ORIGINS:-}"
     volumes:
       - "${PAPERCLIP_DATA_DIR:-../data/docker-paperclip}:/paperclip"
-    depends_on:
-      db:
-        condition: service_healthy
     restart: unless-stopped
 
 volumes:
