@@ -34,6 +34,10 @@ const mocks = vi.hoisted(() => {
     reloadExternalAdapter: vi.fn(),
     getUiParserSource: vi.fn(),
     getOrExtractUiParserSource: vi.fn(),
+    // [] = "not a multi-runtime facade package" -- every install in this
+    // file is a normal single-entry package expecting the original
+    // one-call, immediate-201 behavior.
+    discoverPackageRuntimes: vi.fn(async () => []),
     buildAdapterNpmInstallSpec: vi.fn((packageName: string, version?: string) => {
       const trimmedVersion = version?.trim();
       return trimmedVersion && trimmedVersion !== "latest"
@@ -64,6 +68,7 @@ vi.mock("../adapters/plugin-loader.js", () => ({
   getUiParserSource: mocks.getUiParserSource,
   getOrExtractUiParserSource: mocks.getOrExtractUiParserSource,
   reloadExternalAdapter: mocks.reloadExternalAdapter,
+  discoverPackageRuntimes: mocks.discoverPackageRuntimes,
 }));
 
 function registerRouteMocks() {
@@ -88,6 +93,7 @@ function registerRouteMocks() {
     getUiParserSource: mocks.getUiParserSource,
     getOrExtractUiParserSource: mocks.getOrExtractUiParserSource,
     reloadExternalAdapter: mocks.reloadExternalAdapter,
+    discoverPackageRuntimes: mocks.discoverPackageRuntimes,
   }));
 }
 

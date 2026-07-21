@@ -3,6 +3,19 @@
  */
 
 import { api } from "./client";
+import type {
+  AdapterInstallRequest,
+  AdapterInstallResponse,
+} from "@paperclipai/shared";
+
+export type {
+  AdapterInstallRequest,
+  AdapterRuntimeOption,
+  AdapterInstallDiscoveryResponse,
+  AdapterInstallOutcome,
+  AdapterInstallResult,
+  AdapterInstallResponse,
+} from "@paperclipai/shared";
 
 export interface AdapterCapabilities {
   supportsInstructionsBundle: boolean;
@@ -32,20 +45,16 @@ export interface AdapterInfo {
   overridePaused?: boolean;
 }
 
-export interface AdapterInstallResult {
-  type: string;
-  packageName: string;
-  version?: string;
-  installedAt: string;
-}
-
 export const adaptersApi = {
   /** List all registered adapters (built-in + external). */
   list: () => api.get<AdapterInfo[]>("/adapters"),
 
-  /** Install an external adapter from npm or a local path. */
-  install: (params: { packageName: string; version?: string; isLocalPath?: boolean }) =>
-    api.post<AdapterInstallResult>("/adapters/install", params),
+  /** Install an external adapter from npm or a local path. Omit `subpaths` on
+   * the first call; if the package exposes multiple runtimes, the response
+   * comes back as `{ requiresRuntimeSelection: true, availableRuntimes }`
+   * instead of installing anything — resubmit with the chosen subpath(s). */
+  install: (params: AdapterInstallRequest) =>
+    api.post<AdapterInstallResponse>("/adapters/install", params),
 
   /** Remove an external adapter by type. */
   remove: (type: string) => api.delete<{ type: string; removed: boolean }>(`/adapters/${type}`),

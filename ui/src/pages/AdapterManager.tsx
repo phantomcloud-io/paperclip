@@ -10,7 +10,7 @@ import { AlertTriangle, Cpu, Plus, Power, Trash2, FolderOpen, Package, RefreshCw
 import { useCompany } from "@/context/CompanyContext";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { adaptersApi } from "@/api/adapters";
-import type { AdapterInfo } from "@/api/adapters";
+import type { AdapterInfo, AdapterRuntimeOption } from "@/api/adapters";
 import { getAdapterLabel } from "@/adapters/adapter-display-registry";
 import { queryKeys } from "@/lib/queryKeys";
 import { Button } from "@/components/ui/button";
@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -166,6 +167,18 @@ function AdapterRow({
   );
 }
 
+/** Presentational only — strips the "_phantom_agent" convention suffix and
+ * title-cases the rest (e.g. "claude_code_phantom_agent" → "Claude Code").
+ * The raw type string is still what's sent to the server. */
+function formatRuntimeLabel(type: string): string {
+  return type
+    .replace(/_phantom_agent$/, "")
+    .split(/[_-]/)
+    .filter(Boolean)
+    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 function fetchNpmLatestVersion(packageName: string): Promise<string | null> {
   return fetch(`https://registry.npmjs.org/${encodeURIComponent(packageName)}/latest`, {
     signal: AbortSignal.timeout(5000),
@@ -266,6 +279,19 @@ export function AdapterManager() {
   const [installDialogOpen, setInstallDialogOpen] = useState(false);
   const [removeType, setRemoveType] = useState<string | null>(null);
   const [reinstallTarget, setReinstallTarget] = useState<AdapterInfo | null>(null);
+  // Set when the package turns out to be a multi-runtime facade package (one
+  // npm package, several runtimes, no default) — the install dialog's second
+  // step lets the user pick which one(s) to actually install.
+  const [availableRuntimes, setAvailableRuntimes] = useState<AdapterRuntimeOption[] | null>(null);
+  const [selectedSubpaths, setSelectedSubpaths] = useState<Set<string>>(new Set());
+
+  const resetInstallDialog = () => {
+    setInstallPackage("");
+    setInstallVersion("");
+    setIsLocalPath(false);
+    setAvailableRuntimes(null);
+    setSelectedSubpaths(new Set());
+  };
 
   useEffect(() => {
     setBreadcrumbs([
@@ -286,14 +312,36 @@ export function AdapterManager() {
   };
 
   const installMutation = useMutation({
-    mutationFn: (params: { packageName: string; version?: string; isLocalPath?: boolean }) =>
+    mutationFn: (params: { packageName: string; version?: string; isLocalPath?: boolean; subpaths?: string[] }) =>
       adaptersApi.install(params),
     onSuccess: (result) => {
+      if (result.requiresRuntimeSelection) {
+        // Facade package, no runtime chosen yet — show the picker instead of
+        // closing the dialog. The npm package is already on disk; the next
+        // submission (with subpaths) resolves fast.
+        setAvailableRuntimes(result.availableRuntimes);
+        setSelectedSubpaths(new Set());
+        return;
+      }
+
       invalidate();
       setInstallDialogOpen(false);
-      setInstallPackage("");
-      setInstallVersion("");
-      setIsLocalPath(false);
+      resetInstallDialog();
+
+      if (result.results && result.results.length > 0) {
+        const succeeded = result.results.filter((r) => r.success);
+        const failed = result.results.filter((r) => !r.success);
+        pushToast({
+          title: failed.length === 0 ? "Adapters installed" : "Some adapters failed to install",
+          body: failed.length === 0
+            ? `${succeeded.length} runtime${succeeded.length === 1 ? "" : "s"} registered successfully.`
+            : `Installed: ${succeeded.map((r) => formatRuntimeLabel(r.type ?? r.subpath)).join(", ") || "none"}. `
+              + `Failed: ${failed.map((r) => `${formatRuntimeLabel(r.subpath)} (${r.error})`).join("; ")}`,
+          tone: failed.length === 0 ? "success" : "error",
+        });
+        return;
+      }
+
       pushToast({
         title: "Adapter installed",
         body: `Type "${result.type}" registered successfully.${result.version ? ` (v${result.version})` : ""}`,
@@ -408,7 +456,13 @@ export function AdapterManager() {
           </Badge>
         </div>
 
-        <Dialog open={installDialogOpen} onOpenChange={setInstallDialogOpen}>
+        <Dialog
+          open={installDialogOpen}
+          onOpenChange={(open) => {
+            setInstallDialogOpen(open);
+            if (!open) resetInstallDialog();
+          }}
+        >
           <DialogTrigger asChild>
             <Button size="sm" className="gap-2">
               <Plus className="h-4 w-4" />
@@ -416,100 +470,154 @@ export function AdapterManager() {
             </Button>
           </DialogTrigger>
           <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Install External Adapter</DialogTitle>
-              <DialogDescription>
-                Add an adapter from npm or a local path. The adapter package must export <code className="text-xs bg-muted px-1 py-0.5 rounded">createServerAdapter()</code>.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-4 py-4">
-              {/* Source toggle */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition-colors",
-                    !isLocalPath
-                      ? "border-foreground bg-accent text-foreground"
-                      : "border-border text-muted-foreground hover:text-foreground hover:bg-accent/50"
-                  )}
-                  onClick={() => setIsLocalPath(false)}
-                >
-                  <Package className="h-3.5 w-3.5" />
-                  npm package
-                </button>
-                <button
-                  type="button"
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition-colors",
-                    isLocalPath
-                      ? "border-foreground bg-accent text-foreground"
-                      : "border-border text-muted-foreground hover:text-foreground hover:bg-accent/50"
-                  )}
-                  onClick={() => setIsLocalPath(true)}
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                  Local path
-                </button>
-              </div>
-
-              {isLocalPath ? (
-                /* Local path input */
-                <div className="grid gap-2">
-                  <Label htmlFor="adapterLocalPath">Path to adapter package</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="adapterLocalPath"
-                      className="flex-1 font-mono text-xs"
-                      placeholder="/mnt/e/Projects/my-adapter  or  E:\Projects\my-adapter"
-                      value={installPackage}
-                      onChange={(e) => setInstallPackage(e.target.value)}
-                    />
-                    <ChoosePathButton />
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    Accepts Linux, WSL, and Windows paths. Windows paths are auto-converted.
-                  </p>
+            {availableRuntimes ? (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Choose runtime(s) to install</DialogTitle>
+                  <DialogDescription>
+                    <span className="font-mono">{installPackage}</span> bundles multiple
+                    runtimes. Pick which one(s) you want — each installs as its own adapter.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="grid gap-2 py-4">
+                  {availableRuntimes.map((runtime) => (
+                    <label
+                      key={runtime.subpath}
+                      className="flex items-center gap-2.5 rounded-md border px-3 py-2 text-sm cursor-pointer hover:bg-accent/50"
+                    >
+                      <Checkbox
+                        checked={selectedSubpaths.has(runtime.subpath)}
+                        onCheckedChange={(checked) => {
+                          setSelectedSubpaths((prev) => {
+                            const next = new Set(prev);
+                            if (checked) next.add(runtime.subpath);
+                            else next.delete(runtime.subpath);
+                            return next;
+                          });
+                        }}
+                      />
+                      {formatRuntimeLabel(runtime.type)}
+                    </label>
+                  ))}
                 </div>
-              ) : (
-                /* npm package input */
-                <>
-                  <div className="grid gap-2">
-                    <Label htmlFor="adapterPackageName">Package Name</Label>
-                    <Input
-                      id="adapterPackageName"
-                      placeholder="my-paperclip-adapter"
-                      value={installPackage}
-                      onChange={(e) => setInstallPackage(e.target.value)}
-                    />
+                <DialogFooter>
+                  {selectedSubpaths.size === 0 && (
+                    <p className="mr-auto text-xs text-amber-600">Select at least one runtime.</p>
+                  )}
+                  <Button variant="outline" onClick={() => setAvailableRuntimes(null)}>Back</Button>
+                  <Button
+                    onClick={() =>
+                      installMutation.mutate({
+                        packageName: installPackage,
+                        version: installVersion || undefined,
+                        isLocalPath,
+                        subpaths: Array.from(selectedSubpaths),
+                      })
+                    }
+                    disabled={selectedSubpaths.size === 0 || installMutation.isPending}
+                  >
+                    {installMutation.isPending ? "Installing..." : "Install"}
+                  </Button>
+                </DialogFooter>
+              </>
+            ) : (
+              <>
+                <DialogHeader>
+                  <DialogTitle>Install External Adapter</DialogTitle>
+                  <DialogDescription>
+                    Add an adapter from npm or a local path. The adapter package must export <code className="text-xs bg-muted px-1 py-0.5 rounded">createServerAdapter()</code>.
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="grid gap-4 py-4">
+                  {/* Source toggle */}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition-colors",
+                        !isLocalPath
+                          ? "border-foreground bg-accent text-foreground"
+                          : "border-border text-muted-foreground hover:text-foreground hover:bg-accent/50"
+                      )}
+                      onClick={() => setIsLocalPath(false)}
+                    >
+                      <Package className="h-3.5 w-3.5" />
+                      npm package
+                    </button>
+                    <button
+                      type="button"
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition-colors",
+                        isLocalPath
+                          ? "border-foreground bg-accent text-foreground"
+                          : "border-border text-muted-foreground hover:text-foreground hover:bg-accent/50"
+                      )}
+                      onClick={() => setIsLocalPath(true)}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Local path
+                    </button>
                   </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="adapterVersion">Version (optional)</Label>
-                    <Input
-                      id="adapterVersion"
-                      placeholder="latest"
-                      value={installVersion}
-                      onChange={(e) => setInstallVersion(e.target.value)}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setInstallDialogOpen(false)}>Cancel</Button>
-              <Button
-                onClick={() =>
-                  installMutation.mutate({
-                    packageName: installPackage,
-                    version: installVersion || undefined,
-                    isLocalPath,
-                  })
-                }
-                disabled={!installPackage || installMutation.isPending}
-              >
-                {installMutation.isPending ? "Installing..." : "Install"}
-              </Button>
-            </DialogFooter>
+
+                  {isLocalPath ? (
+                    /* Local path input */
+                    <div className="grid gap-2">
+                      <Label htmlFor="adapterLocalPath">Path to adapter package</Label>
+                      <div className="flex gap-2">
+                        <Input
+                          id="adapterLocalPath"
+                          className="flex-1 font-mono text-xs"
+                          placeholder="/mnt/e/Projects/my-adapter  or  E:\Projects\my-adapter"
+                          value={installPackage}
+                          onChange={(e) => setInstallPackage(e.target.value)}
+                        />
+                        <ChoosePathButton />
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        Accepts Linux, WSL, and Windows paths. Windows paths are auto-converted.
+                      </p>
+                    </div>
+                  ) : (
+                    /* npm package input */
+                    <>
+                      <div className="grid gap-2">
+                        <Label htmlFor="adapterPackageName">Package Name</Label>
+                        <Input
+                          id="adapterPackageName"
+                          placeholder="my-paperclip-adapter"
+                          value={installPackage}
+                          onChange={(e) => setInstallPackage(e.target.value)}
+                        />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="adapterVersion">Version (optional)</Label>
+                        <Input
+                          id="adapterVersion"
+                          placeholder="latest"
+                          value={installVersion}
+                          onChange={(e) => setInstallVersion(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setInstallDialogOpen(false)}>Cancel</Button>
+                  <Button
+                    onClick={() =>
+                      installMutation.mutate({
+                        packageName: installPackage,
+                        version: installVersion || undefined,
+                        isLocalPath,
+                      })
+                    }
+                    disabled={!installPackage || installMutation.isPending}
+                  >
+                    {installMutation.isPending ? "Installing..." : "Install"}
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
           </DialogContent>
         </Dialog>
       </div>

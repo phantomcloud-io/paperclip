@@ -44,7 +44,18 @@ import {
 import type { AdapterPluginRecord } from "../services/adapter-plugin-store.js";
 import type { ServerAdapterModule, AdapterConfigSchema } from "../adapters/types.js";
 import { filterConfigSchemaForAgentUi } from "../services/adapter-plugin-defaults.js";
-import { loadExternalAdapterPackage, getUiParserSource, getOrExtractUiParserSource, reloadExternalAdapter } from "../adapters/plugin-loader.js";
+import {
+  loadExternalAdapterPackage,
+  getUiParserSource,
+  getOrExtractUiParserSource,
+  reloadExternalAdapter,
+  discoverPackageRuntimes,
+} from "../adapters/plugin-loader.js";
+import type {
+  AdapterInstallRequest,
+  AdapterInstallOutcome,
+  AdapterInstallResponse,
+} from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
 import { assertBoardOrgAccess, assertInstanceAdmin } from "./authz.js";
 import { BUILTIN_ADAPTER_TYPES } from "../adapters/builtin-adapter-types.js";
@@ -54,15 +65,6 @@ const execFileAsync = promisify(execFile);
 // ---------------------------------------------------------------------------
 // Request / Response types
 // ---------------------------------------------------------------------------
-
-interface AdapterInstallRequest {
-  /** npm package name (e.g., "droid-paperclip-adapter") or local path */
-  packageName: string;
-  /** True if packageName is a local filesystem path */
-  isLocalPath?: boolean;
-  /** Target version for npm packages (optional, defaults to latest) */
-  version?: string;
-}
 
 interface AdapterCapabilities {
   supportsInstructionsBundle: boolean;
@@ -228,16 +230,32 @@ export function adapterRoutes() {
    * - packageName: string (required) — npm package name or local path
    * - isLocalPath?: boolean (default false)
    * - version?: string — target version for npm packages
+   * - subpaths?: string[] — which runtime(s) to install from a multi-runtime
+   *   facade package (see discoverPackageRuntimes). Omit on the first call;
+   *   if the package exposes multiple runtimes, the response comes back as
+   *   `{ requiresRuntimeSelection: true, availableRuntimes }` instead of
+   *   installing anything — resubmit with the chosen subpath(s).
    */
   router.post("/adapters/install", async (req, res) => {
     assertInstanceAdmin(req);
 
-    const { packageName, isLocalPath = false, version } = req.body as AdapterInstallRequest;
+    const { packageName, isLocalPath = false, version, subpaths, exportPath } = req.body as AdapterInstallRequest;
 
     if (!packageName || typeof packageName !== "string") {
       res.status(400).json({ error: "packageName is required and must be a string." });
       return;
     }
+
+    // Normalize the single-runtime convenience form (`exportPath: "./cursor"`,
+    // sent by @phantomagent/plugin-paperclip's own facade picker, which
+    // always already knows exactly which runtime it wants) into the same
+    // subpaths array the multi-select form uses, so both callers hit the
+    // same install path below rather than one of them landing on the "which
+    // one?" discovery response it doesn't know how to handle.
+    const effectiveSubpaths = [
+      ...(subpaths ?? []),
+      ...(exportPath ? [exportPath.replace(/^\.\//, "")] : []),
+    ];
 
     // Strip version suffix if the UI sends "pkg@1.2.3" instead of separating it
     // e.g. "@henkey/hermes-paperclip-adapter@0.3.0" → packageName + version
@@ -296,57 +314,115 @@ export function adapterRoutes() {
         }
       }
 
-      // Load and register the adapter (use canonicalName for path resolution)
-      const adapterModule = await loadExternalAdapterPackage(canonicalName, moduleLocalPath);
+      // A "facade" package (one npm package, multiple runtimes, each only
+      // reachable via its own named subpath export, no root export) can't be
+      // installed sight-unseen — discover what it offers before loading
+      // anything. Returns [] for a normal single-entry package (has a root
+      // export or `main`), so this is a no-op for every package that already
+      // works today.
+      const packageDir = moduleLocalPath
+        ?? path.resolve(getAdapterPluginsDir(), "node_modules", canonicalName);
+      const availableRuntimes = await discoverPackageRuntimes(packageDir);
 
-      // External adapters may intentionally override built-in adapter types.
-      // registerServerAdapter preserves the built-in as a fallback so pausing or
-      // removing the override restores the original implementation.
-
-      // Check if already registered (indicates a reinstall/update).
-      // For built-in types the registry always returns the built-in, so we
-      // additionally require an existing external plugin record to
-      // distinguish a true reinstall from a first-time override.
-      const existing = findServerAdapter(adapterModule.type);
-      const isReinstall = existing !== null && !!getAdapterPluginByType(adapterModule.type);
-      if (existing) {
-        unregisterServerAdapter(adapterModule.type);
-        logger.info({ type: adapterModule.type }, "Unregistered existing adapter for replacement");
+      if (availableRuntimes.length > 0 && effectiveSubpaths.length === 0) {
+        // Facade package, no runtime(s) chosen yet — ask, don't guess. The
+        // npm-installed package stays on disk; a follow-up call with
+        // `subpaths`/`exportPath` set re-runs `npm install` (fast/idempotent)
+        // and actually loads the chosen runtime(s).
+        const response: AdapterInstallResponse = {
+          requiresRuntimeSelection: true,
+          availableRuntimes,
+        };
+        res.status(200).json(response);
+        return;
       }
 
-      // Register the new adapter
-      registerWithSessionManagement(adapterModule);
+      const subpathsToInstall = availableRuntimes.length > 0
+        ? effectiveSubpaths.filter((s) => availableRuntimes.some((r) => r.subpath === s))
+        : [undefined]; // normal single-entry package — one pass, no subpath
 
-      // Persist the record (use canonicalName without version suffix)
-      const record: AdapterPluginRecord = {
-        packageName: canonicalName,
-        localPath: moduleLocalPath,
-        version: installedVersion ?? explicitVersion,
-        type: adapterModule.type,
-        installedAt: new Date().toISOString(),
-      };
-      addAdapterPlugin(record);
+      const results: AdapterInstallOutcome[] = [];
+      let anyReinstall = false;
 
-      if (!isLocalPath) {
+      for (const subpath of subpathsToInstall) {
         try {
-          pruneAdapterPluginDependencies();
+          const adapterModule = await loadExternalAdapterPackage(canonicalName, moduleLocalPath, subpath);
+
+          // External adapters may intentionally override built-in adapter types.
+          // registerServerAdapter preserves the built-in as a fallback so pausing or
+          // removing the override restores the original implementation.
+
+          // Check if already registered (indicates a reinstall/update).
+          // For built-in types the registry always returns the built-in, so we
+          // additionally require an existing external plugin record to
+          // distinguish a true reinstall from a first-time override.
+          const existing = findServerAdapter(adapterModule.type);
+          const isReinstall = existing !== null && !!getAdapterPluginByType(adapterModule.type);
+          if (existing) {
+            unregisterServerAdapter(adapterModule.type);
+            logger.info({ type: adapterModule.type }, "Unregistered existing adapter for replacement");
+          }
+          anyReinstall = anyReinstall || isReinstall;
+
+          // Register the new adapter
+          registerWithSessionManagement(adapterModule);
+
+          // Persist the record (use canonicalName without version suffix)
+          const record: AdapterPluginRecord = {
+            packageName: canonicalName,
+            localPath: moduleLocalPath,
+            version: installedVersion ?? explicitVersion,
+            type: adapterModule.type,
+            entrySubpath: subpath,
+            installedAt: new Date().toISOString(),
+          };
+          addAdapterPlugin(record);
+
+          logger.info(
+            { type: adapterModule.type, packageName: canonicalName, subpath },
+            "External adapter installed and registered",
+          );
+
+          results.push(subpath !== undefined
+            ? { subpath, success: true, type: adapterModule.type }
+            : { subpath: "", success: true, type: adapterModule.type });
         } catch (err) {
-          logger.warn({ err, type: adapterModule.type }, "Failed to prune adapter plugin dependencies after install");
+          const message = err instanceof Error ? err.message : String(err);
+          logger.error({ err, packageName: canonicalName, subpath }, "Failed to load/register adapter runtime");
+          results.push({ subpath: subpath ?? "", success: false, error: message });
         }
       }
 
-      logger.info(
-        { type: adapterModule.type, packageName: canonicalName },
-        "External adapter installed and registered",
-      );
+      if (!isLocalPath && results.some((r) => r.success)) {
+        try {
+          pruneAdapterPluginDependencies();
+        } catch (err) {
+          logger.warn({ err, packageName: canonicalName }, "Failed to prune adapter plugin dependencies after install");
+        }
+      }
 
-      res.status(201).json({
-        type: adapterModule.type,
+      const anySuccess = results.some((r) => r.success);
+      const firstSuccess = results.find((r) => r.success);
+
+      if (!anySuccess) {
+        res.status(500).json({
+          error: results[0]?.error ?? "Failed to install adapter.",
+          results: availableRuntimes.length > 0 ? results : undefined,
+        });
+        return;
+      }
+
+      const response: AdapterInstallResponse = {
+        type: firstSuccess!.type!,
         packageName: canonicalName,
         version: installedVersion ?? explicitVersion,
-        installedAt: record.installedAt,
-        requiresRestart: isReinstall,
-      });
+        installedAt: new Date().toISOString(),
+        requiresRestart: anyReinstall,
+        // Only present for facade (subpath-based) installs — a normal
+        // single-entry install's response shape is unchanged from before.
+        results: availableRuntimes.length > 0 ? results : undefined,
+      };
+      res.status(201).json(response);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.error({ err, packageName }, "Failed to install external adapter");

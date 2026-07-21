@@ -64,15 +64,96 @@ function resolvePackageDir(record: Pick<AdapterPluginRecord, "localPath" | "pack
     : path.resolve(getAdapterPluginsDir(), "node_modules", record.packageName);
 }
 
-function resolvePackageEntryPoint(packageDir: string): string {
+/** Resolve one `exports` map value (string, or `{import, default, ...}` object) to a file path. */
+function resolveExportsEntry(exp: unknown, fallback: string): string {
+  if (typeof exp === "string") return exp;
+  if (exp && typeof exp === "object") {
+    const obj = exp as { import?: string; default?: string };
+    return obj.import ?? obj.default ?? fallback;
+  }
+  return fallback;
+}
+
+/**
+ * Resolve the file to import for a package. Most packages have a single root
+ * entry point (`exports["."]`, `main`, or a bare `index.js`) and `subpath` is
+ * omitted. A facade package with no root export requires `subpath` (e.g.
+ * "claude-code") to pick `exports["./claude-code"]` instead — see
+ * discoverPackageRuntimes below.
+ */
+function resolvePackageEntryPoint(packageDir: string, subpath?: string): string {
   const pkgJsonPath = path.join(packageDir, "package.json");
   const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8"));
+  const exportsMap = pkg.exports && typeof pkg.exports === "object" ? pkg.exports : undefined;
 
-  if (pkg.exports && typeof pkg.exports === "object" && pkg.exports["."]) {
-    const exp = pkg.exports["."];
-    return typeof exp === "string" ? exp : (exp.import ?? exp.default ?? "index.js");
+  if (subpath) {
+    const exp = exportsMap?.[`./${subpath}`];
+    if (!exp) {
+      throw new Error(`Package does not export "./${subpath}"`);
+    }
+    return resolveExportsEntry(exp, "index.js");
+  }
+
+  if (exportsMap?.["."]) {
+    return resolveExportsEntry(exportsMap["."], "index.js");
   }
   return pkg.main ?? "index.js";
+}
+
+/**
+ * Discover the runtimes selectable inside a multi-runtime facade package —
+ * one npm package, multiple runtimes, each only reachable via its own named
+ * subpath export, no root export (so resolvePackageEntryPoint alone can't
+ * pick one). Returns [] for a normal single-entry package (has a root export
+ * or a `main`), which callers treat as "not a facade package, install as
+ * usual" — this is the only trigger condition, so every currently-working
+ * package is completely unaffected.
+ *
+ * Candidates are found structurally, not by adapter name (no hardcoded
+ * "claude-code"/"codex"/etc. list): single-segment export keys (`./name`,
+ * no further `/`), excluding the well-known `./ui-parser` companion subpath.
+ * This naturally excludes companion resources like `./claude-code/server` or
+ * `./gateway/server` (multi-segment) without needing to know their names in
+ * advance. Each surviving candidate is then dynamically imported and run
+ * through the same createServerAdapter() validation every real install
+ * already uses — only candidates that actually validate become options.
+ */
+export async function discoverPackageRuntimes(
+  packageDir: string,
+): Promise<{ subpath: string; type: string }[]> {
+  const pkgJsonPath = path.join(packageDir, "package.json");
+  const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8"));
+  const exportsMap = pkg.exports && typeof pkg.exports === "object" ? pkg.exports : undefined;
+
+  if (!exportsMap || exportsMap["."]) {
+    return [];
+  }
+
+  const candidates = Object.keys(exportsMap).filter((key) => {
+    if (key === ".") return false;
+    if (key === "./ui-parser") return false;
+    const rest = key.slice(2); // strip leading "./"
+    return rest.length > 0 && !rest.includes("/");
+  });
+
+  const runtimes: { subpath: string; type: string }[] = [];
+  for (const key of candidates) {
+    const subpath = key.slice(2);
+    try {
+      const entryPoint = resolvePackageEntryPoint(packageDir, subpath);
+      const modulePath = path.resolve(packageDir, entryPoint);
+      const mod = await import(modulePath);
+      const adapterModule = validateAdapterModule(mod, pkg.name ?? packageDir);
+      runtimes.push({ subpath, type: adapterModule.type });
+    } catch (err) {
+      logger.info(
+        { packageDir, subpath, err },
+        "Facade package subpath did not validate as a runtime — skipping",
+      );
+    }
+  }
+
+  return runtimes;
 }
 
 // ---------------------------------------------------------------------------
@@ -166,12 +247,13 @@ function validateAdapterModule(mod: unknown, packageName: string): ServerAdapter
 export async function loadExternalAdapterPackage(
   packageName: string,
   localPath?: string,
+  subpath?: string,
 ): Promise<ServerAdapterModule> {
   const packageDir = localPath
     ? path.resolve(localPath)
     : path.resolve(getAdapterPluginsDir(), "node_modules", packageName);
 
-  const entryPoint = resolvePackageEntryPoint(packageDir);
+  const entryPoint = resolvePackageEntryPoint(packageDir, subpath);
   const modulePath = path.resolve(packageDir, entryPoint);
   const uiParserSource = extractUiParserSource(packageDir, packageName);
 
@@ -189,7 +271,7 @@ export async function loadExternalAdapterPackage(
 
 async function loadFromRecord(record: AdapterPluginRecord): Promise<ServerAdapterModule | null> {
   try {
-    return await loadExternalAdapterPackage(record.packageName, record.localPath);
+    return await loadExternalAdapterPackage(record.packageName, record.localPath, record.entrySubpath);
   } catch (err) {
     logger.warn(
       { err, packageName: record.packageName, type: record.type },
@@ -210,7 +292,7 @@ export async function reloadExternalAdapter(
   if (!record) return null;
 
   const packageDir = resolvePackageDir(record);
-  const entryPoint = resolvePackageEntryPoint(packageDir);
+  const entryPoint = resolvePackageEntryPoint(packageDir, record.entrySubpath);
   const modulePath = path.resolve(packageDir, entryPoint);
   const fileUrl = `file://${modulePath}`;
 

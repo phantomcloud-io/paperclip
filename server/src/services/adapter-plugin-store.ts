@@ -30,6 +30,10 @@ export interface AdapterPluginRecord {
   version?: string;
   /** Adapter type identifier (matches ServerAdapterModule.type) */
   type: string;
+  /** Which named export subpath (e.g. "claude-code") resolved this record's
+   * entry point, for a multi-runtime facade package. Undefined for a normal
+   * package installed via its root export. */
+  entrySubpath?: string;
   /** ISO 8601 timestamp of when the adapter was installed */
   installedAt: string;
   /** Whether this adapter is disabled (hidden from menus but still functional) */

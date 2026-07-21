@@ -1973,6 +1973,15 @@ export type {
 
 export type { AdapterRegistryEntry } from "./types/adapter-registry.js";
 
+export type {
+  AdapterInstallRequest,
+  AdapterRuntimeOption,
+  AdapterInstallDiscoveryResponse,
+  AdapterInstallOutcome,
+  AdapterInstallResult,
+  AdapterInstallResponse,
+} from "./types/adapter-install.js";
+
 export {
   adapterRegistryEntrySchema,
   adapterRegistrySchema,

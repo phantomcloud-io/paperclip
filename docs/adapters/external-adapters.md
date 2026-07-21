@@ -89,6 +89,53 @@ Key fields:
 | `paperclip.adapterUiParser` | Contract version for the UI parser (`"1.0.0"`) |
 | `files` | Limits what gets published — only `dist/` |
 
+### Multi-runtime ("facade") packages
+
+A package can bundle more than one runtime by exposing each as its own named
+subpath export instead of (or alongside) `exports["."]`:
+
+```json
+{
+  "exports": {
+    "./claude-code": "./dist/claude-code/index.js",
+    "./codex": "./dist/codex/index.js",
+    "./ui-parser": "./dist/ui-parser.js"
+  }
+}
+```
+
+If `exports["."]` is present, that package still installs as a single
+adapter exactly as described above — the subpaths are just additional,
+optional runtimes. If `exports["."]` is **absent** (no default runtime to
+pick), installing the package by name returns which runtimes it offers
+instead of guessing:
+
+```json
+{ "requiresRuntimeSelection": true, "availableRuntimes": [
+  { "subpath": "claude-code", "type": "claude_code_phantom_agent" },
+  { "subpath": "codex", "type": "codex_phantom_agent" }
+] }
+```
+
+Re-submit the install request with the runtime(s) actually wanted, either
+form:
+
+```sh
+# One at a time (matches @phantomagent/plugin-paperclip's own picker)
+curl -X POST http://localhost:3102/api/adapters/install \
+  -d '{"packageName": "my-facade-adapter", "exportPath": "./claude-code"}'
+
+# Or several in one call (the Adapter Manager UI picker)
+curl -X POST http://localhost:3102/api/adapters/install \
+  -d '{"packageName": "my-facade-adapter", "subpaths": ["claude-code", "codex"]}'
+```
+
+Each selected subpath registers as its own independent adapter (its own
+`AdapterPluginRecord`, keyed by that module's own `type`) — not one combined
+entry. A subpath is only discovered as a real runtime option if it exports
+`createServerAdapter()`; a companion module like `./ui-parser` or a nested
+`./claude-code/server` helper never shows up as a choice.
+
 ### tsconfig.json
 
 ```json

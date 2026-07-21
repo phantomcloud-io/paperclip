@@ -20,6 +20,7 @@ const mockPluginLoader = vi.hoisted(() => ({
   getUiParserSource: vi.fn(),
   getOrExtractUiParserSource: vi.fn(),
   reloadExternalAdapter: vi.fn(),
+  discoverPackageRuntimes: vi.fn(),
 }));
 
 const overridingConfigSchemaAdapter: ServerAdapterModule = {
@@ -102,6 +103,10 @@ describe("adapter routes", () => {
     mockPluginLoader.getUiParserSource.mockResolvedValue(null);
     mockPluginLoader.getOrExtractUiParserSource.mockResolvedValue(null);
     mockPluginLoader.reloadExternalAdapter.mockResolvedValue(null);
+    // Empty array = "not a multi-runtime facade package" -- every test in
+    // this file installs a normal single-entry package and expects the
+    // original one-call, immediate-201 behavior.
+    mockPluginLoader.discoverPackageRuntimes.mockResolvedValue([]);
     const [registry, routes, middleware] = await Promise.all([
       vi.importActual<typeof import("../adapters/registry.js")>("../adapters/registry.js"),
       import("../routes/adapters.js"),
