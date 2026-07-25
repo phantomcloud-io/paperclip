@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  BROWSER_HYDRATION_REASONS,
+  BROWSER_HYDRATION_RISK_TIERS,
   ISSUE_EXECUTION_DECISION_OUTCOMES,
   ISSUE_EXECUTION_MONITOR_CLEAR_REASONS,
   ISSUE_EXECUTION_MONITOR_KINDS,
@@ -751,6 +753,43 @@ export const requestConfirmationPayloadSchema = z.object({
   detailsMarkdown: z.string().max(20000).nullable().optional(),
   supersedeOnUserComment: z.boolean().optional(),
   target: requestConfirmationTargetSchema.nullable().optional(),
+  actionType: z.literal("browser_takeover").optional(),
+  hydrationReason: z.enum(BROWSER_HYDRATION_REASONS).optional(),
+  riskTier: z.enum(BROWSER_HYDRATION_RISK_TIERS).optional(),
+  profileId: z.string().trim().min(1).max(255).optional(),
+  siteBindingIds: z.array(z.string().trim().min(1).max(255)).min(1).max(50).optional(),
+  allowedRuntimeRegion: z.string().trim().min(1).max(120).optional(),
+  allowedCapabilities: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+}).superRefine((value, ctx) => {
+  if (value.actionType !== "browser_takeover") return;
+  if (!value.hydrationReason) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "hydrationReason is required when actionType is browser_takeover",
+      path: ["hydrationReason"],
+    });
+  }
+  if (!value.riskTier) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "riskTier is required when actionType is browser_takeover",
+      path: ["riskTier"],
+    });
+  }
+  if (!value.profileId) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "profileId is required when actionType is browser_takeover",
+      path: ["profileId"],
+    });
+  }
+  if (!value.siteBindingIds || value.siteBindingIds.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "siteBindingIds is required when actionType is browser_takeover",
+      path: ["siteBindingIds"],
+    });
+  }
 });
 
 export const requestCheckboxConfirmationOptionSchema = z.object({

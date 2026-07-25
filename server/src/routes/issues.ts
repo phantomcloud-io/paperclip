@@ -1765,7 +1765,7 @@ function isAssigneeSelfCommentOnTerminalIssue(input: {
   return input.actorId === input.assigneeAgentId;
 }
 
-function queueResolvedInteractionContinuationWakeup(input: {
+export function queueResolvedInteractionContinuationWakeup(input: {
   heartbeat: ReturnType<typeof heartbeatService>;
   issue: { id: string; assigneeAgentId: string | null; status: string };
   interaction: {
@@ -8366,6 +8366,8 @@ export function issueRoutes(
         interactionKind: interaction.kind,
         interactionStatus: interaction.status,
         continuationPolicy: interaction.continuationPolicy,
+        notificationCategory: interaction.notificationCategory,
+        notificationUrgency: interaction.notificationUrgency,
       },
     });
 

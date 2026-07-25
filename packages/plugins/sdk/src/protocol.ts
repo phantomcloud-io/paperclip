@@ -30,6 +30,10 @@ import type {
   IssueAssigneeAdapterOverrides,
   IssueThreadInteraction,
   CreateIssueThreadInteraction,
+  AcceptIssueThreadInteraction,
+  RejectIssueThreadInteraction,
+  RespondIssueThreadInteraction,
+  PendingIssueThreadInteractionSummary,
   PluginManagedAgentResolution,
   PluginManagedProjectResolution,
   PluginManagedRoutineResolution,
@@ -1385,6 +1389,46 @@ export interface WorkerToHostMethods {
       companyId: string;
       interaction: CreateIssueThreadInteraction;
       authorAgentId?: string | null;
+    },
+    result: IssueThreadInteraction,
+  ];
+  "issues.listPendingInteractions": [
+    params: {
+      companyId: string;
+      assigneeUserId?: string | null;
+    },
+    result: PendingIssueThreadInteractionSummary[],
+  ];
+  "issues.acceptInteraction": [
+    params: {
+      issueId: string;
+      companyId: string;
+      interactionId: string;
+      input: AcceptIssueThreadInteraction;
+      actorUserId?: string | null;
+      actorAgentId?: string | null;
+    },
+    result: IssueThreadInteraction,
+  ];
+  "issues.rejectInteraction": [
+    params: {
+      issueId: string;
+      companyId: string;
+      interactionId: string;
+      input: RejectIssueThreadInteraction;
+      actorUserId?: string | null;
+      actorAgentId?: string | null;
+    },
+    result: IssueThreadInteraction,
+  ];
+  "issues.respondInteraction": [
+    params: {
+      issueId: string;
+      companyId: string;
+      interactionId: string;
+      input: RespondIssueThreadInteraction;
+      actorUserId?: string | null;
+      actorAgentId?: string | null;
     },
     result: IssueThreadInteraction,
   ];

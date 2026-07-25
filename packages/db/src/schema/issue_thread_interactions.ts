@@ -24,6 +24,8 @@ export const issueThreadInteractions = pgTable(
     sourceRunId: uuid("source_run_id").references(() => heartbeatRuns.id, { onDelete: "set null" }),
     title: text("title"),
     summary: text("summary"),
+    notificationCategory: text("notification_category"),
+    notificationUrgency: text("notification_urgency"),
     createdByAgentId: uuid("created_by_agent_id").references(() => agents.id),
     createdByUserId: text("created_by_user_id"),
     resolvedByAgentId: uuid("resolved_by_agent_id").references(() => agents.id),

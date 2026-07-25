@@ -1,4 +1,6 @@
 import type {
+  BrowserHydrationReason,
+  BrowserHydrationRiskTier,
   IssueCommentAuthorType,
   IssueCommentMetadataRowType,
   IssueCommentPresentationKind,
@@ -23,6 +25,8 @@ import type {
   ModelProfileKey,
   IssueThreadInteractionContinuationPolicy,
   IssueThreadInteractionKind,
+  IssueThreadInteractionNotificationCategory,
+  IssueThreadInteractionNotificationUrgency,
   IssueThreadInteractionStatus,
   IssueStatus,
 } from "../constants.js";
@@ -1003,6 +1007,29 @@ export interface RequestConfirmationPayload {
   detailsMarkdown?: string | null;
   supersedeOnUserComment?: boolean;
   target?: RequestConfirmationTarget | null;
+  /**
+   * Browser-takeover/hydration-authorization discriminator (see
+   * docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md). When set, `hydrationReason`,
+   * `profileId`, and `siteBindingIds` describe exactly what scope is being
+   * presented for approval -- a later phone-signed HydrationGrant response
+   * must not exceed this scope.
+   */
+  actionType?: "browser_takeover";
+  hydrationReason?: BrowserHydrationReason;
+  /**
+   * The risk tier of the site binding this interaction is about -- required
+   * alongside hydrationReason to derive notificationCategory (governed,
+   * server-side) and, later, to set the issued HydrationGrant's validity
+   * window/maxActivations (P4's buildHydrationGrant). Captured on the
+   * interaction itself since nothing else persists it at approval time yet;
+   * the real per-binding risk-tier store is part of the not-yet-built
+   * session-plane persistence layer (docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md).
+   */
+  riskTier?: BrowserHydrationRiskTier;
+  profileId?: string;
+  siteBindingIds?: string[];
+  allowedRuntimeRegion?: string;
+  allowedCapabilities?: string[];
 }
 
 export interface RequestCheckboxConfirmationOption {
@@ -1051,6 +1078,8 @@ export interface IssueThreadInteractionBase extends IssueThreadInteractionActorF
   sourceRunId?: string | null;
   title?: string | null;
   summary?: string | null;
+  notificationCategory: IssueThreadInteractionNotificationCategory;
+  notificationUrgency: IssueThreadInteractionNotificationUrgency;
   status: IssueThreadInteractionStatus;
   continuationPolicy: IssueThreadInteractionContinuationPolicy;
   createdAt: Date | string;
@@ -1087,6 +1116,18 @@ export type IssueThreadInteraction =
   | AskUserQuestionsInteraction
   | RequestConfirmationInteraction
   | RequestCheckboxConfirmationInteraction;
+
+/**
+ * A pending interaction plus the minimal parent-issue/project context a
+ * plugin-owned approvals surface needs, so it doesn't have to make a
+ * separate host round-trip per interaction just to show where it came from.
+ */
+export type PendingIssueThreadInteractionSummary = IssueThreadInteraction & {
+  issueIdentifier?: string | null;
+  issueTitle: string;
+  projectId?: string | null;
+  projectName?: string | null;
+};
 
 export type IssueThreadInteractionPayload =
   | SuggestTasksPayload

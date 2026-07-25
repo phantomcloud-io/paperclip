@@ -29,6 +29,10 @@ import type {
   RequestConfirmationInteraction,
   RequestCheckboxConfirmationInteraction,
   CreateIssueThreadInteraction,
+  AcceptIssueThreadInteraction,
+  RejectIssueThreadInteraction,
+  RespondIssueThreadInteraction,
+  PendingIssueThreadInteractionSummary,
   PluginIssueOriginKind,
   IssueSurfaceVisibility,
   PluginManagedAgentResolution,
@@ -128,6 +132,10 @@ export type {
   RequestConfirmationInteraction,
   RequestCheckboxConfirmationInteraction,
   CreateIssueThreadInteraction,
+  AcceptIssueThreadInteraction,
+  RejectIssueThreadInteraction,
+  RespondIssueThreadInteraction,
+  PendingIssueThreadInteractionSummary,
   PluginIssueOriginKind,
   IssueSurfaceVisibility,
   Agent,
@@ -1327,6 +1335,8 @@ export interface PluginIssueSummariesClient {
  * - `issue.comments.read` for `listComments`
  * - `issue.comments.create` for `createComment`
  * - `issue.interactions.create` for `createInteraction`, `suggestTasks`, `askUserQuestions`, `requestConfirmation`, and `requestCheckboxConfirmation`
+ * - `issue.interactions.read` for `listPendingInteractions`
+ * - `issue.interactions.resolve` for `acceptInteraction`, `rejectInteraction`, and `respondInteraction`
  * - `issue.documents.read` for `documents.list` and `documents.get`
  * - `issue.documents.write` for `documents.upsert` and `documents.delete`
  */
@@ -1440,6 +1450,35 @@ export interface PluginIssuesClient {
     interaction: CreateIssueThreadInteraction,
     companyId: string,
     options?: { authorAgentId?: string },
+  ): Promise<IssueThreadInteraction>;
+  /** List pending interactions for the company, optionally scoped to a parent issue's assignee. Requires `issue.interactions.read`. */
+  listPendingInteractions(
+    companyId: string,
+    options?: { assigneeUserId?: string | null },
+  ): Promise<PendingIssueThreadInteractionSummary[]>;
+  /** Accept a pending interaction (suggest_tasks, request_confirmation, request_checkbox_confirmation). Requires `issue.interactions.resolve`. */
+  acceptInteraction(
+    issueId: string,
+    interactionId: string,
+    input: AcceptIssueThreadInteraction,
+    companyId: string,
+    options?: { actorUserId?: string | null; actorAgentId?: string | null },
+  ): Promise<IssueThreadInteraction>;
+  /** Reject a pending interaction (suggest_tasks, request_confirmation, request_checkbox_confirmation). Requires `issue.interactions.resolve`. */
+  rejectInteraction(
+    issueId: string,
+    interactionId: string,
+    input: RejectIssueThreadInteraction,
+    companyId: string,
+    options?: { actorUserId?: string | null; actorAgentId?: string | null },
+  ): Promise<IssueThreadInteraction>;
+  /** Answer a pending ask_user_questions interaction. Requires `issue.interactions.resolve`. */
+  respondInteraction(
+    issueId: string,
+    interactionId: string,
+    input: RespondIssueThreadInteraction,
+    companyId: string,
+    options?: { actorUserId?: string | null; actorAgentId?: string | null },
   ): Promise<IssueThreadInteraction>;
   suggestTasks(
     issueId: string,

@@ -380,6 +380,7 @@ export type {
   IssueThreadInteraction,
   IssueThreadInteractionPayload,
   IssueThreadInteractionResult,
+  PendingIssueThreadInteractionSummary,
   IssueDocument,
   IssueDocumentSummary,
   DocumentRevision,
@@ -394,6 +395,7 @@ export type {
   IssueWatchdogStatus,
   IssueWatchdogSummary,
 } from "./issue.js";
+export type { HydrationGrant } from "./hydration-grant.js";
 export type {
   IssueTreeControlPreview,
   IssueTreeHold,

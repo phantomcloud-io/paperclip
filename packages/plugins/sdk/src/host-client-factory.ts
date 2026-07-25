@@ -233,6 +233,10 @@ export interface HostServices {
     listComments(params: WorkerToHostMethods["issues.listComments"][0]): Promise<WorkerToHostMethods["issues.listComments"][1]>;
     createComment(params: WorkerToHostMethods["issues.createComment"][0]): Promise<WorkerToHostMethods["issues.createComment"][1]>;
     createInteraction(params: WorkerToHostMethods["issues.createInteraction"][0]): Promise<WorkerToHostMethods["issues.createInteraction"][1]>;
+    listPendingInteractions(params: WorkerToHostMethods["issues.listPendingInteractions"][0]): Promise<WorkerToHostMethods["issues.listPendingInteractions"][1]>;
+    acceptInteraction(params: WorkerToHostMethods["issues.acceptInteraction"][0]): Promise<WorkerToHostMethods["issues.acceptInteraction"][1]>;
+    rejectInteraction(params: WorkerToHostMethods["issues.rejectInteraction"][0]): Promise<WorkerToHostMethods["issues.rejectInteraction"][1]>;
+    respondInteraction(params: WorkerToHostMethods["issues.respondInteraction"][0]): Promise<WorkerToHostMethods["issues.respondInteraction"][1]>;
   };
 
   /** Provides `issues.documents.list`, `issues.documents.get`, `issues.documents.upsert`, `issues.documents.delete`. */
@@ -439,6 +443,10 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   "issues.listComments": "issue.comments.read",
   "issues.createComment": "issue.comments.create",
   "issues.createInteraction": "issue.interactions.create",
+  "issues.listPendingInteractions": "issue.interactions.read",
+  "issues.acceptInteraction": "issue.interactions.resolve",
+  "issues.rejectInteraction": "issue.interactions.resolve",
+  "issues.respondInteraction": "issue.interactions.resolve",
 
   // Issue Documents
   "issues.documents.list": "issue.documents.read",
@@ -838,6 +846,18 @@ export function createHostClientHandlers(
     }),
     "issues.createInteraction": gated("issues.createInteraction", async (params) => {
       return services.issues.createInteraction(params);
+    }),
+    "issues.listPendingInteractions": gated("issues.listPendingInteractions", async (params) => {
+      return services.issues.listPendingInteractions(params);
+    }),
+    "issues.acceptInteraction": gated("issues.acceptInteraction", async (params) => {
+      return services.issues.acceptInteraction(params);
+    }),
+    "issues.rejectInteraction": gated("issues.rejectInteraction", async (params) => {
+      return services.issues.rejectInteraction(params);
+    }),
+    "issues.respondInteraction": gated("issues.respondInteraction", async (params) => {
+      return services.issues.respondInteraction(params);
     }),
 
     // Issue Documents

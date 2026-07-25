@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
+import { deriveDefaultIssueThreadInteractionNotificationCategory, pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import type {
   PaperclipPluginManifestV1,
   PluginCapability,
@@ -17,6 +17,7 @@ import type {
   IssueComment,
   IssueThreadInteraction,
   CreateIssueThreadInteraction,
+  PendingIssueThreadInteractionSummary,
   IssueDocument,
   Agent,
   Goal,
@@ -1720,6 +1721,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           sourceRunId: interaction.sourceRunId ?? null,
           title: interaction.title ?? null,
           summary: interaction.summary ?? null,
+          notificationCategory: deriveDefaultIssueThreadInteractionNotificationCategory(interaction.kind),
+          notificationUrgency: "normal",
           createdByAgentId: options?.authorAgentId ?? null,
           createdByUserId: null,
           payload: interaction.payload,
@@ -1742,6 +1745,74 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       },
       async requestCheckboxConfirmation(issueId, interaction, companyId, options) {
         return this.createInteraction(issueId, { ...interaction, kind: "request_checkbox_confirmation" }, companyId, options) as Promise<any>;
+      },
+      async listPendingInteractions(companyId, options) {
+        requireCapability(manifest, capabilitySet, "issue.interactions.read");
+        const results: PendingIssueThreadInteractionSummary[] = [];
+        for (const issue of issues.values()) {
+          if (!isInCompany(issue, companyId)) continue;
+          if (options?.assigneeUserId && issue.assigneeUserId !== options.assigneeUserId) continue;
+          const project = issue.projectId ? projects.get(issue.projectId) ?? null : null;
+          for (const interaction of issueInteractions.get(issue.id) ?? []) {
+            if (interaction.status !== "pending") continue;
+            results.push({
+              ...interaction,
+              issueIdentifier: issue.identifier ?? null,
+              issueTitle: issue.title,
+              projectId: issue.projectId ?? null,
+              projectName: project?.name ?? null,
+            });
+          }
+        }
+        return results;
+      },
+      async acceptInteraction(issueId, interactionId, input, companyId, options) {
+        requireCapability(manifest, capabilitySet, "issue.interactions.resolve");
+        const parentIssue = issues.get(issueId);
+        if (!isInCompany(parentIssue, companyId)) {
+          throw new Error(`Issue not found: ${issueId}`);
+        }
+        const current = issueInteractions.get(issueId) ?? [];
+        const interaction = current.find((entry) => entry.id === interactionId);
+        if (!interaction) throw new Error(`Interaction not found: ${interactionId}`);
+        interaction.status = "accepted";
+        interaction.resolvedByAgentId = options?.actorAgentId ?? null;
+        interaction.resolvedByUserId = options?.actorUserId ?? null;
+        interaction.resolvedAt = new Date();
+        interaction.updatedAt = interaction.resolvedAt;
+        return interaction;
+      },
+      async rejectInteraction(issueId, interactionId, input, companyId, options) {
+        requireCapability(manifest, capabilitySet, "issue.interactions.resolve");
+        const parentIssue = issues.get(issueId);
+        if (!isInCompany(parentIssue, companyId)) {
+          throw new Error(`Issue not found: ${issueId}`);
+        }
+        const current = issueInteractions.get(issueId) ?? [];
+        const interaction = current.find((entry) => entry.id === interactionId);
+        if (!interaction) throw new Error(`Interaction not found: ${interactionId}`);
+        interaction.status = "rejected";
+        interaction.resolvedByAgentId = options?.actorAgentId ?? null;
+        interaction.resolvedByUserId = options?.actorUserId ?? null;
+        interaction.resolvedAt = new Date();
+        interaction.updatedAt = interaction.resolvedAt;
+        return interaction;
+      },
+      async respondInteraction(issueId, interactionId, input, companyId, options) {
+        requireCapability(manifest, capabilitySet, "issue.interactions.resolve");
+        const parentIssue = issues.get(issueId);
+        if (!isInCompany(parentIssue, companyId)) {
+          throw new Error(`Issue not found: ${issueId}`);
+        }
+        const current = issueInteractions.get(issueId) ?? [];
+        const interaction = current.find((entry) => entry.id === interactionId);
+        if (!interaction) throw new Error(`Interaction not found: ${interactionId}`);
+        interaction.status = "answered";
+        interaction.resolvedByAgentId = options?.actorAgentId ?? null;
+        interaction.resolvedByUserId = options?.actorUserId ?? null;
+        interaction.resolvedAt = new Date();
+        interaction.updatedAt = interaction.resolvedAt;
+        return interaction;
       },
       documents: {
         async list(issueId, companyId) {

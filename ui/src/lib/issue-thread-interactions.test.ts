@@ -46,6 +46,8 @@ describe("issue thread interaction helpers", () => {
       kind: "suggest_tasks",
       status: "pending",
       continuationPolicy: "wake_assignee",
+      notificationCategory: "proposed_work",
+      notificationUrgency: "normal",
       createdAt: "2026-04-06T12:00:00.000Z",
       updatedAt: "2026-04-06T12:00:00.000Z",
       payload: {
@@ -64,6 +66,8 @@ describe("issue thread interaction helpers", () => {
       kind: "suggest_tasks",
       status: "accepted",
       continuationPolicy: "wake_assignee",
+      notificationCategory: "proposed_work",
+      notificationUrgency: "normal",
       createdAt: "2026-04-06T12:00:00.000Z",
       updatedAt: "2026-04-06T12:00:00.000Z",
       payload: {
@@ -87,6 +91,8 @@ describe("issue thread interaction helpers", () => {
       kind: "ask_user_questions",
       status: "pending",
       continuationPolicy: "wake_assignee",
+      notificationCategory: "info_needed",
+      notificationUrgency: "normal",
       createdAt: "2026-04-06T12:00:00.000Z",
       updatedAt: "2026-04-06T12:00:00.000Z",
       payload: {
@@ -109,6 +115,8 @@ describe("issue thread interaction helpers", () => {
       kind: "ask_user_questions",
       status: "answered",
       continuationPolicy: "wake_assignee",
+      notificationCategory: "info_needed",
+      notificationUrgency: "normal",
       createdAt: "2026-04-06T12:00:00.000Z",
       updatedAt: "2026-04-06T12:00:00.000Z",
       payload: {
@@ -135,6 +143,8 @@ describe("issue thread interaction helpers", () => {
       kind: "ask_user_questions",
       status: "expired",
       continuationPolicy: "wake_assignee",
+      notificationCategory: "info_needed",
+      notificationUrgency: "normal",
       createdAt: "2026-04-06T12:00:00.000Z",
       updatedAt: "2026-04-06T12:05:00.000Z",
       payload: {
@@ -164,6 +174,8 @@ describe("issue thread interaction helpers", () => {
       issueId: "issue-1",
       kind: "request_checkbox_confirmation" as const,
       continuationPolicy: "wake_assignee" as const,
+      notificationCategory: "action_confirmation" as const,
+      notificationUrgency: "normal" as const,
       createdAt: "2026-04-06T12:00:00.000Z",
       updatedAt: "2026-04-06T12:00:00.000Z",
       payload: {

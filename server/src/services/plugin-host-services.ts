@@ -26,14 +26,25 @@ import type {
   PluginIssueOrchestrationSummary,
   PluginExecutionWorkspaceMetadata,
 } from "@paperclipai/plugin-sdk";
-import type { CreateIssueThreadInteraction, InviteJoinType, IssueDocumentSummary, PermissionKey, PrincipalType } from "@paperclipai/shared";
+import type {
+  AcceptIssueThreadInteraction,
+  CreateIssueThreadInteraction,
+  InviteJoinType,
+  IssueDocumentSummary,
+  PermissionKey,
+  PrincipalType,
+  RejectIssueThreadInteraction,
+  RespondIssueThreadInteraction,
+} from "@paperclipai/shared";
 import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import { companyService } from "./companies.js";
 import { agentService } from "./agents.js";
 import { projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
 import { issueService } from "./issues.js";
+import { queueResolvedInteractionContinuationWakeup } from "../routes/issues.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
+import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
 import { goalService } from "./goals.js";
 import { documentService } from "./documents.js";
 import { heartbeatService } from "./heartbeat.js";
@@ -2049,8 +2060,155 @@ export function buildHostServices(
             interactionKind: interaction.kind,
             interactionStatus: interaction.status,
             continuationPolicy: interaction.continuationPolicy,
+            notificationCategory: interaction.notificationCategory,
+            notificationUrgency: interaction.notificationUrgency,
           },
         });
+        return interaction as any;
+      },
+      async listPendingInteractions(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return issueThreadInteractionService(db).listPendingForCompany(companyId, {
+          assigneeUserId: params.assigneeUserId ?? null,
+        }) as any;
+      },
+      async acceptInteraction(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
+        const actor = { agentId: params.actorAgentId ?? null, userId: params.actorUserId ?? null };
+        if (!actor.agentId && !actor.userId) {
+          throw new Error("acceptInteraction requires actorUserId or actorAgentId");
+        }
+        const { interaction, createdIssues, continuationIssue } = await issueThreadInteractionService(db).acceptInteraction(
+          issue,
+          params.interactionId,
+          params.input as AcceptIssueThreadInteraction,
+          actor,
+        );
+        const continuationWakeIssue = continuationIssue ?? issue;
+
+        await logPluginActivity({
+          companyId,
+          action: interaction.status === "expired" ? "issue.thread_interaction_expired" : "issue.thread_interaction_accepted",
+          entityType: "issue",
+          entityId: issue.id,
+          actor: { actorAgentId: actor.agentId, actorUserId: actor.userId },
+          details: {
+            identifier: issue.identifier,
+            interactionId: interaction.id,
+            interactionKind: interaction.kind,
+            interactionStatus: interaction.status,
+            notificationCategory: interaction.notificationCategory,
+            notificationUrgency: interaction.notificationUrgency,
+          },
+        });
+
+        const wakeupActorType: "user" | "agent" = actor.userId ? "user" : "agent";
+        const wakeupActorId = actor.userId ?? actor.agentId ?? "";
+        for (const createdIssue of createdIssues) {
+          void queueIssueAssignmentWakeup({
+            heartbeat,
+            issue: createdIssue,
+            reason: "issue_assigned",
+            mutation: "interaction_accept",
+            contextSource: "plugin.issue.interaction.accept",
+            requestedByActorType: wakeupActorType,
+            requestedByActorId: wakeupActorId,
+          });
+        }
+
+        queueResolvedInteractionContinuationWakeup({
+          heartbeat,
+          issue: continuationWakeIssue,
+          interaction,
+          actor: { actorType: wakeupActorType, actorId: wakeupActorId },
+          source: "plugin.issue.interaction.accept",
+        });
+
+        return interaction as any;
+      },
+      async rejectInteraction(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
+        const actor = { agentId: params.actorAgentId ?? null, userId: params.actorUserId ?? null };
+        if (!actor.agentId && !actor.userId) {
+          throw new Error("rejectInteraction requires actorUserId or actorAgentId");
+        }
+        const interaction = await issueThreadInteractionService(db).rejectInteraction(
+          issue,
+          params.interactionId,
+          params.input as RejectIssueThreadInteraction,
+          actor,
+        );
+
+        await logPluginActivity({
+          companyId,
+          action: interaction.status === "expired" ? "issue.thread_interaction_expired" : "issue.thread_interaction_rejected",
+          entityType: "issue",
+          entityId: issue.id,
+          actor: { actorAgentId: actor.agentId, actorUserId: actor.userId },
+          details: {
+            identifier: issue.identifier,
+            interactionId: interaction.id,
+            interactionKind: interaction.kind,
+            interactionStatus: interaction.status,
+            notificationCategory: interaction.notificationCategory,
+            notificationUrgency: interaction.notificationUrgency,
+          },
+        });
+
+        queueResolvedInteractionContinuationWakeup({
+          heartbeat,
+          issue,
+          interaction,
+          actor: { actorType: actor.userId ? "user" : "agent", actorId: actor.userId ?? actor.agentId ?? "" },
+          source: "plugin.issue.interaction.reject",
+        });
+
+        return interaction as any;
+      },
+      async respondInteraction(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const issue = requireInCompany("Issue", await issues.getById(params.issueId), companyId);
+        const actor = { agentId: params.actorAgentId ?? null, userId: params.actorUserId ?? null };
+        if (!actor.agentId && !actor.userId) {
+          throw new Error("respondInteraction requires actorUserId or actorAgentId");
+        }
+        const interaction = await issueThreadInteractionService(db).answerQuestions(
+          issue,
+          params.interactionId,
+          params.input as RespondIssueThreadInteraction,
+          actor,
+        );
+
+        await logPluginActivity({
+          companyId,
+          action: "issue.thread_interaction_answered",
+          entityType: "issue",
+          entityId: issue.id,
+          actor: { actorAgentId: actor.agentId, actorUserId: actor.userId },
+          details: {
+            identifier: issue.identifier,
+            interactionId: interaction.id,
+            interactionKind: interaction.kind,
+            interactionStatus: interaction.status,
+            notificationCategory: interaction.notificationCategory,
+            notificationUrgency: interaction.notificationUrgency,
+          },
+        });
+
+        queueResolvedInteractionContinuationWakeup({
+          heartbeat,
+          issue,
+          interaction,
+          actor: { actorType: actor.userId ? "user" : "agent", actorId: actor.userId ?? actor.agentId ?? "" },
+          source: "plugin.issue.interaction.respond",
+        });
+
         return interaction as any;
       },
     },

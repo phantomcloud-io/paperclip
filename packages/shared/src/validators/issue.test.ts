@@ -4,6 +4,7 @@ import {
   addIssueCommentSchema,
   createIssueSchema,
   issueBlockedInboxAttentionSchema,
+  requestConfirmationPayloadSchema,
   resolveIssueRecoveryActionSchema,
   respondIssueThreadInteractionSchema,
   suggestedTaskDraftSchema,
@@ -405,5 +406,72 @@ describe("issue validators", () => {
     });
 
     expect(parsed.success).toBe(false);
+  });
+
+  it("accepts a browser_takeover request_confirmation payload with a valid hydrationReason and riskTier", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Authorize a delegated browser session for legalzoom.com?",
+      actionType: "browser_takeover",
+      hydrationReason: "REAUTHENTICATION_REQUIRED",
+      riskTier: "medium",
+      profileId: "profile-123",
+      siteBindingIds: ["binding-abc"],
+      allowedRuntimeRegion: "us-east-1",
+      allowedCapabilities: ["navigate", "fill_form"],
+    });
+
+    expect(parsed.success).toBe(true);
+  });
+
+  it("rejects an unknown hydrationReason value", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Authorize a delegated browser session?",
+      actionType: "browser_takeover",
+      hydrationReason: "NOT_A_REAL_REASON",
+      riskTier: "medium",
+      profileId: "profile-123",
+      siteBindingIds: ["binding-abc"],
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it("rejects an unknown riskTier value", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Authorize a delegated browser session?",
+      actionType: "browser_takeover",
+      hydrationReason: "REAUTHENTICATION_REQUIRED",
+      riskTier: "extreme",
+      profileId: "profile-123",
+      siteBindingIds: ["binding-abc"],
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it("rejects a browser_takeover payload missing hydrationReason, riskTier, profileId, or siteBindingIds", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Authorize a delegated browser session?",
+      actionType: "browser_takeover",
+    });
+
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      const paths = parsed.error.issues.map((issue) => issue.path.join("."));
+      expect(paths).toEqual(expect.arrayContaining(["hydrationReason", "riskTier", "profileId", "siteBindingIds"]));
+    }
+  });
+
+  it("allows a plain request_confirmation payload with no actionType at all (unchanged behavior)", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Approve this PR?",
+    });
+
+    expect(parsed.success).toBe(true);
   });
 });

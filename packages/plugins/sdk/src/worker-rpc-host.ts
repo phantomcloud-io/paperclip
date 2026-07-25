@@ -871,6 +871,64 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           });
         },
 
+        async listPendingInteractions(companyId: string, options?: { assigneeUserId?: string | null }) {
+          return callHost("issues.listPendingInteractions", {
+            companyId,
+            assigneeUserId: options?.assigneeUserId,
+          });
+        },
+
+        async acceptInteraction(
+          issueId: string,
+          interactionId: string,
+          input,
+          companyId: string,
+          options?: { actorUserId?: string | null; actorAgentId?: string | null },
+        ) {
+          return callHost("issues.acceptInteraction", {
+            issueId,
+            companyId,
+            interactionId,
+            input,
+            actorUserId: options?.actorUserId,
+            actorAgentId: options?.actorAgentId,
+          });
+        },
+
+        async rejectInteraction(
+          issueId: string,
+          interactionId: string,
+          input,
+          companyId: string,
+          options?: { actorUserId?: string | null; actorAgentId?: string | null },
+        ) {
+          return callHost("issues.rejectInteraction", {
+            issueId,
+            companyId,
+            interactionId,
+            input,
+            actorUserId: options?.actorUserId,
+            actorAgentId: options?.actorAgentId,
+          });
+        },
+
+        async respondInteraction(
+          issueId: string,
+          interactionId: string,
+          input,
+          companyId: string,
+          options?: { actorUserId?: string | null; actorAgentId?: string | null },
+        ) {
+          return callHost("issues.respondInteraction", {
+            issueId,
+            companyId,
+            interactionId,
+            input,
+            actorUserId: options?.actorUserId,
+            actorAgentId: options?.actorAgentId,
+          });
+        },
+
         async suggestTasks(
           issueId: string,
           interaction,

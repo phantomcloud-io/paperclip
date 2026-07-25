@@ -11,12 +11,15 @@ import {
   issueComments,
   issues,
 } from "@paperclipai/db";
+import type { HydrationGrant } from "@paperclipai/shared";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import {
   assertNoSecretMaterialInObserveModePayload,
+  attachHydrationGrantRunMetadata,
   attachObserveModeRunMetadata,
   isPhantomAgentAdapter,
   PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY,
+  PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY,
   PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY,
 } from "../services/phantom-run-metadata.js";
 import { PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY } from "../services/phantom-caller-identity.js";
@@ -37,6 +40,59 @@ describe("isPhantomAgentAdapter", () => {
     expect(isPhantomAgentAdapter("phantom_agent_local")).toBe(true);
     expect(isPhantomAgentAdapter("phantom_runner")).toBe(false);
     expect(isPhantomAgentAdapter("cursor")).toBe(false);
+  });
+});
+
+describe("attachHydrationGrantRunMetadata", () => {
+  function fakeGrant(overrides: Partial<HydrationGrant> = {}): HydrationGrant {
+    return {
+      grantId: randomUUID(),
+      issuer: "paperclip",
+      deviceId: "device-1",
+      profileId: "profile-1",
+      siteBindingIds: ["binding-a"],
+      companyId: randomUUID(),
+      projectId: null,
+      allowedRuntimeRegion: "us-east-1",
+      allowedCapabilities: ["navigate"],
+      issuedAt: "2026-07-23T00:00:00.000Z",
+      notBefore: "2026-07-23T00:00:00.000Z",
+      expiresAt: "2026-07-30T00:00:00.000Z",
+      maxActivations: null,
+      policyVersion: 1,
+      nonce: "nonce-1",
+      signature: "c2lnbmF0dXJl",
+      ...overrides,
+    };
+  }
+
+  it("attaches the grant onto the outbound context when one is provided", () => {
+    const context: Record<string, unknown> = { wakeReason: "browser_takeover_grant_issued" };
+    const grant = fakeGrant();
+
+    attachHydrationGrantRunMetadata(context, grant);
+
+    expect(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]).toEqual(grant);
+    assertNoSecretMaterialInObserveModePayload(context);
+  });
+
+  it("leaves the context key absent when no grant is provided", () => {
+    const context: Record<string, unknown> = { wakeReason: "timer" };
+
+    attachHydrationGrantRunMetadata(context, null);
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+
+    attachHydrationGrantRunMetadata(context, undefined);
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+  });
+
+  it("removes a previously attached grant when called again with null (context objects are reused across attach calls)", () => {
+    const context: Record<string, unknown> = {};
+    attachHydrationGrantRunMetadata(context, fakeGrant());
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(true);
+
+    attachHydrationGrantRunMetadata(context, null);
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
   });
 });
 

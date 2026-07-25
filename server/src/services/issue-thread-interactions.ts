@@ -9,6 +9,7 @@ import {
   issueDocuments,
   issueThreadInteractions,
   issues,
+  projects,
 } from "@paperclipai/db";
 import { trackInteractionResolved } from "@paperclipai/shared/telemetry";
 import { recordInteractionGovernanceEvent } from "../metrics/cogs-metrics-hooks.js";
@@ -19,6 +20,10 @@ import type {
   CancelIssueThreadInteraction,
   CreateIssueThreadInteraction,
   IssueThreadInteraction,
+  IssueThreadInteractionKind,
+  IssueThreadInteractionNotificationCategory,
+  IssueThreadInteractionNotificationUrgency,
+  PendingIssueThreadInteractionSummary,
   RequestCheckboxConfirmationInteraction,
   RequestConfirmationInteraction,
   RequestConfirmationTarget,
@@ -33,6 +38,7 @@ import {
   askUserQuestionsResultSchema,
   cancelIssueThreadInteractionSchema,
   createIssueThreadInteractionSchema,
+  deriveDefaultIssueThreadInteractionNotificationCategory,
   rejectIssueThreadInteractionSchema,
   requestCheckboxConfirmationPayloadSchema,
   requestCheckboxConfirmationResultSchema,
@@ -137,6 +143,12 @@ function hydrateInteraction(
     idempotencyKey: row.idempotencyKey ?? null,
     status: row.status as IssueThreadInteraction["status"],
     continuationPolicy: row.continuationPolicy as IssueThreadInteraction["continuationPolicy"],
+    // Historical rows created before notification routing existed have no
+    // stored category/urgency; derive the same governed default they would
+    // have gotten at creation time rather than leaving them null.
+    notificationCategory: (row.notificationCategory as IssueThreadInteractionNotificationCategory | null)
+      ?? deriveDefaultIssueThreadInteractionNotificationCategory(row.kind as IssueThreadInteractionKind),
+    notificationUrgency: (row.notificationUrgency as IssueThreadInteractionNotificationUrgency | null) ?? "normal",
   };
 
   switch (row.kind) {
@@ -950,6 +962,50 @@ export function issueThreadInteractionService(db: Db) {
       return rows.map((row) => hydrateInteraction(row));
     },
 
+    /**
+     * Company-wide pending interactions plus minimal parent-issue/project
+     * context, for actor-facing surfaces (e.g. a plugin-owned mobile
+     * approvals list) that would otherwise need a host round-trip per
+     * interaction. When `assigneeUserId` is given, only interactions whose
+     * parent issue is assigned to that user are returned — the same
+     * "parent issue's assigneeUserId decides who sees what" rule the rest
+     * of the interaction system already uses, not a new authority model.
+     */
+    listPendingForCompany: async (
+      companyId: string,
+      options?: { assigneeUserId?: string | null },
+    ): Promise<PendingIssueThreadInteractionSummary[]> => {
+      const conditions = [
+        eq(issueThreadInteractions.companyId, companyId),
+        eq(issueThreadInteractions.status, "pending"),
+      ];
+      if (options?.assigneeUserId) {
+        conditions.push(eq(issues.assigneeUserId, options.assigneeUserId));
+      }
+
+      const rows = await db
+        .select({
+          interaction: issueThreadInteractions,
+          issueIdentifier: issues.identifier,
+          issueTitle: issues.title,
+          projectId: issues.projectId,
+          projectName: projects.name,
+        })
+        .from(issueThreadInteractions)
+        .innerJoin(issues, eq(issueThreadInteractions.issueId, issues.id))
+        .leftJoin(projects, eq(issues.projectId, projects.id))
+        .where(and(...conditions))
+        .orderBy(asc(issueThreadInteractions.createdAt), asc(issueThreadInteractions.id));
+
+      return rows.map((row) => ({
+        ...hydrateInteraction(row.interaction),
+        issueIdentifier: row.issueIdentifier ?? null,
+        issueTitle: row.issueTitle,
+        projectId: row.projectId ?? null,
+        projectName: row.projectName ?? null,
+      }));
+    },
+
     getById: async (interactionId: string) => {
       const row = await db
         .select()
@@ -1033,6 +1089,8 @@ export function issueThreadInteractionService(db: Db) {
             sourceRunId: data.sourceRunId ?? null,
             title: data.title ?? null,
             summary: data.summary ?? null,
+            notificationCategory: deriveDefaultIssueThreadInteractionNotificationCategory(data.kind),
+            notificationUrgency: "normal",
             createdByAgentId: actor.agentId ?? null,
             createdByUserId: actor.userId ?? null,
             payload: data.payload,

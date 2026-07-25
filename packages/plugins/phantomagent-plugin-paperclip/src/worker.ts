@@ -1,0 +1,540 @@
+import { definePlugin, runWorker, type PluginApiRequestInput, type PluginApiResponse, type PluginContext } from "@paperclipai/plugin-sdk";
+import {
+  verifyAndBuildHydrationGrant,
+  type HydrationGrantRequest,
+  type PresentedHydrationScope,
+} from "./hydration-grant.js";
+
+/**
+ * Placeholder until a real versioned hydration policy store exists (part of
+ * the not-yet-built session-plane persistence layer). Bump manually if the
+ * risk-tier validity table in hydration-grant.ts ever changes shape.
+ */
+const HYDRATION_GRANT_POLICY_VERSION = 1;
+
+const DEVICES_NAMESPACE = "proxy.push.devices";
+const PREFERENCES_NAMESPACE = "proxy.notification.preferences";
+/**
+ * Deliberately disjoint from DEVICES_NAMESPACE (keyed by userId, whole-array
+ * overwrite) and keyed by deviceId instead of userId: plugin_state.set is
+ * last-write-wins with no CAS (server/src/services/plugin-state-store.ts), so
+ * a routine push-token-refresh write and a revocation-flip write must never
+ * share a key -- see docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md, "Next
+ * slice" decision 2.
+ */
+const REVOCATIONS_NAMESPACE = "proxy.device.revocations";
+/**
+ * deviceId -> owning userId, keyed by deviceId (company-wide, cross-user).
+ * Exists solely so `register-device` can refuse to let one user claim a
+ * deviceId another user already registered -- without this, `deviceId` is
+ * just a client-supplied string with no uniqueness guarantee, which makes
+ * report-lost-device's "only your own device" check trivially bypassable
+ * (register the victim's known/guessed deviceId under your own account, then
+ * report it lost). Also protects against organic collisions: proxy-mobile's
+ * device-id generation can fall back to a shared model-name string when a
+ * stronger platform id is unavailable, so two different users on the same
+ * phone model could otherwise collide with no malicious intent at all.
+ */
+const DEVICE_OWNERS_NAMESPACE = "proxy.device.owners";
+
+/**
+ * Mirrors ISSUE_THREAD_INTERACTION_NOTIFICATION_CATEGORIES in
+ * @paperclipai/shared/constants.ts. Not imported directly: plugin workers
+ * only depend on @paperclipai/plugin-sdk, and that package does not
+ * currently re-export this constant. Values come from Paperclip's governed
+ * default-by-kind mapping, never assigned by this plugin.
+ */
+const NOTIFICATION_CATEGORY_KEYS = [
+  "info_needed",
+  "proposed_work",
+  "action_confirmation",
+  "security_sensitive",
+] as const;
+type NotificationCategoryKey = (typeof NOTIFICATION_CATEGORY_KEYS)[number];
+
+type NotificationPreferences = Record<NotificationCategoryKey, boolean>;
+
+const DEFAULT_PREFERENCES: NotificationPreferences = {
+  info_needed: true,
+  proposed_work: true,
+  action_confirmation: true,
+  security_sensitive: true,
+};
+
+/**
+ * Only P-256 is supported: this is what iOS Secure Enclave and Android
+ * Keystore/StrongBox actually offer for hardware-backed, non-exportable
+ * asymmetric keys (Secure Enclave does not support ed25519). See
+ * docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md, "Next slice" decision 1.
+ */
+const DEVICE_SIGNING_KEY_ALGORITHMS = ["P-256"] as const;
+type DeviceSigningKeyAlgorithm = (typeof DEVICE_SIGNING_KEY_ALGORITHMS)[number];
+
+interface DeviceRecord {
+  deviceId: string;
+  platform: "ios" | "android";
+  expoPushToken: string;
+  enabled: boolean;
+  appVersion: string | null;
+  registeredAt: string;
+  lastSeenAt: string;
+  /**
+   * Public half of the device's hardware-backed grant-signing keypair
+   * (SPKI PEM), registered once the native key module (proxy-mobile M1) has
+   * generated one. Optional: absent until a device has been through that
+   * flow, and older stored records predate this field entirely. Verified
+   * against this at grant-response time (P4/P5) -- never trust a signature
+   * from a key this plugin didn't register itself.
+   */
+  publicKeyPem?: string | null;
+  keyAlgorithm?: DeviceSigningKeyAlgorithm | null;
+}
+
+function isDeviceRecord(value: unknown): value is DeviceRecord {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.deviceId === "string"
+    && (record.platform === "ios" || record.platform === "android")
+    && typeof record.expoPushToken === "string"
+  );
+}
+
+function isDeviceSigningKeyAlgorithm(value: string): value is DeviceSigningKeyAlgorithm {
+  return (DEVICE_SIGNING_KEY_ALGORITHMS as readonly string[]).includes(value);
+}
+
+function stringField(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+/** Strict: returns null (reject) rather than silently dropping malformed entries. */
+function stringArrayField(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const result: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string" || entry.trim().length === 0) return null;
+    result.push(entry);
+  }
+  return result;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readDevices(ctx: PluginContext, companyId: string, userId: string): Promise<DeviceRecord[]> {
+  const value = await ctx.state.get({
+    scopeKind: "company",
+    scopeId: companyId,
+    namespace: DEVICES_NAMESPACE,
+    stateKey: userId,
+  });
+  const record = isPlainRecord(value) ? value : null;
+  const devices = record?.devices;
+  return Array.isArray(devices) ? devices.filter(isDeviceRecord) : [];
+}
+
+async function writeDevices(ctx: PluginContext, companyId: string, userId: string, devices: DeviceRecord[]): Promise<void> {
+  await ctx.state.set(
+    { scopeKind: "company", scopeId: companyId, namespace: DEVICES_NAMESPACE, stateKey: userId },
+    { devices },
+  );
+}
+
+interface DeviceRevocationRecord {
+  deviceId: string;
+  revoked: boolean;
+  revokedAt: string | null;
+  reportedByUserId: string | null;
+}
+
+function isDeviceRevocationRecord(value: unknown): value is DeviceRevocationRecord {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.deviceId === "string" && typeof record.revoked === "boolean";
+}
+
+/** Not-found and not-revoked are the same thing: a device with no revocation record at all is not revoked. */
+async function readRevocation(ctx: PluginContext, companyId: string, deviceId: string): Promise<DeviceRevocationRecord> {
+  const value = await ctx.state.get({
+    scopeKind: "company",
+    scopeId: companyId,
+    namespace: REVOCATIONS_NAMESPACE,
+    stateKey: deviceId,
+  });
+  if (isDeviceRevocationRecord(value)) return value;
+  return { deviceId, revoked: false, revokedAt: null, reportedByUserId: null };
+}
+
+async function isDeviceRevoked(ctx: PluginContext, companyId: string, deviceId: string): Promise<boolean> {
+  const revocation = await readRevocation(ctx, companyId, deviceId);
+  return revocation.revoked;
+}
+
+async function writeRevocation(ctx: PluginContext, companyId: string, record: DeviceRevocationRecord): Promise<void> {
+  await ctx.state.set(
+    { scopeKind: "company", scopeId: companyId, namespace: REVOCATIONS_NAMESPACE, stateKey: record.deviceId },
+    record,
+  );
+}
+
+async function readDeviceOwner(ctx: PluginContext, companyId: string, deviceId: string): Promise<string | null> {
+  const value = await ctx.state.get({
+    scopeKind: "company",
+    scopeId: companyId,
+    namespace: DEVICE_OWNERS_NAMESPACE,
+    stateKey: deviceId,
+  });
+  const record = isPlainRecord(value) ? value : null;
+  return typeof record?.userId === "string" ? record.userId : null;
+}
+
+async function claimDeviceOwner(ctx: PluginContext, companyId: string, deviceId: string, userId: string): Promise<void> {
+  await ctx.state.set(
+    { scopeKind: "company", scopeId: companyId, namespace: DEVICE_OWNERS_NAMESPACE, stateKey: deviceId },
+    { deviceId, userId },
+  );
+}
+
+async function readPreferences(ctx: PluginContext, companyId: string, userId: string): Promise<NotificationPreferences> {
+  const value = await ctx.state.get({
+    scopeKind: "company",
+    scopeId: companyId,
+    namespace: PREFERENCES_NAMESPACE,
+    stateKey: userId,
+  });
+  const stored = isPlainRecord(value) ? value : {};
+  const merged = { ...DEFAULT_PREFERENCES };
+  for (const key of NOTIFICATION_CATEGORY_KEYS) {
+    if (typeof stored[key] === "boolean") merged[key] = stored[key] as boolean;
+  }
+  return merged;
+}
+
+async function writePreferences(ctx: PluginContext, companyId: string, userId: string, preferences: NotificationPreferences): Promise<void> {
+  await ctx.state.set(
+    { scopeKind: "company", scopeId: companyId, namespace: PREFERENCES_NAMESPACE, stateKey: userId },
+    preferences,
+  );
+}
+
+function requireBoardUser(input: PluginApiRequestInput): string {
+  const userId = input.actor.userId ?? (input.actor.actorType === "user" ? input.actor.actorId : null);
+  if (!userId) throw new Error("This route requires an authenticated board user");
+  return userId;
+}
+
+let pluginCtx: PluginContext | null = null;
+
+function requireCtx(): PluginContext {
+  if (!pluginCtx) throw new Error("Plugin context is not ready");
+  return pluginCtx;
+}
+
+const plugin = definePlugin({
+  async setup(ctx) {
+    pluginCtx = ctx;
+    ctx.logger.info("phantomagent.plugin-paperclip worker setup complete");
+  },
+
+  async onApiRequest(input: PluginApiRequestInput): Promise<PluginApiResponse> {
+    const ctx = requireCtx();
+    switch (input.routeKey) {
+      case "list-approvals": {
+        const userId = requireBoardUser(input);
+        const pending = await ctx.issues.listPendingInteractions(input.companyId, {
+          assigneeUserId: userId,
+        });
+        return { body: pending };
+      }
+
+      case "accept-approval": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const issueId = stringField(body.issueId);
+        if (!issueId) return { status: 400, body: { error: "issueId is required" } };
+        const accepted = await ctx.issues.acceptInteraction(
+          issueId,
+          input.params.interactionId,
+          {
+            selectedClientKeys: Array.isArray(body.selectedClientKeys) ? body.selectedClientKeys : undefined,
+            selectedOptionIds: Array.isArray(body.selectedOptionIds) ? body.selectedOptionIds : undefined,
+          },
+          input.companyId,
+          { actorUserId: userId },
+        );
+        return { body: accepted };
+      }
+
+      case "reject-approval": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const issueId = stringField(body.issueId);
+        if (!issueId) return { status: 400, body: { error: "issueId is required" } };
+        const rejected = await ctx.issues.rejectInteraction(
+          issueId,
+          input.params.interactionId,
+          { reason: stringField(body.reason) ?? undefined },
+          input.companyId,
+          { actorUserId: userId },
+        );
+        return { body: rejected };
+      }
+
+      case "respond-approval": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const issueId = stringField(body.issueId);
+        if (!issueId) return { status: 400, body: { error: "issueId is required" } };
+        if (!Array.isArray(body.answers)) return { status: 400, body: { error: "answers is required" } };
+        const responded = await ctx.issues.respondInteraction(
+          issueId,
+          input.params.interactionId,
+          {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            answers: body.answers as any,
+            summaryMarkdown: stringField(body.summaryMarkdown),
+          },
+          input.companyId,
+          { actorUserId: userId },
+        );
+        return { body: responded };
+      }
+
+      case "respond-with-grant": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const issueId = stringField(body.issueId);
+        const deviceId = stringField(body.deviceId);
+        const signature = stringField(body.signature);
+        const requestBody = isPlainRecord(body.request) ? body.request : null;
+        if (!issueId || !deviceId || !signature || !requestBody) {
+          return { status: 400, body: { error: "issueId, deviceId, signature, and request are all required" } };
+        }
+
+        const interactionId = input.params.interactionId;
+        const requestInteractionId = stringField(requestBody.interactionId);
+        if (requestInteractionId !== interactionId) {
+          return { status: 400, body: { error: "request.interactionId must match the interaction being responded to" } };
+        }
+        const requestProfileId = stringField(requestBody.profileId);
+        const requestSiteBindingIds = stringArrayField(requestBody.siteBindingIds);
+        const requestNonce = stringField(requestBody.nonce);
+        const requestSignedAt = stringField(requestBody.signedAt);
+        const requestAllowedRuntimeRegion = stringField(requestBody.allowedRuntimeRegion);
+        // allowedCapabilities is legitimately optional (a grant can request zero
+        // capabilities) -- absent defaults to [], but a PRESENT malformed value
+        // (wrong type, non-string entries) must 400, not silently coerce to [],
+        // matching stringArrayField's own "reject, don't drop" contract.
+        if (requestBody.allowedCapabilities !== undefined && stringArrayField(requestBody.allowedCapabilities) === null) {
+          return { status: 400, body: { error: "request.allowedCapabilities must be an array of non-empty strings" } };
+        }
+        const requestAllowedCapabilities = stringArrayField(requestBody.allowedCapabilities) ?? [];
+        if (!requestProfileId || !requestSiteBindingIds || requestSiteBindingIds.length === 0 || !requestNonce || !requestSignedAt) {
+          return { status: 400, body: { error: "request.profileId, siteBindingIds, nonce, and signedAt are required" } };
+        }
+
+        const grantRequest: HydrationGrantRequest = {
+          interactionId,
+          profileId: requestProfileId,
+          siteBindingIds: requestSiteBindingIds,
+          allowedRuntimeRegion: requestAllowedRuntimeRegion,
+          allowedCapabilities: requestAllowedCapabilities,
+          nonce: requestNonce,
+          signedAt: requestSignedAt,
+        };
+
+        // Revocation first: never touch key material or the interaction for a reported-lost device.
+        if (await isDeviceRevoked(ctx, input.companyId, deviceId)) {
+          return { status: 403, body: { error: "This device has been reported lost and can no longer submit grants" } };
+        }
+
+        const ownDevices = await readDevices(ctx, input.companyId, userId);
+        const device = ownDevices.find((candidate) => candidate.deviceId === deviceId);
+        if (!device || !device.publicKeyPem) {
+          return { status: 400, body: { error: "Device is not registered with a signing key" } };
+        }
+
+        // Re-fetched fresh on every call (not cached from an earlier read in
+        // this request), and filtered to "pending" by listPendingInteractions
+        // itself -- an interaction already resolved by a prior respond-with-grant
+        // call (or accepted/rejected through any other path) no longer appears
+        // here, so a resubmission 404s instead of double-issuing a grant.
+        const pending = await ctx.issues.listPendingInteractions(input.companyId, { assigneeUserId: userId });
+        const interaction = pending.find((candidate) => candidate.id === interactionId && candidate.issueId === issueId);
+        if (!interaction || interaction.kind !== "request_confirmation" || interaction.payload.actionType !== "browser_takeover") {
+          return { status: 404, body: { error: "No pending browser-takeover interaction found for this issue/interaction id" } };
+        }
+        const { payload } = interaction;
+        if (!payload.hydrationReason || !payload.riskTier || !payload.profileId || !payload.siteBindingIds) {
+          return { status: 500, body: { error: "Interaction is missing required hydration fields" } };
+        }
+
+        const presented: PresentedHydrationScope = {
+          profileId: payload.profileId,
+          siteBindingIds: payload.siteBindingIds,
+          allowedRuntimeRegion: payload.allowedRuntimeRegion ?? null,
+          allowedCapabilities: payload.allowedCapabilities ?? [],
+        };
+
+        // Single call site chaining verify -> build: structurally impossible
+        // to reach a constructed grant without the signature having verified
+        // first (see hydration-grant.ts's doc comment on this function).
+        const built = verifyAndBuildHydrationGrant({
+          request: grantRequest,
+          signature,
+          publicKeyPem: device.publicKeyPem,
+          deviceId,
+          companyId: input.companyId,
+          projectId: interaction.projectId ?? null,
+          presented,
+          riskTier: payload.riskTier,
+          policyVersion: HYDRATION_GRANT_POLICY_VERSION,
+        });
+        if (!built.ok) {
+          return { status: built.reason === "invalid_signature" ? 401 : 400, body: { error: built.error } };
+        }
+
+        // The CAS in acceptRequestConfirmation (issue-thread-interactions.ts)
+        // is the final backstop against a race with a concurrent resolution
+        // of this same interaction between the listPendingInteractions read
+        // above and this call -- it throws on conflict, which propagates and
+        // aborts this request before any grant is returned to the caller.
+        await ctx.issues.acceptInteraction(issueId, interactionId, {}, input.companyId, { actorUserId: userId });
+
+        return { body: { grant: built.grant } };
+      }
+
+      case "list-devices": {
+        const userId = requireBoardUser(input);
+        const devices = await readDevices(ctx, input.companyId, userId);
+        const summaries = await Promise.all(devices.map(async (device) => {
+          const revocation = await readRevocation(ctx, input.companyId, device.deviceId);
+          return {
+            deviceId: device.deviceId,
+            platform: device.platform,
+            enabled: device.enabled,
+            appVersion: device.appVersion,
+            registeredAt: device.registeredAt,
+            lastSeenAt: device.lastSeenAt,
+            // Presence, not the PEM itself -- the UI only needs to know
+            // whether this device can sign grants, never the key material.
+            hasSigningKey: Boolean(device.publicKeyPem),
+            revoked: revocation.revoked,
+            revokedAt: revocation.revokedAt,
+          };
+        }));
+        return { body: summaries };
+      }
+
+      case "register-device": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const deviceId = stringField(body.deviceId);
+        const expoPushToken = stringField(body.expoPushToken);
+        const platform = body.platform === "ios" || body.platform === "android" ? body.platform : null;
+        if (!deviceId || !expoPushToken || !platform) {
+          return { status: 400, body: { error: "deviceId, expoPushToken, and platform (ios|android) are required" } };
+        }
+        const publicKeyPem = stringField(body.publicKeyPem);
+        const keyAlgorithm = stringField(body.keyAlgorithm);
+        // Require both-or-neither: a lone keyAlgorithm with no publicKeyPem would
+        // otherwise silently overwrite the stored algorithm against an unrelated
+        // (or absent) key, which matters as soon as a second algorithm ever exists.
+        if ((publicKeyPem && !keyAlgorithm) || (keyAlgorithm && !publicKeyPem)) {
+          return { status: 400, body: { error: "publicKeyPem and keyAlgorithm must both be provided together" } };
+        }
+        if (keyAlgorithm && !isDeviceSigningKeyAlgorithm(keyAlgorithm)) {
+          return { status: 400, body: { error: `keyAlgorithm must be one of: ${DEVICE_SIGNING_KEY_ALGORITHMS.join(", ")}` } };
+        }
+        // deviceId is a client-supplied string with no inherent uniqueness
+        // guarantee -- without this check, one user could register another
+        // user's known/guessed deviceId and later report it lost, defeating
+        // report-lost-device's "only your own device" authorization.
+        const existingOwner = await readDeviceOwner(ctx, input.companyId, deviceId);
+        if (existingOwner && existingOwner !== userId) {
+          return { status: 409, body: { error: "This device is already registered to a different user" } };
+        }
+        const now = new Date().toISOString();
+        const existing = await readDevices(ctx, input.companyId, userId);
+        const existingDevice = existing.find((device) => device.deviceId === deviceId);
+        const withoutThisDevice = existing.filter((device) => device.deviceId !== deviceId);
+        const record: DeviceRecord = {
+          deviceId,
+          platform,
+          expoPushToken,
+          enabled: true,
+          appVersion: stringField(body.appVersion),
+          registeredAt: existingDevice?.registeredAt ?? now,
+          lastSeenAt: now,
+          // A call that only refreshes the push token (no key material in this
+          // request) must not wipe out a signing key registered by an earlier call.
+          publicKeyPem: publicKeyPem ?? existingDevice?.publicKeyPem ?? null,
+          keyAlgorithm: (keyAlgorithm as DeviceSigningKeyAlgorithm | null) ?? existingDevice?.keyAlgorithm ?? null,
+        };
+        await claimDeviceOwner(ctx, input.companyId, deviceId, userId);
+        await writeDevices(ctx, input.companyId, userId, [...withoutThisDevice, record]);
+        return { status: 201, body: record };
+      }
+
+      case "unregister-device": {
+        const userId = requireBoardUser(input);
+        const deviceId = input.params.deviceId;
+        const existing = await readDevices(ctx, input.companyId, userId);
+        const remaining = existing.filter((device) => device.deviceId !== deviceId);
+        await writeDevices(ctx, input.companyId, userId, remaining);
+        return { status: 204 };
+      }
+
+      case "report-lost-device": {
+        const userId = requireBoardUser(input);
+        const deviceId = input.params.deviceId;
+        // Authorization boundary: a board user can only revoke a device
+        // already registered to themselves -- not an arbitrary deviceId
+        // belonging to someone else in the same company.
+        const ownDevices = await readDevices(ctx, input.companyId, userId);
+        const device = ownDevices.find((candidate) => candidate.deviceId === deviceId);
+        if (!device) {
+          return { status: 404, body: { error: "Device not found for this user" } };
+        }
+        const record: DeviceRevocationRecord = {
+          deviceId,
+          revoked: true,
+          revokedAt: new Date().toISOString(),
+          reportedByUserId: userId,
+        };
+        await writeRevocation(ctx, input.companyId, record);
+        return { body: record };
+      }
+
+      case "get-notification-preferences": {
+        const userId = requireBoardUser(input);
+        const preferences = await readPreferences(ctx, input.companyId, userId);
+        return { body: preferences };
+      }
+
+      case "update-notification-preferences": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const current = await readPreferences(ctx, input.companyId, userId);
+        const next = { ...current };
+        for (const key of NOTIFICATION_CATEGORY_KEYS) {
+          if (typeof body[key] === "boolean") next[key] = body[key] as boolean;
+        }
+        await writePreferences(ctx, input.companyId, userId, next);
+        return { body: next };
+      }
+
+      default:
+        return { status: 404, body: { error: `Unknown route: ${input.routeKey}` } };
+    }
+  },
+
+  async onHealth() {
+    return { status: "ok", message: "phantomagent.plugin-paperclip worker is running" };
+  },
+});
+
+export default plugin;
+runWorker(plugin, import.meta.url);

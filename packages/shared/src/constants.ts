@@ -270,6 +270,99 @@ export const ISSUE_THREAD_INTERACTION_CONTINUATION_POLICIES = [
 export type IssueThreadInteractionContinuationPolicy =
   (typeof ISSUE_THREAD_INTERACTION_CONTINUATION_POLICIES)[number];
 
+/**
+ * Governed notification-routing tags for issue thread interactions. Not
+ * client-settable: the default is derived from `kind` at creation time
+ * (see `deriveDefaultIssueThreadInteractionNotificationCategory` below),
+ * and promotion to `security_sensitive` is only trusted from validated
+ * server-side pathways. Consumers (e.g. plugin-owned push notification
+ * senders) read this to decide delivery, they never assign it themselves.
+ */
+export const ISSUE_THREAD_INTERACTION_NOTIFICATION_CATEGORIES = [
+  "info_needed",
+  "proposed_work",
+  "action_confirmation",
+  "security_sensitive",
+] as const;
+export type IssueThreadInteractionNotificationCategory =
+  (typeof ISSUE_THREAD_INTERACTION_NOTIFICATION_CATEGORIES)[number];
+
+/** Reserved for future escalation/repeat-notification behavior, not yet wired to any delivery logic. */
+export const ISSUE_THREAD_INTERACTION_NOTIFICATION_URGENCIES = [
+  "passive",
+  "normal",
+  "time_sensitive",
+] as const;
+export type IssueThreadInteractionNotificationUrgency =
+  (typeof ISSUE_THREAD_INTERACTION_NOTIFICATION_URGENCIES)[number];
+
+const DEFAULT_NOTIFICATION_CATEGORY_BY_INTERACTION_KIND: Readonly<
+  Record<IssueThreadInteractionKind, IssueThreadInteractionNotificationCategory>
+> = {
+  ask_user_questions: "info_needed",
+  suggest_tasks: "proposed_work",
+  request_confirmation: "action_confirmation",
+  request_checkbox_confirmation: "action_confirmation",
+};
+
+/** The only place default notification category is decided. Never accept this value from client input. */
+export function deriveDefaultIssueThreadInteractionNotificationCategory(
+  kind: IssueThreadInteractionKind,
+): IssueThreadInteractionNotificationCategory {
+  return DEFAULT_NOTIFICATION_CATEGORY_BY_INTERACTION_KIND[kind];
+}
+
+/**
+ * `request_confirmation` interactions carrying `payload.actionType ===
+ * "browser_takeover"` use this discriminator to say *why* a delegated
+ * browser session needs phone-signed hydration authorization. Locked
+ * against docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md, "The seam to the
+ * mobile/takeover lane" -- add a new reason there and here together, never
+ * at a call site.
+ */
+export const BROWSER_HYDRATION_REASONS = [
+  "NEW_SITE_BINDING",
+  "FIRST_SESSION_ACTIVATION",
+  "REAUTHENTICATION_REQUIRED",
+  "MFA_REQUIRED",
+  "NEW_RUNTIME_REGION",
+  "SENSITIVE_ACTION_APPROVAL",
+  "PROFILE_UNLOCK_REQUIRED",
+  "SESSION_ANOMALY",
+] as const;
+export type BrowserHydrationReason = (typeof BROWSER_HYDRATION_REASONS)[number];
+
+/** Mirrors the per-`SiteAccountBinding`/`DelegatedBrowserProfile` risk tier in the same doc's risk-tier table. */
+export const BROWSER_HYDRATION_RISK_TIERS = ["low", "medium", "high"] as const;
+export type BrowserHydrationRiskTier = (typeof BROWSER_HYDRATION_RISK_TIERS)[number];
+
+const BROWSER_HYDRATION_REASONS_ALWAYS_SENSITIVE: ReadonlySet<BrowserHydrationReason> = new Set([
+  "MFA_REQUIRED",
+  "NEW_RUNTIME_REGION",
+  "SENSITIVE_ACTION_APPROVAL",
+  "PROFILE_UNLOCK_REQUIRED",
+  "SESSION_ANOMALY",
+]);
+
+/**
+ * The one place the hydration-reason -> notificationCategory mapping is
+ * decided, matching `deriveDefaultIssueThreadInteractionNotificationCategory`
+ * above in spirit: governed, never accepted from client input.
+ * `MFA_REQUIRED` / `NEW_RUNTIME_REGION` / `SENSITIVE_ACTION_APPROVAL` /
+ * `PROFILE_UNLOCK_REQUIRED` / `SESSION_ANOMALY` are always `security_sensitive`
+ * regardless of tier -- each is a trust-boundary change, not routine session
+ * upkeep. The remaining reasons escalate to `security_sensitive` only at
+ * high risk tier.
+ */
+export function deriveBrowserHydrationNotificationCategory(
+  reason: BrowserHydrationReason,
+  riskTier: BrowserHydrationRiskTier,
+): IssueThreadInteractionNotificationCategory {
+  if (BROWSER_HYDRATION_REASONS_ALWAYS_SENSITIVE.has(reason)) return "security_sensitive";
+  if (riskTier === "high") return "security_sensitive";
+  return "action_confirmation";
+}
+
 export const TASK_WATCHDOG_PRODUCT_BUG_ORIGIN_KIND = "task_watchdog_product_bug";
 
 export const ISSUE_ORIGIN_KINDS = [
@@ -1007,6 +1100,7 @@ export const PLUGIN_CAPABILITIES = [
   "issue.subtree.read",
   "issue.comments.read",
   "issue.documents.read",
+  "issue.interactions.read",
   "agents.read",
   "goals.read",
   "goals.create",
@@ -1028,6 +1122,7 @@ export const PLUGIN_CAPABILITIES = [
   "issues.wakeup",
   "issue.comments.create",
   "issue.interactions.create",
+  "issue.interactions.resolve",
   "issue.documents.write",
   "projects.managed",
   "routines.managed",
@@ -1511,6 +1606,9 @@ export const PLUGIN_EVENT_TYPES = [
   "goal.updated",
   "approval.created",
   "approval.decided",
+  "issue.thread_interaction.created",
+  "issue.thread_interaction.resolved",
+  "issue.thread_interaction.expired",
   "budget.incident.opened",
   "budget.incident.resolved",
   "cost_event.created",

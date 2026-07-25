@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agentWakeupRequests, issueComments } from "@paperclipai/db";
-import type { CredentialRef } from "@paperclipai/shared";
+import type { CredentialRef, HydrationGrant } from "@paperclipai/shared";
 import { companyIntegrationService } from "./company-integrations.js";
 import {
   PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY,
@@ -19,6 +19,12 @@ export function isPhantomAgentAdapter(adapterType: string): boolean {
 export const PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY = "paperclipPhantomCredentialRefs";
 /** Adapter context key for Paperclip company tenant id on run-task metadata. */
 export const PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY = "paperclipTenantId";
+/**
+ * Adapter context key for an issued browser-takeover HydrationGrant on
+ * run-task metadata. See docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md,
+ * "Next slice: grant-carrying approvals," P6.
+ */
+export const PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY = "paperclipPhantomHydrationGrant";
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
@@ -136,6 +142,31 @@ export async function attachObserveModeRunMetadata(
   }
 
   return attachment;
+}
+
+/**
+ * Stub only, per docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md's P6: attaches
+ * a HydrationGrant onto outbound run-task context IF the caller already has
+ * one, using the same context-bag pattern as observe-mode metadata above.
+ *
+ * Deliberately NOT wired into any real call site (e.g. heartbeat.ts's
+ * `attachObserveModeRunMetadata` call) in this slice -- doing that would
+ * require resolving "is this specific run a continuation of an interaction
+ * that just had a grant issued by P5," which needs real storage/retrieval
+ * plumbing this slice doesn't build. It also needs confirming against
+ * Phantom's actual run-task contract for this field, owned by the concurrent
+ * `browser-runtime-deploy` session, not this one. Coordinate before wiring
+ * a real caller.
+ */
+export function attachHydrationGrantRunMetadata(
+  context: Record<string, unknown>,
+  hydrationGrant: HydrationGrant | null | undefined,
+): void {
+  if (hydrationGrant) {
+    context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY] = hydrationGrant;
+  } else {
+    delete context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY];
+  }
 }
 
 /** Defensive check used by tests — observe-mode payloads must never carry secrets. */
