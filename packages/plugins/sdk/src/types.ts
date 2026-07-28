@@ -691,9 +691,37 @@ export interface PluginActivityLogEntry {
 }
 
 /**
- * `ctx.activity` — write plugin-originated activity log entries.
+ * A row read back from the company activity log.
  *
- * Requires `activity.log.write` capability.
+ * @see PLUGIN_SPEC.md §21.4 — Activity Log Changes
+ */
+export interface ActivityLogEntry {
+  id: string;
+  actorType: string;
+  actorId: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  agentId: string | null;
+  runId: string | null;
+  details: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+/** Query params for `ctx.activity.list()`. */
+export interface PluginActivityListQuery {
+  companyId: string;
+  entityType?: string;
+  entityId?: string;
+  /** Default 100, max 500 — see `normalizeActivityLimit`. */
+  limit?: number;
+}
+
+/**
+ * `ctx.activity` — read and write the company activity log.
+ *
+ * `log()` requires `activity.log.write` capability.
+ * `list()` requires `activity.read` capability.
  *
  * @see PLUGIN_SPEC.md §21.4 — Activity Log Changes
  */
@@ -707,6 +735,13 @@ export interface PluginActivityClient {
    * @param entry - The activity log entry to write
    */
   log(entry: PluginActivityLogEntry): Promise<void>;
+
+  /**
+   * Read activity log entries for a company, newest first.
+   *
+   * @param query - Filters; only `companyId` is required
+   */
+  list(query: PluginActivityListQuery): Promise<ActivityLogEntry[]>;
 }
 
 /**
@@ -1067,9 +1102,9 @@ export interface PluginTelemetryClient {
 }
 
 /**
- * `ctx.companies` — read company metadata.
+ * `ctx.companies` — read company metadata and bootstrap a personal company.
  *
- * Requires `companies.read` capability.
+ * Requires `companies.read` for list/get; `companies.bootstrap` for bootstrap.
  */
 export interface PluginCompaniesClient {
   /**
@@ -1081,6 +1116,18 @@ export interface PluginCompaniesClient {
    * Get one company by ID.
    */
   get(companyId: string): Promise<Company | null>;
+
+  /**
+   * Create one personal company for an authenticated board user (in-process;
+   * not the instance-admin HTTP route). Caller is responsible for identity→company
+   * idempotency in plugin state.
+   */
+  bootstrap(input: {
+    name: string;
+    budgetMonthlyCents?: number;
+    ownerPrincipalId: string;
+    actorUserId?: string | null;
+  }): Promise<Company>;
 }
 
 /**

@@ -4,6 +4,13 @@ import {
   type HydrationGrantRequest,
   type PresentedHydrationScope,
 } from "./hydration-grant.js";
+import {
+  handleInteractionCreatedPush,
+  NOTIFICATION_CATEGORY_KEYS,
+  pushSendDepsFromContext,
+  type NotificationCategoryKey,
+} from "./push-send.js";
+import { mintBrowserSessionViewer } from "./browser-viewer.js";
 
 /**
  * Placeholder until a real versioned hydration policy store exists (part of
@@ -36,21 +43,72 @@ const REVOCATIONS_NAMESPACE = "proxy.device.revocations";
  * phone model could otherwise collide with no malicious intent at all.
  */
 const DEVICE_OWNERS_NAMESPACE = "proxy.device.owners";
+/** Instance-scoped subject → company map for Proxy SSO onboarding. */
+const IDENTITY_NAMESPACE = "proxy.identity";
+const IDENTITY_MAP_KEY = "companyMap";
 
-/**
- * Mirrors ISSUE_THREAD_INTERACTION_NOTIFICATION_CATEGORIES in
- * @paperclipai/shared/constants.ts. Not imported directly: plugin workers
- * only depend on @paperclipai/plugin-sdk, and that package does not
- * currently re-export this constant. Values come from Paperclip's governed
- * default-by-kind mapping, never assigned by this plugin.
- */
-const NOTIFICATION_CATEGORY_KEYS = [
-  "info_needed",
-  "proposed_work",
-  "action_confirmation",
-  "security_sensitive",
-] as const;
-type NotificationCategoryKey = (typeof NOTIFICATION_CATEGORY_KEYS)[number];
+type SubscriptionTier = "trial" | "basic" | "power";
+
+type IdentityCompanyMapping = {
+  subjectId: string;
+  companyId: string;
+  /** Better Auth board user id (membership principal). */
+  principalId: string;
+  displayName: string;
+  createdAt: string;
+  subscriptionTier: SubscriptionTier;
+  companyBudgetMonthlyCents: number;
+  aiMonthlyLimitUsd: number;
+};
+
+const TIER_BUDGETS: Record<SubscriptionTier, { companyBudgetMonthlyCents: number; aiMonthlyLimitUsd: number }> = {
+  trial: { companyBudgetMonthlyCents: 500, aiMonthlyLimitUsd: 5 },
+  basic: { companyBudgetMonthlyCents: 1000, aiMonthlyLimitUsd: 10 },
+  power: { companyBudgetMonthlyCents: 5000, aiMonthlyLimitUsd: 50 },
+};
+
+function parseSubscriptionTier(value: unknown): SubscriptionTier {
+  if (value === "basic" || value === "power" || value === "trial") return value;
+  return "trial";
+}
+
+function isIdentityCompanyMapping(value: unknown): value is IdentityCompanyMapping {
+  if (!isPlainRecord(value)) return false;
+  return (
+    typeof value.subjectId === "string"
+    && typeof value.companyId === "string"
+    && typeof value.principalId === "string"
+    && typeof value.displayName === "string"
+    && typeof value.createdAt === "string"
+    && (value.subscriptionTier === "trial" || value.subscriptionTier === "basic" || value.subscriptionTier === "power")
+    && typeof value.companyBudgetMonthlyCents === "number"
+    && typeof value.aiMonthlyLimitUsd === "number"
+  );
+}
+
+async function readIdentityMap(ctx: PluginContext): Promise<Record<string, IdentityCompanyMapping>> {
+  const value = await ctx.state.get({
+    scopeKind: "instance",
+    namespace: IDENTITY_NAMESPACE,
+    stateKey: IDENTITY_MAP_KEY,
+  });
+  if (!isPlainRecord(value)) return {};
+  const out: Record<string, IdentityCompanyMapping> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (isIdentityCompanyMapping(entry)) out[key] = entry;
+  }
+  return out;
+}
+
+async function writeIdentityMap(
+  ctx: PluginContext,
+  map: Record<string, IdentityCompanyMapping>,
+): Promise<void> {
+  await ctx.state.set(
+    { scopeKind: "instance", namespace: IDENTITY_NAMESPACE, stateKey: IDENTITY_MAP_KEY },
+    map,
+  );
+}
 
 type NotificationPreferences = Record<NotificationCategoryKey, boolean>;
 
@@ -219,6 +277,15 @@ async function writePreferences(ctx: PluginContext, companyId: string, userId: s
   );
 }
 
+/** Mark a device disabled after Expo reports DeviceNotRegistered (token permanently dead). */
+async function disableDevice(ctx: PluginContext, companyId: string, userId: string, deviceId: string): Promise<void> {
+  const existing = await readDevices(ctx, companyId, userId);
+  const next = existing.map((device) => (
+    device.deviceId === deviceId ? { ...device, enabled: false, lastSeenAt: new Date().toISOString() } : device
+  ));
+  await writeDevices(ctx, companyId, userId, next);
+}
+
 function requireBoardUser(input: PluginApiRequestInput): string {
   const userId = input.actor.userId ?? (input.actor.actorType === "user" ? input.actor.actorId : null);
   if (!userId) throw new Error("This route requires an authenticated board user");
@@ -235,12 +302,76 @@ function requireCtx(): PluginContext {
 const plugin = definePlugin({
   async setup(ctx) {
     pluginCtx = ctx;
+    const pushDeps = pushSendDepsFromContext(ctx, {
+      readDevices: (companyId, userId) => readDevices(ctx, companyId, userId),
+      readPreferences: (companyId, userId) => readPreferences(ctx, companyId, userId),
+      isDeviceRevoked: (companyId, deviceId) => isDeviceRevoked(ctx, companyId, deviceId),
+      disableDevice: (companyId, userId, deviceId) => disableDevice(ctx, companyId, userId, deviceId),
+    });
+    ctx.events.on("issue.thread_interaction.created", async (event) => {
+      await handleInteractionCreatedPush(event, pushDeps);
+    });
     ctx.logger.info("phantomagent.plugin-paperclip worker setup complete");
   },
 
   async onApiRequest(input: PluginApiRequestInput): Promise<PluginApiResponse> {
     const ctx = requireCtx();
     switch (input.routeKey) {
+      case "bootstrap-company": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const subjectId = stringField(body.subjectId);
+        if (!subjectId) return { status: 400, body: { error: "subjectId is required" } };
+
+        const map = await readIdentityMap(ctx);
+        const existing = map[subjectId];
+        if (existing) {
+          return {
+            body: {
+              ...existing,
+              isNewCompany: false,
+              budgetPolicySynced: true,
+            },
+          };
+        }
+
+        const subscriptionTier = parseSubscriptionTier(body.subscriptionTier);
+        const budget = TIER_BUDGETS[subscriptionTier];
+        const displayName =
+          stringField(body.displayName)
+          ?? stringField(body.companyDisplayName)
+          ?? "My Company";
+
+        const company = await ctx.companies.bootstrap({
+          name: displayName,
+          budgetMonthlyCents: budget.companyBudgetMonthlyCents,
+          ownerPrincipalId: userId,
+          actorUserId: userId,
+        });
+
+        const mapping: IdentityCompanyMapping = {
+          subjectId,
+          companyId: company.id,
+          principalId: userId,
+          displayName,
+          createdAt: new Date().toISOString(),
+          subscriptionTier,
+          companyBudgetMonthlyCents: budget.companyBudgetMonthlyCents,
+          aiMonthlyLimitUsd: budget.aiMonthlyLimitUsd,
+        };
+        map[subjectId] = mapping;
+        await writeIdentityMap(ctx, map);
+
+        return {
+          status: 201,
+          body: {
+            ...mapping,
+            isNewCompany: true,
+            budgetPolicySynced: true,
+          },
+        };
+      }
+
       case "list-approvals": {
         const userId = requireBoardUser(input);
         const pending = await ctx.issues.listPendingInteractions(input.companyId, {
@@ -524,6 +655,134 @@ const plugin = definePlugin({
         }
         await writePreferences(ctx, input.companyId, userId, next);
         return { body: next };
+      }
+
+      case "list-activity": {
+        requireBoardUser(input);
+        const entityType = typeof input.query.entityType === "string" ? input.query.entityType : undefined;
+        const entityId = typeof input.query.entityId === "string" ? input.query.entityId : undefined;
+        const limit = typeof input.query.limit === "string" ? Number(input.query.limit) : undefined;
+        const entries = await ctx.activity.list({
+          companyId: input.companyId,
+          entityType,
+          entityId,
+          limit,
+        });
+        return { body: entries };
+      }
+
+      case "list-organization": {
+        requireBoardUser(input);
+        const projects = await ctx.projects.list({ companyId: input.companyId, limit: 200 });
+        const groups = await Promise.all(projects.map(async (project) => {
+          const issues = await ctx.issues.list({ companyId: input.companyId, projectId: project.id, limit: 500 });
+          const agentIds = Array.from(new Set(
+            issues.map((issue) => issue.assigneeAgentId).filter((id): id is string => Boolean(id)),
+          ));
+          const agentRecords = await Promise.all(agentIds.map((agentId) => ctx.agents.get(agentId, input.companyId)));
+          return {
+            projectId: project.id,
+            projectName: project.name,
+            agents: agentRecords
+              .filter((agent): agent is NonNullable<typeof agent> => agent !== null)
+              .map((agent) => ({ id: agent.id, name: agent.name, role: agent.role, status: agent.status })),
+          };
+        }));
+        return { body: groups };
+      }
+
+      case "list-projects": {
+        requireBoardUser(input);
+        const projects = await ctx.projects.list({ companyId: input.companyId, limit: 200 });
+        const issues = await ctx.issues.list({ companyId: input.companyId, limit: 500 });
+        const issueIdsByProject = new Map<string, string[]>();
+        for (const issue of issues) {
+          if (!issue.projectId) continue;
+          const list = issueIdsByProject.get(issue.projectId) ?? [];
+          list.push(issue.id);
+          issueIdsByProject.set(issue.projectId, list);
+        }
+        return {
+          body: projects.map((project) => ({
+            id: project.id,
+            name: project.name,
+            summary: project.description?.trim() || "",
+            description: project.description?.trim() || "",
+            statusLabel: project.status,
+            companyId: project.companyId,
+            owner: "",
+            visibility: "private" as const,
+            issueIds: issueIdsByProject.get(project.id) ?? [],
+            spentUsd: 0,
+            budgetUsd: 0,
+            archivedAt: project.archivedAt ?? null,
+          })),
+        };
+      }
+
+      case "list-issues": {
+        requireBoardUser(input);
+        const projectId =
+          typeof input.query.projectId === "string" && input.query.projectId.trim().length > 0
+            ? input.query.projectId.trim()
+            : undefined;
+        const issues = await ctx.issues.list({
+          companyId: input.companyId,
+          projectId,
+          limit: 500,
+        });
+        return {
+          body: issues.map((issue) => {
+            const stage =
+              issue.status === "done" || issue.status === "cancelled"
+                ? 2
+                : issue.status === "in_progress" || issue.status === "in_review"
+                  ? 1
+                  : 0;
+            return {
+              id: issue.id,
+              identifier: issue.identifier ?? issue.id.slice(0, 8),
+              title: issue.title,
+              description: issue.description?.trim() || "",
+              projectId: issue.projectId ?? "",
+              createdByCompanyId: issue.companyId,
+              executionCompanyId: issue.companyId,
+              createdByUserId: issue.createdByUserId ?? undefined,
+              owner: "",
+              ownerInitial: "",
+              stage,
+              etaLabel: "",
+              primaryType: issue.priority ?? "task",
+              blocked: issue.status === "blocked",
+            };
+          }),
+        };
+      }
+
+      case "mint-browser-session-viewer": {
+        requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const profileId = stringField(body.profileId);
+        const host = stringField(body.host);
+        const siteBindingIds = stringArrayField(body.siteBindingIds);
+        if (!profileId || !host || !siteBindingIds || siteBindingIds.length === 0) {
+          return {
+            status: 400,
+            body: { error: "profileId, host, and siteBindingIds are required" },
+          };
+        }
+        const sessionId = input.params.sessionId;
+        if (!sessionId) {
+          return { status: 400, body: { error: "sessionId is required" } };
+        }
+        const viewer = await mintBrowserSessionViewer(ctx, sessionId, {
+          companyId: input.companyId,
+          profileId,
+          host,
+          siteBindingIds,
+          publicBaseUrl: stringField(body.publicBaseUrl) ?? undefined,
+        });
+        return { body: viewer };
       }
 
       default:

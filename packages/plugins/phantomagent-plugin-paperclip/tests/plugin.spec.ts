@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
-import { describe, expect, it } from "vitest";
-import { pluginManifestV1Schema, type Issue } from "@paperclipai/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import { pluginManifestV1Schema, type Agent, type Issue, type Project } from "@paperclipai/shared";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
@@ -61,6 +61,77 @@ function issue(input: Partial<Issue> & Pick<Issue, "id" | "companyId" | "title">
   } as Issue;
 }
 
+function projectFixture(input: Partial<Project> & Pick<Project, "id" | "companyId" | "name">): Project {
+  const now = new Date();
+  const { id, companyId, name, ...rest } = input;
+  return {
+    id,
+    companyId,
+    name,
+    urlKey: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+    goalId: null,
+    goalIds: [],
+    goals: [],
+    description: null,
+    status: "active",
+    leadAgentId: null,
+    targetDate: null,
+    color: null,
+    icon: null,
+    env: null,
+    pauseReason: null,
+    pausedAt: null,
+    executionWorkspacePolicy: null,
+    codebase: {
+      workspaceId: null,
+      repoUrl: null,
+      repoRef: null,
+      defaultRef: null,
+      repoName: null,
+      localFolder: null,
+      managedFolder: "",
+      effectiveLocalFolder: "",
+      origin: "managed_checkout",
+    },
+    workspaces: [],
+    primaryWorkspace: null,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    ...rest,
+  } as Project;
+}
+
+function agentFixture(input: Partial<Agent> & Pick<Agent, "id" | "companyId" | "name">): Agent {
+  const now = new Date();
+  const { id, companyId, name, ...rest } = input;
+  return {
+    id,
+    companyId,
+    name,
+    urlKey: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
+    role: "engineer",
+    title: null,
+    icon: null,
+    status: "idle",
+    reportsTo: null,
+    capabilities: null,
+    adapterType: "process",
+    adapterConfig: {},
+    runtimeConfig: {},
+    budgetMonthlyCents: 0,
+    spentMonthlyCents: 0,
+    pauseReason: null,
+    pausedAt: null,
+    permissions: {},
+    lastHeartbeatAt: null,
+    metadata: null,
+    createdAt: now,
+    updatedAt: now,
+    ...rest,
+  } as Agent;
+}
+
 function apiActor(userId: string) {
   return {
     actorType: "user" as const,
@@ -75,7 +146,14 @@ describe("phantomagent.plugin-paperclip", () => {
   it("declares a board-only approvals, device, and preferences API with no core REST routes", () => {
     expect(pluginManifestV1Schema.parse(manifest)).toMatchObject({
       id: "phantomagent.plugin-paperclip",
+      capabilities: expect.arrayContaining(["companies.bootstrap"]),
       apiRoutes: expect.arrayContaining([
+        expect.objectContaining({
+          routeKey: "bootstrap-company",
+          method: "POST",
+          path: "/companies/bootstrap",
+          auth: "board",
+        }),
         expect.objectContaining({ routeKey: "list-approvals", auth: "board" }),
         expect.objectContaining({ routeKey: "accept-approval", auth: "board" }),
         expect.objectContaining({ routeKey: "reject-approval", auth: "board" }),
@@ -85,6 +163,109 @@ describe("phantomagent.plugin-paperclip", () => {
     for (const route of manifest.apiRoutes ?? []) {
       expect(route.auth).toBe("board");
     }
+    const bootstrap = (manifest.apiRoutes ?? []).find((route) => route.routeKey === "bootstrap-company");
+    expect(bootstrap?.companyResolution).toBeUndefined();
+  });
+
+  describe("bootstrap-company", () => {
+    it("creates a company, maps subject→companyId, and is idempotent for the same subject", async () => {
+      const harness = createTestHarness({ manifest });
+      await plugin.definition.setup(harness.ctx);
+
+      const first = await plugin.definition.onApiRequest?.({
+        routeKey: "bootstrap-company",
+        method: "POST",
+        path: "/companies/bootstrap",
+        params: {},
+        query: {},
+        body: {
+          subjectId: "google:user-1",
+          displayName: "Ben's Company",
+          subscriptionTier: "trial",
+        },
+        actor: apiActor(BOARD_USER_ID),
+        companyId: "",
+        headers: {},
+      });
+
+      expect(first?.status ?? 200).toBe(201);
+      const firstBody = first?.body as {
+        companyId: string;
+        subjectId: string;
+        principalId: string;
+        isNewCompany: boolean;
+        companyBudgetMonthlyCents: number;
+      };
+      expect(firstBody.subjectId).toBe("google:user-1");
+      expect(firstBody.principalId).toBe(BOARD_USER_ID);
+      expect(firstBody.isNewCompany).toBe(true);
+      expect(firstBody.companyId).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(firstBody.companyBudgetMonthlyCents).toBe(500);
+
+      const second = await plugin.definition.onApiRequest?.({
+        routeKey: "bootstrap-company",
+        method: "POST",
+        path: "/companies/bootstrap",
+        params: {},
+        query: {},
+        body: {
+          subjectId: "google:user-1",
+          displayName: "Should Not Recreate",
+          subscriptionTier: "power",
+        },
+        actor: apiActor(BOARD_USER_ID),
+        companyId: "",
+        headers: {},
+      });
+
+      expect(second?.status ?? 200).toBe(200);
+      const secondBody = second?.body as {
+        companyId: string;
+        isNewCompany: boolean;
+        companyBudgetMonthlyCents: number;
+      };
+      expect(secondBody.companyId).toBe(firstBody.companyId);
+      expect(secondBody.isNewCompany).toBe(false);
+      expect(secondBody.companyBudgetMonthlyCents).toBe(500);
+    });
+
+    it("rejects bootstrap without a board user or subjectId", async () => {
+      const harness = createTestHarness({ manifest });
+      await plugin.definition.setup(harness.ctx);
+
+      await expect(
+        plugin.definition.onApiRequest?.({
+          routeKey: "bootstrap-company",
+          method: "POST",
+          path: "/companies/bootstrap",
+          params: {},
+          query: {},
+          body: { subjectId: "google:x", displayName: "X" },
+          actor: {
+            actorType: "agent",
+            actorId: "agent-1",
+            userId: null,
+            agentId: "agent-1",
+            runId: null,
+          },
+          companyId: "",
+          headers: {},
+        }),
+      ).rejects.toThrow(/board user/i);
+
+      const missingSubject = await plugin.definition.onApiRequest?.({
+        routeKey: "bootstrap-company",
+        method: "POST",
+        path: "/companies/bootstrap",
+        params: {},
+        query: {},
+        body: { displayName: "No Subject" },
+        actor: apiActor(BOARD_USER_ID),
+        companyId: "",
+        headers: {},
+      });
+      expect(missingSubject?.status).toBe(400);
+    });
   });
 
   it("lists only pending interactions assigned to the requesting board user, and accepting one wakes the assignee through the existing continuation path", async () => {
@@ -236,6 +417,81 @@ describe("phantomagent.plugin-paperclip", () => {
       headers: {},
     });
     expect(unregistered?.status).toBe(204);
+  });
+
+  it("lists company activity log entries newest-first, scoped to companyId", async () => {
+    const companyId = randomUUID();
+    const harness = createTestHarness({ manifest });
+    await plugin.definition.setup(harness.ctx);
+
+    await harness.ctx.activity.log({ companyId, message: "issue.handoff.succeeded", entityType: "issue", entityId: "issue-1" });
+    await harness.ctx.activity.log({ companyId, message: "issue.handoff.succeeded", entityType: "issue", entityId: "issue-2" });
+
+    const listed = await plugin.definition.onApiRequest?.({
+      routeKey: "list-activity",
+      method: "GET",
+      path: "/activity",
+      params: {},
+      query: { companyId },
+      body: null,
+      actor: apiActor(BOARD_USER_ID),
+      companyId,
+      headers: {},
+    });
+
+    expect(listed?.status ?? 200).toBe(200);
+    const entries = listed?.body as Array<{ entityId: string; action: string }>;
+    expect(entries).toHaveLength(2);
+    expect(entries[0]?.entityId).toBe("issue-2");
+    expect(entries[1]?.entityId).toBe("issue-1");
+    expect(entries.every((entry) => entry.action === "issue.handoff.succeeded")).toBe(true);
+  });
+
+  it("groups agents by project, derived from issue assignees, excluding agents assigned in other projects", async () => {
+    const companyId = randomUUID();
+    const projectA = randomUUID();
+    const projectB = randomUUID();
+    const agentAlice = randomUUID();
+    const agentBob = randomUUID();
+    const harness = createTestHarness({ manifest });
+    harness.seed({
+      projects: [
+        projectFixture({ id: projectA, companyId, name: "NY Trip" }),
+        projectFixture({ id: projectB, companyId, name: "Weekly Digest" }),
+      ],
+      agents: [
+        agentFixture({ id: agentAlice, companyId, name: "Alice", role: "engineer", status: "running" }),
+        agentFixture({ id: agentBob, companyId, name: "Bob", role: "researcher", status: "idle" }),
+      ],
+      issues: [
+        issue({ id: randomUUID(), companyId, title: "Book flights", projectId: projectA, assigneeAgentId: agentAlice }),
+        issue({ id: randomUUID(), companyId, title: "Book hotel", projectId: projectA, assigneeAgentId: agentAlice }),
+        issue({ id: randomUUID(), companyId, title: "Send digest", projectId: projectB, assigneeAgentId: agentBob }),
+        issue({ id: randomUUID(), companyId, title: "Unassigned task", projectId: projectA, assigneeAgentId: null }),
+      ],
+    });
+    await plugin.definition.setup(harness.ctx);
+
+    const listed = await plugin.definition.onApiRequest?.({
+      routeKey: "list-organization",
+      method: "GET",
+      path: "/organization",
+      params: {},
+      query: { companyId },
+      body: null,
+      actor: apiActor(BOARD_USER_ID),
+      companyId,
+      headers: {},
+    });
+
+    const groups = listed?.body as Array<{ projectId: string; projectName: string; agents: Array<{ id: string; name: string }> }>;
+    expect(groups).toHaveLength(2);
+
+    const nyTrip = groups.find((g) => g.projectId === projectA);
+    expect(nyTrip?.agents.map((a) => a.id)).toEqual([agentAlice]);
+
+    const weeklyDigest = groups.find((g) => g.projectId === projectB);
+    expect(weeklyDigest?.agents.map((a) => a.id)).toEqual([agentBob]);
   });
 
   it("lists only the calling user's own devices, with signing-key and revocation status, never the raw public key", async () => {
@@ -885,5 +1141,286 @@ describe("phantomagent.plugin-paperclip", () => {
       companyId,
       headers: {},
     })).rejects.toThrow("authenticated board user");
+  });
+
+  describe("push send on issue.thread_interaction.created", () => {
+    const originalFetch = globalThis.fetch;
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    async function registerPushDevice(
+      companyId: string,
+      deviceId: string,
+      token: string,
+      actorUserId: string = BOARD_USER_ID,
+    ) {
+      await plugin.definition.onApiRequest?.({
+        routeKey: "register-device",
+        method: "POST",
+        path: "/devices",
+        params: {},
+        query: {},
+        body: { companyId, deviceId, expoPushToken: token, platform: "ios" },
+        actor: apiActor(actorUserId),
+        companyId,
+        headers: {},
+      });
+    }
+
+    function mockExpoFetch(tickets: unknown) {
+      const calls: Array<{ url: string; body: unknown }> = [];
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.body ? JSON.parse(String(init.body)) : null;
+        calls.push({ url, body });
+        return new Response(JSON.stringify({ data: tickets }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+      return calls;
+    }
+
+    it("declares issues.read and http.outbound for assignee lookup and Expo send", () => {
+      expect(manifest.capabilities).toContain("issues.read");
+      expect(manifest.capabilities).toContain("http.outbound");
+    });
+
+    it("sends exactly one Expo push for an enabled device with the category allowed", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      const interactionId = randomUUID();
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Needs approval", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "phone-1", "ExponentPushToken[live]");
+
+      const calls = mockExpoFetch([{ status: "ok", id: "ticket-1" }]);
+      await harness.emit(
+        "issue.thread_interaction.created",
+        {
+          interactionId,
+          interactionKind: "request_confirmation",
+          notificationCategory: "action_confirmation",
+          notificationUrgency: "normal",
+        },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.url).toBe("https://exp.host/--/api/v2/push/send");
+      expect(calls[0]?.body).toEqual([
+        expect.objectContaining({
+          to: "ExponentPushToken[live]",
+          title: "Approval needed",
+          data: {
+            type: "interaction_pending",
+            companyId,
+            interactionId,
+            issueId,
+            notificationCategory: "action_confirmation",
+          },
+        }),
+      ]);
+      const msg = (calls[0]?.body as Array<Record<string, unknown>>)[0];
+      expect(msg).not.toHaveProperty("categoryId");
+      const data = msg?.data as Record<string, unknown>;
+      expect(data).not.toHaveProperty("prompt");
+      expect(JSON.stringify(calls[0]?.body)).not.toMatch(/Ship|secret|password|grant/i);
+    });
+
+    it("attaches Approve/View categoryId for security_sensitive pushes", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      const interactionId = randomUUID();
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Secure access", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "phone-1", "ExponentPushToken[live]");
+
+      const calls = mockExpoFetch([{ status: "ok", id: "ticket-sec" }]);
+      await harness.emit(
+        "issue.thread_interaction.created",
+        {
+          interactionId,
+          interactionTitle: "LegalZoom sign-in approval",
+          identifier: "VAN-1",
+          interactionKind: "request_confirmation",
+          notificationCategory: "security_sensitive",
+          notificationUrgency: "time_sensitive",
+        },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.body).toEqual([
+        expect.objectContaining({
+          to: "ExponentPushToken[live]",
+          title: "Access Requested",
+          body: "We need LegalZoom access to complete this task.",
+          categoryId: "proxySecureAccess",
+          interruptionLevel: "time-sensitive",
+          data: {
+            type: "interaction_pending",
+            companyId,
+            interactionId,
+            issueId,
+            notificationCategory: "security_sensitive",
+            categoryId: "proxySecureAccess",
+          },
+        }),
+      ]);
+      // Still must not leak prompt / secrets into the Expo payload.
+      expect(JSON.stringify(calls[0]?.body)).not.toMatch(/password|secret|grant/i);
+    });
+
+    it("sends zero Expo calls when the notification category is disabled", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Needs approval", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "phone-1", "ExponentPushToken[live]");
+      await plugin.definition.onApiRequest?.({
+        routeKey: "update-notification-preferences",
+        method: "PATCH",
+        path: "/notification-preferences",
+        params: {},
+        query: {},
+        body: { companyId, action_confirmation: false },
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+
+      const calls = mockExpoFetch([{ status: "ok" }]);
+      await harness.emit(
+        "issue.thread_interaction.created",
+        {
+          interactionId: randomUUID(),
+          notificationCategory: "action_confirmation",
+        },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+      expect(calls).toHaveLength(0);
+    });
+
+    it("skips revoked devices and agent-only issues", async () => {
+      const companyId = randomUUID();
+      const userIssueId = randomUUID();
+      const agentIssueId = randomUUID();
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [
+          issue({ id: userIssueId, companyId, title: "User assigned", assigneeUserId: BOARD_USER_ID }),
+          issue({ id: agentIssueId, companyId, title: "Agent assigned", assigneeAgentId: "agent-1", assigneeUserId: null }),
+        ],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "phone-lost", "ExponentPushToken[lost]");
+      await plugin.definition.onApiRequest?.({
+        routeKey: "report-lost-device",
+        method: "POST",
+        path: "/devices/phone-lost/report-lost",
+        params: { deviceId: "phone-lost" },
+        query: {},
+        body: { companyId },
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+
+      const calls = mockExpoFetch([{ status: "ok" }]);
+      await harness.emit(
+        "issue.thread_interaction.created",
+        { interactionId: randomUUID(), notificationCategory: "action_confirmation" },
+        { companyId, entityId: userIssueId, entityType: "issue" },
+      );
+      await harness.emit(
+        "issue.thread_interaction.created",
+        { interactionId: randomUUID(), notificationCategory: "action_confirmation" },
+        { companyId, entityId: agentIssueId, entityType: "issue" },
+      );
+      expect(calls).toHaveLength(0);
+    });
+
+    it("never sends to a different board user's registered devices", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      const otherUserId = "board-user-other";
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Assigned to A", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      // Only the non-assignee has a device registered.
+      await registerPushDevice(companyId, "other-phone", "ExponentPushToken[other]", otherUserId);
+
+      const calls = mockExpoFetch([{ status: "ok" }]);
+      await harness.emit(
+        "issue.thread_interaction.created",
+        { interactionId: randomUUID(), notificationCategory: "action_confirmation" },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+      expect(calls).toHaveLength(0);
+    });
+
+    it("disables a device when Expo returns DeviceNotRegistered", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Needs approval", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "stale-phone", "ExponentPushToken[stale]");
+
+      mockExpoFetch([{
+        status: "error",
+        message: "\"ExponentPushToken[stale]\" is not a registered push notification recipient",
+        details: { error: "DeviceNotRegistered" },
+      }]);
+
+      await harness.emit(
+        "issue.thread_interaction.created",
+        { interactionId: randomUUID(), notificationCategory: "security_sensitive" },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+
+      const listed = await plugin.definition.onApiRequest?.({
+        routeKey: "list-devices",
+        method: "GET",
+        path: "/devices",
+        params: {},
+        query: { companyId },
+        body: null,
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(listed?.body).toEqual([
+        expect.objectContaining({ deviceId: "stale-phone", enabled: false }),
+      ]);
+    });
+
+    it("does not throw on malformed events", async () => {
+      const harness = createTestHarness({ manifest });
+      await plugin.definition.setup(harness.ctx);
+      const calls = mockExpoFetch([{ status: "ok" }]);
+      await expect(harness.emit("issue.thread_interaction.created", { nope: true }, {
+        companyId: randomUUID(),
+        entityId: randomUUID(),
+        entityType: "issue",
+      })).resolves.toBeUndefined();
+      expect(calls).toHaveLength(0);
+    });
   });
 });

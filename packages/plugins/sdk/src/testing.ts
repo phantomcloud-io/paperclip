@@ -886,6 +886,28 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         requireCapability(manifest, capabilitySet, "activity.log.write");
         activity.push(entry);
       },
+      async list(query) {
+        requireCapability(manifest, capabilitySet, "activity.read");
+        const limit = Math.min(Math.max(Number(query.limit ?? 50), 1), 100);
+        const nowIso = new Date().toISOString();
+        return activity
+          .filter((entry) => (query.entityType ? entry.entityType === query.entityType : true))
+          .filter((entry) => (query.entityId ? entry.entityId === query.entityId : true))
+          .slice(-limit)
+          .reverse()
+          .map((entry, index) => ({
+            id: `test-activity-${index}`,
+            actorType: "plugin",
+            actorId: manifest.id,
+            action: entry.message,
+            entityType: entry.entityType ?? "plugin",
+            entityId: entry.entityId ?? manifest.id,
+            agentId: null,
+            runId: null,
+            details: entry.metadata ?? null,
+            createdAt: nowIso,
+          }));
+      },
     },
     state: {
       async get(input) {
@@ -1517,6 +1539,40 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
       async get(companyId) {
         requireCapability(manifest, capabilitySet, "companies.read");
         return companies.get(companyId) ?? null;
+      },
+      async bootstrap(input) {
+        requireCapability(manifest, capabilitySet, "companies.bootstrap");
+        const name = input.name.trim();
+        if (!name) throw new Error("name is required");
+        const ownerPrincipalId = input.ownerPrincipalId.trim();
+        if (!ownerPrincipalId) throw new Error("ownerPrincipalId is required");
+        const now = new Date();
+        const company: Company = {
+          id: randomUUID(),
+          name,
+          description: null,
+          status: "active",
+          pauseReason: null,
+          pausedAt: null,
+          issuePrefix: "PXY",
+          issueCounter: 0,
+          budgetMonthlyCents: input.budgetMonthlyCents ?? 0,
+          spentMonthlyCents: 0,
+          attachmentMaxBytes: 0,
+          defaultResponsibleUserId: ownerPrincipalId,
+          requireBoardApprovalForNewAgents: false,
+          feedbackDataSharingEnabled: false,
+          feedbackDataSharingConsentAt: null,
+          feedbackDataSharingConsentByUserId: null,
+          feedbackDataSharingTermsVersion: null,
+          brandColor: null,
+          logoAssetId: null,
+          logoUrl: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        companies.set(company.id, company);
+        return company;
       },
     },
     issues: {

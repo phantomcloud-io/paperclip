@@ -38,6 +38,7 @@ import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
 import {
   feedbackService,
   backfillPrincipalAccessCompatibility,
+  backfillProjectRoomsFromGrants,
   bootstrapExecutionPolicyFromEnv,
   environmentCustomImageService,
   heartbeatService,
@@ -542,6 +543,10 @@ export async function startServer(): Promise<StartedServer> {
   const accessBackfill = await backfillPrincipalAccessCompatibility(db as any);
   if (accessBackfill.agentMembershipsInserted > 0 || accessBackfill.humanGrantsInserted > 0) {
     logger.info(accessBackfill, "Backfilled principal access compatibility records");
+  }
+  const projectRoomBackfill = await backfillProjectRoomsFromGrants(db as any);
+  if (projectRoomBackfill.roomsCreated > 0) {
+    logger.info(projectRoomBackfill, "Backfilled grant-linked project conference rooms");
   }
   if (config.deploymentMode === "authenticated") {
     const {

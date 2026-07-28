@@ -37,7 +37,9 @@ import type {
   RespondIssueThreadInteraction,
 } from "@paperclipai/shared";
 import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
+import { applyCompanyMembershipRoomSideEffects } from "./company-membership-room.js";
 import { companyService } from "./companies.js";
+import { activityService } from "./activity.js";
 import { agentService } from "./agents.js";
 import { projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
@@ -511,6 +513,7 @@ export function buildHostServices(
   const pluginDb = pluginDatabaseService(db);
   const secretsHandler = createPluginSecretsHandler({ db, pluginId });
   const companies = companyService(db);
+  const activityReader = activityService(db);
   const agents = agentService(db);
   const managedAgents = pluginManagedAgentService(db, {
     pluginId,
@@ -1268,6 +1271,33 @@ export function buildHostServices(
           details: pluginActivityDetails(params.metadata),
         });
       },
+      async list(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        // Delegates to the same service backing GET /companies/:companyId/activity
+        // (server/src/routes/activity.ts) rather than re-querying activityLog
+        // directly: it already excludes activity for hidden issues.
+        const rows = await activityReader.list({
+          companyId,
+          entityType: params.entityType,
+          entityId: params.entityId,
+          limit: params.limit,
+        });
+        return rows.map((row) => ({
+          id: row.id,
+          actorType: row.actorType,
+          actorId: row.actorId,
+          action: row.action,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          agentId: row.agentId ?? null,
+          runId: row.runId ?? null,
+          details: row.details && typeof row.details === "object"
+            ? sanitizeRecord(row.details as Record<string, unknown>)
+            : (row.details as Record<string, unknown> | null) ?? null,
+          createdAt: row.createdAt.toISOString(),
+        }));
+      },
     },
 
     metrics: {
@@ -1351,6 +1381,59 @@ export function buildHostServices(
       async get(params) {
         await ensurePluginAvailableForCompany(params.companyId);
         return (await companies.getById(params.companyId)) as Company;
+      },
+      async bootstrap(params) {
+        const name = typeof params.name === "string" ? params.name.trim() : "";
+        if (!name) throw new Error("name is required for companies.bootstrap");
+        const ownerPrincipalId =
+          typeof params.ownerPrincipalId === "string" ? params.ownerPrincipalId.trim() : "";
+        if (!ownerPrincipalId) {
+          throw new Error("ownerPrincipalId is required for companies.bootstrap");
+        }
+        const actorUserId =
+          typeof params.actorUserId === "string" && params.actorUserId.trim().length > 0
+            ? params.actorUserId.trim()
+            : ownerPrincipalId;
+        const budgetMonthlyCents =
+          typeof params.budgetMonthlyCents === "number" && Number.isFinite(params.budgetMonthlyCents)
+            ? Math.max(0, Math.floor(params.budgetMonthlyCents))
+            : 0;
+
+        const company = await companies.create({
+          name,
+          budgetMonthlyCents,
+          defaultResponsibleUserId: ownerPrincipalId,
+        });
+        await access.ensureMembership(company.id, "user", ownerPrincipalId, "owner", "active");
+        await access.ensureRoleDefaultGrants(company.id, ownerPrincipalId, "owner", actorUserId);
+        await applyCompanyMembershipRoomSideEffects(db, {
+          companyId: company.id,
+          userId: ownerPrincipalId,
+          invitedByUserId: actorUserId,
+          membershipRole: "owner",
+        });
+        await logActivity(db, {
+          companyId: company.id,
+          actorType: "user",
+          actorId: actorUserId,
+          action: "company.created",
+          entityType: "company",
+          entityId: company.id,
+          details: { name: company.name, source: "companies.bootstrap" },
+        });
+        if (company.budgetMonthlyCents > 0) {
+          await budgets.upsertPolicy(
+            company.id,
+            {
+              scopeType: "company",
+              scopeId: company.id,
+              amount: company.budgetMonthlyCents,
+              windowKind: "calendar_month_utc",
+            },
+            actorUserId,
+          );
+        }
+        return company as Company;
       },
     },
 
@@ -2056,7 +2139,9 @@ export function buildHostServices(
           actor: { actorAgentId: params.authorAgentId ?? null },
           details: {
             identifier: issue.identifier,
+            issueTitle: issue.title,
             interactionId: interaction.id,
+            interactionTitle: interaction.title ?? null,
             interactionKind: interaction.kind,
             interactionStatus: interaction.status,
             continuationPolicy: interaction.continuationPolicy,

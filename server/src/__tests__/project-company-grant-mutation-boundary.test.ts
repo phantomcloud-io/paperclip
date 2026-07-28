@@ -155,6 +155,13 @@ describeEmbeddedPostgres("project-company grant does not extend to mutation rout
     expect(res.status).toBe(200);
   });
 
+  it("still rejects GET /issues/:id/interactions for a grant-only actor -- looks like a read but expires interactions and writes activity log as a side effect", async () => {
+    await seedGrantedIssue();
+    const app = await createApp(db, boardActor({ userId, companyIds: [collaboratorCompany.id] }));
+    const res = await request(app).get(`/api/issues/${issue.id}/interactions`);
+    expect(res.status).toBe(403);
+  });
+
   it("allows the other previously-missed read-only issue sub-resource GETs for a grant-only actor", async () => {
     await seedGrantedIssue();
     const app = await createApp(db, boardActor({ userId, companyIds: [collaboratorCompany.id] }));

@@ -1,0 +1,318 @@
+import { randomUUID } from "node:crypto";
+import express from "express";
+import request from "supertest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { activityLog, authUsers, companies, companyMemberships, createDb, projectCompanyGrants, projects } from "@paperclipai/db";
+import { createCompanySearchRateLimiter } from "../services/company-search-rate-limit.js";
+import {
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
+} from "./helpers/embedded-postgres.js";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+type Db = ReturnType<typeof createDb>;
+
+function boardActor(input: { userId: string; companyIds: string[] }): Express.Request["actor"] {
+  return {
+    type: "board",
+    userId: input.userId,
+    companyIds: input.companyIds,
+    source: "session",
+    isInstanceAdmin: false,
+    memberships: input.companyIds.map((companyId) => ({
+      companyId,
+      status: "active",
+      membershipRole: "owner",
+    })),
+  };
+}
+
+/** Matches middleware/auth.ts's deploymentMode: "local_trusted" actor shape -- no companyIds field at all. */
+function localImplicitActor(): Express.Request["actor"] {
+  return {
+    type: "board",
+    userId: "local-board",
+    source: "local_implicit",
+    isInstanceAdmin: true,
+  };
+}
+
+async function createApp(
+  db: Db,
+  actor: Express.Request["actor"],
+  routeOpts: Parameters<typeof import("../routes/project-company-grants.js").projectCompanyGrantRoutes>[1] = {},
+) {
+  const { projectCompanyGrantRoutes } = await import("../routes/project-company-grants.js");
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.actor = actor;
+    next();
+  });
+  app.use("/api", projectCompanyGrantRoutes(db, routeOpts));
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(err.status ?? 500).json({ error: err.message ?? "Internal server error" });
+  });
+  return app;
+}
+
+async function seedCompany(db: Db, label: string) {
+  return db
+    .insert(companies)
+    .values({
+      name: `Grant Write ${label}`,
+      issuePrefix: `GW${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+    })
+    .returning()
+    .then((rows) => rows[0]!);
+}
+
+async function seedProject(db: Db, companyId: string, label: string) {
+  return db
+    .insert(projects)
+    .values({ companyId, name: `Project ${label} ${randomUUID()}` })
+    .returning()
+    .then((rows) => rows[0]!);
+}
+
+async function seedMembership(db: Db, companyId: string, userId: string) {
+  await db.insert(companyMemberships).values({
+    companyId,
+    principalType: "user",
+    principalId: userId,
+    status: "active",
+    membershipRole: "owner",
+  });
+}
+
+async function seedAuthUser(db: Db, input: { id: string; email: string; name?: string }) {
+  await db.insert(authUsers).values({
+    id: input.id,
+    name: input.name ?? input.id,
+    email: input.email,
+    emailVerified: true,
+    image: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+}
+
+describeEmbeddedPostgres("project-company grant write APIs", () => {
+  let db!: Db;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-project-grant-writes-");
+    db = createDb(tempDb.connectionString);
+  }, 20_000);
+
+  afterEach(async () => {
+    await db.delete(projectCompanyGrants);
+    await db.delete(companyMemberships);
+    await db.delete(projects);
+    await db.delete(activityLog);
+    await db.delete(companies);
+    await db.delete(authUsers);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  it("owner invites → active grant; collaborator listed on connections", async () => {
+    const ownerCompany = await seedCompany(db, "Owner");
+    const collabCompany = await seedCompany(db, "Collab");
+    const ownerUserId = `owner-${randomUUID()}`;
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    await seedMembership(db, collabCompany.id, collabUserId);
+    const project = await seedProject(db, ownerCompany.id, "Shared");
+
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const inviteRes = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: collabUserId, companyId: collabCompany.id });
+
+    expect(inviteRes.status).toBe(201);
+    expect(inviteRes.body.status).toBe("active");
+    expect(inviteRes.body.grantedToCompanyId).toBe(collabCompany.id);
+
+    const listRes = await request(ownerApp).get(`/api/projects/${project.id}/grants`);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body).toHaveLength(1);
+
+    const connRes = await request(ownerApp).get(`/api/companies/${ownerCompany.id}/project-connections`);
+    expect(connRes.status).toBe(200);
+    expect(connRes.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          userId: collabUserId,
+          companyId: collabCompany.id,
+          projectIds: expect.arrayContaining([project.id]),
+        }),
+      ]),
+    );
+  });
+
+  it("collaborator can leave; owner can revoke", async () => {
+    const ownerCompany = await seedCompany(db, "Owner2");
+    const collabCompany = await seedCompany(db, "Collab2");
+    const ownerUserId = `owner-${randomUUID()}`;
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    await seedMembership(db, collabCompany.id, collabUserId);
+    const project = await seedProject(db, ownerCompany.id, "Leave");
+
+    const [grant] = await db
+      .insert(projectCompanyGrants)
+      .values({
+        projectId: project.id,
+        grantedToCompanyId: collabCompany.id,
+        userId: collabUserId,
+        status: "active",
+        invitedByUserId: ownerUserId,
+      })
+      .returning();
+
+    const collabApp = await createApp(db, boardActor({ userId: collabUserId, companyIds: [collabCompany.id] }));
+    const leaveRes = await request(collabApp).post(`/api/project-company-grants/${grant!.id}/leave`);
+    expect(leaveRes.status).toBe(200);
+    expect(leaveRes.body.status).toBe("revoked");
+
+    // Re-invite then owner revokes
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const reinvite = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: collabUserId, companyId: collabCompany.id });
+    expect(reinvite.status).toBe(201);
+    expect(reinvite.body.status).toBe("active");
+
+    const revokeRes = await request(ownerApp).post(`/api/project-company-grants/${reinvite.body.id}/revoke`);
+    expect(revokeRes.status).toBe(200);
+    expect(revokeRes.body.status).toBe("revoked");
+  });
+
+  it("rejects invite to owner company and non-member invitee", async () => {
+    const ownerCompany = await seedCompany(db, "Owner3");
+    const ownerUserId = `owner-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    const project = await seedProject(db, ownerCompany.id, "Bad");
+
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const selfInvite = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: ownerUserId, companyId: ownerCompany.id });
+    expect(selfInvite.status).toBe(400);
+
+    const stranger = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: `stranger-${randomUUID()}`, companyId: (await seedCompany(db, "Other")).id });
+    expect(stranger.status).toBe(400);
+  });
+
+  it("pending accept activates grant for invitee only", async () => {
+    const ownerCompany = await seedCompany(db, "Owner4");
+    const collabCompany = await seedCompany(db, "Collab4");
+    const ownerUserId = `owner-${randomUUID()}`;
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    await seedMembership(db, collabCompany.id, collabUserId);
+    const project = await seedProject(db, ownerCompany.id, "Pending");
+
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const inviteRes = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: collabUserId, companyId: collabCompany.id, status: "pending" });
+    expect(inviteRes.status).toBe(201);
+    expect(inviteRes.body.status).toBe("pending");
+
+    const otherApp = await createApp(
+      db,
+      boardActor({ userId: `other-${randomUUID()}`, companyIds: [collabCompany.id] }),
+    );
+    const steal = await request(otherApp).post(`/api/project-company-grants/${inviteRes.body.id}/accept`);
+    expect(steal.status).toBe(403);
+
+    const collabApp = await createApp(db, boardActor({ userId: collabUserId, companyIds: [collabCompany.id] }));
+    const accept = await request(collabApp).post(`/api/project-company-grants/${inviteRes.body.id}/accept`);
+    expect(accept.status).toBe(200);
+    expect(accept.body.status).toBe("active");
+  });
+
+  it("revoke works under deploymentMode: local_trusted (local_implicit actor, no companyIds)", async () => {
+    const ownerCompany = await seedCompany(db, "OwnerLocal");
+    const collabCompany = await seedCompany(db, "CollabLocal");
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, collabCompany.id, collabUserId);
+    const project = await seedProject(db, ownerCompany.id, "Local");
+
+    const [grant] = await db
+      .insert(projectCompanyGrants)
+      .values({
+        projectId: project.id,
+        grantedToCompanyId: collabCompany.id,
+        userId: collabUserId,
+        status: "active",
+      })
+      .returning();
+
+    const localApp = await createApp(db, localImplicitActor());
+    const revokeRes = await request(localApp).post(`/api/project-company-grants/${grant!.id}/revoke`);
+    expect(revokeRes.status).toBe(200);
+    expect(revokeRes.body.status).toBe("revoked");
+  });
+
+  it("rejects an invalid status value instead of silently upgrading it to active", async () => {
+    const ownerCompany = await seedCompany(db, "OwnerBadStatus");
+    const collabCompany = await seedCompany(db, "CollabBadStatus");
+    const ownerUserId = `owner-${randomUUID()}`;
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    await seedMembership(db, collabCompany.id, collabUserId);
+    const project = await seedProject(db, ownerCompany.id, "BadStatus");
+
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const res = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: collabUserId, companyId: collabCompany.id, status: "revoked" });
+
+    expect(res.status).toBe(400);
+
+    const grants = await db.select().from(projectCompanyGrants).where(eq(projectCompanyGrants.projectId, project.id));
+    expect(grants).toHaveLength(0);
+  });
+
+  it("rate-limits repeated proxy-user-lookup calls before hitting the DB again", async () => {
+    const searchingCompany = await seedCompany(db, "LookupSearcher");
+    const targetCompany = await seedCompany(db, "LookupTarget");
+    const searcherUserId = `searcher-${randomUUID()}`;
+    const targetUserId = `target-${randomUUID()}`;
+    await seedMembership(db, searchingCompany.id, searcherUserId);
+    await seedMembership(db, targetCompany.id, targetUserId);
+    await seedAuthUser(db, { id: targetUserId, email: `${targetUserId}@example.com` });
+
+    const app = await createApp(
+      db,
+      boardActor({ userId: searcherUserId, companyIds: [searchingCompany.id] }),
+      { proxyUserLookupRateLimiter: createCompanySearchRateLimiter({ maxRequests: 1, windowMs: 60_000, now: () => 1_000 }) },
+    );
+
+    const first = await request(app).get(
+      `/api/companies/${searchingCompany.id}/proxy-user-lookup?email=${encodeURIComponent(`${targetUserId}@example.com`)}`,
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.userId).toBe(targetUserId);
+
+    const limited = await request(app).get(
+      `/api/companies/${searchingCompany.id}/proxy-user-lookup?email=${encodeURIComponent(`${targetUserId}@example.com`)}`,
+    );
+    expect(limited.status).toBe(429);
+    expect(limited.body).toMatchObject({ error: "Lookup rate limit exceeded", retryAfterSeconds: 60 });
+    expect(limited.headers["retry-after"]).toBe("60");
+  });
+});

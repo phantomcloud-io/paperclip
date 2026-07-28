@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { roomMessages } from "@paperclipai/db";
+import { agents, roomMessages } from "@paperclipai/db";
 import {
   filterBrainstormSessionTranscript,
   filterRecommendationForMode,
@@ -28,6 +28,9 @@ import { companyStateService } from "./company-state.js";
 import { parseRoomRecommendation } from "./conference-room-recommendations.js";
 import { tryAcquireConferenceRoomStreamSlot } from "./conference-room-stream-limits.js";
 import { registerConferenceRoomStreamAbort } from "./conference-room-stream-abort.js";
+import { agentInstructionsService } from "./agent-instructions.js";
+import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js";
+import { logger } from "../middleware/logger.js";
 
 type ConferenceRoomService = ReturnType<typeof conferenceRoomService>;
 
@@ -133,6 +136,34 @@ export async function runFacilitatorHandoffStream(input: {
     ? formatKnowledgeContextForPrompt(knowledgeResult)
     : undefined;
 
+  const ceoAgentRow = await input.db
+    .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })
+    .from(agents)
+    .where(eq(agents.id, input.ceoAgentId))
+    .then((rows) => rows[0] ?? null);
+  let instructionExcerpt: string | null = null;
+  if (ceoAgentRow) {
+    try {
+      const instructions = agentInstructionsService();
+      // Live chat intentionally consumes the conversational persona
+      // (SOUL.md), not the entry file (AGENTS.md, background-task
+      // operating instructions). If persona composition expands later
+      // (Company Supplement, Playbooks), this is the composition point.
+      const entry = await instructions.readFile(ceoAgentRow, "SOUL.md");
+      instructionExcerpt = truncateInstructionExcerpt(entry.content);
+    } catch (error) {
+      // Chat must not break if the persona file is missing, but this must
+      // not fail silently either: the acceptance bar for this change is
+      // "the facilitator's SOUL.md reached the prompt," not just "chat
+      // still works."
+      logger.warn(
+        { agentId: ceoAgentRow.id, companyId: ceoAgentRow.companyId, error },
+        "Unable to load facilitator SOUL.md; continuing without agent persona",
+      );
+      instructionExcerpt = null;
+    }
+  }
+
   const abortController = new AbortController();
   const unregisterStreamAbort = registerConferenceRoomStreamAbort(input.roomId, abortController);
   const abortOnParent = () => abortController.abort();
@@ -161,6 +192,7 @@ export async function runFacilitatorHandoffStream(input: {
           conversationMode,
           modeObjective,
           respondingToAdvisorHandoff: true,
+          instructionExcerpt,
         },
       ),
       messages: llmMessages,

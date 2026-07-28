@@ -9,6 +9,7 @@ import {
   decisionTimelineEvents,
   proposalApprovals,
   proposals,
+  projectCompanyGrants,
   roomMembers,
   roomMessages,
   roomParticipants,
@@ -299,6 +300,114 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     return true;
   }
 
+  async function getActiveProjectGrantForUser(projectId: string, userId: string) {
+    return db
+      .select()
+      .from(projectCompanyGrants)
+      .where(
+        and(
+          eq(projectCompanyGrants.projectId, projectId),
+          eq(projectCompanyGrants.userId, userId),
+          eq(projectCompanyGrants.status, "active"),
+        ),
+      )
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+  }
+
+  async function hasGrantProjectRoomAccess(
+    room: typeof rooms.$inferSelect,
+    actor: ActorContext,
+  ): Promise<boolean> {
+    if (!room.projectId || !actor.userId) return false;
+    const grant = await getActiveProjectGrantForUser(room.projectId, actor.userId);
+    return grant != null;
+  }
+
+  async function listActiveGrantProjectIds(companyId: string, userId: string | null): Promise<string[]> {
+    if (!userId) return [];
+
+    const asGrantee = await db
+      .select({ projectId: projectCompanyGrants.projectId })
+      .from(projectCompanyGrants)
+      .where(
+        and(
+          eq(projectCompanyGrants.grantedToCompanyId, companyId),
+          eq(projectCompanyGrants.userId, userId),
+          eq(projectCompanyGrants.status, "active"),
+        ),
+      );
+
+    const ownedProjects = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.companyId, companyId));
+    const ownedIds = ownedProjects.map((project) => project.id);
+
+    let asOwner: Array<{ projectId: string }> = [];
+    if (ownedIds.length > 0) {
+      asOwner = await db
+        .select({ projectId: projectCompanyGrants.projectId })
+        .from(projectCompanyGrants)
+        .where(
+          and(
+            inArray(projectCompanyGrants.projectId, ownedIds),
+            eq(projectCompanyGrants.status, "active"),
+          ),
+        );
+    }
+
+    return [...new Set([...asGrantee, ...asOwner].map((row) => row.projectId))];
+  }
+
+  async function ensureProjectRoom(projectId: string, actor: ActorContext) {
+    const project = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (!project) throw notFound("Project not found");
+
+    const existing = await db
+      .select()
+      .from(rooms)
+      .where(and(eq(rooms.projectId, projectId), eq(rooms.status, "active")))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (existing) {
+      await ensureCeoParticipant(existing, actor);
+      return existing;
+    }
+
+    const title = project.name.trim() || "Shared project";
+    const [room] = await db
+      .insert(rooms)
+      .values({
+        companyId: project.companyId,
+        projectId,
+        title,
+        kind: "project_shared",
+        status: "active",
+        createdByUserId: actor.userId,
+      })
+      .returning();
+
+    await ensureCeoParticipant(room, actor);
+
+    await logActivity(db, {
+      companyId: project.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      action: "room.created",
+      entityType: "room",
+      entityId: room.id,
+      details: { title: room.title, projectId, projectShared: true },
+    });
+
+    return room;
+  }
+
   async function assertRoomAccess(roomId: string, actor: ActorContext) {
     const room = await getRoomOrThrow(roomId);
     if (actor.isLocalImplicit) return room;
@@ -306,6 +415,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     const member = await getActiveRoomMember(roomId, actor.userId);
     if (!member) {
       if (isOwnerOrAdmin(actor) || (await tryAutoJoinDefaultRoomMember(room, actor))) {
+        return room;
+      }
+      if (await hasGrantProjectRoomAccess(room, actor)) {
         return room;
       }
       throw forbidden("Room membership required");
@@ -1145,7 +1257,13 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       let existing = await db
         .select()
         .from(rooms)
-        .where(and(eq(rooms.companyId, companyId), eq(rooms.status, "active")))
+        .where(
+          and(
+            eq(rooms.companyId, companyId),
+            eq(rooms.status, "active"),
+            isNull(rooms.projectId),
+          ),
+        )
         .orderBy(asc(rooms.createdAt));
 
       if (existing.length === 0) {
@@ -1158,7 +1276,22 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         }
       }
 
-      return existing;
+      const grantProjectIds = await listActiveGrantProjectIds(companyId, actor.userId);
+      const projectRooms: typeof existing = [];
+      for (const projectId of grantProjectIds) {
+        projectRooms.push(await ensureProjectRoom(projectId, actor));
+      }
+
+      const byId = new Map<string, (typeof existing)[number]>();
+      for (const room of [...existing, ...projectRooms]) {
+        byId.set(room.id, room);
+      }
+      return [...byId.values()].sort((a, b) => {
+        const aDefault = a.projectId == null ? 0 : 1;
+        const bDefault = b.projectId == null ? 0 : 1;
+        if (aDefault !== bDefault) return aDefault - bDefault;
+        return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+      });
     },
 
     getRoom: async (roomId: string, actor: ActorContext) => {
@@ -2311,6 +2444,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       );
       return room;
     },
+
+    ensureProjectRoom,
   };
 
   async function thisCreateDefaultRoom(companyId: string, actor: ActorContext) {
@@ -2475,4 +2610,34 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
 
     return decision;
   }
+}
+
+export type ProjectRoomBackfillStats = {
+  projectsScanned: number;
+  roomsCreated: number;
+};
+
+/** Ensure a grant-linked project room exists for every active project_company_grants row. */
+export async function backfillProjectRoomsFromGrants(db: Db): Promise<ProjectRoomBackfillStats> {
+  const svc = conferenceRoomService(db);
+  const activeRows = await db
+    .select({ projectId: projectCompanyGrants.projectId })
+    .from(projectCompanyGrants)
+    .where(eq(projectCompanyGrants.status, "active"));
+  const activeProjectIds = [...new Set(activeRows.map((row) => row.projectId))];
+
+  let roomsCreated = 0;
+  for (const projectId of activeProjectIds) {
+    const existing = await db
+      .select({ id: rooms.id })
+      .from(rooms)
+      .where(and(eq(rooms.projectId, projectId), eq(rooms.status, "active")))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (existing) continue;
+    await svc.ensureProjectRoom(projectId, SYSTEM_ROOM_ACTOR);
+    roomsCreated += 1;
+  }
+
+  return { projectsScanned: activeProjectIds.length, roomsCreated };
 }

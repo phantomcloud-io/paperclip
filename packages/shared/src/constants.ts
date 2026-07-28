@@ -1092,6 +1092,8 @@ export type PluginCategory = (typeof PLUGIN_CATEGORIES)[number];
 export const PLUGIN_CAPABILITIES = [
   // Data Read
   "companies.read",
+  /** Create one personal company for an authenticated board user (Proxy onboarding). */
+  "companies.bootstrap",
   "projects.read",
   "project.workspaces.read",
   "execution.workspaces.read",

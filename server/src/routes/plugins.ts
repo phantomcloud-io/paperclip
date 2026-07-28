@@ -1734,12 +1734,15 @@ export function pluginRoutes(
     try {
       assertScopedApiAuth(req, match.route);
       const companyId = await resolveScopedApiCompanyId(match.route, match.params, req);
-      if (!companyId) {
-        res.status(400).json({ error: "Unable to resolve company for plugin API route" });
-        return;
+      // Pre-company routes (e.g. Proxy companies.bootstrap) omit companyResolution.
+      if (match.route.companyResolution) {
+        if (!companyId) {
+          res.status(400).json({ error: "Unable to resolve company for plugin API route" });
+          return;
+        }
+        assertCompanyAccess(req, companyId);
+        await enforceScopedApiCheckout(req, match.route, match.params, companyId);
       }
-      assertCompanyAccess(req, companyId);
-      await enforceScopedApiCheckout(req, match.route, match.params, companyId);
       if (req.method !== "GET" && req.headers["content-type"] && !req.is("application/json")) {
         res.status(415).json({ error: "Plugin API routes accept JSON requests only" });
         return;
@@ -1766,7 +1769,7 @@ export function pluginRoutes(
           userId: actor.actorType === "user" ? actor.actorId : null,
           runId: actor.runId,
         },
-        companyId,
+        companyId: companyId ?? "",
         headers: sanitizePluginRequestHeaders(req),
       };
 

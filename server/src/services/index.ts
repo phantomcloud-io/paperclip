@@ -15,6 +15,8 @@ export {
   refreshIssueContinuationSummary,
 } from "./issue-continuation-summary.js";
 export { projectService } from "./projects.js";
+export { projectCompanyGrantService } from "./project-company-grants.js";
+export { browserSessionService } from "./browser-sessions.js";
 export {
   clampIssueListLimit,
   ISSUE_LIST_DEFAULT_LIMIT,
@@ -115,7 +117,11 @@ export type {
 } from "./authorization.js";
 export { boardAuthService } from "./board-auth.js";
 export { instanceSettingsService } from "./instance-settings.js";
-export { conferenceRoomService } from "./conference-rooms.js";
+export {
+  backfillProjectRoomsFromGrants,
+  conferenceRoomService,
+  type ProjectRoomBackfillStats,
+} from "./conference-rooms.js";
 export { companyIntegrationService } from "./company-integrations.js";
 export { modelProviderService } from "./model-providers.js";
 export type { CompanyIntegrationActor } from "./company-integrations.js";

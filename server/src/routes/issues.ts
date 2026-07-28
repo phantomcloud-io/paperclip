@@ -8351,7 +8351,11 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    await assertCompanyAccessOrProjectGrant(req, issue);
+    // Looks like a read but isn't one: this handler expires superseded
+    // confirmations (a real DB write) and logs an activity entry attributed
+    // to the actor as a side effect of listing. A read-only project grant
+    // must never reach this -- plain membership only.
+    assertCompanyAccess(req, issue.companyId);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const actor = getActorInfo(req);
     const interactionSvc = issueThreadInteractionService(db);

@@ -19,6 +19,8 @@ import { teamsCatalogRoutes } from "./routes/teams-catalog.js";
 import { agentRoutes } from "./routes/agents.js";
 import { qaBoardSessionBridgeRoutes } from "./routes/qa-board-session-bridge.js";
 import { projectRoutes } from "./routes/projects.js";
+import { projectCompanyGrantRoutes } from "./routes/project-company-grants.js";
+import { browserSessionRoutes } from "./routes/browser-sessions.js";
 import { issueRoutes } from "./routes/issues.js";
 import { issueTreeControlRoutes } from "./routes/issue-tree-control.js";
 import { fileResourceRoutes } from "./routes/file-resources.js";
@@ -249,6 +251,8 @@ export async function createApp(
   api.use(qaBoardSessionBridgeRoutes(db));
   api.use(assetRoutes(db, opts.storageService));
   api.use(projectRoutes(db));
+  api.use(projectCompanyGrantRoutes(db));
+  api.use(browserSessionRoutes(db));
   api.use(issueRoutes(db, opts.storageService, {
     feedbackExportService: opts.feedbackExportService,
     pluginWorkerManager: workerManager,

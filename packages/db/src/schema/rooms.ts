@@ -10,6 +10,7 @@ import {
 import { companies } from "./companies.js";
 import { issues } from "./issues.js";
 import { agents } from "./agents.js";
+import { projects } from "./projects.js";
 
 export const rooms = pgTable(
   "rooms",
@@ -18,6 +19,7 @@ export const rooms = pgTable(
     companyId: uuid("company_id")
       .notNull()
       .references(() => companies.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     kind: text("kind").notNull().default("conference"),
     status: text("status").notNull().default("active"),
@@ -33,6 +35,8 @@ export const rooms = pgTable(
   (table) => ({
     companyStatusIdx: index("rooms_company_status_idx").on(table.companyId, table.status),
     companyKindIdx: index("rooms_company_kind_idx").on(table.companyId, table.kind),
+    projectIdIdx: index("rooms_project_id_idx").on(table.projectId),
+    projectIdUq: uniqueIndex("rooms_project_id_uq").on(table.projectId),
   }),
 );
 

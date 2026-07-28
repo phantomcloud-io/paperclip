@@ -1,0 +1,194 @@
+/**
+ * Browser session grant-store — Proxy Connected Accounts / Access Browser V1.
+ */
+
+import { Router, type Request } from "express";
+import type { Db } from "@paperclipai/db";
+import { badRequest } from "../errors.js";
+import { logActivity } from "../services/index.js";
+import { browserSessionService } from "../services/browser-sessions.js";
+import { browserSessionViewerService } from "../services/browser-session-viewer.js";
+import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
+
+export function browserSessionRoutes(db: Db) {
+  const router = Router();
+  const svc = browserSessionService(db);
+  const viewerSvc = browserSessionViewerService(db);
+
+  function actorUserId(req: Request): string | null {
+    if (req.actor.type === "board" && typeof req.actor.userId === "string") {
+      return req.actor.userId;
+    }
+    return null;
+  }
+
+  /** List active/revoking sessions for a company — membership required. */
+  router.get("/browser-sessions", async (req, res) => {
+    assertBoard(req);
+    const companyId =
+      typeof req.query.companyId === "string" ? req.query.companyId.trim() : "";
+    if (!companyId) throw badRequest("companyId is required");
+    assertCompanyAccess(req, companyId);
+
+    const profileId =
+      typeof req.query.profileId === "string" ? req.query.profileId.trim() : undefined;
+    const host = typeof req.query.host === "string" ? req.query.host.trim() : undefined;
+    const siteLabel =
+      typeof req.query.siteLabel === "string" ? req.query.siteLabel.trim() : undefined;
+    const siteBindingId =
+      typeof req.query.siteBindingId === "string" ? req.query.siteBindingId.trim() : undefined;
+
+    if (profileId || host || siteLabel || siteBindingId) {
+      const hit = await svc.findBySite({
+        companyId,
+        profileId,
+        host,
+        siteLabel,
+        siteBindingIds: siteBindingId ? [siteBindingId] : undefined,
+      });
+      res.json(hit ? [hit] : []);
+      return;
+    }
+
+    res.json(await svc.listForCompany(companyId));
+  });
+
+  /** v1 byte-relay placeholder — register before /:sessionId to avoid path shadowing. */
+  router.get("/browser-sessions/viewer/:relayToken/stream", async (req, res) => {
+    assertBoard(req);
+    const relayToken = req.params.relayToken as string;
+    const { status, body } = viewerSvc.viewerStreamUnavailable(relayToken);
+    res.status(status).json(body);
+  });
+
+  router.get("/browser-sessions/:sessionId", async (req, res) => {
+    assertBoard(req);
+    const row = await svc.getOrThrow(req.params.sessionId as string);
+    assertCompanyAccess(req, row.companyId);
+    if (row.status === "revoked") {
+      res.status(404).json({ error: "Browser session not found" });
+      return;
+    }
+    res.json(svc.toDto(row));
+  });
+
+  /** Upsert after Access Browser sign-in or grant accept. */
+  router.post("/browser-sessions", async (req, res) => {
+    assertBoard(req);
+    const body = req.body ?? {};
+    const companyId = typeof body.companyId === "string" ? body.companyId.trim() : "";
+    const profileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
+    const siteLabel = typeof body.siteLabel === "string" ? body.siteLabel.trim() : "";
+    const host = typeof body.host === "string" ? body.host.trim() : "";
+    const siteBindingIds = Array.isArray(body.siteBindingIds)
+      ? body.siteBindingIds.filter((s: unknown) => typeof s === "string")
+      : [];
+    if (!companyId || !profileId || !siteLabel || !host || siteBindingIds.length === 0) {
+      throw badRequest("companyId, profileId, siteLabel, host, and siteBindingIds are required");
+    }
+    assertCompanyAccess(req, companyId);
+
+    const userId = actorUserId(req);
+    if (!userId) throw badRequest("Board user required");
+
+    const session = await svc.upsert({
+      id: typeof body.id === "string" ? body.id.trim() : undefined,
+      companyId,
+      userId,
+      profileId,
+      siteBindingIds,
+      siteLabel,
+      host,
+      contextLabel: typeof body.contextLabel === "string" ? body.contextLabel.trim() : null,
+      expiresAt:
+        typeof body.expiresAt === "string" && body.expiresAt.trim()
+          ? new Date(body.expiresAt)
+          : undefined,
+    });
+
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      action: "browser_session.upserted",
+      entityType: "browser_session",
+      entityId: session.id,
+      details: { siteLabel: session.siteLabel, host: session.host, profileId: session.profileId },
+    });
+
+    res.status(201).json(session);
+  });
+
+  router.post("/browser-sessions/:sessionId/revoke", async (req, res) => {
+    assertBoard(req);
+    const existing = await svc.getOrThrow(req.params.sessionId as string);
+    assertCompanyAccess(req, existing.companyId);
+
+    const session = await svc.revokeSession({
+      sessionId: existing.id,
+      companyId: existing.companyId,
+    });
+
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId: existing.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      action: "browser_session.revoked",
+      entityType: "browser_session",
+      entityId: session.id,
+      details: { siteLabel: session.siteLabel, host: session.host },
+    });
+
+    res.json(session);
+  });
+
+  /**
+   * Mint Access Browser viewer — Phantom gateway server-side; returns Paperclip-origin
+   * streamUrl or null with an honest reason when pixels are not ready yet.
+   */
+  router.post("/browser-sessions/:sessionId/viewer", async (req, res) => {
+    assertBoard(req);
+    const body = req.body ?? {};
+    const companyId = typeof body.companyId === "string" ? body.companyId.trim() : "";
+    if (!companyId) throw badRequest("companyId is required");
+    assertCompanyAccess(req, companyId);
+
+    const sessionId = req.params.sessionId as string;
+    const publicBaseUrl =
+      typeof body.publicBaseUrl === "string" ? body.publicBaseUrl.trim() : undefined;
+
+    const result = await viewerSvc.mintViewer({ sessionId, companyId, publicBaseUrl });
+    res.json(result);
+  });
+
+  router.post("/browser-sessions/revoke-profile", async (req, res) => {
+    assertBoard(req);
+    const body = req.body ?? {};
+    const companyId = typeof body.companyId === "string" ? body.companyId.trim() : "";
+    const profileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
+    if (!companyId || !profileId) throw badRequest("companyId and profileId are required");
+    assertCompanyAccess(req, companyId);
+
+    const result = await svc.revokeProfile({ companyId, profileId });
+
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      action: "browser_session.profile_revoked",
+      entityType: "browser_session",
+      entityId: profileId,
+      details: { profileId, revokedCount: result.revokedCount },
+    });
+
+    res.json(result);
+  });
+
+  return router;
+}

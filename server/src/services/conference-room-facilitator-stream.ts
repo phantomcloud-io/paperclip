@@ -61,7 +61,7 @@ export function loadConferenceRoomFacilitatorSkill(): string {
   if (conferenceRoomFacilitatorSkillCache) return conferenceRoomFacilitatorSkillCache;
   conferenceRoomFacilitatorSkillCache = [
     "You are the CEO facilitator in the company Conference Room — a live governance space for humans and seated domain advisors.",
-    "Be conversational, strategic, and concise. Answer in the room transcript; never redirect humans to Board Chat for work you can dispatch here.",
+    "Answer in the room transcript; never redirect humans to Board Chat for work you can dispatch here.",
     "",
     "Conference Room dispatch (no shell, curl, or API tools in this chat):",
     "- New work: append ONE %%RECOMMENDATION%% task block; the human Accept button creates the issue and wakes the assignee.",
@@ -88,6 +88,14 @@ export type FacilitatorPromptOptions = {
   respondingToAdvisorHandoff?: boolean;
   /** Completed task the human asked to summarize back into the room. */
   completedIssueContext?: string;
+  /**
+   * The facilitator agent's SOUL.md excerpt (conversational identity), read
+   * live per request the same way seated advisors already read their own
+   * instruction bundle. Null/absent when no persona file is materialized for
+   * this agent yet, in which case the facilitator falls back to the
+   * mechanical skill text alone rather than any generic persona.
+   */
+  instructionExcerpt?: string | null;
 };
 
 function buildModePolicyLines(opts: FacilitatorPromptOptions): string[] {
@@ -153,6 +161,13 @@ export function buildFacilitatorSystemPrompt(
   const isBrainstorm = mode === "brainstorm" || opts.endingBrainstorm;
 
   const parts = [
+    ...(opts.instructionExcerpt?.trim()
+      ? [
+          "The following agent persona is authoritative for tone, voice, and conversational behavior:",
+          opts.instructionExcerpt.trim(),
+          "",
+        ]
+      : []),
     loadConferenceRoomFacilitatorSkill(),
     "",
     "Conference Room context:",

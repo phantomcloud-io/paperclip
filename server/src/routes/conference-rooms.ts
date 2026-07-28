@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, and } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { authUsers, decisions, proposals, rooms, agents, roomMessages } from "@paperclipai/db";
+import { authUsers, decisions, proposals, rooms, agents, roomMessages, projectCompanyGrants } from "@paperclipai/db";
 import {
   assignDecisionSchema,
   createAgentRoomMessageSchema,
@@ -71,7 +71,7 @@ import { instanceSettingsService } from "../services/instance-settings.js";
 import { subscribeRoomLiveEvents } from "../services/room-live-events.js";
 import { joinRoomPresence, leaveRoomPresence, listRoomPresence } from "../services/room-presence.js";
 import { assertBoard, assertBoardOrAgent, assertCompanyAccess, getActorInfo } from "./authz.js";
-import { notFound } from "../errors.js";
+import { forbidden, notFound } from "../errors.js";
 import type { Response } from "express";
 import type { StorageService } from "../storage/types.js";
 import { assetService, companyService, logActivity } from "../services/index.js";
@@ -187,6 +187,59 @@ function resolveBoardActor(req: Parameters<typeof getActorInfo>[0], companyId: s
   };
 }
 
+type RoomRow = typeof rooms.$inferSelect;
+
+async function resolveBoardActorForRoom(
+  req: Parameters<typeof getActorInfo>[0],
+  room: Pick<RoomRow, "companyId" | "projectId">,
+  db: Db,
+) {
+  assertBoard(req);
+  try {
+    assertCompanyAccess(req, room.companyId);
+    return resolveBoardActor(req, room.companyId);
+  } catch (companyErr) {
+    if (!room.projectId) throw companyErr;
+    const userId =
+      req.actor.type === "board" && typeof req.actor.userId === "string"
+        ? req.actor.userId
+        : null;
+    if (!userId) throw forbidden("Board user required");
+
+    const grant = await db
+      .select()
+      .from(projectCompanyGrants)
+      .where(
+        and(
+          eq(projectCompanyGrants.projectId, room.projectId),
+          eq(projectCompanyGrants.userId, userId),
+          eq(projectCompanyGrants.status, "active"),
+        ),
+      )
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (!grant) throw companyErr;
+
+    const companyIds = req.actor.type === "board" ? (req.actor.companyIds ?? []) : [];
+    if (!companyIds.includes(grant.grantedToCompanyId)) {
+      throw forbidden("User does not have access to this project room");
+    }
+
+    const memberships =
+      req.actor.type === "board" ? (req.actor.memberships ?? []) : null;
+    const membership = memberships?.find((item) => item.companyId === grant.grantedToCompanyId) ?? null;
+
+    return {
+      actorType: "user" as const,
+      actorId: userId,
+      userId,
+      agentId: null,
+      membershipRole: membership?.membershipRole ?? null,
+      isLocalImplicit: req.actor.type === "board" && req.actor.source === "local_implicit",
+    };
+  }
+}
+
 async function assertMultiplayerEnabled(db: Db, res: Response): Promise<boolean> {
   const experimental = await instanceSettingsService(db).getExperimental();
   if (experimental.enableConferenceRoomMultiplayer !== true) {
@@ -272,7 +325,7 @@ export function conferenceRoomRoutes(
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const detail = await service.getRoom(roomId, actor);
     res.json(detail);
   });
@@ -282,7 +335,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const body = updateRoomModeSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     res.json(await service.updateRoomMode(roomId, body, actor));
   });
 
@@ -290,7 +343,7 @@ export function conferenceRoomRoutes(
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     res.json(await service.forceStopBrainstorm(roomId, actor));
   });
 
@@ -299,7 +352,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const body = updateRoomSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     res.json(await service.updateRoom(roomId, body, actor));
   });
 
@@ -308,7 +361,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const body = inviteRoomMemberSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const member = await service.inviteMember(roomId, body, actor);
     res.status(201).json(member);
   });
@@ -318,7 +371,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const userId = req.params.userId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const member = await service.removeMember(roomId, userId, actor);
     res.json(member);
   });
@@ -328,7 +381,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const body = inviteRoomAdvisorSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const participant = await service.inviteAdvisor(roomId, body, actor);
     res.status(201).json(participant);
   });
@@ -338,7 +391,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const agentId = req.params.agentId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const participant = await service.removeAdvisor(roomId, agentId, actor);
     res.json(participant);
   });
@@ -347,7 +400,7 @@ export function conferenceRoomRoutes(
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const advisors = await service.listSeatedAdvisors(roomId, actor);
     res.json(advisors);
   });
@@ -356,7 +409,7 @@ export function conferenceRoomRoutes(
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const limit = req.query.limit ? Number(req.query.limit) : 100;
     const messages = await service.listMessages(roomId, actor, Number.isFinite(limit) ? limit : 100);
     res.json(messages);
@@ -367,7 +420,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const body = createRoomMessageSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const message = await service.postMessage(roomId, body, actor);
     res.status(201).json(message);
   });
@@ -380,7 +433,7 @@ export function conferenceRoomRoutes(
     }
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     await service.getRoom(roomId, actor);
 
     const company = await companiesSvc.getById(room.companyId);
@@ -463,7 +516,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const streamBody = facilitatorStreamRequestSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const endingBrainstorm = streamBody.endBrainstorm === true;
     const retryUserMessageId = streamBody.retryUserMessageId;
     const replyToAgentMessageId = streamBody.replyToAgentMessageId;
@@ -740,7 +793,7 @@ export function conferenceRoomRoutes(
 
     const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
     const ceoAgentRow = await db
-      .select({ name: agents.name })
+      .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })
       .from(agents)
       .where(eq(agents.id, ceoAgentId))
       .then((rows) => rows[0] ?? null);
@@ -875,6 +928,29 @@ export function conferenceRoomRoutes(
       }
     };
 
+    let instructionExcerpt: string | null = null;
+    if (ceoAgentRow) {
+      try {
+        const instructions = agentInstructionsService();
+        // Live chat intentionally consumes the conversational persona
+        // (SOUL.md), not the entry file (AGENTS.md, background-task
+        // operating instructions). If persona composition expands later
+        // (Company Supplement, Playbooks), this is the composition point.
+        const entry = await instructions.readFile(ceoAgentRow, "SOUL.md");
+        instructionExcerpt = truncateInstructionExcerpt(entry.content);
+      } catch (error) {
+        // Chat must not break if the persona file is missing, but this must
+        // not fail silently either: the acceptance bar for this change is
+        // "the facilitator's SOUL.md reached the prompt," not just "chat
+        // still works."
+        logger.warn(
+          { agentId: ceoAgentRow.id, companyId: ceoAgentRow.companyId, error },
+          "Unable to load facilitator SOUL.md; continuing without agent persona",
+        );
+        instructionExcerpt = null;
+      }
+    }
+
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
       companyStateMarkdown,
@@ -888,6 +964,7 @@ export function conferenceRoomRoutes(
         facilitatingSeatedAdvisors,
         respondingToAdvisorHandoff,
         completedIssueContext,
+        instructionExcerpt,
       },
     );
     try {
@@ -938,7 +1015,7 @@ export function conferenceRoomRoutes(
     const agentId = req.params.agentId as string;
     const body = advisorStreamRequestSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
 
     await service.assertActiveAdvisorParticipant(roomId, agentId, actor);
 
@@ -1210,7 +1287,7 @@ export function conferenceRoomRoutes(
     const messageId = req.params.messageId as string;
     const body = acceptRoomRecommendationSchema.parse(req.body ?? {});
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const result = await service.acceptRoomRecommendation(roomId, messageId, body, actor);
     res.json(result);
   });
@@ -1220,7 +1297,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const messageId = req.params.messageId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const result = await service.dismissRoomRecommendation(roomId, messageId, actor);
     res.json(result);
   });
@@ -1232,7 +1309,7 @@ export function conferenceRoomRoutes(
       const roomId = req.params.roomId as string;
       const messageId = req.params.messageId as string;
       const room = await loadRoom(db, roomId);
-      const actor = resolveBoardActor(req, room.companyId);
+      const actor = await resolveBoardActorForRoom(req, room, db);
       const result = await service.dismissCompletionSummaryPrompt(roomId, messageId, actor);
       res.json(result);
     },
@@ -1252,7 +1329,7 @@ export function conferenceRoomRoutes(
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     await service.getRoom(roomId, actor);
 
     const connectionId = randomUUID();
@@ -1307,7 +1384,7 @@ export function conferenceRoomRoutes(
     if (!(await assertMultiplayerEnabled(db, res))) return;
     const roomId = req.params.roomId as string;
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const result = await service.listRoomProposals(roomId, actor);
     res.json(result);
   });
@@ -1317,7 +1394,7 @@ export function conferenceRoomRoutes(
     const roomId = req.params.roomId as string;
     const body = createProposalSchema.parse(req.body);
     const room = await loadRoom(db, roomId);
-    const actor = resolveBoardActor(req, room.companyId);
+    const actor = await resolveBoardActorForRoom(req, room, db);
     const proposal = await service.createProposal(roomId, body, actor);
     res.status(201).json(proposal);
   });

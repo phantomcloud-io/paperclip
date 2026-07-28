@@ -1,0 +1,199 @@
+import { randomUUID } from "node:crypto";
+import express from "express";
+import request from "supertest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { activityLog, browserSessions, companies, companyMemberships, createDb } from "@paperclipai/db";
+import {
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
+} from "./helpers/embedded-postgres.js";
+
+vi.setConfig({ testTimeout: 20_000 });
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+type Db = ReturnType<typeof createDb>;
+
+function boardActor(input: { userId: string; companyIds: string[] }): Express.Request["actor"] {
+  return {
+    type: "board",
+    userId: input.userId,
+    companyIds: input.companyIds,
+    source: "session",
+    isInstanceAdmin: false,
+    memberships: input.companyIds.map((companyId) => ({
+      companyId,
+      status: "active",
+      membershipRole: "owner",
+    })),
+  };
+}
+
+async function createApp(db: Db, actor: Express.Request["actor"]) {
+  const { browserSessionRoutes } = await import("../routes/browser-sessions.js");
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.actor = actor;
+    next();
+  });
+  app.use("/api", browserSessionRoutes(db));
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(err.status ?? 500).json({ error: err.message ?? "Internal server error" });
+  });
+  return app;
+}
+
+async function seedCompany(db: Db, label: string) {
+  return db
+    .insert(companies)
+    .values({
+      name: `Browser Session ${label}`,
+      issuePrefix: `BS${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+    })
+    .returning()
+    .then((rows) => rows[0]!);
+}
+
+async function seedMembership(db: Db, companyId: string, userId: string) {
+  await db.insert(companyMemberships).values({
+    companyId,
+    principalType: "user",
+    principalId: userId,
+    status: "active",
+    membershipRole: "owner",
+  });
+}
+
+describeEmbeddedPostgres("browser session grant-store routes", () => {
+  let db!: Db;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-browser-sessions-");
+    db = createDb(tempDb.connectionString);
+  }, 20_000);
+
+  afterEach(async () => {
+    await db.delete(browserSessions);
+    await db.delete(companyMemberships);
+    await db.delete(activityLog);
+    await db.delete(companies);
+  });
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  it("lists, upserts, revokes, and blocks cross-company access", async () => {
+    const companyA = await seedCompany(db, "A");
+    const companyB = await seedCompany(db, "B");
+    const userA = `user-${randomUUID()}`;
+    const userB = `user-${randomUUID()}`;
+    await seedMembership(db, companyA.id, userA);
+    await seedMembership(db, companyB.id, userB);
+
+    const appA = await createApp(db, boardActor({ userId: userA, companyIds: [companyA.id] }));
+    const appB = await createApp(db, boardActor({ userId: userB, companyIds: [companyB.id] }));
+
+    const createRes = await request(appA).post("/api/browser-sessions").send({
+      companyId: companyA.id,
+      profileId: "profile-demo",
+      siteBindingIds: ["site-legalzoom"],
+      siteLabel: "LegalZoom",
+      host: "legalzoom.com",
+      contextLabel: "LLC formation",
+    });
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.siteLabel).toBe("LegalZoom");
+    const sessionId = createRes.body.id as string;
+
+    const listRes = await request(appA).get(`/api/browser-sessions?companyId=${companyA.id}`);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body).toHaveLength(1);
+
+    const lookupRes = await request(appA).get(
+      `/api/browser-sessions?companyId=${companyA.id}&siteLabel=LegalZoom`,
+    );
+    expect(lookupRes.status).toBe(200);
+    expect(lookupRes.body[0]?.id).toBe(sessionId);
+
+    const crossList = await request(appB).get(`/api/browser-sessions?companyId=${companyA.id}`);
+    expect(crossList.status).toBe(403);
+
+    const upsertRes = await request(appA).post("/api/browser-sessions").send({
+      companyId: companyA.id,
+      profileId: "profile-demo",
+      siteBindingIds: ["site-legalzoom"],
+      siteLabel: "LegalZoom LLC",
+      host: "legalzoom.com",
+    });
+    expect(upsertRes.status).toBe(201);
+    expect(upsertRes.body.id).toBe(sessionId);
+    expect(upsertRes.body.siteLabel).toBe("LegalZoom LLC");
+
+    const revokeRes = await request(appA).post(`/api/browser-sessions/${sessionId}/revoke`);
+    expect(revokeRes.status).toBe(200);
+    expect(revokeRes.body.status).toBe("revoked");
+
+    const afterRevoke = await request(appA).get(`/api/browser-sessions?companyId=${companyA.id}`);
+    expect(afterRevoke.body).toEqual([]);
+  });
+
+  it("mints viewer with null streamUrl when Phantom is not configured", async () => {
+    const company = await seedCompany(db, "Viewer");
+    const userId = `user-${randomUUID()}`;
+    await seedMembership(db, company.id, userId);
+    const app = await createApp(db, boardActor({ userId, companyIds: [company.id] }));
+
+    const createRes = await request(app).post("/api/browser-sessions").send({
+      companyId: company.id,
+      profileId: "profile-demo",
+      siteBindingIds: ["site-delta"],
+      siteLabel: "Delta",
+      host: "delta.com",
+    });
+    expect(createRes.status).toBe(201);
+    const sessionId = createRes.body.id as string;
+
+    const viewerRes = await request(app)
+      .post(`/api/browser-sessions/${sessionId}/viewer`)
+      .send({ companyId: company.id });
+    expect(viewerRes.status).toBe(200);
+    expect(viewerRes.body.streamUrl).toBeNull();
+    expect(viewerRes.body.status).toBe("unavailable");
+    expect(typeof viewerRes.body.reason).toBe("string");
+  });
+
+  it("revoke-profile clears all sessions for a profile", async () => {
+    const company = await seedCompany(db, "Profile");
+    const userId = `user-${randomUUID()}`;
+    await seedMembership(db, company.id, userId);
+    const app = await createApp(db, boardActor({ userId, companyIds: [company.id] }));
+
+    for (const site of [
+      { label: "Delta", host: "delta.com", binding: "site-delta" },
+      { label: "Notion", host: "notion.so", binding: "site-notion" },
+    ]) {
+      const res = await request(app).post("/api/browser-sessions").send({
+        companyId: company.id,
+        profileId: "profile-demo",
+        siteBindingIds: [site.binding],
+        siteLabel: site.label,
+        host: site.host,
+      });
+      expect(res.status).toBe(201);
+    }
+
+    const revokeAll = await request(app).post("/api/browser-sessions/revoke-profile").send({
+      companyId: company.id,
+      profileId: "profile-demo",
+    });
+    expect(revokeAll.status).toBe(200);
+    expect(revokeAll.body.revokedCount).toBe(2);
+
+    const list = await request(app).get(`/api/browser-sessions?companyId=${company.id}`);
+    expect(list.body).toEqual([]);
+  });
+});

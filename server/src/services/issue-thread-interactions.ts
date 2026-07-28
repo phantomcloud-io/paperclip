@@ -38,6 +38,7 @@ import {
   askUserQuestionsResultSchema,
   cancelIssueThreadInteractionSchema,
   createIssueThreadInteractionSchema,
+  deriveBrowserHydrationNotificationCategory,
   deriveDefaultIssueThreadInteractionNotificationCategory,
   rejectIssueThreadInteractionSchema,
   requestCheckboxConfirmationPayloadSchema,
@@ -133,6 +134,26 @@ function isEquivalentCreateRequest(
     && (row.createdByUserId ?? null) === (actor.userId ?? null)
     && isDeepStrictEqual(row.payload, input.payload)
   );
+}
+
+/**
+ * Governed category for new interactions. Browser-takeover confirmations
+ * escalate via deriveBrowserHydrationNotificationCategory (never client-supplied).
+ */
+function resolveNotificationCategoryForCreate(
+  input: CreateIssueThreadInteraction,
+): IssueThreadInteractionNotificationCategory {
+  if (input.kind === "request_confirmation") {
+    const payload = input.payload;
+    if (
+      payload.actionType === "browser_takeover"
+      && payload.hydrationReason
+      && payload.riskTier
+    ) {
+      return deriveBrowserHydrationNotificationCategory(payload.hydrationReason, payload.riskTier);
+    }
+  }
+  return deriveDefaultIssueThreadInteractionNotificationCategory(input.kind);
 }
 
 function hydrateInteraction(
@@ -1074,6 +1095,10 @@ export function issueThreadInteractionService(db: Db) {
         });
       }
 
+      const notificationCategory = resolveNotificationCategoryForCreate(data);
+      const notificationUrgency =
+        notificationCategory === "security_sensitive" ? "time_sensitive" : "normal";
+
       let created: IssueThreadInteractionRow;
       try {
         [created] = await db
@@ -1089,8 +1114,8 @@ export function issueThreadInteractionService(db: Db) {
             sourceRunId: data.sourceRunId ?? null,
             title: data.title ?? null,
             summary: data.summary ?? null,
-            notificationCategory: deriveDefaultIssueThreadInteractionNotificationCategory(data.kind),
-            notificationUrgency: "normal",
+            notificationCategory,
+            notificationUrgency,
             createdByAgentId: actor.agentId ?? null,
             createdByUserId: actor.userId ?? null,
             payload: data.payload,

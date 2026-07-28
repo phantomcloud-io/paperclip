@@ -588,6 +588,9 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             metadata: entry.metadata,
           });
         },
+        async list(query) {
+          return callHost("activity.list", query);
+        },
       },
 
       state: {
@@ -745,6 +748,15 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
 
         async get(companyId: string) {
           return callHost("companies.get", { companyId });
+        },
+
+        async bootstrap(input) {
+          return callHost("companies.bootstrap", {
+            name: input.name,
+            budgetMonthlyCents: input.budgetMonthlyCents,
+            ownerPrincipalId: input.ownerPrincipalId,
+            actorUserId: input.actorUserId,
+          });
         },
       },
 

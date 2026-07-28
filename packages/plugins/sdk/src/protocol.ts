@@ -54,6 +54,7 @@ export type { PluginLauncherRenderContextSnapshot } from "@paperclipai/shared";
 
 import type {
   PluginEvent,
+  ActivityLogEntry,
   PluginIssueCheckoutOwnership,
   PluginIssueOrchestrationSummary,
   PluginIssueRelationSummary,
@@ -1090,6 +1091,15 @@ export interface WorkerToHostMethods {
     },
     result: void,
   ];
+  "activity.list": [
+    params: {
+      companyId: string;
+      entityType?: string;
+      entityId?: string;
+      limit?: number;
+    },
+    result: ActivityLogEntry[],
+  ];
 
   // Metrics
   "metrics.write": [
@@ -1121,7 +1131,7 @@ export interface WorkerToHostMethods {
     result: void,
   ];
 
-  // Companies (read)
+  // Companies (read + bootstrap)
   "companies.list": [
     params: { limit?: number; offset?: number },
     result: Company[],
@@ -1129,6 +1139,15 @@ export interface WorkerToHostMethods {
   "companies.get": [
     params: { companyId: string },
     result: Company | null,
+  ];
+  "companies.bootstrap": [
+    params: {
+      name: string;
+      budgetMonthlyCents?: number;
+      ownerPrincipalId: string;
+      actorUserId?: string | null;
+    },
+    result: Company,
   ];
 
   // Projects (read)

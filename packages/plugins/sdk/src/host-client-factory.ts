@@ -150,7 +150,7 @@ export interface HostServices {
     resolve(params: WorkerToHostMethods["secrets.resolve"][0]): Promise<string>;
   };
 
-  /** Provides `activity.log`. */
+  /** Provides `activity.log` and `activity.list`. */
   activity: {
     log(params: {
       companyId: string;
@@ -159,6 +159,7 @@ export interface HostServices {
       entityId?: string;
       metadata?: Record<string, unknown>;
     }): Promise<void>;
+    list(params: WorkerToHostMethods["activity.list"][0]): Promise<WorkerToHostMethods["activity.list"][1]>;
   };
 
   /** Provides `metrics.write`. */
@@ -176,10 +177,11 @@ export interface HostServices {
     log(params: WorkerToHostMethods["log"][0]): Promise<void>;
   };
 
-  /** Provides `companies.list`, `companies.get`. */
+  /** Provides `companies.list`, `companies.get`, `companies.bootstrap`. */
   companies: {
     list(params: WorkerToHostMethods["companies.list"][0]): Promise<WorkerToHostMethods["companies.list"][1]>;
     get(params: WorkerToHostMethods["companies.get"][0]): Promise<WorkerToHostMethods["companies.get"][1]>;
+    bootstrap(params: WorkerToHostMethods["companies.bootstrap"][0]): Promise<WorkerToHostMethods["companies.bootstrap"][1]>;
   };
 
   /** Provides `projects.list`, `projects.get`, `projects.listWorkspaces`, `projects.getPrimaryWorkspace`, `projects.getWorkspaceForIssue`. */
@@ -393,6 +395,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
 
   // Activity
   "activity.log": "activity.log.write",
+  "activity.list": "activity.read",
 
   // Metrics
   "metrics.write": "metrics.write",
@@ -406,6 +409,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   // Companies
   "companies.list": "companies.read",
   "companies.get": "companies.read",
+  "companies.bootstrap": "companies.bootstrap",
 
   // Projects
   "projects.list": "projects.read",
@@ -709,6 +713,10 @@ export function createHostClientHandlers(
     }),
 
     // Activity
+    "activity.list": gated("activity.list", async (params) => {
+      return services.activity.list(params);
+    }),
+
     "activity.log": gated("activity.log", async (params) => {
       return services.activity.log(params);
     }),
@@ -739,6 +747,9 @@ export function createHostClientHandlers(
     }),
     "companies.get": gated("companies.get", async (params) => {
       return services.companies.get(params);
+    }),
+    "companies.bootstrap": gated("companies.bootstrap", async (params) => {
+      return services.companies.bootstrap(params);
     }),
 
     // Projects
