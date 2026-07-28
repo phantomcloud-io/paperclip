@@ -3,9 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plug } from "lucide-react";
 import { companyIntegrationsApi } from "@/api/companyIntegrations";
 import { ApiError } from "@/api/client";
-import { GitHubIntegrationCard, isGitHubIntegrationConnected } from "@/components/GitHubIntegrationCard";
+import { GitHubIntegrationCard } from "@/components/GitHubIntegrationCard";
 import { GoogleDriveIntegrationCard } from "@/components/GoogleDriveIntegrationCard";
-import { CompanyKnowledgeIntegrationCard } from "@/components/CompanyKnowledgeIntegrationCard";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useToast } from "@/context/ToastContext";
@@ -82,7 +81,6 @@ export function CompanyIntegrations() {
     integrationsQuery.data?.find((item) => item.provider === "github") ?? null;
   const googleIntegration =
     integrationsQuery.data?.find((item) => item.provider === "google") ?? null;
-  const githubConnected = isGitHubIntegrationConnected(githubIntegration);
 
   async function invalidateIntegrations() {
     if (!selectedCompanyId) return;
@@ -127,12 +125,6 @@ export function CompanyIntegrations() {
         integration={githubIntegration}
         onChanged={invalidateIntegrations}
         openAfterConnect={githubConnectedNotice}
-      />
-
-      <CompanyKnowledgeIntegrationCard
-        companyId={selectedCompanyId}
-        githubIntegration={githubIntegration}
-        githubConnected={githubConnected}
       />
 
       <GoogleDriveIntegrationCard
