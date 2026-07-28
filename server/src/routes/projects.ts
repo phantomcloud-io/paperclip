@@ -106,6 +106,33 @@ export function projectRoutes(db: Db) {
     return false;
   }
 
+  /**
+   * assertCompanyAccess is a synchronous, membership-only gate with no DB
+   * access and no notion of a project-company grant
+   * (docs/SHARED_PROJECTS.md "Phase 1" in proxy-mobile) -- a collaborator
+   * with a real, active grant on this project would otherwise be rejected
+   * here before assertProjectReadAllowed's grant-aware access.decide() call
+   * ever runs. Falls back to that same check only when the blanket
+   * membership check fails, and only for this one specific project (never a
+   * company-wide list). Read-only.
+   */
+  async function assertCompanyAccessOrProjectGrant(
+    req: Request,
+    project: { id: string; companyId: string },
+  ): Promise<void> {
+    try {
+      assertCompanyAccess(req, project.companyId);
+    } catch (err) {
+      const decision = await access.decide({
+        actor: req.actor,
+        action: "project:read",
+        resource: { type: "project", companyId: project.companyId, projectId: project.id },
+      });
+      if (decision.allowed) return;
+      throw err;
+    }
+  }
+
   async function filterProjectsForActor<T extends { id: string; companyId: string }>(req: Request, rows: T[]) {
     const decisions = await Promise.all(rows.map((project) =>
       access.decide({
@@ -140,7 +167,7 @@ export function projectRoutes(db: Db) {
       res.status(404).json({ error: "Project not found" });
       return;
     }
-    assertCompanyAccess(req, project.companyId);
+    await assertCompanyAccessOrProjectGrant(req, project);
     if (!(await assertProjectReadAllowed(req, res, project))) return;
     res.json(project);
   });
@@ -152,7 +179,8 @@ export function projectRoutes(db: Db) {
       res.status(404).json({ error: "Project not found" });
       return;
     }
-    assertCompanyAccess(req, project.companyId);
+    await assertCompanyAccessOrProjectGrant(req, project);
+    if (!(await assertProjectReadAllowed(req, res, project))) return;
     const summary = await externalObjectsSvc.getProjectSummary(project.id);
     res.json(summary);
   });

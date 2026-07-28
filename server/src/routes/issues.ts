@@ -2865,6 +2865,36 @@ export function issueRoutes(
     return false;
   }
 
+  /**
+   * assertCompanyAccess is a synchronous, membership-only gate -- it has no
+   * DB access and never sees a project-company grant (docs/SHARED_PROJECTS.md
+   * "Phase 1" in proxy-mobile). A collaborator with a real, active grant on
+   * this issue's project would otherwise be rejected here before
+   * assertIssueReadAllowed's grant-aware access.decide() call ever runs.
+   * This re-runs that same decide() as a fallback ONLY when the blanket
+   * membership check fails and there's a specific project to check a grant
+   * against -- never for company-wide/list requests. Read-only: does not
+   * touch issue:comment/issue:mutate.
+   */
+  async function assertCompanyAccessOrProjectGrant(
+    req: Request,
+    issue: { companyId: string; projectId: string | null },
+  ): Promise<void> {
+    try {
+      assertCompanyAccess(req, issue.companyId);
+    } catch (err) {
+      if (issue.projectId) {
+        const decision = await access.decide({
+          actor: req.actor,
+          action: "project:read",
+          resource: { type: "project", companyId: issue.companyId, projectId: issue.projectId },
+        });
+        if (decision.allowed) return;
+      }
+      throw err;
+    }
+  }
+
   async function assertAgentIssueCommentAllowed(
     req: Request,
     res: Response,
@@ -4346,7 +4376,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
 
     const wakeCommentId =
@@ -4500,7 +4530,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
 
     const diagnostic = await svc.getBlockerDiagnostics(issue.id);
@@ -4535,7 +4565,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
 
     const [wakeDiagnostic, blockerDiagnostic, includeInternalIds] = await Promise.all([
@@ -4584,7 +4614,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
 
     const [diagnostic, includeInternalIds] = await Promise.all([
@@ -4638,7 +4668,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const [
       { project, goal },
@@ -4719,7 +4749,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     res.json(await taskWatchdogsSvc.getActiveForIssue(issue.companyId, issue.id));
   });
@@ -4731,6 +4761,9 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
+    // Mutation route -- a read-only project grant must never reach this.
+    // assertIssueReadAllowed below is a pre-check, not the real gate; the
+    // real gate for board actors on this route is company membership only.
     assertCompanyAccess(req, issue.companyId);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     if (!(await assertAgentIssueMutationAllowed(req, res, issue))) return;
@@ -4775,6 +4808,9 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
+    // Mutation route -- a read-only project grant must never reach this.
+    // assertIssueReadAllowed below is a pre-check, not the real gate; the
+    // real gate for board actors on this route is company membership only.
     assertCompanyAccess(req, issue.companyId);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     if (!(await assertAgentIssueMutationAllowed(req, res, issue))) return;
@@ -5003,7 +5039,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const workProducts = await workProductsSvc.listForIssue(issue.id);
     res.json(workProducts);
@@ -5016,7 +5052,8 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
+    if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const objects = await externalObjectsSvc.listForIssue(issue.id);
     res.json(objects);
   });
@@ -5028,7 +5065,8 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
+    if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const summary = await externalObjectsSvc.getIssueSummary(issue.id);
     res.json(summary);
   });
@@ -5079,7 +5117,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const docs = await documentsSvc.listIssueDocuments(issue.id, {
       includeSystem: req.query.includeSystem === "true",
@@ -5094,7 +5132,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const keyParsed = issueDocumentKeySchema.safeParse(String(req.params.key ?? "").trim().toLowerCase());
     if (!keyParsed.success) {
@@ -5813,6 +5851,9 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
+    // Mutation route -- a read-only project grant must never reach this.
+    // assertIssueReadAllowed below is a pre-check, not the real gate; the
+    // real gate for board actors on this route is company membership only.
     assertCompanyAccess(req, issue.companyId);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     if (!(await assertAgentIssueMutationAllowed(req, res, issue))) return;
@@ -6187,7 +6228,8 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
+    if (!(await assertIssueReadAllowed(req, res, issue))) return;
     if (await assertLowTrustControlPlaneDenied(req, res, issue.companyId, issue)) return;
     const approvals = await issueApprovalsSvc.listApprovalsForIssue(id);
     res.json(approvals);
@@ -8274,7 +8316,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const afterCommentId =
       typeof req.query.after === "string" && req.query.after.trim().length > 0
@@ -8309,7 +8351,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const actor = getActorInfo(req);
     const interactionSvc = issueThreadInteractionService(db);
@@ -8653,7 +8695,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const comment = await svc.getComment(commentId);
     if (!comment || comment.issueId !== id) {
@@ -9640,7 +9682,8 @@ export function issueRoutes(
       res.status(404).json({ error: "Issue not found" });
       return;
     }
-    assertCompanyAccess(req, issue.companyId);
+    await assertCompanyAccessOrProjectGrant(req, issue);
+    if (!(await assertIssueReadAllowed(req, res, issue))) return;
     const attachments = await svc.listAttachments(issueId);
     res.json(attachments.map(withContentPath));
   });

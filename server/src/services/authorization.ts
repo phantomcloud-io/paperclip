@@ -9,6 +9,7 @@ import {
   issueComments,
   issues,
   principalPermissionGrants,
+  projectCompanyGrants,
   projects,
 } from "@paperclipai/db";
 import type { AgentApiKeyScope, PermissionKey, PrincipalType, TaskBridgeAgentKeyScope } from "@paperclipai/shared";
@@ -93,6 +94,7 @@ export type AuthorizationDecision = {
     | "allow_company_agent"
     | "allow_company_member"
     | "allow_simple_company_member"
+    | "allow_project_grant"
     | "allow_manager_chain"
     | "deny_unauthenticated"
     | "deny_company_boundary"
@@ -547,6 +549,38 @@ export function authorizationService(db: Db) {
           eq(companyMemberships.principalType, principalType),
           eq(companyMemberships.principalId, principalId),
           eq(companyMemberships.status, "active"),
+        ),
+      )
+      .then((rows) => rows[0] ?? null);
+  }
+
+  /**
+   * The entire cross-company project-sharing surface (docs/SHARED_PROJECTS.md
+   * in proxy-mobile, "Phase 1 -- sharpened"): does `userId` have an active
+   * grant on `projectId`. Keyed by userId, not companyId -- mirrors
+   * getActiveMembership's principalId-based check rather than assuming a
+   * single "actor's own company," since Paperclip's board-actor model is
+   * membership-based (a user's company affiliation isn't always a single
+   * actor.companyId field, e.g. cloud_tenant actors resolve access via
+   * per-user memberships, not one company id). Grants are issued to a
+   * specific (project, company, user) tuple; checking by userId alone is
+   * sufficient and avoids that ambiguity entirely.
+   *
+   * Callers must only use this for issue:read/project:read on a *specific*
+   * project/issue resource -- never for company-wide listing (no
+   * projectId), and never for any other action. Workspace files, agent
+   * assignability, trust presets, and company knowledge stay hard-denied
+   * across companies regardless of a grant here.
+   */
+  async function getActiveProjectGrant(projectId: string, userId: string) {
+    return db
+      .select()
+      .from(projectCompanyGrants)
+      .where(
+        and(
+          eq(projectCompanyGrants.projectId, projectId),
+          eq(projectCompanyGrants.userId, userId),
+          eq(projectCompanyGrants.status, "active"),
         ),
       )
       .then((rows) => rows[0] ?? null);
@@ -1448,6 +1482,26 @@ export function authorizationService(db: Db) {
               reason: "deny_missing_grant",
               explanation: `Viewer membership does not grant ${input.action}.`,
             });
+          }
+          // Phase 1 opt-in (docs/SHARED_PROJECTS.md in proxy-mobile): the
+          // ONLY cross-company access this codebase grants. Scoped tightly
+          // -- issue:read/project:read only, and only against a specific
+          // project (never a company-wide list, which has no projectId to
+          // check a grant against). agent:read, company_scope:read,
+          // runtime:manage, and secrets:read never reach this branch.
+          if (
+            (input.action === "issue:read" || input.action === "project:read") &&
+            (input.resource.type === "issue" || input.resource.type === "project") &&
+            input.resource.projectId
+          ) {
+            const grant = await getActiveProjectGrant(input.resource.projectId, input.actor.userId);
+            if (grant) {
+              return allow({
+                action: input.action,
+                reason: "allow_project_grant",
+                explanation: `Allowed by active project-company grant on project ${input.resource.projectId}.`,
+              });
+            }
           }
           return deny({
             action: input.action,

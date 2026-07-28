@@ -10,6 +10,7 @@ import {
   issueComments,
   issues,
   principalPermissionGrants,
+  projectCompanyGrants,
   projects,
 } from "@paperclipai/db";
 import { LOW_TRUST_REVIEW_PRESET } from "@paperclipai/shared";
@@ -173,6 +174,7 @@ describeEmbeddedPostgres("authorization service", () => {
   afterEach(async () => {
     await db.delete(issueComments);
     await db.delete(principalPermissionGrants);
+    await db.delete(projectCompanyGrants);
     await db.delete(companyMemberships);
     await db.delete(instanceUserRoles);
     await db.delete(issues);
@@ -856,6 +858,172 @@ describeEmbeddedPostgres("authorization service", () => {
       action: "company_scope:read",
       resource: { type: "company", companyId: otherCompany.id },
     })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+  });
+
+  describe("Phase 1 cross-company project grants (SHARED_PROJECTS.md)", () => {
+    it("allows project:read and issue:read via an active grant, with no company membership at all", async () => {
+      const ownerCompany = await createCompany(db, "GrantOwner");
+      const collaboratorCompany = await createCompany(db, "GrantCollaborator");
+      const userId = `user-${randomUUID()}`;
+      const project = await createProject(db, ownerCompany.id, "Shared");
+      const issue = await createIssue(db, ownerCompany.id, { projectId: project.id });
+      await db.insert(projectCompanyGrants).values({
+        projectId: project.id,
+        grantedToCompanyId: collaboratorCompany.id,
+        userId,
+        status: "active",
+      });
+
+      const authorization = authorizationService(db);
+      const actor = { type: "board" as const, userId, source: "session" as const };
+
+      await expect(authorization.decide({
+        actor,
+        action: "project:read",
+        resource: { type: "project", companyId: ownerCompany.id, projectId: project.id },
+      })).resolves.toMatchObject({ allowed: true, reason: "allow_project_grant" });
+
+      await expect(authorization.decide({
+        actor,
+        action: "issue:read",
+        resource: { type: "issue", companyId: ownerCompany.id, issueId: issue.id, projectId: project.id },
+      })).resolves.toMatchObject({ allowed: true, reason: "allow_project_grant" });
+    });
+
+    it("denies without any grant row", async () => {
+      const ownerCompany = await createCompany(db, "GrantMissingOwner");
+      const userId = `user-${randomUUID()}`;
+      const project = await createProject(db, ownerCompany.id, "Ungranted");
+
+      const authorization = authorizationService(db);
+      await expect(authorization.decide({
+        actor: { type: "board", userId, source: "session" },
+        action: "project:read",
+        resource: { type: "project", companyId: ownerCompany.id, projectId: project.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+    });
+
+    it("denies for a revoked or still-pending grant -- only status 'active' counts", async () => {
+      const ownerCompany = await createCompany(db, "GrantStatusOwner");
+      const collaboratorCompany = await createCompany(db, "GrantStatusCollaborator");
+      const revokedUserId = `user-${randomUUID()}`;
+      const pendingUserId = `user-${randomUUID()}`;
+      const project = await createProject(db, ownerCompany.id, "StatusChecked");
+      await db.insert(projectCompanyGrants).values([
+        {
+          projectId: project.id,
+          grantedToCompanyId: collaboratorCompany.id,
+          userId: revokedUserId,
+          status: "revoked",
+        },
+        {
+          projectId: project.id,
+          grantedToCompanyId: collaboratorCompany.id,
+          userId: pendingUserId,
+          status: "pending",
+        },
+      ]);
+
+      const authorization = authorizationService(db);
+      await expect(authorization.decide({
+        actor: { type: "board", userId: revokedUserId, source: "session" },
+        action: "project:read",
+        resource: { type: "project", companyId: ownerCompany.id, projectId: project.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+      await expect(authorization.decide({
+        actor: { type: "board", userId: pendingUserId, source: "session" },
+        action: "project:read",
+        resource: { type: "project", companyId: ownerCompany.id, projectId: project.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+    });
+
+    it("never extends a grant beyond project/issue read -- agent:read, company_scope:read, runtime:manage, secrets:read stay hard-denied", async () => {
+      const ownerCompany = await createCompany(db, "GrantScopeOwner");
+      const collaboratorCompany = await createCompany(db, "GrantScopeCollaborator");
+      const userId = `user-${randomUUID()}`;
+      const project = await createProject(db, ownerCompany.id, "ScopeChecked");
+      const targetAgent = await createAgent(db, ownerCompany.id, { role: "engineer" });
+      await db.insert(projectCompanyGrants).values({
+        projectId: project.id,
+        grantedToCompanyId: collaboratorCompany.id,
+        userId,
+        status: "active",
+      });
+
+      const authorization = authorizationService(db);
+      const actor = { type: "board" as const, userId, source: "session" as const };
+
+      // The one thing this grant is allowed to do:
+      await expect(authorization.decide({
+        actor,
+        action: "project:read",
+        resource: { type: "project", companyId: ownerCompany.id, projectId: project.id },
+      })).resolves.toMatchObject({ allowed: true, reason: "allow_project_grant" });
+
+      // Everything else on the same company/project stays denied, same grant, same user:
+      await expect(authorization.decide({
+        actor,
+        action: "agent:read",
+        resource: { type: "agent", companyId: ownerCompany.id, agentId: targetAgent.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+      await expect(authorization.decide({
+        actor,
+        action: "company_scope:read",
+        resource: { type: "company", companyId: ownerCompany.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+      await expect(authorization.decide({
+        actor,
+        action: "runtime:manage",
+        resource: { type: "company", companyId: ownerCompany.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+      await expect(authorization.decide({
+        actor,
+        action: "secrets:read",
+        resource: { type: "company", companyId: ownerCompany.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+    });
+
+    it("does not leak into company-wide project listing -- a grant only covers its own specific project", async () => {
+      const ownerCompany = await createCompany(db, "GrantListOwner");
+      const collaboratorCompany = await createCompany(db, "GrantListCollaborator");
+      const userId = `user-${randomUUID()}`;
+      const grantedProject = await createProject(db, ownerCompany.id, "Granted");
+      await db.insert(projectCompanyGrants).values({
+        projectId: grantedProject.id,
+        grantedToCompanyId: collaboratorCompany.id,
+        userId,
+        status: "active",
+      });
+
+      const authorization = authorizationService(db);
+      // No projectId on the resource -- e.g. "list all projects for this company" -- must not be granted by a single project's grant.
+      await expect(authorization.decide({
+        actor: { type: "board", userId, source: "session" },
+        action: "project:read",
+        resource: { type: "project", companyId: ownerCompany.id, projectId: null },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+    });
+
+    it("does not grant access to a different project owned by the same company", async () => {
+      const ownerCompany = await createCompany(db, "GrantOtherProjectOwner");
+      const collaboratorCompany = await createCompany(db, "GrantOtherProjectCollaborator");
+      const userId = `user-${randomUUID()}`;
+      const grantedProject = await createProject(db, ownerCompany.id, "GrantedOnly");
+      const otherProject = await createProject(db, ownerCompany.id, "NotGranted");
+      await db.insert(projectCompanyGrants).values({
+        projectId: grantedProject.id,
+        grantedToCompanyId: collaboratorCompany.id,
+        userId,
+        status: "active",
+      });
+
+      const authorization = authorizationService(db);
+      await expect(authorization.decide({
+        actor: { type: "board", userId, source: "session" },
+        action: "project:read",
+        resource: { type: "project", companyId: ownerCompany.id, projectId: otherProject.id },
+      })).resolves.toMatchObject({ allowed: false, reason: "deny_missing_membership" });
+    });
   });
 
   it("keeps denying self-gated null-mapped actions for board members", async () => {
