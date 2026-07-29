@@ -70,6 +70,61 @@ describe("transcribeViaPhantom", () => {
     expect(body.get("applicationId")).toBe("paperclip-proxy");
     expect(body.get("tenantId")).toBe("672d8f2e-818f-4dc6-be40-5a1a0972891c");
     expect(body.get("platformFundingReason")).toBe("creator");
+    expect(body.get("speechFunding")).toBe("platform");
+  });
+
+  it("always sends speechFunding=platform without requiring platformFundingReason", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ text: "hi" }),
+    });
+    global.fetch = fetchMock;
+
+    await transcribeViaPhantom({
+      db: {
+        select: vi.fn().mockReturnValue({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+      } as never,
+      companyId: "c1",
+      audioBuffer: Buffer.from("audio"),
+      mimeType: "audio/m4a",
+      filename: "clip.m4a",
+    });
+
+    const body = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+    expect(body.get("speechFunding")).toBe("platform");
+    expect(body.get("platformFundingReason")).toBeNull();
+  });
+
+  it("maps customer_byok to SPEECH_PLATFORM_BLOCKED for MVP speech path", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 422,
+      json: async () => ({ error: "customer_byok", message: "BYOK" }),
+    });
+
+    await expect(
+      transcribeViaPhantom({
+        db: {
+          select: vi.fn().mockReturnValue({
+            from: vi.fn().mockReturnValue({
+              where: vi.fn().mockReturnValue({
+                limit: vi.fn().mockResolvedValue([]),
+              }),
+            }),
+          }),
+        } as never,
+        companyId: "c1",
+        audioBuffer: Buffer.from("x"),
+        mimeType: "audio/m4a",
+        filename: "a.m4a",
+      }),
+    ).rejects.toMatchObject({ code: "SPEECH_PLATFORM_BLOCKED", httpStatus: 502 });
   });
 
   it("maps trial_exhausted to TRIAL_BUDGET_EXHAUSTED", async () => {

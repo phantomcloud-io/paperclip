@@ -5555,7 +5555,8 @@ registerCurrentRoute({ method: "post", path: "/api/runtime-providers/{id}/discon
 // ─── Usage and voice ─────────────────────────────────────────────────────────
 
 registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/usage/cogs", tags: ["usage"], summary: "Get COGS usage metrics for a company" });
-registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/voice/transcribe", tags: ["voice"], summary: "Transcribe a voice recording" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/voice/transcribe", tags: ["voice"], summary: "Transcribe a voice recording (platform-funded conversation STT)" });
+registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/voice/speak", tags: ["voice"], summary: "Synthesize speech audio (platform-funded conversation TTS)" });
 
 // ─── Browser sessions (Access Browser grant-store + Paperclip-origin stream) ──
 

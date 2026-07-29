@@ -1,5 +1,5 @@
 /**
- * M2 — Authoritative derived LLM funding resolver (chat + voice).
+ * M2 — Authoritative derived LLM funding resolver (chat).
  *
  * Locked decision L1 (PROXY_TRIAL_PLATFORM_LLM_AND_BUDGET_PLAN):
  * fundingMode is derived only — no tenant-writable fundingMode toggle.
@@ -9,7 +9,9 @@
  * Pending/error/disconnected/revoked-style rows do not flip to BYOK.
  *
  * M3: wire resolvePhantomRouting / stream-via-phantom to this resolver.
- * M4: voice uses the same resolver (Phantom STT when platform_funded).
+ *
+ * Speech (STT/TTS conversation): SPEECH_FUNDING_MVP = always platform — see
+ * voice routes / phantom-speech; this resolver does not gate speech funding.
  */
 
 import { and, eq } from "drizzle-orm";
@@ -165,7 +167,8 @@ function billingToFundingFields(billing: ProxyBillingGateInput | null): Pick<
 }
 
 /**
- * Resolve derived LLM funding for a company (chat + voice).
+ * Resolve derived LLM funding for a company (chat).
+ * Conversation speech uses SPEECH_FUNDING_MVP (always platform) separately.
  * Loads Connect Provider rows, proxy.billing subscription state, and trial balance.
  */
 export async function resolveLlmFunding(

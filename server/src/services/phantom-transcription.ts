@@ -8,6 +8,7 @@ import {
   phantomApiBaseUrl,
   readPhantomPluginConfig,
 } from "./phantom-application-auth.js";
+import { SPEECH_FUNDING_MVP } from "./speech-funding-mvp.js";
 
 export class PhantomTranscriptionError extends Error {
   constructor(
@@ -23,7 +24,8 @@ export class PhantomTranscriptionError extends Error {
 export type PhantomTranscribeInput = {
   db: Db;
   companyId: string;
-  platformFundingReason: PlatformFundingReason;
+  /** Optional ledger hint when chat funding is platform_funded; never gates speech MVP. */
+  platformFundingReason?: PlatformFundingReason;
   audioBuffer: Buffer;
   mimeType: string;
   filename: string;
@@ -40,8 +42,14 @@ async function resolveCompanyNameFromDb(db: Db, companyId: string): Promise<stri
 }
 
 /**
- * Platform-funded Whisper STT via Phantom /v1/transcription.
- * Phantom holds the platform OpenAI key — Paperclip never sees plaintext.
+ * Conversation STT via Phantom /v1/transcription.
+ *
+ * SPEECH_FUNDING_MVP = always platform — even when the company has Connect Provider
+ * keys (chat funding L1 unchanged). Sends speechFunding=platform so Phantom can
+ * allow platform Whisper under BYOK; if Phantom still returns customer_byok, a
+ * sibling Phantom PR must honor speechFunding for speech paths.
+ *
+ * Paperclip never loads PlatformLlmCredential plaintext.
  */
 export async function transcribeViaPhantom(input: PhantomTranscribeInput): Promise<{ text: string }> {
   const config = await readPhantomPluginConfig(input.db);
@@ -66,7 +74,11 @@ export async function transcribeViaPhantom(input: PhantomTranscribeInput): Promi
   form.append("applicationId", config.applicationClientId);
   form.append("tenantId", input.companyId);
   if (tenantName) form.append("tenantName", tenantName);
-  form.append("platformFundingReason", input.platformFundingReason);
+  // SPEECH_FUNDING_MVP — always platform; ignore chat BYOK
+  form.append("speechFunding", SPEECH_FUNDING_MVP);
+  if (input.platformFundingReason) {
+    form.append("platformFundingReason", input.platformFundingReason);
+  }
   form.append("model", input.model?.trim() || "whisper-1");
 
   const upstream = await fetch(`${baseUrl}/v1/transcription`, {
@@ -105,10 +117,11 @@ export async function transcribeViaPhantom(input: PhantomTranscribeInput): Promi
       );
     }
     if (errorCode === "customer_byok") {
+      // Expected until Phantom honors speechFunding=platform under BYOK.
       throw new PhantomTranscriptionError(
-        "OPENAI_REQUIRED",
-        "Connect OpenAI under Connect Provider to use voice input.",
-        422,
+        "SPEECH_PLATFORM_BLOCKED",
+        "Voice input is temporarily unavailable.",
+        502,
       );
     }
     if (errorCode === "transcribe_failed") {
