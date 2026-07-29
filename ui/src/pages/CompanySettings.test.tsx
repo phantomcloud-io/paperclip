@@ -90,6 +90,8 @@ vi.mock("../context/CompanyContext", () => ({
       description: null,
       brandColor: null,
       logoUrl: null,
+      preferredDefaultProvider: "openai",
+      preferredDefaultModel: "gpt-4o",
       issuePrefix: "PAP",
     },
     selectedCompanyId: "company-1",
@@ -147,6 +149,8 @@ describe("CompanyEnvironments", () => {
       description: null,
       brandColor: null,
       logoUrl: null,
+      preferredDefaultProvider: "openai",
+      preferredDefaultModel: "gpt-4o",
       issuePrefix: "PAP",
     });
   });

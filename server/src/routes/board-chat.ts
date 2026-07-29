@@ -8,7 +8,7 @@ import { agents, companies } from "@paperclipai/db";
 import { and, asc, eq } from "drizzle-orm";
 import type { DeploymentMode } from "@paperclipai/shared";
 import { instanceSettingsService, issueService } from "../services/index.js";
-import { modelProviderService } from "../services/model-providers.js";
+import { hasDirectModelCredentials, modelProviderService } from "../services/model-providers.js";
 import { costService } from "../services/costs.js";
 import {
   streamBoardChatLlm,
@@ -141,19 +141,21 @@ export function boardChatRoutes(
     // it scopes issue reads/writes below and is exported to the subprocess.
     assertCompanyAccess(req, companyId);
 
-    const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(companyId);
+    const modelProviders = modelProviderService(db);
+    const resolvedLlm = await modelProviders.resolveDefaultForConcierge(companyId);
     const phantomRoute = await resolvePhantomRouting(
       db,
       companyId,
-      resolvedLlm?.provider ?? null,
+      resolvedLlm.provider,
     );
     if (phantomRoute.route === "blocked") {
       res.status(422).json(llmFundingBlockedHttpBody(phantomRoute.code));
       return;
     }
-    // Allow the request when Phantom is available (platform or BYOK) OR the direct LLM is resolved.
+    // Allow the request when Phantom is available (platform or BYOK) OR direct credentials exist.
     const usePhantom = isPhantomChatRoute(phantomRoute);
-    if (!resolvedLlm && !usePhantom && opts.deploymentMode !== "local_trusted") {
+    const canDirect = hasDirectModelCredentials(resolvedLlm);
+    if (!canDirect && !usePhantom && opts.deploymentMode !== "local_trusted") {
       res.status(422).json({
         error: "Connect a provider under You → Connect Provider to use chat.",
         code: "MODEL_PROVIDER_REQUIRED",
@@ -320,6 +322,8 @@ export function boardChatRoutes(
           messages: llmMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
+          provider: resolvedLlm.provider,
+          model: resolvedLlm.model,
           platformFundingReason:
             phantomRoute.route === "phantom_platform"
               ? phantomRoute.platformFundingReason
@@ -387,7 +391,7 @@ export function boardChatRoutes(
       return;
     }
 
-    if (resolvedLlm) {
+    if (canDirect) {
       const abortController = new AbortController();
       const llmTimeout = setTimeout(() => abortController.abort(), 120000);
       res.on("close", () => abortController.abort());

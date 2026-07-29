@@ -60,6 +60,8 @@ function company(overrides: Record<string, unknown> = {}) {
     createdAt: "2026-06-04T00:00:00.000Z",
     updatedAt: "2026-06-04T00:00:00.000Z",
     logoUrl: null,
+    preferredDefaultProvider: "openai",
+    preferredDefaultModel: "gpt-4o",
     ...overrides,
   };
 }

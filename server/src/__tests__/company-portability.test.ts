@@ -158,6 +158,8 @@ describe("company portability", () => {
       brandColor: "#5c5fff",
       logoAssetId: null,
       logoUrl: null,
+      preferredDefaultProvider: "openai",
+      preferredDefaultModel: "gpt-4o",
       requireBoardApprovalForNewAgents: false,
     });
     companySvc.create.mockResolvedValue({
@@ -491,6 +493,8 @@ describe("company portability", () => {
       brandColor: "#5c5fff",
       logoAssetId: null,
       logoUrl: null,
+      preferredDefaultProvider: "openai",
+      preferredDefaultModel: "gpt-4o",
       requireBoardApprovalForNewAgents: true,
     });
 

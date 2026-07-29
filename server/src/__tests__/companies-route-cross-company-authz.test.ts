@@ -97,6 +97,8 @@ function createCompany(id: string) {
     brandColor: "#123456",
     logoAssetId: null,
     logoUrl: null,
+    preferredDefaultProvider: "openai",
+    preferredDefaultModel: "gpt-4o",
     attachmentMaxBytes: 25_000_000,
     createdAt: now,
     updatedAt: now,

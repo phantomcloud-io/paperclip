@@ -1403,6 +1403,8 @@ export function buildHostServices(
           name,
           budgetMonthlyCents,
           defaultResponsibleUserId: ownerPrincipalId,
+          preferredDefaultProvider: "openai",
+          preferredDefaultModel: "gpt-4o",
         });
         await access.ensureMembership(company.id, "user", ownerPrincipalId, "owner", "active");
         await access.ensureRoleDefaultGrants(company.id, ownerPrincipalId, "owner", actorUserId);

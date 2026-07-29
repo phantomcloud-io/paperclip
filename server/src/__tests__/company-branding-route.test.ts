@@ -198,6 +198,8 @@ describe("PATCH /api/companies/:companyId/branding", () => {
       brandColor: null,
       logoAssetId: null,
       logoUrl: null,
+      preferredDefaultProvider: "openai",
+      preferredDefaultModel: "gpt-4o",
     });
     const app = await createApp({
       type: "board",

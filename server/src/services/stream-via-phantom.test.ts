@@ -219,6 +219,8 @@ describe("streamViaPhantom", () => {
       companyId: "company-uuid-1",
       systemPrompt: "You are helpful.",
       messages: [{ role: "user", content: "hi" }],
+      provider: "openai",
+      model: "gpt-4o",
       platformFundingReason: "trial",
       onChunk: () => {},
     });
@@ -230,6 +232,46 @@ describe("streamViaPhantom", () => {
     expect(body.tenantName).toBe("Acme Corp");
     expect(body.applicationId).toBe("client-id");
     expect(body.platformFundingReason).toBe("trial");
+    expect(body.provider).toBe("openai");
+    expect(body.model).toBe("gpt-4o");
+  });
+
+  it("carries preferred model intent gpt-4.1 (not gpt-4o) in stream body", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(_input);
+      if (url.endsWith("/v1/auth/application/token")) {
+        return new Response(JSON.stringify({ accessToken: "token-1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/chat/stream")) {
+        return new Response(emptySseBody(), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const db = makeDbWithCompanyName("Acme Corp") as any;
+    await streamViaPhantom({
+      db,
+      companyId: "company-uuid-1",
+      systemPrompt: "You are helpful.",
+      messages: [{ role: "user", content: "hi" }],
+      platformFundingReason: "trial",
+      provider: "openai",
+      model: "gpt-4.1",
+      onChunk: () => {},
+    });
+
+    const streamCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/v1/chat/stream"));
+    const body = JSON.parse(String(streamCall?.[1]?.body ?? "{}")) as Record<string, unknown>;
+    expect(body.provider).toBe("openai");
+    expect(body.model).toBe("gpt-4.1");
+    expect(body.model).not.toBe("gpt-4o");
   });
 
   it("omits blank tenantName when company name is missing", async () => {
@@ -257,6 +299,8 @@ describe("streamViaPhantom", () => {
       companyId: "company-uuid-2",
       systemPrompt: "You are helpful.",
       messages: [{ role: "user", content: "hi" }],
+      provider: "openai",
+      model: "gpt-4.1",
       onChunk: () => {},
     });
 
@@ -264,5 +308,7 @@ describe("streamViaPhantom", () => {
     const body = JSON.parse(String(streamCall?.[1]?.body ?? "{}")) as Record<string, unknown>;
     expect(body.tenantId).toBe("company-uuid-2");
     expect(body).not.toHaveProperty("tenantName");
+    expect(body.provider).toBe("openai");
+    expect(body.model).toBe("gpt-4.1");
   });
 });

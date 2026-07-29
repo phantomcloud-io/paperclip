@@ -48,6 +48,8 @@ function makeCompany(id: string): Company {
     brandColor: null,
     logoAssetId: null,
     logoUrl: null,
+    preferredDefaultProvider: "openai",
+    preferredDefaultModel: "gpt-4o",
     createdAt: new Date(),
     updatedAt: new Date(),
   };

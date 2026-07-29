@@ -26,6 +26,9 @@ export type PhantomStreamInput = {
   onUsage?: (usage: PhantomUsageEvent) => void;
   /** Resolved hint for Phantom platform-funded chat (trial | creator). */
   platformFundingReason?: PlatformFundingReason;
+  /** Paperclip-resolved model intent — Phantom authorizes execution. */
+  provider: string;
+  model: string;
 };
 
 export type PhantomUsageEvent = {
@@ -53,6 +56,17 @@ export class PhantomCredentialMissingError extends Error {
   readonly code = "PLATFORM_CREDENTIAL_MISSING";
   constructor() {
     super("Platform LLM credential not configured");
+  }
+}
+
+export class PhantomProviderNotConfiguredError extends Error {
+  readonly code = "PLATFORM_PROVIDER_NOT_CONFIGURED";
+  constructor(provider?: string) {
+    super(
+      provider
+        ? `Platform credential for provider ${provider} is not configured`
+        : "Platform provider credential is not configured",
+    );
   }
 }
 
@@ -177,7 +191,8 @@ export async function isPhantomPluginConfigured(db: Db): Promise<boolean> {
  * Stream a chat request via Phantom /v1/chat/stream.
  * Calls onChunk for each text delta and onUsage with the terminal usage event.
  * Maps Phantom errors trial_exhausted -> PhantomTrialExhaustedError,
- * platform_credential_missing -> PhantomCredentialMissingError.
+ * platform_credential_missing -> PhantomCredentialMissingError,
+ * PLATFORM_PROVIDER_NOT_CONFIGURED -> PhantomProviderNotConfiguredError.
  */
 export async function streamViaPhantom(input: PhantomStreamInput): Promise<void> {
   const config = await readPhantomPluginConfig(input.db);
@@ -195,6 +210,8 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
     tenantName,
     system: input.systemPrompt,
     messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+    provider: input.provider,
+    model: input.model,
   };
   if (input.platformFundingReason) {
     requestBody.platformFundingReason = input.platformFundingReason;
@@ -221,6 +238,9 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
     }
     const code = errorBody.error ?? "";
     if (code === "trial_exhausted") throw new PhantomTrialExhaustedError();
+    if (code === "PLATFORM_PROVIDER_NOT_CONFIGURED") {
+      throw new PhantomProviderNotConfiguredError(input.provider);
+    }
     if (code === "platform_credential_missing") throw new PhantomCredentialMissingError();
     throw new Error(
       `Phantom chat stream failed with status ${response.status}${errorBody.message ? `: ${errorBody.message}` : ""}`,
@@ -267,6 +287,9 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
       } else if (payload.type === "error") {
         const code = typeof payload.code === "string" ? payload.code : "";
         if (code === "trial_exhausted") throw new PhantomTrialExhaustedError();
+        if (code === "PLATFORM_PROVIDER_NOT_CONFIGURED") {
+          throw new PhantomProviderNotConfiguredError(input.provider);
+        }
         if (code === "platform_credential_missing") throw new PhantomCredentialMissingError();
         const msg = typeof payload.message === "string" ? payload.message : "Phantom stream error";
         throw new Error(msg);

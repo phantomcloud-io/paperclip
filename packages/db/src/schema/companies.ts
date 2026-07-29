@@ -27,6 +27,9 @@ export const companies = pgTable(
     feedbackDataSharingConsentByUserId: text("feedback_data_sharing_consent_by_user_id"),
     feedbackDataSharingTermsVersion: text("feedback_data_sharing_terms_version"),
     trialStartedAt: timestamp("trial_started_at", { withTimezone: true }),
+    /** Company preferred chat default — independent of Connect Provider keys. */
+    preferredDefaultProvider: text("preferred_default_provider").notNull().default("openai"),
+    preferredDefaultModel: text("preferred_default_model").notNull().default("gpt-4o"),
     brandColor: text("brand_color"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

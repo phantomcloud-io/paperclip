@@ -23,6 +23,8 @@ function makeCompany(overrides: Partial<Company>): Company {
     brandColor: null,
     logoAssetId: null,
     logoUrl: null,
+    preferredDefaultProvider: "openai",
+    preferredDefaultModel: "gpt-4o",
     defaultResponsibleUserId: null,
     createdAt: new Date(),
     updatedAt: new Date(),

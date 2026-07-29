@@ -139,6 +139,8 @@ export function companyService(db: Db) {
     feedbackDataSharingConsentByUserId: companies.feedbackDataSharingConsentByUserId,
     feedbackDataSharingTermsVersion: companies.feedbackDataSharingTermsVersion,
     brandColor: companies.brandColor,
+    preferredDefaultProvider: companies.preferredDefaultProvider,
+    preferredDefaultModel: companies.preferredDefaultModel,
     logoAssetId: companyLogos.assetId,
     createdAt: companies.createdAt,
     updatedAt: companies.updatedAt,
@@ -264,6 +266,8 @@ export function companyService(db: Db) {
     create: async (data: typeof companies.$inferInsert) => {
       const created = await createCompanyWithUniquePrefix({
         ...data,
+        preferredDefaultProvider: data.preferredDefaultProvider ?? "openai",
+        preferredDefaultModel: data.preferredDefaultModel ?? "gpt-4o",
         trialStartedAt: data.trialStartedAt ?? new Date(),
       });
       await environmentsSvc.ensureLocalEnvironment(created.id);

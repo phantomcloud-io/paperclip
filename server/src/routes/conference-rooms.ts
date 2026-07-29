@@ -33,7 +33,7 @@ import { z } from "zod";
 import { companyStateService } from "../services/company-state.js";
 import { conferenceRoomService } from "../services/conference-rooms.js";
 import { issueService } from "../services/issues.js";
-import { modelProviderService } from "../services/model-providers.js";
+import { hasDirectModelCredentials, modelProviderService } from "../services/model-providers.js";
 import {
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
@@ -641,25 +641,27 @@ export function conferenceRoomRoutes(
       }
     }
 
-    const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(room.companyId);
+    const modelProvidersFacilitator = modelProviderService(db);
+    const resolvedLlm = await modelProvidersFacilitator.resolveDefaultForConcierge(room.companyId);
     const phantomRouteFacilitator = await resolvePhantomRouting(
       db,
       room.companyId,
-      resolvedLlm?.provider ?? null,
+      resolvedLlm.provider,
     );
     if (phantomRouteFacilitator.route === "blocked") {
       res.status(422).json(llmFundingBlockedHttpBody(phantomRouteFacilitator.code));
       return;
     }
     const useFacilitatorPhantom = isPhantomChatRoute(phantomRouteFacilitator);
-    if (!resolvedLlm && !useFacilitatorPhantom && opts.deploymentMode !== "local_trusted") {
+    const canDirectFacilitator = hasDirectModelCredentials(resolvedLlm);
+    if (!canDirectFacilitator && !useFacilitatorPhantom && opts.deploymentMode !== "local_trusted") {
       res.status(422).json({
         error: "Connect a provider under You → Connect Provider to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
       });
       return;
     }
-    if (!resolvedLlm && !useFacilitatorPhantom) {
+    if (!canDirectFacilitator && !useFacilitatorPhantom) {
       res.status(422).json({
         error: "Connect a provider under You → Connect Provider to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
@@ -980,6 +982,8 @@ export function conferenceRoomRoutes(
           messages: llmMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
+          provider: resolvedLlm.provider,
+          model: resolvedLlm.model,
           platformFundingReason:
             phantomRouteFacilitator.route === "phantom_platform"
               ? phantomRouteFacilitator.platformFundingReason
@@ -987,11 +991,11 @@ export function conferenceRoomRoutes(
         });
       } else {
         await streamBoardChatLlm({
-          provider: resolvedLlm!.provider,
-          model: resolvedLlm!.model,
-          apiKey: resolvedLlm!.apiKey,
-          apiBaseUrl: resolvedLlm!.apiBaseUrl,
-          bedrock: resolvedLlm!.bedrock,
+          provider: resolvedLlm.provider,
+          model: resolvedLlm.model,
+          apiKey: resolvedLlm.apiKey,
+          apiBaseUrl: resolvedLlm.apiBaseUrl,
+          bedrock: resolvedLlm.bedrock,
           systemPrompt: facilitatorSystemPrompt,
           messages: llmMessages,
           signal: abortController.signal,
@@ -1027,18 +1031,33 @@ export function conferenceRoomRoutes(
 
     await service.assertActiveAdvisorParticipant(roomId, agentId, actor);
 
-    const resolvedLlm = await modelProviderService(db).resolveDefaultForConcierge(room.companyId);
+    const advisorConfigRow = await db
+      .select({ adapterConfig: agents.adapterConfig })
+      .from(agents)
+      .where(eq(agents.id, agentId))
+      .then((rows) => rows[0] ?? null);
+    const advisorModel =
+      advisorConfigRow?.adapterConfig &&
+      typeof (advisorConfigRow.adapterConfig as Record<string, unknown>).model === "string"
+        ? String((advisorConfigRow.adapterConfig as Record<string, unknown>).model)
+        : null;
+
+    const modelProvidersAdvisor = modelProviderService(db);
+    const resolvedLlm = await modelProvidersAdvisor.resolveDefaultForConcierge(room.companyId, {
+      agentModel: advisorModel,
+    });
     const phantomRouteAdvisor = await resolvePhantomRouting(
       db,
       room.companyId,
-      resolvedLlm?.provider ?? null,
+      resolvedLlm.provider,
     );
     if (phantomRouteAdvisor.route === "blocked") {
       res.status(422).json(llmFundingBlockedHttpBody(phantomRouteAdvisor.code));
       return;
     }
     const useAdvisorPhantom = isPhantomChatRoute(phantomRouteAdvisor);
-    if (!resolvedLlm && !useAdvisorPhantom) {
+    const canDirectAdvisor = hasDirectModelCredentials(resolvedLlm);
+    if (!canDirectAdvisor && !useAdvisorPhantom) {
       res.status(422).json({
         error: "Connect a provider under You → Connect Provider to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
@@ -1259,6 +1278,8 @@ export function conferenceRoomRoutes(
           messages: llmMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
+          provider: resolvedLlm.provider,
+          model: resolvedLlm.model,
           platformFundingReason:
             phantomRouteAdvisor.route === "phantom_platform"
               ? phantomRouteAdvisor.platformFundingReason
@@ -1266,11 +1287,11 @@ export function conferenceRoomRoutes(
         });
       } else {
         await streamBoardChatLlm({
-          provider: resolvedLlm!.provider,
-          model: resolvedLlm!.model,
-          apiKey: resolvedLlm!.apiKey,
-          apiBaseUrl: resolvedLlm!.apiBaseUrl,
-          bedrock: resolvedLlm!.bedrock,
+          provider: resolvedLlm.provider,
+          model: resolvedLlm.model,
+          apiKey: resolvedLlm.apiKey,
+          apiBaseUrl: resolvedLlm.apiBaseUrl,
+          bedrock: resolvedLlm.bedrock,
           systemPrompt: advisorSystemPrompt,
           messages: llmMessages,
           signal: abortController.signal,

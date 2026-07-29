@@ -19,6 +19,10 @@ export interface Company {
   feedbackDataSharingConsentByUserId: string | null;
   feedbackDataSharingTermsVersion: string | null;
   brandColor: string | null;
+  /** Preferred chat provider intent (not Connect Provider credentials). */
+  preferredDefaultProvider: string;
+  /** Preferred chat model intent (not Connect Provider credentials). */
+  preferredDefaultModel: string;
   logoAssetId: string | null;
   logoUrl: string | null;
   createdAt: Date;

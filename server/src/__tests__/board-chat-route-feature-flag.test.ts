@@ -12,6 +12,7 @@ const mockIssueService = vi.hoisted(() => ({
 }));
 const mockModelProviderService = vi.hoisted(() => ({
   resolveDefaultForConcierge: vi.fn(),
+  resolveCompanyDefaultModel: vi.fn(),
 }));
 const mockStreamBoardChatLlm = vi.hoisted(() => vi.fn());
 const mockSpawn = vi.hoisted(() => vi.fn());
@@ -27,6 +28,8 @@ vi.mock("../services/index.js", () => ({
 
 vi.mock("../services/model-providers.js", () => ({
   modelProviderService: () => mockModelProviderService,
+  hasDirectModelCredentials: (resolved: { apiKey?: string; bedrock?: unknown } | null | undefined) =>
+    Boolean(resolved?.apiKey || resolved?.bedrock),
 }));
 
 vi.mock("../services/board-chat-llm-stream.js", () => ({
@@ -78,7 +81,11 @@ async function createApp(deploymentMode: "local_trusted" | "authenticated" = "lo
 describe("POST /api/board/chat/stream feature flag guard (PAP-137)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
+    // Day-0 intent without Connect Provider credentials.
+    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue({
+      provider: "openai",
+      model: "gpt-4o",
+    });
     mockResolvePhantomRouting.mockResolvedValue({ route: "direct" });
     mockIsTrialActive.mockResolvedValue(false);
     mockSyncTrialBudgetToPhantomFireAndForget.mockReturnValue(undefined);
@@ -103,7 +110,10 @@ describe("POST /api/board/chat/stream feature flag guard (PAP-137)", () => {
 
   it("returns 422 MODEL_PROVIDER_REQUIRED on authenticated when no provider is configured", async () => {
     mockGetExperimental.mockResolvedValue({ enableConferenceRoomChat: true });
-    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
+    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue({
+      provider: "openai",
+      model: "gpt-4o",
+    });
     const app = await createApp("authenticated");
 
     const res = await request(app)
@@ -172,7 +182,10 @@ describe("board-chat client disconnect", () => {
   }
 
   beforeEach(() => {
-    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
+    mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue({
+      provider: "openai",
+      model: "gpt-4o",
+    });
     mockResolvePhantomRouting.mockResolvedValue({ route: "direct" });
     mockIsTrialActive.mockResolvedValue(false);
     mockSyncTrialBudgetToPhantomFireAndForget.mockReturnValue(undefined);

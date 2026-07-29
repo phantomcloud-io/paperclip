@@ -1568,6 +1568,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           brandColor: null,
           logoAssetId: null,
           logoUrl: null,
+          preferredDefaultProvider: "openai",
+          preferredDefaultModel: "gpt-4o",
           createdAt: now,
           updatedAt: now,
         };

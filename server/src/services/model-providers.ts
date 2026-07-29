@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { companyModelProviders, companySecrets } from "@paperclipai/db";
+import { companies, companyModelProviders, companySecrets } from "@paperclipai/db";
 import type {
   BedrockModelProviderSecret,
   CompanyModelProvider,
@@ -24,6 +24,30 @@ import { syncPhantomModelProviderPolicyForCompany } from "./phantom-model-provid
 
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 
+/** Stable contract — do not reorder without an explicit product lock. */
+export type ModelResolutionSource =
+  | "explicit"
+  | "agent"
+  | "connected_provider"
+  | "company_preferred"
+  | "system_default";
+
+export type CompanyDefaultModel = {
+  provider: ModelProviderId;
+  model: string;
+  resolvedBy: ModelResolutionSource;
+};
+
+export type ResolveCompanyDefaultModelOpts = {
+  /** 1. Explicit request (provider + model both required). */
+  explicit?: { provider: ModelProviderId; model: string } | null;
+  /** 2. Agent adapterConfig.model override (model id only). */
+  agentModel?: string | null;
+};
+
+const SYSTEM_DEFAULT_PROVIDER: ModelProviderId = "openai";
+const SYSTEM_DEFAULT_MODEL = DEFAULT_MODEL_BY_PROVIDER.openai;
+
 export type ModelProviderActor = {
   actorType: "user" | "agent" | "system";
   actorId: string;
@@ -34,13 +58,24 @@ export type ModelProviderActor = {
 };
 
 export type ResolvedModelProvider = {
-  row: typeof companyModelProviders.$inferSelect;
+  /** Present when Connect Provider credentials are available for direct/BYOK. */
+  row?: typeof companyModelProviders.$inferSelect;
   provider: ModelProviderId;
   model: string;
   apiKey?: string;
   apiBaseUrl?: string;
   bedrock?: BedrockModelProviderSecret & { region: string };
 };
+
+/** True when the resolution includes credentials for direct (non-Phantom) streaming. */
+export function hasDirectModelCredentials(
+  resolved: ResolvedModelProvider | null | undefined,
+): resolved is ResolvedModelProvider & (
+  | { apiKey: string }
+  | { bedrock: BedrockModelProviderSecret & { region: string } }
+) {
+  return Boolean(resolved?.apiKey || resolved?.bedrock);
+}
 
 function isOwnerOrAdmin(actor: ModelProviderActor): boolean {
   if (actor.isLocalImplicit || actor.isInstanceAdmin) return true;
@@ -158,6 +193,121 @@ export function modelProviderService(db: Db) {
       actorRef,
     );
     return created.id;
+  }
+
+  /**
+   * Model selection without requiring a Connect Provider key.
+   *
+   * Precedence (stable contract):
+   * 1. Explicit request
+   * 2. Agent override (adapterConfig.model)
+   * 3. Connected provider default
+   * 4. Company preferred default
+   * 5. System default (openai / gpt-4o)
+   */
+  async function resolveCompanyDefaultModel(
+    companyId: string,
+    opts: ResolveCompanyDefaultModelOpts = {},
+  ): Promise<CompanyDefaultModel> {
+    if (opts.explicit?.provider && opts.explicit.model.trim()) {
+      const provider = assertKnownProvider(opts.explicit.provider);
+      return {
+        provider,
+        model: normalizeModelForProvider(provider, opts.explicit.model.trim()),
+        resolvedBy: "explicit",
+      };
+    }
+
+    const agentModel =
+      typeof opts.agentModel === "string" && opts.agentModel.trim()
+        ? opts.agentModel.trim()
+        : null;
+
+    const connected = and(
+      eq(companyModelProviders.companyId, companyId),
+      eq(companyModelProviders.status, "connected"),
+    );
+    const connectedRows = await db
+      .select()
+      .from(companyModelProviders)
+      .where(connected)
+      .orderBy(desc(companyModelProviders.isDefault), desc(companyModelProviders.updatedAt));
+
+    const defaultRow = connectedRows.find((row) => row.isDefault) ?? null;
+    const connectedRow =
+      (defaultRow && modelProviderSupportsChatStream(defaultRow.provider) ? defaultRow : null) ??
+      connectedRows.find((candidate) => modelProviderSupportsChatStream(candidate.provider)) ??
+      null;
+
+    if (agentModel) {
+      // Agent overrides model; provider from connected default when present, else company preferred.
+      let provider: ModelProviderId = SYSTEM_DEFAULT_PROVIDER;
+      if (connectedRow?.secretId) {
+        provider = assertKnownProvider(connectedRow.provider);
+      } else {
+        const [company] = await db
+          .select({
+            preferredDefaultProvider: companies.preferredDefaultProvider,
+          })
+          .from(companies)
+          .where(eq(companies.id, companyId))
+          .limit(1);
+        if (
+          company?.preferredDefaultProvider &&
+          (MODEL_PROVIDER_IDS as readonly string[]).includes(company.preferredDefaultProvider)
+        ) {
+          provider = company.preferredDefaultProvider as ModelProviderId;
+        }
+      }
+      return {
+        provider,
+        model: normalizeModelForProvider(provider, agentModel),
+        resolvedBy: "agent",
+      };
+    }
+
+    if (connectedRow?.secretId && connectedRow.status === "connected") {
+      const provider = assertKnownProvider(connectedRow.provider);
+      if (modelProviderSupportsChatStream(provider)) {
+        const config = asConfig(connectedRow.config as Record<string, unknown>);
+        return {
+          provider,
+          model: normalizeModelForProvider(
+            provider,
+            config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[provider],
+          ),
+          resolvedBy: "connected_provider",
+        };
+      }
+    }
+
+    const [company] = await db
+      .select({
+        preferredDefaultProvider: companies.preferredDefaultProvider,
+        preferredDefaultModel: companies.preferredDefaultModel,
+      })
+      .from(companies)
+      .where(eq(companies.id, companyId))
+      .limit(1);
+
+    if (
+      company?.preferredDefaultProvider &&
+      company.preferredDefaultModel?.trim() &&
+      (MODEL_PROVIDER_IDS as readonly string[]).includes(company.preferredDefaultProvider)
+    ) {
+      const provider = company.preferredDefaultProvider as ModelProviderId;
+      return {
+        provider,
+        model: normalizeModelForProvider(provider, company.preferredDefaultModel.trim()),
+        resolvedBy: "company_preferred",
+      };
+    }
+
+    return {
+      provider: SYSTEM_DEFAULT_PROVIDER,
+      model: SYSTEM_DEFAULT_MODEL,
+      resolvedBy: "system_default",
+    };
   }
 
   return {
@@ -402,9 +552,25 @@ export function modelProviderService(db: Db) {
       return toPublic(updated!);
     },
 
+    /**
+     * Model selection without requiring a Connect Provider key.
+     *
+     * Precedence (stable contract):
+     * 1. Explicit request
+     * 2. Agent override (adapterConfig.model)
+     * 3. Connected provider default
+     * 4. Company preferred default
+     * 5. System default (openai / gpt-4o)
+     */
+    resolveCompanyDefaultModel,
+
     resolveDefaultForConcierge: async (
       companyId: string,
-    ): Promise<ResolvedModelProvider | null> => {
+      opts: ResolveCompanyDefaultModelOpts = {},
+    ): Promise<ResolvedModelProvider> => {
+      // Intent always resolves (company preferred / system default on day-0).
+      const intent = await resolveCompanyDefaultModel(companyId, opts);
+
       const connected = and(
         eq(companyModelProviders.companyId, companyId),
         eq(companyModelProviders.status, "connected"),
@@ -422,22 +588,36 @@ export function modelProviderService(db: Db) {
         connectedRows.find((candidate) => modelProviderSupportsChatStream(candidate.provider)) ??
         null;
 
-      if (!row?.secretId || row.status !== "connected") return null;
+      // Platform / day-0 path: no Connect Provider secret — return intent only.
+      if (!row?.secretId || row.status !== "connected") {
+        return { provider: intent.provider, model: intent.model };
+      }
 
       const provider = assertKnownProvider(row.provider);
-      if (!modelProviderSupportsChatStream(provider)) return null;
+      if (!modelProviderSupportsChatStream(provider)) {
+        return { provider: intent.provider, model: intent.model };
+      }
       const config = asConfig(row.config as Record<string, unknown>);
-      const model = normalizeModelForProvider(
-        provider,
-        config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[provider],
-      );
+      // Prefer precedence-resolved intent when it targets this connected provider;
+      // otherwise keep the connected row's configured default for BYOK streaming.
+      const model =
+        intent.provider === provider
+          ? intent.model
+          : normalizeModelForProvider(
+              provider,
+              config.defaultModel ?? DEFAULT_MODEL_BY_PROVIDER[provider],
+            );
       const secretRaw = (await secrets.resolveSecretValue(companyId, row.secretId, "latest")).trim();
-      if (!secretRaw) return null;
+      if (!secretRaw) {
+        return { provider: intent.provider, model: intent.model };
+      }
 
       if (provider === "bedrock") {
         const creds = parseBedrockSecret(secretRaw);
         const region = config.awsRegion?.trim();
-        if (!creds || !region) return null;
+        if (!creds || !region) {
+          return { provider: intent.provider, model: intent.model };
+        }
         return {
           row,
           provider,
