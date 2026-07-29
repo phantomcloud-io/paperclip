@@ -49,17 +49,16 @@ function resolvePublicBaseUrl(override?: string): string | null {
 
 function reasonFromCode(
   code: "phantom_not_configured" | "phantom_viewer_not_available" | "phantom_viewer_error",
-  detail?: string,
+  _detail?: string,
 ): string {
+  // User-facing only — never interpolate internal gateway names or HTTP details.
   switch (code) {
     case "phantom_not_configured":
-      return "Browser stream gateway is not configured on this workspace.";
+      return "Live browser stream isn't set up on this workspace yet.";
     case "phantom_viewer_not_available":
-      return detail
-        ? `Live browser stream is not available yet (${detail}).`
-        : "Live browser stream is not available yet — the session plane viewer is still being wired.";
+      return "Live browser stream isn't available yet — you'll see it here when it's ready.";
     default:
-      return detail ?? "Browser stream gateway returned an error.";
+      return "Couldn't start the live browser stream. Try again in a moment.";
   }
 }
 

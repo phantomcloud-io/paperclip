@@ -38,19 +38,18 @@ function paperclipStreamUrl(publicBaseUrl: string, relayToken: string): string {
 
 function reasonFromPhantom(
   reason: "phantom_not_configured" | "phantom_viewer_not_available" | "phantom_viewer_error",
-  detail?: string,
+  _detail?: string,
 ): string {
+  // User-facing only — never interpolate internal gateway names or HTTP details.
   switch (reason) {
     case "phantom_not_configured":
-      return "Browser stream gateway is not configured on this workspace.";
+      return "Live browser stream isn't set up on this workspace yet.";
     case "phantom_viewer_not_available":
-      return detail
-        ? `Live browser stream is not available yet (${detail}).`
-        : "Live browser stream is not available yet — the session plane viewer is still being wired.";
+      return "Live browser stream isn't available yet — you'll see it here when it's ready.";
     case "phantom_viewer_error":
-      return detail ?? "Browser stream gateway returned an error.";
+      return "Couldn't start the live browser stream. Try again in a moment.";
     default:
-      return "Live browser stream is not available.";
+      return "Live browser stream isn't available.";
   }
 }
 
