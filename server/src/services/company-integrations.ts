@@ -1721,7 +1721,10 @@ export function companyIntegrationService(
         companyName,
         contentsPermission: config.contentsPermission,
       });
-      const manifestPost = manifestPostUrl(config.githubHost, config.orgLogin);
+      const manifestPost = manifestPostUrl(
+        config.githubHost ?? DEFAULT_GITHUB_HOST,
+        config.orgLogin,
+      );
       const githubManifestUrl = `${manifestPost}?state=${encodeURIComponent(trimmedState)}`;
       return { githubManifestUrl, manifest };
     },
