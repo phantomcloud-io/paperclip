@@ -436,7 +436,7 @@ export async function syncOuBudgetBestEffort(
         "X-Phantom-Source": "paperclip-plugin-billing-tier-sync",
       },
       body: JSON.stringify({
-        applicationId: "paperclip",
+        applicationId: config.applicationClientId,
         tenantId: companyId,
         tenantName,
         aiMonthlyLimitUsd,

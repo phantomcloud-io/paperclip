@@ -12,9 +12,8 @@ import {
   isPhantomConfigReady,
   phantomApiBaseUrl,
   readPhantomPluginConfig,
+  phantomApplicationId,
 } from "./phantom-application-auth.js";
-
-const PAPERCLIP_APPLICATION_ID = "paperclip";
 
 export type PhantomViewerMintInput = {
   db: Db;
@@ -59,7 +58,7 @@ function pickRelayToken(body: PhantomViewerResponse): string | null {
 }
 
 /**
- * Attempt POST /v1/applications/paperclip/browser-sessions/viewer on Phantom.
+ * Attempt POST /v1/applications/{applicationClientId}/browser-sessions/viewer on Phantom.
  * Returns null-safe unavailable result when the API is absent or misconfigured.
  */
 export async function attemptPhantomBrowserViewerMint(
@@ -82,8 +81,9 @@ export async function attemptPhantomBrowserViewerMint(
   }
 
   const baseUrl = phantomApiBaseUrl(config);
+  const applicationId = phantomApplicationId(config);
   const requestBody = {
-    applicationId: PAPERCLIP_APPLICATION_ID,
+    applicationId,
     tenantId: input.companyId,
     sessionId: input.sessionId,
     profileId: input.profileId,
@@ -93,7 +93,7 @@ export async function attemptPhantomBrowserViewerMint(
 
   let response: Response;
   try {
-    response = await fetch(`${baseUrl}/v1/applications/paperclip/browser-sessions/viewer`, {
+    response = await fetch(`${baseUrl}/v1/applications/${encodeURIComponent(applicationId)}/browser-sessions/viewer`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,

@@ -56,6 +56,14 @@ export async function authenticatePhantomApplicationClient(
   return body.accessToken.trim();
 }
 
+
+/** Phantom request `applicationId` must match the ApplicationClient used for token auth. */
+export function phantomApplicationId(
+  config: Required<Pick<PhantomPluginConfig, "applicationClientId">>,
+): string {
+  return config.applicationClientId.trim();
+}
+
 export function phantomApiBaseUrl(
   config: Required<Pick<PhantomPluginConfig, "phantomApiUrl">>,
 ): string {

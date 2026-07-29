@@ -5,8 +5,6 @@ import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 import { getRemainingTrialBalanceCents } from "./trial-balance.js";
 
-const PAPERCLIP_APPLICATION_ID = "paperclip";
-
 type PhantomPluginConfig = {
   phantomApiUrl?: string;
   applicationClientId?: string;
@@ -92,7 +90,7 @@ export async function syncTrialBudgetToPhantom(
       "X-Phantom-Source": "paperclip-trial-budget-sync",
     },
     body: JSON.stringify({
-      applicationId: PAPERCLIP_APPLICATION_ID,
+      applicationId: config.applicationClientId,
       tenantId: companyId,
       tenantName,
       aiMonthlyLimitUsd: remaining / 100,

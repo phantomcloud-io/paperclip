@@ -1,6 +1,5 @@
 import type { PluginContext } from "@paperclipai/plugin-sdk";
 
-const PAPERCLIP_APPLICATION_ID = "paperclip";
 
 type PhantomPluginConfig = {
   phantomApiUrl?: string;
@@ -124,7 +123,7 @@ export async function mintBrowserSessionViewer(
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   let response: Response;
   try {
-    response = await ctx.http.fetch(`${baseUrl}/v1/applications/paperclip/browser-sessions/viewer`, {
+    response = await ctx.http.fetch(`${baseUrl}/v1/applications/${encodeURIComponent(config.applicationClientId)}/browser-sessions/viewer`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${tokenOrError}`,
@@ -133,7 +132,7 @@ export async function mintBrowserSessionViewer(
         "X-Phantom-Source": "paperclip-browser-viewer",
       },
       body: JSON.stringify({
-        applicationId: PAPERCLIP_APPLICATION_ID,
+        applicationId: config.applicationClientId,
         tenantId: body.companyId,
         sessionId,
         profileId,

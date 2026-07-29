@@ -6,7 +6,6 @@ import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
 
-const PAPERCLIP_APPLICATION_ID = "paperclip";
 const PHANTOM_LLM_PROVIDER_IDS = new Set<ModelProviderId>(["anthropic", "openai"]);
 
 type PhantomPluginConfig = {
@@ -162,7 +161,7 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
   const tenantName = await resolveCompanyName(input.db, input.companyId);
 
   const requestBody: Record<string, unknown> = {
-    applicationId: PAPERCLIP_APPLICATION_ID,
+    applicationId: config.applicationClientId,
     tenantId: input.companyId,
     tenantName,
     system: input.systemPrompt,

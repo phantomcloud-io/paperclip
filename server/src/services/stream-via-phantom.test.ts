@@ -159,7 +159,7 @@ describe("streamViaPhantom", () => {
     const body = JSON.parse(String(streamCall?.[1]?.body ?? "{}")) as Record<string, unknown>;
     expect(body.tenantId).toBe("company-uuid-1");
     expect(body.tenantName).toBe("Acme Corp");
-    expect(body.applicationId).toBe("paperclip");
+    expect(body.applicationId).toBe("client-id");
   });
 
   it("omits blank tenantName when company name is missing", async () => {

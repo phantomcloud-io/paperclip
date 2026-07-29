@@ -9,7 +9,6 @@ import {
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 
-const PAPERCLIP_APPLICATION_ID = "paperclip";
 const PHANTOM_RUNTIME_PROVIDER_IDS = new Set<RuntimeProviderId>([
   "cursor",
   "codex",
@@ -195,7 +194,7 @@ export async function syncPhantomRuntimeProviderPolicyForCompany(
         "X-Phantom-Source": "paperclip-runtime-provider-sync",
       },
       body: JSON.stringify({
-        applicationId: PAPERCLIP_APPLICATION_ID,
+        applicationId: config.applicationClientId,
         tenantId: companyId,
         tenantName,
       }),
@@ -220,7 +219,7 @@ export async function syncPhantomRuntimeProviderPolicyForCompany(
       "X-Phantom-Source": "paperclip-runtime-provider-sync",
     },
     body: JSON.stringify({
-      applicationId: PAPERCLIP_APPLICATION_ID,
+      applicationId: config.applicationClientId,
       tenantId: companyId,
       tenantName,
       policy,

@@ -10,7 +10,6 @@ import {
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 
-const PAPERCLIP_APPLICATION_ID = "paperclip";
 // Providers Phantom can broker as Shape-B agent-runtime credentials today.
 // Provider-agnostic: adding a provider here (e.g. "bedrock") is data-only.
 const PHANTOM_LLM_PROVIDER_IDS = new Set<ModelProviderId>(["anthropic", "openai"]);
@@ -216,7 +215,7 @@ export async function syncPhantomModelProviderPolicyForCompany(
         "X-Phantom-Source": "paperclip-model-provider-sync",
       },
       body: JSON.stringify({
-        applicationId: PAPERCLIP_APPLICATION_ID,
+        applicationId: config.applicationClientId,
         tenantId: companyId,
         tenantName,
       }),
@@ -236,7 +235,7 @@ export async function syncPhantomModelProviderPolicyForCompany(
       "X-Phantom-Source": "paperclip-model-provider-sync",
     },
     body: JSON.stringify({
-      applicationId: PAPERCLIP_APPLICATION_ID,
+      applicationId: config.applicationClientId,
       tenantId: companyId,
       tenantName,
       policies,

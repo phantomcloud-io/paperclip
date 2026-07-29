@@ -54,7 +54,7 @@ describe("attemptPhantomBrowserViewerMint", () => {
         if (url.endsWith("/v1/auth/application/token")) {
           return new Response(JSON.stringify({ accessToken: "app-token" }), { status: 200 });
         }
-        if (url.endsWith("/v1/applications/paperclip/browser-sessions/viewer")) {
+        if (url.endsWith("/v1/applications/client-id/browser-sessions/viewer")) {
           return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
         }
         throw new Error(`unexpected fetch: ${url}`);
@@ -83,7 +83,7 @@ describe("attemptPhantomBrowserViewerMint", () => {
         if (url.endsWith("/v1/auth/application/token")) {
           return new Response(JSON.stringify({ accessToken: "app-token" }), { status: 200 });
         }
-        if (url.endsWith("/v1/applications/paperclip/browser-sessions/viewer")) {
+        if (url.endsWith("/v1/applications/client-id/browser-sessions/viewer")) {
           return new Response(
             JSON.stringify({ relayToken: "relay-abc", expiresAt: "2026-08-01T00:00:00.000Z" }),
             { status: 200 },
