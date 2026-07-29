@@ -1,5 +1,5 @@
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { resolvePhantomRouting } from "./stream-via-phantom.js";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { resolvePhantomRouting, streamViaPhantom } from "./stream-via-phantom.js";
 
 const mockPluginRegistryService = vi.hoisted(() => ({
   getByKey: vi.fn(),
@@ -23,6 +23,19 @@ function makeDb(connectedProviders: Array<{ provider: string }> = []) {
   };
 }
 
+function makeDbWithCompanyName(companyName: string | null) {
+  const rows = companyName === null ? [] : [{ name: companyName }];
+  const selectChain = {
+    from: vi.fn().mockReturnThis(),
+    where: vi.fn().mockReturnThis(),
+    orderBy: vi.fn().mockReturnThis(),
+    limit: vi.fn().mockResolvedValue(rows),
+  };
+  return {
+    select: vi.fn().mockReturnValue(selectChain),
+  };
+}
+
 function configurePlugin(apiUrl = "https://phantom.example.com") {
   mockPluginRegistryService.getByKey.mockResolvedValue({ id: "plugin-1" });
   mockPluginRegistryService.getConfig.mockResolvedValue({
@@ -37,6 +50,15 @@ function configurePlugin(apiUrl = "https://phantom.example.com") {
 function unconfiguredPlugin() {
   mockPluginRegistryService.getByKey.mockResolvedValue(null);
   mockPluginRegistryService.getConfig.mockResolvedValue(null);
+}
+
+function emptySseBody() {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
 }
 
 describe("resolvePhantomRouting", () => {
@@ -91,5 +113,86 @@ describe("resolvePhantomRouting", () => {
     const db = makeDb([]) as any;
     const result = await resolvePhantomRouting(db, "company-1", null);
     expect(result).toBe("direct");
+  });
+});
+
+describe("streamViaPhantom", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    configurePlugin();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("includes tenantName (company name) on /v1/chat/stream", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(_input);
+      if (url.endsWith("/v1/auth/application/token")) {
+        return new Response(JSON.stringify({ accessToken: "token-1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/chat/stream")) {
+        return new Response(emptySseBody(), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const db = makeDbWithCompanyName("Acme Corp") as any;
+    await streamViaPhantom({
+      db,
+      companyId: "company-uuid-1",
+      systemPrompt: "You are helpful.",
+      messages: [{ role: "user", content: "hi" }],
+      onChunk: () => {},
+    });
+
+    const streamCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/v1/chat/stream"));
+    expect(streamCall).toBeDefined();
+    const body = JSON.parse(String(streamCall?.[1]?.body ?? "{}")) as Record<string, unknown>;
+    expect(body.tenantId).toBe("company-uuid-1");
+    expect(body.tenantName).toBe("Acme Corp");
+    expect(body.applicationId).toBe("paperclip");
+  });
+
+  it("omits blank tenantName when company name is missing", async () => {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(_input);
+      if (url.endsWith("/v1/auth/application/token")) {
+        return new Response(JSON.stringify({ accessToken: "token-1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/chat/stream")) {
+        return new Response(emptySseBody(), {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const db = makeDbWithCompanyName("   ") as any;
+    await streamViaPhantom({
+      db,
+      companyId: "company-uuid-2",
+      systemPrompt: "You are helpful.",
+      messages: [{ role: "user", content: "hi" }],
+      onChunk: () => {},
+    });
+
+    const streamCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/v1/chat/stream"));
+    const body = JSON.parse(String(streamCall?.[1]?.body ?? "{}")) as Record<string, unknown>;
+    expect(body.tenantId).toBe("company-uuid-2");
+    expect(body).not.toHaveProperty("tenantName");
   });
 });

@@ -1,5 +1,7 @@
 import type { Db } from "@paperclipai/db";
+import { companies } from "@paperclipai/db";
 import type { ModelProviderId } from "@paperclipai/shared";
+import { eq } from "drizzle-orm";
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
@@ -94,6 +96,15 @@ async function authenticateApplicationClient(
   return body.accessToken.trim();
 }
 
+async function resolveCompanyName(db: Db, companyId: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ name: companies.name })
+    .from(companies)
+    .where(eq(companies.id, companyId))
+    .limit(1);
+  return row?.name?.trim() || undefined;
+}
+
 /**
  * Determine routing: phantom (trial or BYOK) vs direct.
  * Returns null when Phantom plugin is not configured (direct path).
@@ -140,10 +151,12 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
 
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
+  const tenantName = await resolveCompanyName(input.db, input.companyId);
 
   const requestBody: Record<string, unknown> = {
     applicationId: PAPERCLIP_APPLICATION_ID,
     tenantId: input.companyId,
+    tenantName,
     system: input.systemPrompt,
     messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
   };
