@@ -108,6 +108,14 @@ async function resolveCompanyName(db: Db, companyId: string): Promise<string | u
 /**
  * Determine routing: phantom (trial or BYOK) vs direct.
  * Returns null when Phantom plugin is not configured (direct path).
+ *
+ * TODO(M3): Align with `resolveLlmFunding` from `./llm-funding.ts` (L1 locks).
+ * Today this only checks plugin config + connected anthropic/openai — it does
+ * not enforce trialEndsAt, billingExempt/Creator, or trial budget remaining.
+ * Chat/facilitator should map:
+ *   customer_byok → phantom_byok
+ *   platform_funded → phantom_trial (platform_funded + reason)
+ *   blocked → Connect Provider / TRIAL_BUDGET_EXHAUSTED UX (not silent phantom_trial)
  */
 export async function resolvePhantomRouting(
   db: Db,
