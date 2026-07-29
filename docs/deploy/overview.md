@@ -53,3 +53,7 @@ Or update it later:
 ```sh
 pnpm paperclipai configure --section server
 ```
+
+## Related
+
+- [Phantom Agent plugin ApplicationClient](./phantom-plugin-application-client.md) — Nest mint uses `paperclip-proxy` (not retired `paperclip-staging`)

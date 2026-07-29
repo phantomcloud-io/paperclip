@@ -67,7 +67,7 @@ describe("mergeAdapterDefaultsFromPlugin", () => {
     getConfig.mockResolvedValue({
       configJson: {
         phantomApiUrl: "https://api.phantomagent.io",
-        applicationClientId: "paperclip-staging",
+        applicationClientId: "paperclip-proxy",
         applicationClientSecret: "secret",
       },
     });
@@ -87,7 +87,7 @@ describe("mergeAdapterDefaultsFromPlugin", () => {
     expect(merged).toEqual({
       timeoutSec: 600,
       phantomApiUrl: "https://api.phantomagent.io",
-      applicationClientId: "paperclip-staging",
+      applicationClientId: "paperclip-proxy",
       applicationClientSecret: "secret",
     });
   });
