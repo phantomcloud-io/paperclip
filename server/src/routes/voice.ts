@@ -2,6 +2,11 @@ import { Router } from "express";
 import multer from "multer";
 import type { Db } from "@paperclipai/db";
 import { modelProviderService } from "../services/model-providers.js";
+import { resolveLlmFunding } from "../services/llm-funding.js";
+import {
+  PhantomTranscriptionError,
+  transcribeViaPhantom,
+} from "../services/phantom-transcription.js";
 import { assertCompanyAccess } from "./authz.js";
 
 /** Generous for a spoken question — even a few minutes of voice at typical
@@ -13,15 +18,44 @@ const upload = multer({
   limits: { fileSize: MAX_AUDIO_BYTES, files: 1 },
 });
 
+async function transcribeWithCompanyOpenAi(
+  file: { buffer: Buffer; mimetype: string; originalname: string },
+  apiKey: string,
+): Promise<{ text: string }> {
+  const form = new FormData();
+  form.append(
+    "file",
+    new Blob([new Uint8Array(file.buffer)], { type: file.mimetype || "audio/m4a" }),
+    file.originalname || "audio.m4a",
+  );
+  form.append("model", "whisper-1");
+
+  const upstream = await fetch("https://api.openai.com/v1/audio/transcriptions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+  if (!upstream.ok) {
+    const detail = await upstream.text().catch(() => "");
+    throw new PhantomTranscriptionError(
+      "TRANSCRIBE_FAILED",
+      detail.slice(0, 300) || "Transcription failed",
+      502,
+    );
+  }
+  const data = (await upstream.json()) as { text?: string };
+  return { text: (data.text ?? "").trim() };
+}
+
 /**
- * Voice input for the mobile app's "ask the CEO" mic: uploads a recorded
- * clip, transcribes it via the company's own connected OpenAI key (Whisper
- * is OpenAI-only regardless of which provider the company uses for chat),
- * and returns the text. The client feeds that text into the existing
- * board-chat/facilitator-stream flow — this route only transcribes.
+ * Voice input for the mobile app's conference-room mic: uploads a recorded
+ * clip, transcribes via derived LLM funding (M2/M4):
  *
- * BYOK: the audio is sent to OpenAI using the company's own stored key,
- * the same way chat completions already are — never a Paperclip-funded key.
+ * - platform_funded (trial/Creator) → Phantom /v1/transcription (platform OpenAI)
+ * - customer_byok → company OpenAI Whisper when connected
+ * - blocked → BYOK_REQUIRED or TRIAL_BUDGET_EXHAUSTED
+ *
+ * Anthropic-only BYOK returns OPENAI_REQUIRED (Whisper is OpenAI-only).
  */
 export function voiceRoutes(db: Db) {
   const router = Router();
@@ -55,41 +89,53 @@ export function voiceRoutes(db: Db) {
       return;
     }
 
-    const resolved = await modelProviderService(db).resolveConnectedProvider(companyId, "openai");
-    if (!resolved) {
+    const funding = await resolveLlmFunding(db, companyId);
+
+    if (funding.fundingMode === "blocked") {
+      if (funding.code === "TRIAL_BUDGET_EXHAUSTED") {
+        res.status(402).json({
+          error: "Your trial AI budget is used up. Connect a provider or upgrade to keep talking.",
+          code: "TRIAL_BUDGET_EXHAUSTED",
+        });
+        return;
+      }
       res.status(422).json({
-        error: "Connect OpenAI in Company Settings to use voice input.",
-        code: "OPENAI_REQUIRED",
+        error: "Connect a provider under Connect Provider to use voice input.",
+        code: "BYOK_REQUIRED",
       });
       return;
     }
 
     try {
-      const form = new FormData();
-      form.append(
-        "file",
-        new Blob([new Uint8Array(file.buffer)], { type: file.mimetype || "audio/m4a" }),
-        file.originalname || "audio.m4a",
-      );
-      form.append("model", "whisper-1");
+      if (funding.fundingMode === "platform_funded") {
+        const result = await transcribeViaPhantom({
+          db,
+          companyId,
+          platformFundingReason: funding.platformFundingReason,
+          audioBuffer: file.buffer,
+          mimeType: file.mimetype,
+          filename: file.originalname,
+        });
+        res.json(result);
+        return;
+      }
 
-      const upstream = await fetch("https://api.openai.com/v1/audio/transcriptions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${resolved.apiKey}` },
-        body: form,
-      });
-      if (!upstream.ok) {
-        const detail = await upstream.text().catch(() => "");
-        res.status(502).json({
-          error: "Transcription failed",
-          code: "TRANSCRIBE_FAILED",
-          detail: detail.slice(0, 300),
+      const resolved = await modelProviderService(db).resolveConnectedProvider(companyId, "openai");
+      if (!resolved) {
+        res.status(422).json({
+          error: "Connect OpenAI under Connect Provider to use voice input.",
+          code: "OPENAI_REQUIRED",
         });
         return;
       }
-      const data = (await upstream.json()) as { text?: string };
-      res.json({ text: (data.text ?? "").trim() });
-    } catch {
+
+      const result = await transcribeWithCompanyOpenAi(file, resolved.apiKey);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof PhantomTranscriptionError) {
+        res.status(err.httpStatus).json({ error: err.message, code: err.code });
+        return;
+      }
       res.status(502).json({ error: "Transcription failed", code: "TRANSCRIBE_FAILED" });
     }
   });
