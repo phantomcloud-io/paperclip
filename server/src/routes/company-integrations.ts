@@ -113,6 +113,63 @@ function resolveRequestPublicBaseUrl(req: Request): string | undefined {
   return `${proto}://${host}`;
 }
 
+/** In-app browser GitHub flows lack board cookies; state/code gates the callback instead. */
+function resolveActorOrGitHubBrowserFlow(
+  req: Parameters<typeof getActorInfo>[0],
+  companyId: string,
+  state?: string,
+): CompanyIntegrationActor {
+  if (req.actor.type === "board") {
+    return resolveActor(req, companyId);
+  }
+  if (state?.trim()) {
+    return {
+      actorType: "user",
+      actorId: "github-browser-flow",
+      userId: null,
+      membershipRole: "owner",
+      isLocalImplicit: false,
+      isInstanceAdmin: false,
+    };
+  }
+  throw unauthorized();
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function renderGitHubManifestLaunchHtml(
+  githubManifestUrl: string,
+  manifest: Record<string, unknown>,
+): string {
+  const manifestJson = escapeHtmlAttr(JSON.stringify(manifest));
+  const action = escapeHtmlAttr(githubManifestUrl);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Connecting GitHub…</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0b0c11; color: #f2f3f8; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+    p { opacity: 0.7; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <p>Redirecting to GitHub…</p>
+  <form id="github-manifest" method="POST" action="${action}">
+    <input type="hidden" name="manifest" value="${manifestJson}" />
+  </form>
+  <script>document.getElementById("github-manifest").submit();</script>
+</body>
+</html>`;
+}
+
 /** Board UI routes are company-prefixed (`/PHA/company/settings/...`). */
 async function integrationsSettingsPath(db: Db, companyId: string): Promise<string> {
   const company = await db
@@ -254,6 +311,28 @@ export function companyIntegrationRoutes(
     },
   );
 
+  /** Auto-submit manifest form for mobile / in-app browsers (no session cookie). */
+  router.get("/companies/:companyId/integrations/github/manifest/launch", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    const state = String(req.query.state ?? "").trim();
+    if (!state) {
+      res.status(400).send("Missing state");
+      return;
+    }
+    try {
+      const launch = await svc.getGitHubManifestLaunch(
+        companyId,
+        state,
+        resolveRequestPublicBaseUrl(req),
+      );
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.send(renderGitHubManifestLaunchHtml(launch.githubManifestUrl, launch.manifest));
+    } catch (err) {
+      const message = err instanceof HttpError ? err.message : "Failed to launch GitHub manifest";
+      res.status(err instanceof HttpError ? err.status : 500).send(message);
+    }
+  });
+
   router.post(
     "/companies/:companyId/integrations/github/manifest/callback",
     validate(githubManifestCallbackSchema),
@@ -285,7 +364,6 @@ export function companyIntegrationRoutes(
   /** Browser redirect from GitHub after manifest confirmation. */
   router.get("/companies/:companyId/integrations/github/manifest/callback", async (req, res) => {
     const companyId = req.params.companyId as string;
-    const actor = resolveActor(req, companyId);
     // GitHub appends ?code=&state= to redirect_url (no integrationId — manifest forbids query params there).
     const integrationId =
       req.query.integrationId != null && String(req.query.integrationId).trim()
@@ -299,6 +377,7 @@ export function companyIntegrationRoutes(
       return;
     }
 
+    const actor = resolveActorOrGitHubBrowserFlow(req, companyId, parsed.data.state);
     const result = await svc.completeGitHubManifestCallback(companyId, parsed.data, actor);
 
     await logActivity(db, {
@@ -352,7 +431,6 @@ export function companyIntegrationRoutes(
   /** Browser redirect from GitHub after install-on-repos (setup_url). */
   router.get("/companies/:companyId/integrations/github/setup", async (req, res) => {
     const companyId = req.params.companyId as string;
-    const actor = resolveActor(req, companyId);
     // setup_url is query-free; GitHub appends installation_id (and state if we passed it on install URL).
     const integrationId =
       req.query.integrationId != null && String(req.query.integrationId).trim()
@@ -371,6 +449,7 @@ export function companyIntegrationRoutes(
       return;
     }
 
+    const actor = resolveActorOrGitHubBrowserFlow(req, companyId, parsed.data.state);
     const result = await svc.completeGitHubInstall(companyId, parsed.data, actor);
 
     await logActivity(db, {
@@ -387,6 +466,13 @@ export function companyIntegrationRoutes(
         via: "setup_redirect",
       },
     });
+
+    const config = (result.integration.config ?? {}) as { returnUrl?: string };
+    const returnUrl = config.returnUrl?.trim();
+    if (returnUrl) {
+      res.redirect(302, returnUrl);
+      return;
+    }
 
     const settingsPath = await integrationsSettingsPath(db, companyId);
     res.redirect(302, `${settingsPath}?github=connected`);

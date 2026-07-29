@@ -328,10 +328,11 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     ).rejects.toMatchObject({ status: 422 });
   });
 
-  it("formats GitHub App manifest names as Paperclip (CompanyAgent)", () => {
-    expect(githubAppManifestName("Phantom")).toBe("Paperclip (PhantomAgent)");
-    expect(githubAppManifestName("Phantom Agent")).toBe("Paperclip (PhantomAgent)");
-    expect(githubAppManifestName("Acme")).toBe("Paperclip (AcmeAgent)");
+  it("formats GitHub App manifest names as Proxy by Phantom Agent (product default)", () => {
+    expect(githubAppManifestName("Phantom")).toBe("Proxy by Phantom Agent");
+    expect(githubAppManifestName("Phantom Agent")).toBe("Proxy by Phantom Agent");
+    expect(githubAppManifestName("Acme")).toBe("Proxy by Phantom Agent");
+    expect(githubAppManifestName("")).toBe("Proxy by Phantom Agent");
   });
 
   it("omits webhook hook_attributes for localhost public base URL", async () => {
@@ -370,6 +371,10 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
       `https://paperclip.test/api/companies/${companyId}/integrations/github/manifest/callback`,
     );
     expect(started.manifest.redirect_url).not.toContain("?");
+    expect(started.manifest.name).toBe("Proxy by Phantom Agent");
+    expect(started.manifest.description).toBe(
+      "Proxy company integration for agent repository access",
+    );
     expect(started.manifest.setup_url).toBe(
       `https://paperclip.test/api/companies/${companyId}/integrations/github/setup`,
     );

@@ -125,6 +125,7 @@ export function getActorInfo(req: Request): (
     actorId: string;
     agentId: string | null;
     runId: string | null;
+    email: null;
     actorSource: "agent_key" | "agent_jwt";
   }
   | {
@@ -132,7 +133,8 @@ export function getActorInfo(req: Request): (
     actorId: string;
     agentId: null;
     runId: string | null;
-    actorSource: "local_implicit" | "session" | "board_key" | "cloud_tenant";
+    email: string | null;
+    actorSource: "local_implicit" | "session" | "board_key" | "cloud_tenant" | "proxy_jwt";
   }
 ) {
   assertAuthenticated(req);
@@ -143,6 +145,7 @@ export function getActorInfo(req: Request): (
       actorId: req.actor.agentId ?? "unknown-agent",
       agentId: req.actor.agentId ?? null,
       runId: req.actor.runId ?? null,
+      email: null,
       actorSource,
     };
   }
@@ -150,7 +153,8 @@ export function getActorInfo(req: Request): (
   const actorSource =
     req.actor.source === "local_implicit" ||
       req.actor.source === "board_key" ||
-      req.actor.source === "cloud_tenant"
+      req.actor.source === "cloud_tenant" ||
+      req.actor.source === "proxy_jwt"
       ? req.actor.source
       : "session";
 
@@ -159,6 +163,7 @@ export function getActorInfo(req: Request): (
     actorId: req.actor.userId ?? "board",
     agentId: null,
     runId: req.actor.runId ?? null,
+    email: typeof req.actor.userEmail === "string" ? req.actor.userEmail : null,
     actorSource,
   };
 }

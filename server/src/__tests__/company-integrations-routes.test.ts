@@ -268,7 +268,7 @@ describe("company integration routes", () => {
     mockService.startGitHubManifest.mockResolvedValue({
       integration: pending,
       manifest: {
-        name: "Paperclip (Acme)",
+        name: "Proxy by Phantom Agent",
         default_permissions: { contents: "read", metadata: "read" },
       },
       githubManifestUrl: "https://github.com/settings/apps/new",

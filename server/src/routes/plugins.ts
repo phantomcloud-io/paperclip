@@ -435,6 +435,7 @@ interface PluginScopedApiRequest {
     agentId?: string | null;
     userId?: string | null;
     runId?: string | null;
+    email?: string | null;
   };
   companyId: string;
   headers: Record<string, string>;
@@ -609,6 +610,12 @@ export function pluginRoutes(
 
   function assertScopedApiAuth(req: Request, route: PluginApiRouteDeclaration) {
     if (route.auth === "board") {
+      assertBoard(req);
+      return;
+    }
+    // Proxy mobile routes: board session cookie (interim) or company-scoped
+    // Proxy plugin JWT (`source: "proxy_jwt"`). Both surface as board actors.
+    if (route.auth === "proxy") {
       assertBoard(req);
       return;
     }
@@ -1768,6 +1775,7 @@ export function pluginRoutes(
           agentId: actor.agentId,
           userId: actor.actorType === "user" ? actor.actorId : null,
           runId: actor.runId,
+          email: actor.email,
         },
         companyId: companyId ?? "",
         headers: sanitizePluginRequestHeaders(req),

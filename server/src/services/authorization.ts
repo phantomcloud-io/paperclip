@@ -43,6 +43,7 @@ export type AuthorizationActor =
       | "board_key"
       | "agent_key"
       | "agent_jwt"
+      | "proxy_jwt"
       | "cloud_tenant"
       | "none";
   };

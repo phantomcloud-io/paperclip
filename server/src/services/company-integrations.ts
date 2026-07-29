@@ -321,11 +321,16 @@ function resolvePublicBaseUrl(options: CompanyIntegrationServiceOptions, overrid
   }
 }
 
-/** GitHub App title: `Paperclip (PhantomAgent)` from company name "Phantom" / "Phantom Agent". */
-export function githubAppManifestName(companyName: string): string {
-  const compact = companyName.trim().replace(/\s+/g, "");
-  const label = compact.length === 0 ? "Agent" : /agent$/i.test(compact) ? compact : `${compact}Agent`;
-  return `Paperclip (${label})`.slice(0, 34);
+/**
+ * Default GitHub App display name for the manifest auto-create flow.
+ * Always `Proxy by Phantom Agent` — product-facing; never Paperclip or
+ * company-prefixed variants. Plain `Proxy` is reserved on github.com (@proxy).
+ *
+ * Installation / credentials storage stay company-scoped regardless of name.
+ * `_companyName` retained so call sites stay stable.
+ */
+export function githubAppManifestName(_companyName?: string): string {
+  return "Proxy by Phantom Agent";
 }
 
 function isLoopbackPublicBaseUrl(baseUrl: string): boolean {
@@ -563,14 +568,12 @@ function buildManifest(input: {
   const contentsPermission = normalizeContentsPermission(input.contentsPermission);
 
   const manifest: Record<string, unknown> = {
-    // "Phantom" → "Paperclip (PhantomAgent)"; names already ending in Agent are unchanged.
     name: githubAppManifestName(input.companyName),
     url: base,
     redirect_url: callbackUrl,
     setup_url: setupUrl,
     callback_urls: [callbackUrl],
-    description:
-      "Paperclip company integration powered by Phantom Agent for repository access",
+    description: "Proxy company integration for agent repository access",
     public: false,
     default_permissions: githubConfiguredTokenPermissions(contentsPermission),
     default_events: [
@@ -1627,6 +1630,7 @@ export function companyIntegrationService(
       }
 
       const contentsPermission = normalizeContentsPermission(input.contentsPermission);
+      const returnUrl = input.returnUrl?.trim() || undefined;
       const config: GitHubIntegrationConfig = {
         flow: "manifest",
         phase: "awaiting_manifest_callback",
@@ -1636,6 +1640,7 @@ export function companyIntegrationService(
         orgLogin: input.orgLogin,
         contentsPermission,
         repos: [],
+        returnUrl,
       };
 
       let row: typeof companyIntegrations.$inferSelect;
@@ -1683,6 +1688,42 @@ export function companyIntegrationService(
       };
       assertNoSecretLeak(result);
       return result;
+    },
+
+    /**
+     * HTML launch page for mobile/in-app browsers: auto-POST manifest form to GitHub.
+     * Secured by manifest `state` (same CSRF token as the callback).
+     */
+    getGitHubManifestLaunch: async (
+      companyId: string,
+      state: string,
+      publicBaseUrlOverride?: string,
+    ): Promise<{ githubManifestUrl: string; manifest: Record<string, unknown> }> => {
+      const trimmedState = state.trim();
+      if (!trimmedState) throw unprocessable("state is required");
+
+      const row = await findGithubIntegrationByManifestState(companyId, trimmedState);
+      if (!row) throw notFound("Integration not found for manifest state");
+
+      const config = asGitHubConfig(row);
+      if (config.phase !== "awaiting_manifest_callback") {
+        throw conflict("GitHub manifest launch is not pending for this integration");
+      }
+      if (config.manifestState !== trimmedState) {
+        throw forbidden("Invalid manifest state");
+      }
+
+      const publicBaseUrl = resolvePublicBaseUrl(options, publicBaseUrlOverride);
+      const companyName = await getCompanyName(companyId);
+      const manifest = buildManifest({
+        companyId,
+        publicBaseUrl,
+        companyName,
+        contentsPermission: config.contentsPermission,
+      });
+      const manifestPost = manifestPostUrl(config.githubHost, config.orgLogin);
+      const githubManifestUrl = `${manifestPost}?state=${encodeURIComponent(trimmedState)}`;
+      return { githubManifestUrl, manifest };
     },
 
     /**

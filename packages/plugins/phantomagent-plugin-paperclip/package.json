@@ -1,7 +1,7 @@
 {
   "name": "@paperclipai/plugin-phantomagent-paperclip",
   "version": "0.1.0",
-  "description": "Board-authenticated approvals API for proxy-mobile, built on Paperclip's existing issue-thread interactions.",
+  "description": "Proxy-authenticated approvals API for proxy-mobile (auth: proxy JWT or board session), built on Paperclip's existing issue-thread interactions.",
   "type": "module",
   "private": true,
   "exports": {

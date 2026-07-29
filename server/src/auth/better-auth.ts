@@ -122,9 +122,10 @@ export function deriveAuthTrustedOrigins(config: Config, opts?: { listenPort?: n
     }
   }
 
-  // Mobile clients (paperclip-mobile). The app scheme is always trusted; Expo Go
-  // dev origins (exp://…) are environment-specific and come from env.
+  // Mobile clients. App schemes are always trusted; Expo Go dev origins
+  // (exp://…) are environment-specific and come from env.
   trustedOrigins.add("paperclip://");
+  trustedOrigins.add("proxy://");
   const mobileExtra = process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS ?? "";
   for (const origin of mobileExtra.split(",")) {
     const trimmed = origin.trim();

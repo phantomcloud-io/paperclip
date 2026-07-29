@@ -13,6 +13,7 @@ import {
   instanceUserRoles,
 } from "@paperclipai/db";
 import { verifyLocalAgentJwt } from "../agent-auth-jwt.js";
+import { verifyProxyPluginJwt } from "../proxy-auth-jwt.js";
 import { isUuidLike, normalizeAgentApiKeyScope, type DeploymentMode } from "@paperclipai/shared";
 import type { BetterAuthSessionResult } from "../auth/better-auth.js";
 import { logger } from "./logger.js";
@@ -256,68 +257,122 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
 
     if (!key) {
       const claims = verifyLocalAgentJwt(token);
-      if (!claims) {
-        next();
-        return;
-      }
+      if (claims) {
+        const agentRecord = await db
+          .select()
+          .from(agents)
+          .where(eq(agents.id, claims.sub))
+          .then((rows) => rows[0] ?? null);
 
-      const agentRecord = await db
-        .select()
-        .from(agents)
-        .where(eq(agents.id, claims.sub))
-        .then((rows) => rows[0] ?? null);
+        if (!agentRecord || agentRecord.companyId !== claims.company_id) {
+          next();
+          return;
+        }
 
-      if (!agentRecord || agentRecord.companyId !== claims.company_id) {
-        next();
-        return;
-      }
+        if (agentRecord.status === "terminated" || agentRecord.status === "pending_approval") {
+          next();
+          return;
+        }
 
-      if (agentRecord.status === "terminated" || agentRecord.status === "pending_approval") {
-        next();
-        return;
-      }
-
-      const normalizedRunIdHeader = normalizeOptionalString(runIdHeader);
-      if (normalizedRunIdHeader && normalizedRunIdHeader !== claims.run_id) {
-        await auditAgentJwtRunHeaderMismatch(db, {
-          companyId: claims.company_id,
-          agentId: claims.sub,
-          claimRunId: claims.run_id,
-          headerRunId: normalizedRunIdHeader,
-          method: req.method,
-          url: req.originalUrl,
-        });
-        next(
-          unprocessable("X-Paperclip-Run-Id does not match signed agent JWT run_id", {
-            code: "agent_jwt_run_id_mismatch",
-            claimRunId: claims.run_id,
-            headerRunId: normalizedRunIdHeader,
-          }),
-        );
-        return;
-      }
-
-      const onBehalfOfUserId = claims.responsible_user_id !== undefined
-        ? normalizeOptionalString(claims.responsible_user_id)
-        : await resolveLegacyRunResponsibleUserId(db, {
+        const normalizedRunIdHeader = normalizeOptionalString(runIdHeader);
+        if (normalizedRunIdHeader && normalizedRunIdHeader !== claims.run_id) {
+          await auditAgentJwtRunHeaderMismatch(db, {
             companyId: claims.company_id,
             agentId: claims.sub,
-            runId: claims.run_id,
+            claimRunId: claims.run_id,
+            headerRunId: normalizedRunIdHeader,
+            method: req.method,
+            url: req.originalUrl,
           });
-      const onBehalfOfMemberships = await loadResponsibleUserMemberships(db, {
-        companyId: claims.company_id,
-        userId: onBehalfOfUserId,
-      });
+          next(
+            unprocessable("X-Paperclip-Run-Id does not match signed agent JWT run_id", {
+              code: "agent_jwt_run_id_mismatch",
+              claimRunId: claims.run_id,
+              headerRunId: normalizedRunIdHeader,
+            }),
+          );
+          return;
+        }
+
+        const onBehalfOfUserId = claims.responsible_user_id !== undefined
+          ? normalizeOptionalString(claims.responsible_user_id)
+          : await resolveLegacyRunResponsibleUserId(db, {
+              companyId: claims.company_id,
+              agentId: claims.sub,
+              runId: claims.run_id,
+            });
+        const onBehalfOfMemberships = await loadResponsibleUserMemberships(db, {
+          companyId: claims.company_id,
+          userId: onBehalfOfUserId,
+        });
+
+        req.actor = {
+          type: "agent",
+          agentId: claims.sub,
+          companyId: claims.company_id,
+          keyId: undefined,
+          runId: claims.run_id,
+          onBehalfOfUserId,
+          onBehalfOfMemberships,
+          source: "agent_jwt",
+        };
+        next();
+        return;
+      }
+
+      const proxyClaims = verifyProxyPluginJwt(token);
+      if (!proxyClaims) {
+        next();
+        return;
+      }
+
+      const [roleRow, memberships, userRow] = await Promise.all([
+        db
+          .select({ id: instanceUserRoles.id })
+          .from(instanceUserRoles)
+          .where(and(eq(instanceUserRoles.userId, proxyClaims.sub), eq(instanceUserRoles.role, "instance_admin")))
+          .then((rows) => rows[0] ?? null),
+        db
+          .select({
+            companyId: companyMemberships.companyId,
+            membershipRole: companyMemberships.membershipRole,
+            status: companyMemberships.status,
+          })
+          .from(companyMemberships)
+          .where(
+            and(
+              eq(companyMemberships.companyId, proxyClaims.company_id),
+              eq(companyMemberships.principalType, "user"),
+              eq(companyMemberships.principalId, proxyClaims.sub),
+              eq(companyMemberships.status, "active"),
+            ),
+          ),
+        db
+          .select({
+            id: authUsers.id,
+            name: authUsers.name,
+            email: authUsers.email,
+          })
+          .from(authUsers)
+          .where(eq(authUsers.id, proxyClaims.sub))
+          .then((rows) => rows[0] ?? null),
+      ]);
+
+      if (!userRow || memberships.length === 0) {
+        next();
+        return;
+      }
 
       req.actor = {
-        type: "agent",
-        agentId: claims.sub,
-        companyId: claims.company_id,
-        keyId: undefined,
-        runId: claims.run_id,
-        onBehalfOfUserId,
-        onBehalfOfMemberships,
-        source: "agent_jwt",
+        type: "board",
+        userId: proxyClaims.sub,
+        userName: userRow.name ?? null,
+        userEmail: userRow.email ?? null,
+        companyIds: memberships.map((row) => row.companyId),
+        memberships,
+        isInstanceAdmin: Boolean(roleRow),
+        runId: runIdHeader ?? undefined,
+        source: "proxy_jwt",
       };
       next();
       return;

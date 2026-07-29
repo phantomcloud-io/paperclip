@@ -1,0 +1,975 @@
+/**
+ * Stripe Checkout / Customer Portal + webhook handlers for Proxy billing.
+ *
+ * Secrets stay on the host (STRIPE_* env). Plugin state holds per-company
+ * customer/subscription/tier/trial mapping; identity map subscriptionTier is
+ * kept in sync so bootstrap idempotent reads stay accurate.
+ *
+ * V1 scope: monthly base fee only (Basic $5 / Power $10) plus a one-time
+ * 7-day Stripe trial on first paid Checkout. Metered execution-minute rates
+ * from the Proxy catalog are not Stripe prices yet.
+ */
+
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginWebhookInput } from "@paperclipai/plugin-sdk";
+
+export type SubscriptionTier = "trial" | "basic" | "power";
+
+export const TRIAL_PERIOD_DAYS = 7;
+
+export const TIER_BUDGETS: Record<SubscriptionTier, { companyBudgetMonthlyCents: number; aiMonthlyLimitUsd: number }> = {
+  trial: { companyBudgetMonthlyCents: 500, aiMonthlyLimitUsd: 5 },
+  basic: { companyBudgetMonthlyCents: 1000, aiMonthlyLimitUsd: 10 },
+  power: { companyBudgetMonthlyCents: 5000, aiMonthlyLimitUsd: 50 },
+};
+
+const BILLING_NAMESPACE = "proxy.billing";
+const BILLING_STATE_KEY = "subscription";
+const CUSTOMER_INDEX_NAMESPACE = "proxy.billing.customers";
+export const STRIPE_WEBHOOK_ENDPOINT_KEY = "stripe";
+
+export type StripeStatus =
+  | "trialing"
+  | "active"
+  | "canceled"
+  | "unpaid"
+  | "incomplete"
+  | "incomplete_expired"
+  | "past_due"
+  | "paused"
+  | string;
+
+export type CompanyBillingState = {
+  companyId: string;
+  subscriptionTier: SubscriptionTier;
+  stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  stripePriceId: string | null;
+  /** Latest Stripe subscription.status when known. */
+  stripeStatus: StripeStatus | null;
+  trialStartedAt: string | null;
+  trialEndsAt: string | null;
+  /** Set once a Stripe trial (or paid sub) has been granted — blocks re-grant. */
+  trialConsumedAt: string | null;
+  /**
+   * Operator dogfood unrestricted (env allowlist). Not a catalog SKU —
+   * gates report `power`; budgets are uncapped.
+   */
+  billingExempt: boolean;
+  updatedAt: string;
+};
+
+/** Host treats budgetMonthlyCents ≤ 0 as no hard cap; Phantom null = hard budget gate off. */
+export const EXEMPT_BUDGETS = {
+  companyBudgetMonthlyCents: 0,
+  aiMonthlyLimitUsd: null as number | null,
+};
+
+/** Catalog tier used for Phase 4 / share-create gates when exempt. */
+export const EXEMPT_GATE_TIER: SubscriptionTier = "power";
+
+type StripeEnv = {
+  secretKey: string;
+  webhookSecret: string;
+  priceBasic: string;
+  pricePower: string;
+};
+
+type HttpFetch = PluginContext["http"]["fetch"];
+
+type PhantomPluginConfig = {
+  phantomApiUrl?: string;
+  applicationClientId?: string;
+  applicationClientSecret?: string;
+};
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringField(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function numberField(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function parseSubscriptionTier(value: unknown): SubscriptionTier {
+  if (value === "basic" || value === "power" || value === "trial") return value;
+  return "trial";
+}
+
+export function addDaysIso(from: Date, days: number): string {
+  return new Date(from.getTime() + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+export function unixSecondsToIso(seconds: number | null | undefined): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  return new Date(seconds * 1000).toISOString();
+}
+
+/** True when Checkout should attach subscription_data[trial_period_days]=7. */
+export function shouldGrantStripeTrial(state: CompanyBillingState | null): boolean {
+  if (!state) return true;
+  if (state.billingExempt) return false;
+  if (state.trialConsumedAt) return false;
+  if (state.stripeSubscriptionId) return false;
+  if (state.stripeStatus === "trialing" || state.stripeStatus === "active") return false;
+  return state.subscriptionTier === "trial" || !state.stripeCustomerId;
+}
+
+function parseCsvAllowlist(raw: string | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!raw) return out;
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim().toLowerCase();
+    if (trimmed) out.add(trimmed);
+  }
+  return out;
+}
+
+/** Host env allowlists — only operator can grant exemption. */
+export function readBillingExemptAllowlists(env: NodeJS.ProcessEnv = process.env): {
+  emails: Set<string>;
+  subjects: Set<string>;
+} {
+  return {
+    emails: parseCsvAllowlist(env.PROXY_BILLING_EXEMPT_EMAILS),
+    subjects: parseCsvAllowlist(env.PROXY_BILLING_EXEMPT_SUBJECTS),
+  };
+}
+
+export function isActorBillingExempt(opts: {
+  email?: string | null;
+  subjectId?: string | null;
+  env?: NodeJS.ProcessEnv;
+}): boolean {
+  const { emails, subjects } = readBillingExemptAllowlists(opts.env);
+  const email = opts.email?.trim().toLowerCase() ?? "";
+  if (email && emails.has(email)) return true;
+  const subject = opts.subjectId?.trim().toLowerCase() ?? "";
+  if (subject && subjects.has(subject)) return true;
+  return false;
+}
+
+function readStripeEnv(): StripeEnv | { error: string } {
+  const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "";
+  const priceBasic = process.env.STRIPE_PRICE_BASIC?.trim() ?? "";
+  const pricePower = process.env.STRIPE_PRICE_POWER?.trim() ?? "";
+  if (!secretKey.startsWith("sk_test_")) {
+    return { error: "STRIPE_SECRET_KEY must be a test-mode sk_test_… key" };
+  }
+  if (!priceBasic || !pricePower) {
+    return { error: "STRIPE_PRICE_BASIC and STRIPE_PRICE_POWER are required" };
+  }
+  return { secretKey, webhookSecret, priceBasic, pricePower };
+}
+
+function priceIdForTier(env: StripeEnv, tier: "basic" | "power"): string {
+  return tier === "basic" ? env.priceBasic : env.pricePower;
+}
+
+function tierForPriceId(env: StripeEnv, priceId: string | null | undefined): SubscriptionTier | null {
+  if (!priceId) return null;
+  if (priceId === env.priceBasic) return "basic";
+  if (priceId === env.pricePower) return "power";
+  return null;
+}
+
+async function stripeForm<T>(
+  fetchImpl: HttpFetch,
+  secretKey: string,
+  method: "GET" | "POST",
+  path: string,
+  fields?: Record<string, string>,
+): Promise<T> {
+  const body = fields ? new URLSearchParams(fields).toString() : undefined;
+  const response = await fetchImpl(`https://api.stripe.com/v1${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${secretKey}`,
+      ...(body ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+    },
+    body,
+  });
+  const json = (await response.json()) as T & { error?: { message?: string } };
+  if (!response.ok) {
+    const message = json.error?.message ?? `Stripe ${method} ${path} failed (${response.status})`;
+    throw new Error(message);
+  }
+  return json;
+}
+
+function parseBillingState(companyId: string, value: Record<string, unknown>): CompanyBillingState {
+  const tier = parseSubscriptionTier(value.subscriptionTier);
+  return {
+    companyId,
+    subscriptionTier: tier,
+    stripeCustomerId: stringField(value.stripeCustomerId),
+    stripeSubscriptionId: stringField(value.stripeSubscriptionId),
+    stripePriceId: stringField(value.stripePriceId),
+    stripeStatus: stringField(value.stripeStatus),
+    trialStartedAt: stringField(value.trialStartedAt),
+    trialEndsAt: stringField(value.trialEndsAt),
+    trialConsumedAt: stringField(value.trialConsumedAt),
+    billingExempt: value.billingExempt === true,
+    updatedAt: stringField(value.updatedAt) ?? new Date().toISOString(),
+  };
+}
+
+export async function readBillingState(ctx: PluginContext, companyId: string): Promise<CompanyBillingState | null> {
+  const value = await ctx.state.get({
+    scopeKind: "company",
+    scopeId: companyId,
+    namespace: BILLING_NAMESPACE,
+    stateKey: BILLING_STATE_KEY,
+  });
+  if (!isPlainRecord(value)) return null;
+  return parseBillingState(companyId, value);
+}
+
+export async function writeBillingState(ctx: PluginContext, state: CompanyBillingState): Promise<void> {
+  await ctx.state.set(
+    { scopeKind: "company", scopeId: state.companyId, namespace: BILLING_NAMESPACE, stateKey: BILLING_STATE_KEY },
+    state,
+  );
+  if (state.stripeCustomerId) {
+    await ctx.state.set(
+      {
+        scopeKind: "instance",
+        namespace: CUSTOMER_INDEX_NAMESPACE,
+        stateKey: state.stripeCustomerId,
+      },
+      { companyId: state.companyId },
+    );
+  }
+}
+
+/** Persist trial billing window for a newly bootstrapped company. */
+export async function initializeTrialBillingState(
+  ctx: PluginContext,
+  companyId: string,
+  tier: SubscriptionTier = "trial",
+  now: Date = new Date(),
+): Promise<CompanyBillingState> {
+  const state: CompanyBillingState = {
+    companyId,
+    subscriptionTier: tier,
+    stripeCustomerId: null,
+    stripeSubscriptionId: null,
+    stripePriceId: null,
+    stripeStatus: null,
+    trialStartedAt: now.toISOString(),
+    trialEndsAt: addDaysIso(now, TRIAL_PERIOD_DAYS),
+    trialConsumedAt: null,
+    billingExempt: false,
+    updatedAt: now.toISOString(),
+  };
+  await writeBillingState(ctx, state);
+  return state;
+}
+
+/** Persist unrestricted dogfood billing state (no trial clock, no Stripe). */
+export async function initializeExemptBillingState(
+  ctx: PluginContext,
+  companyId: string,
+  now: Date = new Date(),
+): Promise<CompanyBillingState> {
+  const state: CompanyBillingState = {
+    companyId,
+    subscriptionTier: EXEMPT_GATE_TIER,
+    stripeCustomerId: null,
+    stripeSubscriptionId: null,
+    stripePriceId: null,
+    stripeStatus: null,
+    trialStartedAt: null,
+    trialEndsAt: null,
+    trialConsumedAt: null,
+    billingExempt: true,
+    updatedAt: now.toISOString(),
+  };
+  await writeBillingState(ctx, state);
+  return state;
+}
+
+/**
+ * If actor matches host allowlist, stamp billingExempt + uncapped budgets.
+ * Idempotent; returns the (possibly updated) state.
+ */
+export async function ensureBillingExemptIfAllowed(
+  ctx: PluginContext,
+  companyId: string,
+  opts: { email?: string | null; subjectId?: string | null },
+  updateIdentityMap: IdentityMapUpdater,
+): Promise<CompanyBillingState> {
+  let state = await readBillingState(ctx, companyId);
+  if (!isActorBillingExempt(opts)) {
+    if (!state) {
+      state = await initializeTrialBillingState(ctx, companyId, "trial");
+    }
+    return state;
+  }
+
+  if (state?.billingExempt && state.subscriptionTier === EXEMPT_GATE_TIER) {
+    return state;
+  }
+
+  state = await initializeExemptBillingState(ctx, companyId);
+  await updateIdentityMap(ctx, companyId, {
+    subscriptionTier: EXEMPT_GATE_TIER,
+    companyBudgetMonthlyCents: EXEMPT_BUDGETS.companyBudgetMonthlyCents,
+    aiMonthlyLimitUsd: EXEMPT_BUDGETS.aiMonthlyLimitUsd,
+  });
+  await syncCompanyBudgetMonthlyCents(ctx, companyId, EXEMPT_BUDGETS.companyBudgetMonthlyCents);
+  void syncOuBudgetBestEffort(ctx, companyId, EXEMPT_BUDGETS.aiMonthlyLimitUsd);
+  return state;
+}
+
+async function companyIdForCustomer(ctx: PluginContext, customerId: string): Promise<string | null> {
+  const value = await ctx.state.get({
+    scopeKind: "instance",
+    namespace: CUSTOMER_INDEX_NAMESPACE,
+    stateKey: customerId,
+  });
+  return isPlainRecord(value) ? stringField(value.companyId) : null;
+}
+
+export type IdentityMapUpdater = (
+  ctx: PluginContext,
+  companyId: string,
+  patch: {
+    subscriptionTier: SubscriptionTier;
+    companyBudgetMonthlyCents: number;
+    aiMonthlyLimitUsd: number | null;
+  },
+) => Promise<void>;
+
+function isPhantomConfigReady(
+  config: PhantomPluginConfig | null | undefined,
+): config is Required<Pick<PhantomPluginConfig, "phantomApiUrl" | "applicationClientId" | "applicationClientSecret">> {
+  return Boolean(
+    config?.phantomApiUrl?.trim()
+      && config?.applicationClientId?.trim()
+      && config?.applicationClientSecret?.trim(),
+  );
+}
+
+/**
+ * Best-effort Phantom OU budget-policy sync (aiMonthlyLimitUsd).
+ * Mirrors host phantom-trial-budget-sync.ts but takes an explicit USD cap
+ * so paid tiers push $10/$50 rather than remaining trial balance.
+ */
+export async function syncOuBudgetBestEffort(
+  ctx: PluginContext,
+  companyId: string,
+  aiMonthlyLimitUsd: number | null,
+): Promise<void> {
+  try {
+    const config = (await ctx.config.get()) as PhantomPluginConfig | null;
+    if (!isPhantomConfigReady(config)) {
+      ctx.logger.debug("Phantom OU budget sync skipped: plugin config incomplete", { companyId });
+      return;
+    }
+    const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
+    const authResp = await ctx.http.fetch(`${baseUrl}/v1/auth/application/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        clientId: config.applicationClientId,
+        clientSecret: config.applicationClientSecret,
+      }),
+    });
+    if (!authResp.ok) {
+      ctx.logger.warn("Phantom OU budget sync auth failed", { companyId, status: authResp.status });
+      return;
+    }
+    const authBody = (await authResp.json()) as { accessToken?: unknown };
+    const token = typeof authBody.accessToken === "string" ? authBody.accessToken.trim() : "";
+    if (!token) {
+      ctx.logger.warn("Phantom OU budget sync auth returned no token", { companyId });
+      return;
+    }
+
+    let tenantName: string | undefined;
+    try {
+      const company = await ctx.companies.get(companyId);
+      tenantName = company?.name?.trim() || undefined;
+    } catch {
+      tenantName = undefined;
+    }
+
+    const resp = await ctx.http.fetch(`${baseUrl}/v1/internal/application-tenant-ous/budget-policy`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Phantom-Source": "paperclip-plugin-billing-tier-sync",
+      },
+      body: JSON.stringify({
+        applicationId: "paperclip",
+        tenantId: companyId,
+        tenantName,
+        aiMonthlyLimitUsd,
+      }),
+    });
+    if (!resp.ok) {
+      ctx.logger.warn("Phantom OU budget sync PUT failed", { companyId, status: resp.status });
+      return;
+    }
+    ctx.logger.info("Synced Phantom OU budget", { companyId, aiMonthlyLimitUsd });
+  } catch (err) {
+    ctx.logger.warn("Phantom OU budget sync error", {
+      companyId,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+async function syncCompanyBudgetMonthlyCents(
+  ctx: PluginContext,
+  companyId: string,
+  budgetMonthlyCents: number,
+): Promise<void> {
+  // Not on PluginCompaniesClient yet — optional until host exposes companies.update.
+  const companies = ctx.companies as PluginContext["companies"] & {
+    update?: (args: { companyId: string; budgetMonthlyCents: number }) => Promise<unknown>;
+  };
+  try {
+    if (typeof companies.update !== "function") {
+      ctx.logger.warn("companies.update unavailable — company budgetMonthlyCents not updated", {
+        companyId,
+        budgetMonthlyCents,
+      });
+      return;
+    }
+    await companies.update({ companyId, budgetMonthlyCents });
+  } catch (err) {
+    ctx.logger.warn("Failed to update company budgetMonthlyCents", {
+      companyId,
+      budgetMonthlyCents,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export type ApplyTierStripe = {
+  customerId?: string | null;
+  subscriptionId?: string | null;
+  priceId?: string | null;
+  status?: string | null;
+  trialEnd?: number | null;
+  trialStart?: number | null;
+  markTrialConsumed?: boolean;
+};
+
+export async function applyTier(
+  ctx: PluginContext,
+  companyId: string,
+  tier: SubscriptionTier,
+  stripe: ApplyTierStripe,
+  updateIdentityMap: IdentityMapUpdater,
+): Promise<CompanyBillingState> {
+  const budget = TIER_BUDGETS[tier];
+  const prev = await readBillingState(ctx, companyId);
+  const nowIso = new Date().toISOString();
+  const stripeStatus = stripe.status !== undefined ? (stripe.status ?? null) : (prev?.stripeStatus ?? null);
+  const trialEndsFromStripe = unixSecondsToIso(stripe.trialEnd ?? undefined);
+  const trialStartsFromStripe = unixSecondsToIso(stripe.trialStart ?? undefined);
+
+  let trialEndsAt = prev?.trialEndsAt ?? null;
+  let trialStartedAt = prev?.trialStartedAt ?? null;
+  if (stripeStatus === "trialing" && trialEndsFromStripe) {
+    trialEndsAt = trialEndsFromStripe;
+    if (trialStartsFromStripe) trialStartedAt = trialStartsFromStripe;
+  } else if (stripeStatus === "active" && tier !== "trial") {
+    // Paid period after Stripe trial: keep historical trialEndsAt for audit;
+    // product period is the paid tier window (client derives from budgets).
+  } else if (tier === "trial" && !trialEndsAt) {
+    trialStartedAt = trialStartedAt ?? nowIso;
+    trialEndsAt = addDaysIso(new Date(), TRIAL_PERIOD_DAYS);
+  }
+
+  const markConsumed =
+    Boolean(stripe.markTrialConsumed)
+    || stripeStatus === "trialing"
+    || (tier !== "trial" && Boolean(stripe.subscriptionId));
+
+  // Env-exempt companies stay unrestricted even if a stale Stripe event arrives.
+  if (prev?.billingExempt) {
+    const kept: CompanyBillingState = {
+      ...prev,
+      updatedAt: nowIso,
+      billingExempt: true,
+      subscriptionTier: EXEMPT_GATE_TIER,
+      trialStartedAt: null,
+      trialEndsAt: null,
+    };
+    await writeBillingState(ctx, kept);
+    await updateIdentityMap(ctx, companyId, {
+      subscriptionTier: EXEMPT_GATE_TIER,
+      companyBudgetMonthlyCents: EXEMPT_BUDGETS.companyBudgetMonthlyCents,
+      aiMonthlyLimitUsd: EXEMPT_BUDGETS.aiMonthlyLimitUsd,
+    });
+    await syncCompanyBudgetMonthlyCents(ctx, companyId, EXEMPT_BUDGETS.companyBudgetMonthlyCents);
+    void syncOuBudgetBestEffort(ctx, companyId, EXEMPT_BUDGETS.aiMonthlyLimitUsd);
+    return kept;
+  }
+
+  const next: CompanyBillingState = {
+    companyId,
+    subscriptionTier: tier,
+    stripeCustomerId: stripe.customerId !== undefined ? (stripe.customerId ?? null) : (prev?.stripeCustomerId ?? null),
+    stripeSubscriptionId:
+      stripe.subscriptionId !== undefined ? (stripe.subscriptionId ?? null) : (prev?.stripeSubscriptionId ?? null),
+    stripePriceId: stripe.priceId !== undefined ? (stripe.priceId ?? null) : (prev?.stripePriceId ?? null),
+    stripeStatus,
+    trialStartedAt,
+    trialEndsAt,
+    trialConsumedAt: markConsumed ? (prev?.trialConsumedAt ?? nowIso) : (prev?.trialConsumedAt ?? null),
+    billingExempt: false,
+    updatedAt: nowIso,
+  };
+  await writeBillingState(ctx, next);
+  await updateIdentityMap(ctx, companyId, {
+    subscriptionTier: tier,
+    companyBudgetMonthlyCents: budget.companyBudgetMonthlyCents,
+    aiMonthlyLimitUsd: budget.aiMonthlyLimitUsd,
+  });
+  await syncCompanyBudgetMonthlyCents(ctx, companyId, budget.companyBudgetMonthlyCents);
+  void syncOuBudgetBestEffort(ctx, companyId, budget.aiMonthlyLimitUsd);
+  return next;
+}
+
+function headerValue(headers: Record<string, string | string[]>, name: string): string | null {
+  const raw = headers[name] ?? headers[name.toLowerCase()];
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw) && raw.length > 0) return raw[0] ?? null;
+  return null;
+}
+
+/** Verify Stripe-Signature (v1) against raw body. */
+export function verifyStripeWebhookSignature(rawBody: string, signatureHeader: string, secret: string): boolean {
+  const parts = signatureHeader.split(",").map((p) => p.trim());
+  let timestamp = "";
+  const signatures: string[] = [];
+  for (const part of parts) {
+    const [k, v] = part.split("=");
+    if (k === "t") timestamp = v ?? "";
+    if (k === "v1" && v) signatures.push(v);
+  }
+  if (!timestamp || signatures.length === 0) return false;
+  const ageSec = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));
+  if (!Number.isFinite(ageSec) || ageSec > 60 * 5) return false;
+
+  const expected = createHmac("sha256", secret).update(`${timestamp}.${rawBody}`, "utf8").digest("hex");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  return signatures.some((sig) => {
+    const got = Buffer.from(sig, "utf8");
+    return got.length === expectedBuf.length && timingSafeEqual(got, expectedBuf);
+  });
+}
+
+function billingStatusBody(companyId: string, state: CompanyBillingState | null) {
+  const exempt = state?.billingExempt === true;
+  const tier = exempt ? EXEMPT_GATE_TIER : (state?.subscriptionTier ?? "trial");
+  const budget = exempt
+    ? EXEMPT_BUDGETS
+    : TIER_BUDGETS[tier];
+  return {
+    companyId,
+    subscriptionTier: tier,
+    companyBudgetMonthlyCents: budget.companyBudgetMonthlyCents,
+    aiMonthlyLimitUsd: budget.aiMonthlyLimitUsd,
+    billingExempt: exempt,
+    stripeCustomerId: state?.stripeCustomerId ?? null,
+    stripeSubscriptionId: state?.stripeSubscriptionId ?? null,
+    hasStripeCustomer: Boolean(state?.stripeCustomerId),
+    stripeStatus: exempt ? null : (state?.stripeStatus ?? null),
+    trialStartedAt: exempt ? null : (state?.trialStartedAt ?? null),
+    trialEndsAt: exempt ? null : (state?.trialEndsAt ?? null),
+    trialConsumedAt: exempt ? null : (state?.trialConsumedAt ?? null),
+    updatedAt: state?.updatedAt ?? null,
+  };
+}
+
+function actorEmailFromInput(input: PluginApiRequestInput): string | null {
+  return stringField(input.actor.email);
+}
+
+function subjectIdFromInput(input: PluginApiRequestInput): string | null {
+  const body = isPlainRecord(input.body) ? input.body : {};
+  const query = input.query ?? {};
+  return (
+    stringField(body.subjectId)
+    ?? stringField(typeof query.subjectId === "string" ? query.subjectId : null)
+  );
+}
+
+export async function handleBillingStatus(
+  ctx: PluginContext,
+  input: PluginApiRequestInput,
+  updateIdentityMap: IdentityMapUpdater,
+): Promise<PluginApiResponse> {
+  const state = await ensureBillingExemptIfAllowed(
+    ctx,
+    input.companyId,
+    { email: actorEmailFromInput(input), subjectId: subjectIdFromInput(input) },
+    updateIdentityMap,
+  );
+  return { body: billingStatusBody(input.companyId, state) };
+}
+
+function exemptLocalPlanResponse(tier: SubscriptionTier = EXEMPT_GATE_TIER): PluginApiResponse {
+  return {
+    body: {
+      mode: "local",
+      tier,
+      url: null,
+      reason: "billing_exempt",
+      billingExempt: true,
+    },
+  };
+}
+
+export async function handleBillingCheckout(
+  ctx: PluginContext,
+  input: PluginApiRequestInput,
+): Promise<PluginApiResponse> {
+  const existing = await readBillingState(ctx, input.companyId);
+  if (
+    existing?.billingExempt
+    || isActorBillingExempt({ email: actorEmailFromInput(input), subjectId: subjectIdFromInput(input) })
+  ) {
+    return exemptLocalPlanResponse();
+  }
+
+  const env = readStripeEnv();
+  if ("error" in env) return { status: 503, body: { error: env.error } };
+
+  const body = isPlainRecord(input.body) ? input.body : {};
+  const tier = parseSubscriptionTier(body.tier);
+  if (tier !== "basic" && tier !== "power") {
+    return { status: 400, body: { error: "tier must be basic or power" } };
+  }
+  const successUrl = stringField(body.successUrl);
+  const cancelUrl = stringField(body.cancelUrl);
+  if (!successUrl || !cancelUrl) {
+    return { status: 400, body: { error: "successUrl and cancelUrl are required" } };
+  }
+
+  const state = existing;
+  const priceId = priceIdForTier(env, tier);
+  const grantTrial = shouldGrantStripeTrial(state);
+  const fields: Record<string, string> = {
+    mode: "subscription",
+    success_url: successUrl,
+    cancel_url: cancelUrl,
+    "line_items[0][price]": priceId,
+    "line_items[0][quantity]": "1",
+    client_reference_id: input.companyId,
+    "metadata[companyId]": input.companyId,
+    "metadata[proxyTier]": tier,
+    "subscription_data[metadata][companyId]": input.companyId,
+    "subscription_data[metadata][proxyTier]": tier,
+  };
+  if (grantTrial) {
+    fields["subscription_data[trial_period_days]"] = String(TRIAL_PERIOD_DAYS);
+  }
+  if (state?.stripeCustomerId) {
+    fields.customer = state.stripeCustomerId;
+  } else {
+    const company = await ctx.companies.get(input.companyId);
+    const email = stringField(body.customerEmail);
+    if (email) fields.customer_email = email;
+    if (company?.name) fields["metadata[companyName]"] = company.name;
+  }
+
+  try {
+    const session = await stripeForm<{ id: string; url: string | null }>(
+      ctx.http.fetch,
+      env.secretKey,
+      "POST",
+      "/checkout/sessions",
+      fields,
+    );
+    if (!session.url) {
+      return { status: 502, body: { error: "Stripe Checkout session did not return a URL" } };
+    }
+    return {
+      body: {
+        url: session.url,
+        sessionId: session.id,
+        mode: "checkout",
+        tier,
+        trialPeriodDays: grantTrial ? TRIAL_PERIOD_DAYS : 0,
+      },
+    };
+  } catch (err) {
+    return { status: 502, body: { error: err instanceof Error ? err.message : String(err) } };
+  }
+}
+
+export async function handleBillingPortal(
+  ctx: PluginContext,
+  input: PluginApiRequestInput,
+): Promise<PluginApiResponse> {
+  const existing = await readBillingState(ctx, input.companyId);
+  if (
+    existing?.billingExempt
+    || isActorBillingExempt({ email: actorEmailFromInput(input), subjectId: subjectIdFromInput(input) })
+  ) {
+    return exemptLocalPlanResponse();
+  }
+
+  const env = readStripeEnv();
+  if ("error" in env) return { status: 503, body: { error: env.error } };
+
+  const body = isPlainRecord(input.body) ? input.body : {};
+  const returnUrl = stringField(body.returnUrl);
+  if (!returnUrl) return { status: 400, body: { error: "returnUrl is required" } };
+
+  const state = existing;
+  if (!state?.stripeCustomerId) {
+    return { status: 400, body: { error: "No Stripe customer for this company — start with Checkout first" } };
+  }
+
+  try {
+    const session = await stripeForm<{ id: string; url: string }>(
+      ctx.http.fetch,
+      env.secretKey,
+      "POST",
+      "/billing_portal/sessions",
+      {
+        customer: state.stripeCustomerId,
+        return_url: returnUrl,
+      },
+    );
+    return {
+      body: {
+        url: session.url,
+        sessionId: session.id,
+        mode: "portal",
+      },
+    };
+  } catch (err) {
+    return { status: 502, body: { error: err instanceof Error ? err.message : String(err) } };
+  }
+}
+
+/**
+ * Decide Checkout vs Portal for a requested tier change.
+ * Trial → paid: Checkout. Already has customer: Portal (manage/switch/cancel).
+ */
+export async function handleBillingChangePlan(
+  ctx: PluginContext,
+  input: PluginApiRequestInput,
+): Promise<PluginApiResponse> {
+  const body = isPlainRecord(input.body) ? input.body : {};
+  const tier = parseSubscriptionTier(body.tier);
+  const state = await readBillingState(ctx, input.companyId);
+
+  if (
+    state?.billingExempt
+    || isActorBillingExempt({ email: actorEmailFromInput(input), subjectId: subjectIdFromInput(input) })
+  ) {
+    return exemptLocalPlanResponse(EXEMPT_GATE_TIER);
+  }
+
+  if (tier === "trial") {
+    if (!state?.stripeCustomerId) {
+      return {
+        body: {
+          mode: "local",
+          tier: "trial",
+          url: null,
+          reason: "no_stripe_customer",
+        },
+      };
+    }
+    return handleBillingPortal(ctx, input);
+  }
+
+  if (state?.stripeCustomerId && state.subscriptionTier !== "trial" && state.stripeStatus !== "trialing") {
+    return handleBillingPortal(ctx, input);
+  }
+
+  return handleBillingCheckout(ctx, {
+    ...input,
+    body: { ...body, tier },
+  });
+}
+
+function paidTierFromMeta(metaTier: SubscriptionTier): "basic" | "power" {
+  return metaTier === "power" ? "power" : "basic";
+}
+
+export async function handleStripeWebhook(
+  ctx: PluginContext,
+  input: PluginWebhookInput,
+  updateIdentityMap: IdentityMapUpdater,
+): Promise<void> {
+  if (input.endpointKey !== STRIPE_WEBHOOK_ENDPOINT_KEY) {
+    throw new Error(`Unsupported webhook endpoint "${input.endpointKey}"`);
+  }
+
+  const env = readStripeEnv();
+  if ("error" in env) {
+    ctx.logger.error("Stripe webhook rejected: env not configured", { err: env.error });
+    throw new Error(env.error);
+  }
+  if (!env.webhookSecret.startsWith("whsec_")) {
+    throw new Error("STRIPE_WEBHOOK_SECRET must be a whsec_… signing secret");
+  }
+
+  const signature = headerValue(input.headers, "stripe-signature");
+  if (!signature || !verifyStripeWebhookSignature(input.rawBody, signature, env.webhookSecret)) {
+    throw new Error("Invalid Stripe webhook signature");
+  }
+
+  const event = isPlainRecord(input.parsedBody) ? input.parsedBody : null;
+  if (!event) throw new Error("Stripe webhook body was not JSON");
+  const type = stringField(event.type);
+  const dataObject = isPlainRecord(event.data) && isPlainRecord(event.data.object) ? event.data.object : null;
+  if (!type || !dataObject) throw new Error("Stripe webhook missing type/data.object");
+
+  if (type === "checkout.session.completed") {
+    const companyId =
+      stringField(dataObject.client_reference_id)
+      ?? (isPlainRecord(dataObject.metadata) ? stringField(dataObject.metadata.companyId) : null);
+    if (!companyId) {
+      ctx.logger.warn("checkout.session.completed missing companyId", { sessionId: dataObject.id });
+      return;
+    }
+    const metaTier =
+      isPlainRecord(dataObject.metadata) ? parseSubscriptionTier(dataObject.metadata.proxyTier) : "trial";
+    const paid = paidTierFromMeta(metaTier === "trial" ? "basic" : metaTier);
+    const customerId = stringField(dataObject.customer);
+    const subscriptionId = stringField(dataObject.subscription);
+    // Checkout may complete while subscription is still trialing — fetch status when possible.
+    let stripeStatus: string | null = "active";
+    let trialEnd: number | null = null;
+    let trialStart: number | null = null;
+    if (subscriptionId) {
+      try {
+        const sub = await stripeForm<{
+          status?: string;
+          trial_end?: number | null;
+          trial_start?: number | null;
+        }>(ctx.http.fetch, env.secretKey, "GET", `/subscriptions/${subscriptionId}`);
+        stripeStatus = stringField(sub.status) ?? "active";
+        trialEnd = numberField(sub.trial_end);
+        trialStart = numberField(sub.trial_start);
+      } catch (err) {
+        ctx.logger.warn("Could not fetch subscription after checkout", {
+          subscriptionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    await applyTier(
+      ctx,
+      companyId,
+      paid,
+      {
+        customerId,
+        subscriptionId,
+        priceId: priceIdForTier(env, paid),
+        status: stripeStatus,
+        trialEnd,
+        trialStart,
+        markTrialConsumed: true,
+      },
+      updateIdentityMap,
+    );
+    ctx.logger.info("Applied Stripe checkout.session.completed", {
+      companyId,
+      tier: paid,
+      stripeStatus,
+    });
+    return;
+  }
+
+  if (type === "customer.subscription.updated" || type === "customer.subscription.created") {
+    const companyId = isPlainRecord(dataObject.metadata) ? stringField(dataObject.metadata.companyId) : null;
+    const customerId = stringField(dataObject.customer);
+    const subscriptionId = stringField(dataObject.id);
+    const status = stringField(dataObject.status);
+    const trialEnd = numberField(dataObject.trial_end);
+    const trialStart = numberField(dataObject.trial_start);
+    const items = isPlainRecord(dataObject.items) && Array.isArray(dataObject.items.data)
+      ? dataObject.items.data
+      : [];
+    const firstItem = items.find((item) => isPlainRecord(item)) as Record<string, unknown> | undefined;
+    const price = firstItem && isPlainRecord(firstItem.price) ? firstItem.price : null;
+    const priceId = price ? stringField(price.id) : null;
+    const tierFromPrice = tierForPriceId(env, priceId);
+    const tierFromMeta =
+      isPlainRecord(dataObject.metadata) ? parseSubscriptionTier(dataObject.metadata.proxyTier) : null;
+
+    const canceled =
+      status === "canceled" || status === "unpaid" || status === "incomplete_expired";
+    // trialing / active / past_due: keep the selected paid tier for product features
+    const paidTier =
+      tierFromPrice ?? (tierFromMeta === "trial" ? null : tierFromMeta) ?? "basic";
+    const tier: SubscriptionTier = canceled ? "trial" : paidTier === "power" ? "power" : "basic";
+
+    let resolvedCompanyId = companyId;
+    if (!resolvedCompanyId && customerId) {
+      resolvedCompanyId = await companyIdForCustomer(ctx, customerId);
+    }
+    if (!resolvedCompanyId) {
+      ctx.logger.warn("subscription event missing companyId", { subscriptionId, customerId });
+      return;
+    }
+
+    await applyTier(
+      ctx,
+      resolvedCompanyId,
+      tier,
+      {
+        customerId,
+        subscriptionId: canceled ? null : subscriptionId,
+        priceId: canceled ? null : priceId,
+        status,
+        trialEnd,
+        trialStart,
+        markTrialConsumed: !canceled,
+      },
+      updateIdentityMap,
+    );
+    ctx.logger.info("Applied Stripe subscription event", {
+      companyId: resolvedCompanyId,
+      tier,
+      status,
+    });
+    return;
+  }
+
+  if (type === "customer.subscription.deleted") {
+    const companyIdFromMeta = isPlainRecord(dataObject.metadata) ? stringField(dataObject.metadata.companyId) : null;
+    const customerId = stringField(dataObject.customer);
+    const companyId =
+      companyIdFromMeta
+      ?? (customerId ? await companyIdForCustomer(ctx, customerId) : null);
+    if (!companyId) {
+      ctx.logger.warn("subscription.deleted missing companyId", { subscriptionId: dataObject.id });
+      return;
+    }
+    await applyTier(
+      ctx,
+      companyId,
+      "trial",
+      {
+        customerId,
+        subscriptionId: null,
+        priceId: null,
+        status: "canceled",
+      },
+      updateIdentityMap,
+    );
+    ctx.logger.info("Stripe subscription deleted → trial", { companyId });
+  }
+}

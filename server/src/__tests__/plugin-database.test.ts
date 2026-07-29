@@ -202,6 +202,33 @@ describe("buildPluginWorkerEnv", () => {
       PAPERCLIP_DEPLOYMENT_EXPOSURE: "public",
     });
   });
+
+  it("passes Stripe billing keys to plugins with webhooks.receive", () => {
+    const env = buildPluginWorkerEnv({
+      manifest: { capabilities: ["webhooks.receive", "http.outbound"] },
+      instanceInfo,
+      processEnv: {
+        STRIPE_SECRET_KEY: "sk_test_abc",
+        STRIPE_WEBHOOK_SECRET: "whsec_abc",
+        STRIPE_PRICE_BASIC: "price_basic",
+        STRIPE_PRICE_POWER: "price_power",
+        PROXY_BILLING_EXEMPT_EMAILS: "ben@example.com",
+        PROXY_BILLING_EXEMPT_SUBJECTS: "google:sub_1",
+        OPENAI_API_KEY: "openai-token",
+      },
+    });
+
+    expect(env).toEqual({
+      PAPERCLIP_DEPLOYMENT_MODE: "authenticated",
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: "public",
+      STRIPE_SECRET_KEY: "sk_test_abc",
+      STRIPE_WEBHOOK_SECRET: "whsec_abc",
+      STRIPE_PRICE_BASIC: "price_basic",
+      STRIPE_PRICE_POWER: "price_power",
+      PROXY_BILLING_EXEMPT_EMAILS: "ben@example.com",
+      PROXY_BILLING_EXEMPT_SUBJECTS: "google:sub_1",
+    });
+  });
 });
 
 describeEmbeddedPostgres("plugin database namespaces", () => {

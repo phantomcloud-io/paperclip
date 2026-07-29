@@ -117,6 +117,23 @@ const K8S_IN_CLUSTER_ENV_PASSTHROUGH = [
   "KUBERNETES_SERVICE_PORT_HTTPS",
 ];
 
+/**
+ * Stripe billing (Proxy) — host `.env` keys that plugin workers may read when
+ * they declare `webhooks.receive` (Checkout/Portal + signed webhook verify).
+ * Workers otherwise get a scrubbed env; without this allowlist, STRIPE_* in
+ * paperclip/.env never reaches phantomagent.plugin-paperclip.
+ */
+const STRIPE_BILLING_ENV_PASSTHROUGH = [
+  "STRIPE_SECRET_KEY",
+  "STRIPE_WEBHOOK_SECRET",
+  "STRIPE_PRICE_BASIC",
+  "STRIPE_PRICE_POWER",
+  /** Operator allowlist for Proxy dogfood unrestricted accounts (emails). */
+  "PROXY_BILLING_EXEMPT_EMAILS",
+  /** Optional stable subject ids (google:… / apple:…) once known. */
+  "PROXY_BILLING_EXEMPT_SUBJECTS",
+];
+
 export function buildPluginWorkerEnv(input: {
   manifest: Pick<PaperclipPluginManifestV1, "capabilities">;
   instanceInfo: { deploymentMode?: string | null; deploymentExposure?: string | null };
@@ -127,14 +144,22 @@ export function buildPluginWorkerEnv(input: {
     PAPERCLIP_DEPLOYMENT_MODE: input.instanceInfo.deploymentMode ?? "",
     PAPERCLIP_DEPLOYMENT_EXPOSURE: input.instanceInfo.deploymentExposure ?? "",
   };
-  const canRegisterEnvironmentDrivers = Array.isArray(input.manifest.capabilities)
-    && input.manifest.capabilities.includes("environment.drivers.register");
-  if (!canRegisterEnvironmentDrivers) return env;
-
-  for (const key of [...ADAPTER_ENV_PASSTHROUGH, ...K8S_IN_CLUSTER_ENV_PASSTHROUGH]) {
-    const value = processEnv[key];
-    if (value && value.trim().length > 0) {
-      env[key] = value;
+  const capabilities = Array.isArray(input.manifest.capabilities) ? input.manifest.capabilities : [];
+  const canRegisterEnvironmentDrivers = capabilities.includes("environment.drivers.register");
+  if (canRegisterEnvironmentDrivers) {
+    for (const key of [...ADAPTER_ENV_PASSTHROUGH, ...K8S_IN_CLUSTER_ENV_PASSTHROUGH]) {
+      const value = processEnv[key];
+      if (value && value.trim().length > 0) {
+        env[key] = value;
+      }
+    }
+  }
+  if (capabilities.includes("webhooks.receive")) {
+    for (const key of STRIPE_BILLING_ENV_PASSTHROUGH) {
+      const value = processEnv[key];
+      if (value && value.trim().length > 0) {
+        env[key] = value;
+      }
     }
   }
   return env;

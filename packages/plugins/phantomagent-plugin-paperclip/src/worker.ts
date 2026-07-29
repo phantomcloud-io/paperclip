@@ -11,6 +11,22 @@ import {
   type NotificationCategoryKey,
 } from "./push-send.js";
 import { mintBrowserSessionViewer } from "./browser-viewer.js";
+import {
+  EXEMPT_BUDGETS,
+  EXEMPT_GATE_TIER,
+  handleBillingChangePlan,
+  handleBillingCheckout,
+  handleBillingPortal,
+  handleBillingStatus,
+  handleStripeWebhook,
+  initializeExemptBillingState,
+  initializeTrialBillingState,
+  isActorBillingExempt,
+  parseSubscriptionTier,
+  syncOuBudgetBestEffort,
+  TIER_BUDGETS,
+  type SubscriptionTier as BillingSubscriptionTier,
+} from "./billing.js";
 
 /**
  * Placeholder until a real versioned hydration policy store exists (part of
@@ -47,7 +63,7 @@ const DEVICE_OWNERS_NAMESPACE = "proxy.device.owners";
 const IDENTITY_NAMESPACE = "proxy.identity";
 const IDENTITY_MAP_KEY = "companyMap";
 
-type SubscriptionTier = "trial" | "basic" | "power";
+type SubscriptionTier = BillingSubscriptionTier;
 
 type IdentityCompanyMapping = {
   subjectId: string;
@@ -58,18 +74,27 @@ type IdentityCompanyMapping = {
   createdAt: string;
   subscriptionTier: SubscriptionTier;
   companyBudgetMonthlyCents: number;
-  aiMonthlyLimitUsd: number;
+  /** Null when unrestricted (billing exempt / Phantom hard budget gate off). */
+  aiMonthlyLimitUsd: number | null;
 };
 
-const TIER_BUDGETS: Record<SubscriptionTier, { companyBudgetMonthlyCents: number; aiMonthlyLimitUsd: number }> = {
-  trial: { companyBudgetMonthlyCents: 500, aiMonthlyLimitUsd: 5 },
-  basic: { companyBudgetMonthlyCents: 1000, aiMonthlyLimitUsd: 10 },
-  power: { companyBudgetMonthlyCents: 5000, aiMonthlyLimitUsd: 50 },
-};
-
-function parseSubscriptionTier(value: unknown): SubscriptionTier {
-  if (value === "basic" || value === "power" || value === "trial") return value;
-  return "trial";
+async function updateIdentityMapTier(
+  ctx: PluginContext,
+  companyId: string,
+  patch: {
+    subscriptionTier: SubscriptionTier;
+    companyBudgetMonthlyCents: number;
+    aiMonthlyLimitUsd: number | null;
+  },
+): Promise<void> {
+  const map = await readIdentityMap(ctx);
+  let changed = false;
+  for (const [subjectId, entry] of Object.entries(map)) {
+    if (entry.companyId !== companyId) continue;
+    map[subjectId] = { ...entry, ...patch };
+    changed = true;
+  }
+  if (changed) await writeIdentityMap(ctx, map);
 }
 
 function isIdentityCompanyMapping(value: unknown): value is IdentityCompanyMapping {
@@ -82,7 +107,7 @@ function isIdentityCompanyMapping(value: unknown): value is IdentityCompanyMappi
     && typeof value.createdAt === "string"
     && (value.subscriptionTier === "trial" || value.subscriptionTier === "basic" || value.subscriptionTier === "power")
     && typeof value.companyBudgetMonthlyCents === "number"
-    && typeof value.aiMonthlyLimitUsd === "number"
+    && (value.aiMonthlyLimitUsd === null || typeof value.aiMonthlyLimitUsd === "number")
   );
 }
 
@@ -335,8 +360,14 @@ const plugin = definePlugin({
           };
         }
 
-        const subscriptionTier = parseSubscriptionTier(body.subscriptionTier);
-        const budget = TIER_BUDGETS[subscriptionTier];
+        const actorEmail = stringField(input.actor.email);
+        const billingExempt = isActorBillingExempt({ email: actorEmail, subjectId });
+        const subscriptionTier = billingExempt
+          ? EXEMPT_GATE_TIER
+          : parseSubscriptionTier(body.subscriptionTier);
+        const budget = billingExempt
+          ? EXEMPT_BUDGETS
+          : TIER_BUDGETS[subscriptionTier];
         const displayName =
           stringField(body.displayName)
           ?? stringField(body.companyDisplayName)
@@ -362,10 +393,19 @@ const plugin = definePlugin({
         map[subjectId] = mapping;
         await writeIdentityMap(ctx, map);
 
+        if (billingExempt) {
+          await initializeExemptBillingState(ctx, company.id);
+          void syncOuBudgetBestEffort(ctx, company.id, EXEMPT_BUDGETS.aiMonthlyLimitUsd);
+        } else {
+          // Persist 7-day trial window so GET /billing/status can sync Proxy UsagePeriod.
+          await initializeTrialBillingState(ctx, company.id, subscriptionTier);
+        }
+
         return {
           status: 201,
           body: {
             ...mapping,
+            billingExempt,
             isNewCompany: true,
             budgetPolicySynced: true,
           },
@@ -785,9 +825,34 @@ const plugin = definePlugin({
         return { body: viewer };
       }
 
+      case "billing-status": {
+        requireBoardUser(input);
+        return handleBillingStatus(ctx, input, updateIdentityMapTier);
+      }
+
+      case "billing-checkout": {
+        requireBoardUser(input);
+        return handleBillingCheckout(ctx, input);
+      }
+
+      case "billing-portal": {
+        requireBoardUser(input);
+        return handleBillingPortal(ctx, input);
+      }
+
+      case "billing-change-plan": {
+        requireBoardUser(input);
+        return handleBillingChangePlan(ctx, input);
+      }
+
       default:
         return { status: 404, body: { error: `Unknown route: ${input.routeKey}` } };
     }
+  },
+
+  async onWebhook(input) {
+    const ctx = requireCtx();
+    await handleStripeWebhook(ctx, input, updateIdentityMapTier);
   },
 
   async onHealth() {

@@ -150,6 +150,8 @@ export interface PluginApiRequestInput {
     agentId?: string | null;
     userId?: string | null;
     runId?: string | null;
+    /** Board / proxy-JWT user email from host auth (never trust client body). */
+    email?: string | null;
   };
   companyId: string;
   headers: Record<string, string>;

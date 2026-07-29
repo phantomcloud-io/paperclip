@@ -146,7 +146,15 @@ describe("phantomagent.plugin-paperclip", () => {
   it("declares a board-only approvals, device, and preferences API with no core REST routes", () => {
     expect(pluginManifestV1Schema.parse(manifest)).toMatchObject({
       id: "phantomagent.plugin-paperclip",
-      capabilities: expect.arrayContaining(["companies.bootstrap"]),
+      capabilities: expect.arrayContaining([
+        "companies.bootstrap",
+        "companies.read",
+        "webhooks.receive",
+        "http.outbound",
+      ]),
+      webhooks: expect.arrayContaining([
+        expect.objectContaining({ endpointKey: "stripe" }),
+      ]),
       apiRoutes: expect.arrayContaining([
         expect.objectContaining({
           routeKey: "bootstrap-company",
@@ -154,14 +162,20 @@ describe("phantomagent.plugin-paperclip", () => {
           path: "/companies/bootstrap",
           auth: "board",
         }),
-        expect.objectContaining({ routeKey: "list-approvals", auth: "board" }),
-        expect.objectContaining({ routeKey: "accept-approval", auth: "board" }),
-        expect.objectContaining({ routeKey: "reject-approval", auth: "board" }),
-        expect.objectContaining({ routeKey: "respond-approval", auth: "board" }),
+        expect.objectContaining({ routeKey: "list-approvals", auth: "proxy" }),
+        expect.objectContaining({ routeKey: "accept-approval", auth: "proxy" }),
+        expect.objectContaining({ routeKey: "reject-approval", auth: "proxy" }),
+        expect.objectContaining({ routeKey: "respond-approval", auth: "proxy" }),
+        expect.objectContaining({ routeKey: "billing-change-plan", path: "/billing/change-plan", auth: "proxy" }),
+        expect.objectContaining({ routeKey: "billing-status", path: "/billing/status", auth: "proxy" }),
       ]),
     });
     for (const route of manifest.apiRoutes ?? []) {
-      expect(route.auth).toBe("board");
+      if (route.routeKey === "bootstrap-company") {
+        expect(route.auth).toBe("board");
+      } else {
+        expect(route.auth).toBe("proxy");
+      }
     }
     const bootstrap = (manifest.apiRoutes ?? []).find((route) => route.routeKey === "bootstrap-company");
     expect(bootstrap?.companyResolution).toBeUndefined();

@@ -140,6 +140,8 @@ export const githubManifestStartSchema = z
      * Defaults to read-only; write enables direct push (no PR required).
      */
     contentsPermission: githubContentsPermissionSchema.optional().default("read"),
+    /** Deep-link or HTTPS URL to redirect after install completes (mobile in-app browser). */
+    returnUrl: z.string().trim().min(1).max(500).optional(),
   })
   .strict();
 

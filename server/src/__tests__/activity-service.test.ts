@@ -117,6 +117,60 @@ describeEmbeddedPostgres("activity service", () => {
     expect(result.map((event) => event.action)).toEqual(["test.newest", "test.middle"]);
   });
 
+  it("scopes activity lists to companyId and entityType — never leaks another company's or another entityType's rows", async () => {
+    const companyA = randomUUID();
+    const companyB = randomUUID();
+
+    await db.insert(companies).values([
+      {
+        id: companyA,
+        name: "Company A",
+        issuePrefix: `A${companyA.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+        requireBoardApprovalForNewAgents: false,
+      },
+      {
+        id: companyB,
+        name: "Company B",
+        issuePrefix: `B${companyB.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+        requireBoardApprovalForNewAgents: false,
+      },
+    ]);
+
+    await db.insert(activityLog).values([
+      {
+        companyId: companyA,
+        actorType: "system",
+        actorId: "system",
+        action: "issue.created",
+        entityType: "issue",
+        entityId: "issue-a",
+      },
+      {
+        companyId: companyA,
+        actorType: "plugin",
+        actorId: "some.plugin",
+        action: "secrets:read",
+        entityType: "secret",
+        entityId: "secret-a",
+      },
+      {
+        companyId: companyB,
+        actorType: "system",
+        actorId: "system",
+        action: "issue.created",
+        entityType: "issue",
+        entityId: "issue-b",
+      },
+    ]);
+
+    const result = await activityService(db).list({ companyId: companyA, entityType: "issue" });
+
+    expect(result).toHaveLength(1);
+    expect(result[0]?.entityId).toBe("issue-a");
+    expect(result.some((event) => event.companyId === companyB)).toBe(false);
+    expect(result.some((event) => event.entityType === "secret")).toBe(false);
+  });
+
   it("returns compact usage and result summaries for issue runs", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();

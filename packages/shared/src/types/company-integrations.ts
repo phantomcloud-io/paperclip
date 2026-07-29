@@ -150,6 +150,8 @@ export interface GitHubIntegrationConfig {
    * `write` — direct push allowed by the GitHub App (no PR required).
    */
   contentsPermission?: GitHubContentsPermission;
+  /** Mobile/deep-link return after install-on-repos (proxy://, paperclip://, https). */
+  returnUrl?: string;
 }
 
 export interface GitHubManifestStartResult {

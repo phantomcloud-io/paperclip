@@ -5,7 +5,7 @@ import { boardMutationGuard } from "../middleware/board-mutation-guard.js";
 
 function createApp(
   actorType: "board" | "agent",
-  boardSource: "session" | "local_implicit" | "board_key" | "cloud_tenant" = "session",
+  boardSource: "session" | "local_implicit" | "board_key" | "proxy_jwt" | "cloud_tenant" = "session",
 ) {
   const app = express();
   app.use(express.json());
@@ -62,6 +62,12 @@ describe("boardMutationGuard", () => {
 
   it("allows board bearer-key mutations without origin", async () => {
     const app = createApp("board", "board_key");
+    const res = await request(app).post("/mutate").send({ ok: true });
+    expect([200, 204]).toContain(res.status);
+  });
+
+  it("allows Proxy plugin JWT mutations without origin", async () => {
+    const app = createApp("board", "proxy_jwt");
     const res = await request(app).post("/mutate").send({ ok: true });
     expect([200, 204]).toContain(res.status);
   });
@@ -133,6 +139,15 @@ describe("boardMutationGuard", () => {
     const res = await request(app)
       .post("/mutate")
       .set("expo-origin", "paperclip://")
+      .send({ ok: true });
+    expect([200, 204]).toContain(res.status);
+  });
+
+  it("allows board mutations from the Proxy app's expo-origin header", async () => {
+    const app = createApp("board");
+    const res = await request(app)
+      .post("/mutate")
+      .set("expo-origin", "proxy://")
       .send({ ok: true });
     expect([200, 204]).toContain(res.status);
   });

@@ -35,14 +35,14 @@ function trustedOriginsForRequest(req: Request) {
 
 /**
  * Same mobile-origin trust source as auth/better-auth.ts's
- * deriveAuthTrustedOrigins: the paperclip:// app scheme (always trusted)
- * plus PAPERCLIP_MOBILE_TRUSTED_ORIGINS (Expo Go dev-tunnel origins,
- * environment-specific). Kept in sync manually since this guard has no
- * access to that computed list — see PAPERCLIP_MOBILE_TRUSTED_ORIGINS
+ * deriveAuthTrustedOrigins: paperclip:// and proxy:// app schemes (always
+ * trusted) plus PAPERCLIP_MOBILE_TRUSTED_ORIGINS (Expo Go dev-tunnel
+ * origins, environment-specific). Kept in sync manually since this guard
+ * has no access to that computed list — see PAPERCLIP_MOBILE_TRUSTED_ORIGINS
  * usage in better-auth.ts if this ever needs to change.
  */
 function mobileTrustedOrigins(): string[] {
-  const origins = ["paperclip://"];
+  const origins = ["paperclip://", "proxy://"];
   const mobileExtra = process.env.PAPERCLIP_MOBILE_TRUSTED_ORIGINS ?? "";
   for (const origin of mobileExtra.split(",")) {
     const trimmed = origin.trim().toLowerCase();
@@ -95,12 +95,13 @@ export function boardMutationGuard(): RequestHandler {
       return;
     }
 
-    // Local-trusted mode, board bearer keys, and trusted Cloud tenant calls are
-    // not browser-session requests.
+    // Local-trusted mode, board bearer keys, Proxy plugin JWTs, and trusted
+    // Cloud tenant calls are not browser-session requests.
     // In these modes, origin/referer headers can be absent; do not block those mutations.
     if (
       req.actor.source === "local_implicit"
       || req.actor.source === "board_key"
+      || req.actor.source === "proxy_jwt"
       || req.actor.source === "cloud_tenant"
     ) {
       next();

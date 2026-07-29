@@ -164,6 +164,8 @@ describe("Better Auth cookie scoping", () => {
       "http://board.example.test",
       "https://board.example.test:3101",
       "http://board.example.test:3101",
+      "paperclip://",
+      "proxy://",
     ]));
   });
 

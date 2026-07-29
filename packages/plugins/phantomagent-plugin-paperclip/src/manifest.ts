@@ -7,23 +7,26 @@ export const PLUGIN_ID = "phantomagent.plugin-paperclip";
 const PLUGIN_VERSION = "0.1.0";
 
 /**
- * Everything Proxy/proxy-mobile-specific: a board-authenticated approvals API
- * over Paperclip's existing issue-thread interactions, plus plugin-owned
- * device-registration and notification-preference state. No new Paperclip
- * core concepts, no core REST routes, no UI slots. Uninstalling this plugin
- * removes all of it without touching how core interactions behave.
+ * Everything Proxy/proxy-mobile-specific: a Proxy-authenticated approvals API
+ * (`auth: "proxy"` — board session or company-scoped Proxy plugin JWT) over
+ * Paperclip's existing issue-thread interactions, plus plugin-owned
+ * device-registration and notification-preference state. Bootstrap stays
+ * `auth: "board"` (pre-membership). No new Paperclip core concepts, no core
+ * REST routes, no UI slots. Uninstalling this plugin removes all of it without
+ * touching how core interactions behave.
  */
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
   version: PLUGIN_VERSION,
   displayName: "Phantom Agent — Proxy Mobile Approvals",
-  description: "Board-authenticated approvals API for proxy-mobile, built on Paperclip's existing issue-thread interactions.",
+  description: "Proxy-authenticated approvals API for proxy-mobile, built on Paperclip's existing issue-thread interactions.",
   author: "Phantom Agent",
   categories: ["connector"],
   capabilities: [
     "api.routes.register",
     "companies.bootstrap",
+    "companies.read",
     "issue.interactions.read",
     "issue.interactions.resolve",
     "issues.read",
@@ -35,10 +38,18 @@ const manifest: PaperclipPluginManifestV1 = {
     "activity.log.write",
     "activity.read",
     "http.outbound",
+    "webhooks.receive",
   ],
   entrypoints: {
     worker: "./dist/worker.js",
   },
+  webhooks: [
+    {
+      endpointKey: "stripe",
+      displayName: "Stripe Billing",
+      description: "Stripe Checkout / Subscription webhooks that sync Proxy subscriptionTier.",
+    },
+  ],
   apiRoutes: [
     {
       routeKey: "bootstrap-company",
@@ -52,7 +63,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "list-approvals",
       method: "GET",
       path: "/approvals",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -60,7 +71,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "accept-approval",
       method: "POST",
       path: "/approvals/:interactionId/accept",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
@@ -68,7 +79,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "reject-approval",
       method: "POST",
       path: "/approvals/:interactionId/reject",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
@@ -76,7 +87,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "respond-approval",
       method: "POST",
       path: "/approvals/:interactionId/respond",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
@@ -84,7 +95,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "list-devices",
       method: "GET",
       path: "/devices",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -92,7 +103,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "register-device",
       method: "POST",
       path: "/devices",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
@@ -100,7 +111,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "unregister-device",
       method: "DELETE",
       path: "/devices/:deviceId",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -108,7 +119,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "respond-with-grant",
       method: "POST",
       path: "/approvals/:interactionId/respond-with-grant",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
@@ -116,7 +127,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "report-lost-device",
       method: "POST",
       path: "/devices/:deviceId/report-lost",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
@@ -124,7 +135,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "get-notification-preferences",
       method: "GET",
       path: "/notification-preferences",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -132,7 +143,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "update-notification-preferences",
       method: "PATCH",
       path: "/notification-preferences",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
@@ -140,7 +151,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "list-activity",
       method: "GET",
       path: "/activity",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -148,7 +159,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "list-projects",
       method: "GET",
       path: "/projects",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -156,7 +167,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "list-issues",
       method: "GET",
       path: "/issues",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -164,7 +175,7 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "list-organization",
       method: "GET",
       path: "/organization",
-      auth: "board",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "query", key: "companyId" },
     },
@@ -172,7 +183,39 @@ const manifest: PaperclipPluginManifestV1 = {
       routeKey: "mint-browser-session-viewer",
       method: "POST",
       path: "/browser-sessions/:sessionId/viewer",
-      auth: "board",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "body", key: "companyId" },
+    },
+    {
+      routeKey: "billing-status",
+      method: "GET",
+      path: "/billing/status",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "query", key: "companyId" },
+    },
+    {
+      routeKey: "billing-checkout",
+      method: "POST",
+      path: "/billing/checkout",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "body", key: "companyId" },
+    },
+    {
+      routeKey: "billing-portal",
+      method: "POST",
+      path: "/billing/portal",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "body", key: "companyId" },
+    },
+    {
+      routeKey: "billing-change-plan",
+      method: "POST",
+      path: "/billing/change-plan",
+      auth: "proxy",
       capability: "api.routes.register",
       companyResolution: { from: "body", key: "companyId" },
     },
