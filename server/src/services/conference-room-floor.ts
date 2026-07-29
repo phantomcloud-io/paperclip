@@ -26,8 +26,8 @@ export function tryAcquireConferenceRoomFloor(
   if (existing) {
     const label =
       existing.kind === "facilitator"
-        ? "CEO"
-        : existing.agentId ?? "An advisor";
+        ? "Proxy"
+        : existing.agentId ?? "A participant";
     return {
       ok: false,
       code: "ROOM_FLOOR_BUSY",

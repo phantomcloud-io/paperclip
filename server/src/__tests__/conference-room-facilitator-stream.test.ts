@@ -42,10 +42,12 @@ describe("conference-room-facilitator-stream", () => {
   });
 
   it("includes conference room context in the system prompt", () => {
-    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Conference Room context");
-    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("Never tell humans to use Board Chat");
-    expect(buildFacilitatorSystemPrompt("Conference Room")).toContain("existingIssueIdentifier");
-    expect(buildFacilitatorSystemPrompt("Conference Room")).not.toContain(
+    expect(buildFacilitatorSystemPrompt("Proxy")).toContain("Room context");
+    expect(buildFacilitatorSystemPrompt("Proxy")).toContain("Never tell humans to use Board Chat");
+    expect(buildFacilitatorSystemPrompt("Proxy")).toContain("existingIssueIdentifier");
+    expect(buildFacilitatorSystemPrompt("Proxy")).toContain("You are Proxy, the default facilitator");
+    expect(buildFacilitatorSystemPrompt("Proxy")).not.toContain("CEO facilitator");
+    expect(buildFacilitatorSystemPrompt("Proxy")).not.toContain(
       "Live company state (authoritative snapshot",
     );
   });

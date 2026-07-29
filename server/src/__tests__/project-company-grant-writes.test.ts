@@ -3,7 +3,7 @@ import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { activityLog, authUsers, companies, companyMemberships, createDb, projectCompanyGrants, projects } from "@paperclipai/db";
+import { activityLog, agents, authUsers, companies, companyMemberships, createDb, projectCompanyGrants, projects, roomMembers, roomParticipants, rooms } from "@paperclipai/db";
 import { createCompanySearchRateLimiter } from "../services/company-search-rate-limit.js";
 import {
   getEmbeddedPostgresTestSupport,
@@ -114,6 +114,10 @@ describeEmbeddedPostgres("project-company grant write APIs", () => {
   afterEach(async () => {
     await db.delete(projectCompanyGrants);
     await db.delete(companyMemberships);
+    await db.delete(roomParticipants);
+    await db.delete(roomMembers);
+    await db.delete(rooms);
+    await db.delete(agents);
     await db.delete(projects);
     await db.delete(activityLog);
     await db.delete(companies);

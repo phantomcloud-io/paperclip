@@ -285,14 +285,14 @@ function ConferenceRoomSeatedAgentChip({
   onMention: (name: string) => void;
   onRemove: (agentId: string) => void;
 }) {
-  const label = agent.kind === "facilitator" ? "CEO" : agent.name;
+  const label = agent.kind === "facilitator" ? agent.name || "Proxy" : agent.name;
   const profile = [agent.title, agent.role !== "ceo" ? agent.role : null].filter(Boolean).join(" · ");
 
   if (agent.kind === "facilitator") {
     return (
       <div
         className="flex items-center gap-1.5 rounded-full border border-border bg-muted/40 py-0.5 pl-0.5 pr-2"
-        title="CEO facilitator — always seated"
+        title={`${label} — room facilitator, always seated`}
       >
         <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-background">
           <AgentIcon icon={agent.icon} className="size-3.5 text-muted-foreground" />
@@ -389,7 +389,7 @@ function ConferenceRoomInThisRoomSection({
       : "No humans connected",
     hasFacilitator || advisorCount > 0
       ? [
-          hasFacilitator ? "CEO seated" : null,
+          hasFacilitator ? "Proxy seated" : null,
           advisorCount > 0 ? `${advisorCount} advisor${advisorCount === 1 ? "" : "s"}` : null,
         ]
           .filter(Boolean)
@@ -1311,7 +1311,7 @@ function ConferenceRoomProposalDetail({
                   onClick={() => onAssignToCeo(proposal.decisionId!)}
                 >
                   <Briefcase className="mr-1 h-3.5 w-3.5" />
-                  Assign to CEO
+                  Assign to Proxy
                 </Button>
               ) : null}
             </div>
@@ -1513,7 +1513,7 @@ function ConferenceRoomSideRail({
           </Button>
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold">New proposal</h2>
-            <p className="text-xs text-muted-foreground">Approve → decision → assign to CEO</p>
+            <p className="text-xs text-muted-foreground">Approve → decision → assign to Proxy</p>
           </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
@@ -1796,7 +1796,7 @@ async function consumeFacilitatorStream(
       } else if (event.type === "aborted" && event.reason === "force_stop") {
         throw new ConferenceRoomStreamForceStoppedError({ accumulated, userMessageId, assistantMessageId, followUp });
       } else if (event.type === "error") {
-        throw new Error(event.message || "CEO could not respond");
+        throw new Error(event.message || "Proxy could not respond");
       }
     });
 
@@ -2098,7 +2098,7 @@ export function ConferenceRoomMultiplayer() {
             setSending(false);
             setStreamingText("");
             setInFlightUserMessageId(null);
-            setErrorText(event.message || "CEO could not respond");
+            setErrorText(event.message || "Proxy could not respond");
           } else if (event.type === "aborted" && event.reason === "force_stop") {
             throw new ConferenceRoomStreamForceStoppedError({
               accumulated,
@@ -2225,7 +2225,7 @@ export function ConferenceRoomMultiplayer() {
           room.participants.find((row) => row.role === "facilitator" && row.agentId)?.agentId ?? null;
         if (!facilitatorAgentId) return;
         const facilitatorName =
-          companyAgents.find((agent) => agent.id === facilitatorAgentId)?.name ?? "CEO";
+          companyAgents.find((agent) => agent.id === facilitatorAgentId)?.name ?? "Proxy";
 
         try {
           await requestSpeaker({
@@ -2262,7 +2262,7 @@ export function ConferenceRoomMultiplayer() {
           });
         } catch (err) {
           if (isSpeakerGateDismissError(err)) return;
-          setErrorText(err instanceof Error ? err.message : "CEO could not respond");
+          setErrorText(err instanceof Error ? err.message : "Proxy could not respond");
         }
         return;
       }
@@ -2346,7 +2346,7 @@ export function ConferenceRoomMultiplayer() {
       const facilitator = facilitatorAgentId
         ? {
             agentId: facilitatorAgentId,
-            name: companyAgents.find((agent) => agent.id === facilitatorAgentId)?.name ?? "CEO",
+            name: companyAgents.find((agent) => agent.id === facilitatorAgentId)?.name ?? "Proxy",
           }
         : null;
 
@@ -2564,7 +2564,7 @@ export function ConferenceRoomMultiplayer() {
         ? {
             agentId: facilitatorAgentIdFromRoom,
             name:
-              companyAgents.find((agent) => agent.id === facilitatorAgentIdFromRoom)?.name ?? "CEO",
+              companyAgents.find((agent) => agent.id === facilitatorAgentIdFromRoom)?.name ?? "Proxy",
           }
         : null;
       const mode = room.conversationMode ?? "discussion";
@@ -2749,7 +2749,7 @@ export function ConferenceRoomMultiplayer() {
         lastStreamUserMessageIdRef.current = null;
         await invalidateRoom();
       } catch (err) {
-        setErrorText(err instanceof Error ? err.message : "CEO could not respond");
+        setErrorText(err instanceof Error ? err.message : "Proxy could not respond");
         setStreamRetryMessageId(userMessageId);
       } finally {
         setSending(false);
@@ -2979,7 +2979,7 @@ export function ConferenceRoomMultiplayer() {
     mutationFn: (decisionId: string) => conferenceRoomsApi.assignToCeo(decisionId),
     onSuccess: async (result) => {
       setStatusText(
-        `Assigned to CEO as ${result.issue.identifier ?? result.issue.id.slice(0, 8)}`,
+        `Assigned to Proxy as ${result.issue.identifier ?? result.issue.id.slice(0, 8)}`,
       );
       setErrorText("");
       await invalidateRoom();
@@ -3046,7 +3046,7 @@ export function ConferenceRoomMultiplayer() {
         );
         await invalidateRoom();
       } catch (err) {
-        setErrorText(err instanceof Error ? err.message : "CEO could not summarize");
+        setErrorText(err instanceof Error ? err.message : "Proxy could not summarize");
       } finally {
         setSending(false);
         setStreamingText("");
@@ -3151,7 +3151,7 @@ export function ConferenceRoomMultiplayer() {
       const facilitator = companyAgents.find((agent) => agent.id === facilitatorAgentId);
       agents.push({
         agentId: facilitatorAgentId,
-        name: facilitator?.name ?? agentNameById.get(facilitatorAgentId) ?? "CEO",
+        name: facilitator?.name ?? agentNameById.get(facilitatorAgentId) ?? "Proxy",
         title: facilitator?.title ?? null,
         role: facilitator?.role ?? "ceo",
         icon: facilitatorAgentIcon,
@@ -3262,7 +3262,7 @@ export function ConferenceRoomMultiplayer() {
     (message: RoomMessage) => {
       if (message.authorType === "agent" && message.authorAgentId) {
         const participant = participants.find((row) => row.agentId === message.authorAgentId);
-        if (participant?.role === "facilitator") return "CEO";
+        if (participant?.role === "facilitator") return agentNameById.get(message.authorAgentId) ?? "Proxy";
         return agentNameById.get(message.authorAgentId) ?? "Agent";
       }
       return (
@@ -3276,13 +3276,14 @@ export function ConferenceRoomMultiplayer() {
   const mentionOptions = useMemo((): ConferenceRoomMentionOption[] => {
     const options: ConferenceRoomMentionOption[] = [];
     if (facilitatorAgentId) {
-      const ceoName = agentNameById.get(facilitatorAgentId) ?? "CEO";
+      const facilitatorName = agentNameById.get(facilitatorAgentId) ?? "Proxy";
+      const handle = facilitatorName.replace(/\s+/g, "") || "Proxy";
       options.push({
-        id: `agent:ceo:${facilitatorAgentId}`,
-        label: "@CEO",
-        description: ceoName,
-        insertText: "@CEO ",
-        searchTerms: ["ceo", ceoName.toLowerCase()],
+        id: `agent:facilitator:${facilitatorAgentId}`,
+        label: `@${handle}`,
+        description: "Room facilitator",
+        insertText: `@${handle} `,
+        searchTerms: ["proxy", "facilitator", "ceo", facilitatorName.toLowerCase(), handle.toLowerCase()],
       });
     }
     for (const advisor of seatedAdvisors) {
@@ -3401,7 +3402,7 @@ export function ConferenceRoomMultiplayer() {
   const respondingAgentLabels = useMemo(() => {
     const labels: string[] = [];
     if (showStreamingCeoBubble && facilitatorAgentId && !pendingSpeakerAgentIds.has(facilitatorAgentId)) {
-      labels.push(agentNameById.get(facilitatorAgentId) ?? "CEO");
+      labels.push(agentNameById.get(facilitatorAgentId) ?? "Proxy");
     }
     for (const [agentId, stream] of Object.entries(advisorStreaming)) {
       if (pendingSpeakerAgentIds.has(agentId)) continue;
@@ -3434,7 +3435,7 @@ export function ConferenceRoomMultiplayer() {
     if (!payload || !showStreamingCeoBubble) return null;
     return {
       messageId: STREAMING_RECOMMENDATION_MESSAGE_ID,
-      authorLabel: "CEO",
+      authorLabel: "Proxy",
       agentIcon: facilitatorAgentIcon,
       createdAt: new Date().toISOString(),
       recommendation: { ...payload, status: "pending" },
@@ -3615,7 +3616,7 @@ export function ConferenceRoomMultiplayer() {
                 })}
                 {showStreamingCeoBubble ? (
                   <RoomAgentStreamingBubble
-                    authorLabel="CEO"
+                    authorLabel="Proxy"
                     agentIcon={facilitatorAgentIcon}
                     statusLabel={streamingText ? "now" : "responding"}
                     body={streamingFacilitatorContent.displayBody || undefined}

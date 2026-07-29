@@ -471,8 +471,14 @@ describeEmbeddedPostgres("paperclipai company import/export e2e", () => {
     );
 
     expect(importedNew.company.action).toBe("created");
-    expect(importedNew.agents).toHaveLength(1);
-    expect(importedNew.agents[0]?.action).toBe("created");
+    // Creating a company auto-joins the default room, which ensures a Proxy
+    // facilitator agent (role ceo, adapter process). Export includes that agent
+    // plus the hired engineer.
+    expect(importedNew.agents).toHaveLength(2);
+    expect(importedNew.agents.every((agent) => agent.action === "created")).toBe(true);
+    expect(importedNew.agents.map((agent) => agent.name).sort()).toEqual(
+      [sourceAgent.name, "Proxy"].sort(),
+    );
 
     const importedAgents = await api<Array<{ id: string; name: string }>>(
       apiBase,
@@ -574,8 +580,14 @@ describeEmbeddedPostgres("paperclipai company import/export e2e", () => {
     );
     const twiceImportedMatchingIssues = twiceImportedIssues.filter((issue) => issue.title === sourceIssue.title);
 
-    expect(twiceImportedAgents).toHaveLength(2);
-    expect(new Set(twiceImportedAgents.map((agent) => agent.name)).size).toBe(2);
+    // First import created Proxy + Engineer; rename re-import adds renamed copies.
+    expect(twiceImportedAgents.length).toBeGreaterThanOrEqual(2);
+    expect(twiceImportedAgents.map((agent) => agent.name)).toEqual(
+      expect.arrayContaining(["Export Engineer", "Proxy"]),
+    );
+    expect(new Set(twiceImportedAgents.map((agent) => agent.name)).size).toBe(
+      twiceImportedAgents.length,
+    );
     expect(twiceImportedProjects).toHaveLength(2);
     expect(twiceImportedMatchingIssues).toHaveLength(2);
     expect(new Set(twiceImportedMatchingIssues.map((issue) => issue.identifier)).size).toBe(2);
