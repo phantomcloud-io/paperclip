@@ -1,7 +1,9 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { authUsers, companyMemberships } from "@paperclipai/db";
+import { createProxyPluginJwt } from "../proxy-auth-jwt.js";
 import { setupBrowserSessionViewerStreamWebSocketServer } from "../realtime/browser-session-viewer-stream-ws.js";
 
 vi.mock("../middleware/logger.js", () => ({
@@ -9,6 +11,18 @@ vi.mock("../middleware/logger.js", () => ({
     warn: vi.fn(),
     error: vi.fn(),
   },
+}));
+
+const mockFindBoardApiKeyByToken = vi.fn();
+const mockResolveBoardAccess = vi.fn();
+const mockTouchBoardApiKey = vi.fn();
+
+vi.mock("../services/board-auth.js", () => ({
+  boardAuthService: () => ({
+    findBoardApiKeyByToken: mockFindBoardApiKeyByToken,
+    resolveBoardAccess: mockResolveBoardAccess,
+    touchBoardApiKey: mockTouchBoardApiKey,
+  }),
 }));
 
 class FakeUpgradeSocket extends EventEmitter {
@@ -54,9 +68,63 @@ async function flushPromises() {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
+function createSelectChain(rowsForTable: (table: unknown) => unknown[]) {
+  return {
+    from(table: unknown) {
+      return {
+        where() {
+          const rows = rowsForTable(table);
+          return {
+            then(onfulfilled: (value: unknown) => unknown) {
+              return Promise.resolve(rows).then(onfulfilled);
+            },
+          };
+        },
+      };
+    },
+  };
+}
+
+function okResolveTarget() {
+  return vi.fn(async () =>
+    ({
+      ok: true,
+      wsUrl: "wss://phantom.example/v1/browser-sessions/viewer/tok/stream",
+    }) as const,
+  );
+}
+
+/** Prove auth passed 403 by reaching resolveTarget, then abort before real WS handshake. */
+function dialThenDestroy(socket: () => FakeUpgradeSocket) {
+  return vi.fn(async () => {
+    const fakeUpstream = new EventEmitter() as EventEmitter & {
+      readyState: number;
+      send: ReturnType<typeof vi.fn>;
+      close: ReturnType<typeof vi.fn>;
+    };
+    fakeUpstream.readyState = 1;
+    fakeUpstream.send = vi.fn();
+    fakeUpstream.close = vi.fn();
+    socket().destroy();
+    return fakeUpstream;
+  });
+}
+
 describe("setupBrowserSessionViewerStreamWebSocketServer", () => {
+  const secretEnv = "PAPERCLIP_AGENT_JWT_SECRET";
+  const originalSecret = process.env[secretEnv];
+
   beforeEach(() => {
     vi.clearAllMocks();
+    process.env[secretEnv] = "test-secret-viewer-stream-ws";
+    mockFindBoardApiKeyByToken.mockResolvedValue(null);
+    mockResolveBoardAccess.mockResolvedValue({ user: null });
+    mockTouchBoardApiKey.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    if (originalSecret === undefined) delete process.env[secretEnv];
+    else process.env[secretEnv] = originalSecret;
   });
 
   it("ignores non-viewer upgrade paths", async () => {
@@ -118,6 +186,224 @@ describe("setupBrowserSessionViewerStreamWebSocketServer", () => {
     server.emit(
       "upgrade",
       createUpgradeRequest("/api/browser-sessions/viewer/tok/stream"),
+      socket as unknown as Duplex,
+      Buffer.alloc(0),
+    );
+    await flushPromises();
+
+    expect(resolveTarget).not.toHaveBeenCalled();
+    expect(socket.endedChunks[0]).toContain("403 Forbidden");
+  });
+
+  it("allows authenticated cookie session past 403", async () => {
+    const server = new EventEmitter();
+    const resolveTarget = okResolveTarget();
+    let socket!: FakeUpgradeSocket;
+    const dialUpstream = dialThenDestroy(() => socket);
+
+    setupBrowserSessionViewerStreamWebSocketServer(server as never, {} as never, {
+      deploymentMode: "authenticated",
+      resolveSessionFromHeaders: async () =>
+        ({ user: { id: "user-cookie-1", name: "Board", email: "b@example.com" } }) as never,
+      resolveTarget: resolveTarget as never,
+      dialUpstream: dialUpstream as never,
+    });
+
+    socket = new FakeUpgradeSocket();
+    server.emit(
+      "upgrade",
+      createUpgradeRequest("/api/browser-sessions/viewer/tok/stream"),
+      socket as unknown as Duplex,
+      Buffer.alloc(0),
+    );
+    await flushPromises();
+
+    expect(resolveTarget).toHaveBeenCalled();
+    expect(socket.endedChunks.some((c) => c.includes("403"))).toBe(false);
+  });
+
+  it("allows Proxy plugin JWT Bearer past 403 when membership is active", async () => {
+    const companyId = "22222222-2222-4222-8222-222222222222";
+    const userId = "user-proxy-ws-1";
+    const token = createProxyPluginJwt(userId, companyId);
+    expect(token).toBeTruthy();
+
+    const db = {
+      select: () =>
+        createSelectChain((table) => {
+          if (table === companyMemberships) {
+            return [{ companyId, membershipRole: "owner", status: "active" }];
+          }
+          if (table === authUsers) {
+            return [{ id: userId }];
+          }
+          return [];
+        }),
+    } as never;
+
+    const server = new EventEmitter();
+    const resolveTarget = okResolveTarget();
+    let socket!: FakeUpgradeSocket;
+    const dialUpstream = dialThenDestroy(() => socket);
+
+    setupBrowserSessionViewerStreamWebSocketServer(server, db, {
+      deploymentMode: "authenticated",
+      resolveSessionFromHeaders: async () => null,
+      resolveTarget: resolveTarget as never,
+      dialUpstream: dialUpstream as never,
+    });
+
+    socket = new FakeUpgradeSocket();
+    server.emit(
+      "upgrade",
+      createUpgradeRequest("/api/browser-sessions/viewer/tok/stream", {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      socket as unknown as Duplex,
+      Buffer.alloc(0),
+    );
+    await flushPromises();
+
+    expect(resolveTarget).toHaveBeenCalled();
+    expect(socket.endedChunks.some((c) => c.includes("403"))).toBe(false);
+  });
+
+  it("allows Proxy plugin JWT via ?token= past 403 (RN WebSocket clients)", async () => {
+    const companyId = "22222222-2222-4222-8222-222222222222";
+    const userId = "user-proxy-ws-query";
+    const token = createProxyPluginJwt(userId, companyId);
+    expect(token).toBeTruthy();
+
+    const db = {
+      select: () =>
+        createSelectChain((table) => {
+          if (table === companyMemberships) {
+            return [{ companyId, membershipRole: "owner", status: "active" }];
+          }
+          if (table === authUsers) {
+            return [{ id: userId }];
+          }
+          return [];
+        }),
+    } as never;
+
+    const server = new EventEmitter();
+    const resolveTarget = okResolveTarget();
+    let socket!: FakeUpgradeSocket;
+    const dialUpstream = dialThenDestroy(() => socket);
+
+    setupBrowserSessionViewerStreamWebSocketServer(server, db, {
+      deploymentMode: "authenticated",
+      resolveSessionFromHeaders: async () => null,
+      resolveTarget: resolveTarget as never,
+      dialUpstream: dialUpstream as never,
+    });
+
+    socket = new FakeUpgradeSocket();
+    server.emit(
+      "upgrade",
+      createUpgradeRequest(
+        `/api/browser-sessions/viewer/tok/stream?token=${encodeURIComponent(token!)}`,
+      ),
+      socket as unknown as Duplex,
+      Buffer.alloc(0),
+    );
+    await flushPromises();
+
+    expect(resolveTarget).toHaveBeenCalled();
+    expect(socket.endedChunks.some((c) => c.includes("403"))).toBe(false);
+  });
+
+  it("allows board API key Bearer past 403", async () => {
+    mockFindBoardApiKeyByToken.mockResolvedValue({ id: "bak-1", userId: "user-bak-1" });
+    mockResolveBoardAccess.mockResolvedValue({
+      user: { id: "user-bak-1", name: "Key User", email: "k@example.com" },
+      companyIds: ["c1"],
+      memberships: [],
+      isInstanceAdmin: false,
+    });
+
+    const server = new EventEmitter();
+    const resolveTarget = okResolveTarget();
+    let socket!: FakeUpgradeSocket;
+    const dialUpstream = dialThenDestroy(() => socket);
+
+    setupBrowserSessionViewerStreamWebSocketServer(server as never, {} as never, {
+      deploymentMode: "authenticated",
+      resolveSessionFromHeaders: async () => null,
+      resolveTarget: resolveTarget as never,
+      dialUpstream: dialUpstream as never,
+    });
+
+    socket = new FakeUpgradeSocket();
+    server.emit(
+      "upgrade",
+      createUpgradeRequest("/api/browser-sessions/viewer/tok/stream", {
+        headers: { authorization: "Bearer board-key-secret" },
+      }),
+      socket as unknown as Duplex,
+      Buffer.alloc(0),
+    );
+    await flushPromises();
+
+    expect(mockFindBoardApiKeyByToken).toHaveBeenCalledWith("board-key-secret");
+    expect(mockTouchBoardApiKey).toHaveBeenCalledWith("bak-1");
+    expect(resolveTarget).toHaveBeenCalled();
+    expect(socket.endedChunks.some((c) => c.includes("403"))).toBe(false);
+  });
+
+  it("rejects 403 for garbage Bearer token", async () => {
+    const server = new EventEmitter();
+    const resolveTarget = vi.fn();
+    setupBrowserSessionViewerStreamWebSocketServer(server as never, {} as never, {
+      deploymentMode: "authenticated",
+      resolveSessionFromHeaders: async () => null,
+      resolveTarget: resolveTarget as never,
+      dialUpstream: vi.fn() as never,
+    });
+    const socket = new FakeUpgradeSocket();
+    server.emit(
+      "upgrade",
+      createUpgradeRequest("/api/browser-sessions/viewer/tok/stream", {
+        headers: { authorization: "Bearer not-a-valid-token" },
+      }),
+      socket as unknown as Duplex,
+      Buffer.alloc(0),
+    );
+    await flushPromises();
+
+    expect(resolveTarget).not.toHaveBeenCalled();
+    expect(socket.endedChunks[0]).toContain("403 Forbidden");
+  });
+
+  it("rejects 403 for Proxy JWT without active membership", async () => {
+    const companyId = "22222222-2222-4222-8222-222222222222";
+    const userId = "user-proxy-no-mem";
+    const token = createProxyPluginJwt(userId, companyId);
+
+    const db = {
+      select: () =>
+        createSelectChain((table) => {
+          if (table === companyMemberships) return [];
+          if (table === authUsers) return [{ id: userId }];
+          return [];
+        }),
+    } as never;
+
+    const server = new EventEmitter();
+    const resolveTarget = vi.fn();
+    setupBrowserSessionViewerStreamWebSocketServer(server, db, {
+      deploymentMode: "authenticated",
+      resolveSessionFromHeaders: async () => null,
+      resolveTarget: resolveTarget as never,
+      dialUpstream: vi.fn() as never,
+    });
+    const socket = new FakeUpgradeSocket();
+    server.emit(
+      "upgrade",
+      createUpgradeRequest("/api/browser-sessions/viewer/tok/stream", {
+        headers: { authorization: `Bearer ${token}` },
+      }),
       socket as unknown as Duplex,
       Buffer.alloc(0),
     );

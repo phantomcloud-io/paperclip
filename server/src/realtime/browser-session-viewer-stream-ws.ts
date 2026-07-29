@@ -2,8 +2,13 @@
  * Access Browser viewer stream — Paperclip-origin WS upgrade → Nest byte-relay.
  *
  * Path: GET /api/browser-sessions/viewer/:relayToken/stream
- * Client auth: board session (or local_trusted). Nest auth: relayToken only
- * (opaque capability; Application JWT is mint/bind only).
+ * Client auth (Paperclip hop; mirrors HTTP assertBoard via actorMiddleware):
+ *   (1) Better Auth cookie session
+ *   (2) Bearer board API key
+ *   (3) Bearer Proxy plugin JWT with active company membership
+ *   (4) `?token=` (same token classes as Bearer — RN WebSocket clients)
+ * Nest auth: relayToken only (opaque capability; Application JWT is mint/bind only).
+ * SEC-DEC-206 unchanged: do not put Application JWT on the Nest dial.
  *
  * Dial Nest before accepting the client upgrade so Phantom-down surfaces as
  * HTTP 503 (not an open-then-close WS). Register before live-events-ws and set
@@ -14,9 +19,13 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import { createRequire } from "node:module";
 import type { Duplex } from "node:stream";
 import type { Db } from "@paperclipai/db";
+import { authUsers, companyMemberships } from "@paperclipai/db";
+import { and, eq } from "drizzle-orm";
 import type { DeploymentMode } from "@paperclipai/shared";
 import type { BetterAuthSessionResult } from "../auth/better-auth.js";
 import { logger } from "../middleware/logger.js";
+import { verifyProxyPluginJwt } from "../proxy-auth-jwt.js";
+import { boardAuthService } from "../services/board-auth.js";
 import {
   dialPhantomViewerStream,
   parsePaperclipViewerStreamPath,
@@ -105,8 +114,23 @@ function headersFromIncomingMessage(req: IncomingMessage): Headers {
   return headers;
 }
 
+function parseBearerToken(rawAuth: string | string[] | undefined) {
+  const auth = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+  if (!auth) return null;
+  if (!auth.toLowerCase().startsWith("bearer ")) return null;
+  const token = auth.slice("bearer ".length).trim();
+  return token.length > 0 ? token : null;
+}
+
+/**
+ * Board-plane gate for the Paperclip WS hop — same actor classes as HTTP
+ * `assertBoard` after `actorMiddleware` (session | board_key | proxy_jwt).
+ * Does not change Nest relayToken auth.
+ */
 async function authorizeBoardUpgrade(
+  db: Db,
   req: IncomingMessage,
+  url: URL,
   opts: {
     deploymentMode: DeploymentMode;
     resolveSessionFromHeaders?: (headers: Headers) => Promise<BetterAuthSessionResult | null>;
@@ -116,12 +140,68 @@ async function authorizeBoardUpgrade(
     return true;
   }
 
-  if (opts.deploymentMode !== "authenticated" || !opts.resolveSessionFromHeaders) {
+  if (opts.deploymentMode !== "authenticated") {
     return false;
   }
 
-  const session = await opts.resolveSessionFromHeaders(headersFromIncomingMessage(req));
-  return Boolean(session?.user?.id);
+  // (1) Better Auth cookie session — board browser clients.
+  if (opts.resolveSessionFromHeaders) {
+    const session = await opts.resolveSessionFromHeaders(headersFromIncomingMessage(req));
+    if (session?.user?.id) {
+      return true;
+    }
+  }
+
+  // (2)/(3)/(4) Bearer or `?token=` — Proxy RN / board API key clients.
+  const queryToken = url.searchParams.get("token")?.trim() ?? "";
+  const authToken = parseBearerToken(req.headers.authorization);
+  const token = authToken ?? (queryToken.length > 0 ? queryToken : null);
+  if (!token) {
+    return false;
+  }
+
+  const boardAuth = boardAuthService(db);
+  const boardKey = await boardAuth.findBoardApiKeyByToken(token);
+  if (boardKey) {
+    const access = await boardAuth.resolveBoardAccess(boardKey.userId);
+    if (access.user) {
+      await boardAuth.touchBoardApiKey(boardKey.id);
+      return true;
+    }
+  }
+
+  const proxyClaims = verifyProxyPluginJwt(token);
+  if (!proxyClaims) {
+    return false;
+  }
+
+  const [memberships, userRow] = await Promise.all([
+    db
+      .select({
+        companyId: companyMemberships.companyId,
+        membershipRole: companyMemberships.membershipRole,
+        status: companyMemberships.status,
+      })
+      .from(companyMemberships)
+      .where(
+        and(
+          eq(companyMemberships.companyId, proxyClaims.company_id),
+          eq(companyMemberships.principalType, "user"),
+          eq(companyMemberships.principalId, proxyClaims.sub),
+          eq(companyMemberships.status, "active"),
+        ),
+      ),
+    db
+      .select({
+        id: authUsers.id,
+      })
+      .from(authUsers)
+      .where(eq(authUsers.id, proxyClaims.sub))
+      .then((rows) => rows[0] ?? null),
+  ]);
+
+  // Match actorMiddleware: proxy_jwt board actor requires user + active membership.
+  return Boolean(userRow && memberships.length > 0);
 }
 
 export type BrowserSessionViewerStreamWsOptions = {
@@ -179,7 +259,7 @@ export function setupBrowserSessionViewerStreamWebSocketServer(
     socket.once("close", cleanupRawSocketListeners);
 
     void (async () => {
-      const allowed = await authorizeBoardUpgrade(req, {
+      const allowed = await authorizeBoardUpgrade(db, req, url, {
         deploymentMode: opts.deploymentMode,
         resolveSessionFromHeaders: opts.resolveSessionFromHeaders,
       });
@@ -232,7 +312,8 @@ export function setupBrowserSessionViewerStreamWebSocketServer(
         wss.emit("connection", ws, reqWithContext);
       });
     })().catch((err) => {
-      logger.error({ err, path: req.url }, "failed viewer stream websocket upgrade");
+      // pathname only — req.url may include ?token= (Proxy JWT / board key)
+      logger.error({ err, path: url.pathname }, "failed viewer stream websocket upgrade");
       rejectUpgrade(socket, "500 Internal Server Error", "upgrade failed");
     });
   });
