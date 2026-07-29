@@ -161,7 +161,7 @@ describe("external object routes", () => {
     mockIssueService.assertCheckoutOwner.mockResolvedValue({ adoptedFromRunId: null });
     mockAccessService.hasPermission.mockResolvedValue(false);
     mockAccessService.decide.mockImplementation(async ({ action }: { action: string }) => ({
-      allowed: action === "issue:mutate",
+      allowed: action === "issue:mutate" || action === "issue:read",
       explanation: "Denied by test mock",
     }));
     mockAgentService.list.mockResolvedValue([

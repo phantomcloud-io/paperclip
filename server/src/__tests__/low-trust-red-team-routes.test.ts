@@ -661,7 +661,8 @@ describeEmbeddedPostgres("low-trust red-team HTTP route regression suite", () =>
       .get(`/api/issues/${fixture.issues.assignedReview.id}/approvals`);
 
     expect(res.status, JSON.stringify(res.body)).toBe(403);
-    expect(res.body.error).toBe("Low-trust boundary root issue scopes do not overlap.");
+    // Authorization boundary check runs before the low-trust scope-overlap message.
+    expect(res.body.error).toBe("Issue is outside this actor's authorization boundary");
   });
 
   it("restricts low-trust self inspection without changing standard-agent visibility", async () => {

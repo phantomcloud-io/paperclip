@@ -53,11 +53,19 @@ export function browserSessionRoutes(db: Db) {
     res.json(await svc.listForCompany(companyId));
   });
 
-  /** v1 byte-relay placeholder — register before /:sessionId to avoid path shadowing. */
+  /**
+   * Paperclip-origin stream probe (non-WS). Upgrade handler dials Nest byte-relay.
+   * Register before /:sessionId to avoid path shadowing.
+   */
   router.get("/browser-sessions/viewer/:relayToken/stream", async (req, res) => {
     assertBoard(req);
     const relayToken = req.params.relayToken as string;
-    const { status, body } = viewerSvc.viewerStreamUnavailable(relayToken);
+    const { status, body } = await viewerSvc.viewerStreamHttpProbe(relayToken);
+    if (status === 426) {
+      res.setHeader("Connection", "Upgrade");
+      res.setHeader("Upgrade", "websocket");
+      res.setHeader("Cache-Control", "no-store");
+    }
     res.status(status).json(body);
   });
 

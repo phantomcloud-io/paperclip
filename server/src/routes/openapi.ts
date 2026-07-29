@@ -677,6 +677,21 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "GET /api/companies/issues",
   "POST /api/board-claim/{token}/claim",
   "GET /api/cli-auth/me",
+  "GET /api/browser-sessions",
+  "GET /api/browser-sessions/viewer/{relayToken}/stream",
+  "GET /api/browser-sessions/{sessionId}",
+  "POST /api/browser-sessions",
+  "POST /api/browser-sessions/{sessionId}/revoke",
+  "POST /api/browser-sessions/{sessionId}/viewer",
+  "POST /api/browser-sessions/revoke-profile",
+  "GET /api/projects/{projectId}/grants",
+  "POST /api/projects/{projectId}/grants",
+  "POST /api/project-company-grants/{grantId}/accept",
+  "POST /api/project-company-grants/{grantId}/revoke",
+  "POST /api/project-company-grants/{grantId}/leave",
+  "GET /api/companies/{companyId}/project-connections",
+  "GET /api/companies/{companyId}/proxy-user-lookup",
+  "POST /api/proxy/plugin-token",
   "POST /api/companies/{companyId}/invites",
   "GET /api/companies/{companyId}/invites",
   "POST /api/companies/{companyId}/openclaw/invite-prompt",
@@ -740,6 +755,8 @@ const INSTANCE_ADMIN_OPERATIONS = new Set([
 
 const CREATED_OPERATIONS = new Set([
   "POST /api/adapters/install",
+  "POST /api/browser-sessions",
+  "POST /api/projects/{projectId}/grants",
   "POST /api/companies/{companyId}/agent-hires",
   "POST /api/companies/{companyId}/agents",
   "POST /api/agents/{id}/keys",
@@ -5148,6 +5165,13 @@ registerCurrentRoute({
 });
 
 registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/integrations/github/manifest/launch",
+  tags: ["integrations"],
+  summary: "Launch GitHub App manifest auto-create in the browser",
+});
+
+registerCurrentRoute({
   method: "post",
   path: "/api/companies/{companyId}/integrations/github/manifest/callback",
   tags: ["integrations"],
@@ -5532,6 +5556,105 @@ registerCurrentRoute({ method: "post", path: "/api/runtime-providers/{id}/discon
 
 registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/usage/cogs", tags: ["usage"], summary: "Get COGS usage metrics for a company" });
 registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/voice/transcribe", tags: ["voice"], summary: "Transcribe a voice recording" });
+
+// ─── Browser sessions (Access Browser grant-store + Paperclip-origin stream) ──
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/browser-sessions",
+  tags: ["browser-sessions"],
+  summary: "List browser sessions for a company",
+});
+registerCurrentRoute({
+  method: "get",
+  path: "/api/browser-sessions/viewer/{relayToken}/stream",
+  tags: ["browser-sessions"],
+  summary: "Probe or upgrade to the Access Browser viewer byte-relay stream",
+});
+registerCurrentRoute({
+  method: "get",
+  path: "/api/browser-sessions/{sessionId}",
+  tags: ["browser-sessions"],
+  summary: "Get a browser session by id",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/browser-sessions",
+  tags: ["browser-sessions"],
+  summary: "Upsert a browser session grant after Access Browser sign-in",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/browser-sessions/{sessionId}/revoke",
+  tags: ["browser-sessions"],
+  summary: "Revoke a browser session",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/browser-sessions/{sessionId}/viewer",
+  tags: ["browser-sessions"],
+  summary: "Mint an Access Browser viewer (Paperclip-origin streamUrl)",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/browser-sessions/revoke-profile",
+  tags: ["browser-sessions"],
+  summary: "Revoke all browser sessions for a profile in a company",
+});
+
+// ─── Project–company grants (shared projects) ────────────────────────────────
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/projects/{projectId}/grants",
+  tags: ["project-company-grants"],
+  summary: "List project–company grants on a project",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/projects/{projectId}/grants",
+  tags: ["project-company-grants"],
+  summary: "Invite a Proxy user's company onto a project",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/project-company-grants/{grantId}/accept",
+  tags: ["project-company-grants"],
+  summary: "Accept a pending project–company grant",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/project-company-grants/{grantId}/revoke",
+  tags: ["project-company-grants"],
+  summary: "Revoke a project–company grant",
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/api/project-company-grants/{grantId}/leave",
+  tags: ["project-company-grants"],
+  summary: "Leave a project–company grant as the grantee",
+});
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/project-connections",
+  tags: ["project-company-grants"],
+  summary: "List project connections for a company",
+});
+registerCurrentRoute({
+  method: "get",
+  path: "/api/companies/{companyId}/proxy-user-lookup",
+  tags: ["project-company-grants"],
+  summary: "Look up a Proxy user by exact email for grant invites",
+});
+
+// ─── Proxy plugin token exchange ─────────────────────────────────────────────
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/proxy/plugin-token",
+  tags: ["proxy"],
+  summary: "Exchange a board session for a company-scoped Proxy plugin JWT",
+});
 
 // ─── Spec builder ─────────────────────────────────────────────────────────────
 

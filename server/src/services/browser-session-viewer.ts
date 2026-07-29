@@ -1,11 +1,15 @@
 /**
  * Access Browser viewer mint — grant-store session authz + Phantom gateway attempt.
  * Returns Paperclip-origin streamUrl only; never exposes Phantom hosts to clients.
+ *
+ * Stream WS: realtime/browser-session-viewer-stream-ws.ts → Nest
+ * GET /v1/browser-sessions/viewer/:relayToken/stream (api#279).
+ * Blocked on api#279 merge for e2e against real Nest.
  */
 
-import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { attemptPhantomBrowserViewerMint } from "./phantom-browser-viewer.js";
+import { resolvePhantomViewerStreamTarget } from "./phantom-browser-viewer-stream.js";
 import { browserSessionService, type BrowserSessionDto } from "./browser-sessions.js";
 
 export type BrowserSessionViewerStatus = "ready" | "unavailable" | "session_inactive";
@@ -138,21 +142,37 @@ export function browserSessionViewerService(db: Db) {
     };
   }
 
-  /** v1 relay stub — proves Paperclip-origin path without faking pixels. */
-  function viewerStreamUnavailable(relayToken: string): {
+  /**
+   * Non-upgrade HTTP GET on the Paperclip-origin stream path.
+   * When Phantom is configured → 426 (dial WebSocket). Otherwise → 503.
+   * Never returns Phantom hosts; WS upgrade is handled in realtime/.
+   */
+  async function viewerStreamHttpProbe(relayToken: string): Promise<{
     status: number;
     body: Record<string, unknown>;
-  } {
+  }> {
+    const target = await resolvePhantomViewerStreamTarget({ db, relayToken });
+    const prefix = (relayToken?.trim() ?? "").slice(0, 8) || undefined;
+    if (!target.ok) {
+      return {
+        status: target.status,
+        body: {
+          error: target.error,
+          message: target.message,
+          ...(prefix ? { relayToken: prefix } : {}),
+        },
+      };
+    }
     return {
-      status: 503,
+      status: 426,
       body: {
-        error: "stream_not_ready",
-        message: "Live browser stream relay is not ready yet.",
-        relayToken: relayToken.slice(0, 8),
-        viewerId: randomUUID(),
+        error: "upgrade_required",
+        message:
+          "Access Browser viewer stream requires a WebSocket upgrade on this path",
+        ...(prefix ? { relayToken: prefix } : {}),
       },
     };
   }
 
-  return { mintViewer, viewerStreamUnavailable };
+  return { mintViewer, viewerStreamHttpProbe };
 }

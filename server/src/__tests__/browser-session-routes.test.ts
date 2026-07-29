@@ -166,6 +166,21 @@ describeEmbeddedPostgres("browser session grant-store routes", () => {
     expect(typeof viewerRes.body.reason).toBe("string");
   });
 
+  it("HTTP stream probe returns 503 when Phantom is not configured", async () => {
+    const company = await seedCompany(db, "Stream");
+    const userId = `user-${randomUUID()}`;
+    await seedMembership(db, company.id, userId);
+    const app = await createApp(db, boardActor({ userId, companyIds: [company.id] }));
+
+    const streamRes = await request(app).get(
+      "/api/browser-sessions/viewer/relay-token-xyz/stream",
+    );
+    expect(streamRes.status).toBe(503);
+    expect(streamRes.body.error).toBe("stream_not_ready");
+    expect(streamRes.body.relayToken).toBe("relay-to");
+    expect(JSON.stringify(streamRes.body)).not.toMatch(/phantom\.|wss:\/\//i);
+  });
+
   it("revoke-profile clears all sessions for a profile", async () => {
     const company = await seedCompany(db, "Profile");
     const userId = `user-${randomUUID()}`;

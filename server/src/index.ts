@@ -33,6 +33,7 @@ import detectPort from "detect-port";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config.js";
 import { logger } from "./middleware/logger.js";
+import { setupBrowserSessionViewerStreamWebSocketServer } from "./realtime/browser-session-viewer-stream-ws.js";
 import { setupEnvironmentCustomImageTerminalWebSocketServer } from "./realtime/environment-custom-image-terminal-ws.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
 import {
@@ -739,6 +740,12 @@ export async function startServer(): Promise<StartedServer> {
   
   setupEnvironmentCustomImageTerminalWebSocketServer(server, db as any, {
     pluginWorkerManager,
+  });
+  // Before live-events: claims /api/browser-sessions/viewer/:token/stream and
+  // sets paperclipWebSocketHandled so live-events does not destroy the socket.
+  setupBrowserSessionViewerStreamWebSocketServer(server, db as any, {
+    deploymentMode: config.deploymentMode,
+    resolveSessionFromHeaders,
   });
   setupLiveEventsWebSocketServer(server, db as any, {
     deploymentMode: config.deploymentMode,

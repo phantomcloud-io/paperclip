@@ -188,10 +188,18 @@ vi.mock("../realtime/live-events-ws.js", () => ({
   setupLiveEventsWebSocketServer: vi.fn(),
 }));
 
+vi.mock("../realtime/browser-session-viewer-stream-ws.js", () => ({
+  setupBrowserSessionViewerStreamWebSocketServer: vi.fn(),
+}));
+
 vi.mock("../services/index.js", () => ({
   backfillPrincipalAccessCompatibility: vi.fn(async () => ({
     agentMembershipsInserted: 0,
     humanGrantsInserted: 0,
+  })),
+  backfillProjectRoomsFromGrants: vi.fn(async () => ({
+    projectsScanned: 0,
+    roomsCreated: 0,
   })),
   feedbackService: feedbackServiceFactoryMock,
   bootstrapExecutionPolicyFromEnv: vi.fn(async () => null),

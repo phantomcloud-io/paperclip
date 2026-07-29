@@ -35,6 +35,9 @@ function createMemoryDb() {
     companyMemberships: [] as Row[],
     agents: [] as Row[],
     issues: [] as Row[],
+    projects: [] as Row[],
+    projectCompanyGrants: [] as Row[],
+    assets: [] as Row[],
   };
 
   function matches(row: Row, where: Row): boolean {
@@ -48,7 +51,7 @@ function createMemoryDb() {
       return new Date(rowValue as string | Date).getTime() > new Date(value as Date).getTime();
     }
     return Object.entries(where).every(([key, value]) => {
-      if (key === "__or" || key === "__gt") return true;
+      if (key === "__or" || key === "__gt" || key === "__in" || key === "__ilike" || key === "__null") return true;
       if (value === null) return row[key] == null;
       return row[key] === value;
     });
@@ -149,6 +152,7 @@ vi.mock("@paperclipai/db", () => ({
   rooms: table("rooms", [
     "id",
     "companyId",
+    "projectId",
     "title",
     "kind",
     "status",
@@ -157,6 +161,17 @@ vi.mock("@paperclipai/db", () => ({
     "createdAt",
     "updatedAt",
   ]),
+  projects: table("projects", ["id", "companyId", "name", "description", "status", "createdAt", "updatedAt"]),
+  projectCompanyGrants: table("projectCompanyGrants", [
+    "id",
+    "projectId",
+    "grantedToCompanyId",
+    "userId",
+    "status",
+    "createdAt",
+    "updatedAt",
+  ]),
+  assets: table("assets", ["id", "companyId"]),
   roomMembers: table("roomMembers", [
     "id",
     "roomId",
@@ -255,7 +270,9 @@ vi.mock("drizzle-orm", () => ({
   or: (...args: Row[]) => ({ __or: args }),
   gt: (column: { field: string }, value: unknown) => ({ __gt: { field: column.field, value } }),
   eq: (column: { field: string }, value: unknown) => ({ [column.field]: value }),
-  isNull: (column: { field: string }) => ({ [column.field]: null }),
+  isNull: (column?: { field?: string } | null) => ({ [column?.field ?? "__null"]: null }),
+  inArray: (column: { field: string }, values: unknown[]) => ({ __in: { field: column.field, values } }),
+  ilike: (column: { field: string }, value: unknown) => ({ __ilike: { field: column.field, value } }),
   asc: (column: { field: string }) => ({ field: column.field, desc: false }),
   desc: (column: { field: string }) => ({ field: column.field, desc: true }),
 }));

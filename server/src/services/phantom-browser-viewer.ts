@@ -2,8 +2,8 @@
  * Server-side Phantom browser viewer mint — same application credentials as
  * stream-via-phantom.ts (LLM chat). Does not reuse the chat stream endpoint.
  *
- * Phantom-side viewer API is not shipped yet; this module attempts the locked
- * contract path and returns structured unavailable reasons on 404/501/etc.
+ * Mint uses Application JWT. Nest stream auth is relayToken-only (capability);
+ * Paperclip proxies that path in realtime/browser-session-viewer-stream-ws.ts.
  */
 
 import type { Db } from "@paperclipai/db";
