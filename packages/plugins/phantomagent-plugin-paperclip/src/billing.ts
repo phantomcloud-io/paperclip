@@ -460,19 +460,8 @@ async function syncCompanyBudgetMonthlyCents(
   companyId: string,
   budgetMonthlyCents: number,
 ): Promise<void> {
-  // Not on PluginCompaniesClient yet — optional until host exposes companies.update.
-  const companies = ctx.companies as PluginContext["companies"] & {
-    update?: (args: { companyId: string; budgetMonthlyCents: number }) => Promise<unknown>;
-  };
   try {
-    if (typeof companies.update !== "function") {
-      ctx.logger.warn("companies.update unavailable — company budgetMonthlyCents not updated", {
-        companyId,
-        budgetMonthlyCents,
-      });
-      return;
-    }
-    await companies.update({ companyId, budgetMonthlyCents });
+    await ctx.companies.update({ companyId, budgetMonthlyCents });
   } catch (err) {
     ctx.logger.warn("Failed to update company budgetMonthlyCents", {
       companyId,

@@ -1574,6 +1574,24 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         companies.set(company.id, company);
         return company;
       },
+      async update(input) {
+        requireCapability(manifest, capabilitySet, "companies.update");
+        const existing = companies.get(input.companyId);
+        if (!existing) throw new Error("Company not found");
+        if (
+          typeof input.budgetMonthlyCents !== "number" ||
+          !Number.isFinite(input.budgetMonthlyCents)
+        ) {
+          throw new Error("budgetMonthlyCents is required");
+        }
+        const updated: Company = {
+          ...existing,
+          budgetMonthlyCents: Math.max(0, Math.floor(input.budgetMonthlyCents)),
+          updatedAt: new Date(),
+        };
+        companies.set(updated.id, updated);
+        return updated;
+      },
     },
     issues: {
       async list(input) {

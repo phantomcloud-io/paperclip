@@ -149,6 +149,7 @@ describe("phantomagent.plugin-paperclip", () => {
       capabilities: expect.arrayContaining([
         "companies.bootstrap",
         "companies.read",
+        "companies.update",
         "webhooks.receive",
         "http.outbound",
       ]),

@@ -64,6 +64,37 @@ describe("createHostClientHandlers invocation company scope", () => {
     ).resolves.toEqual([{ id: "company-a", name: "Company A" }]);
   });
 
+  it("gates companies.update on the companies.update capability", async () => {
+    const companiesUpdate = vi.fn(async () => ({ id: "company-a", budgetMonthlyCents: 500 }));
+    const services = {
+      companies: {
+        update: companiesUpdate,
+      },
+    } as unknown as HostServices;
+
+    const denied = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["companies.read"],
+      services,
+    });
+    await expect(
+      denied["companies.update"]({ companyId: "company-a", budgetMonthlyCents: 500 }),
+    ).rejects.toBeInstanceOf(CapabilityDeniedError);
+
+    const allowed = createHostClientHandlers({
+      pluginId: "paperclip.test",
+      capabilities: ["companies.update"],
+      services,
+    });
+    await expect(
+      allowed["companies.update"]({ companyId: "company-a", budgetMonthlyCents: 500 }),
+    ).resolves.toEqual({ id: "company-a", budgetMonthlyCents: 500 });
+    expect(companiesUpdate).toHaveBeenCalledWith({
+      companyId: "company-a",
+      budgetMonthlyCents: 500,
+    });
+  });
+
   it("rejects company-scope store access for a different company", async () => {
     const stateGet = vi.fn(async () => null);
     const services = {

@@ -1435,6 +1435,45 @@ export function buildHostServices(
         }
         return company as Company;
       },
+      async update(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        if (
+          typeof params.budgetMonthlyCents !== "number" ||
+          !Number.isFinite(params.budgetMonthlyCents)
+        ) {
+          throw new Error("budgetMonthlyCents is required for companies.update");
+        }
+        const budgetMonthlyCents = Math.max(0, Math.floor(params.budgetMonthlyCents));
+        const company = await companies.update(
+          companyId,
+          { budgetMonthlyCents },
+          { actorType: "plugin", actorId: pluginId },
+        );
+        if (!company) {
+          throw new Error("Company not found");
+        }
+        await logActivity(db, {
+          companyId,
+          actorType: "plugin",
+          actorId: pluginId,
+          action: "company.budget_updated",
+          entityType: "company",
+          entityId: companyId,
+          details: { budgetMonthlyCents, source: "companies.update" },
+        });
+        await budgets.upsertPolicy(
+          companyId,
+          {
+            scopeType: "company",
+            scopeId: companyId,
+            amount: budgetMonthlyCents,
+            windowKind: "calendar_month_utc",
+          },
+          pluginId,
+        );
+        return company as Company;
+      },
     },
 
     projects: {

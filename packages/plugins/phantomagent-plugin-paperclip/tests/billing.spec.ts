@@ -195,6 +195,8 @@ describe("billingExempt dogfood", () => {
       trialEndsAt: null,
       stripeStatus: null,
     });
+    const updated = await harness.ctx.companies.get(company.id);
+    expect(updated?.budgetMonthlyCents).toBe(0);
   });
 
   it("does not stamp exempt for non-allowlisted email", async () => {

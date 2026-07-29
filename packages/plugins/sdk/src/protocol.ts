@@ -1131,7 +1131,7 @@ export interface WorkerToHostMethods {
     result: void,
   ];
 
-  // Companies (read + bootstrap)
+  // Companies (read + bootstrap + update)
   "companies.list": [
     params: { limit?: number; offset?: number },
     result: Company[],
@@ -1146,6 +1146,13 @@ export interface WorkerToHostMethods {
       budgetMonthlyCents?: number;
       ownerPrincipalId: string;
       actorUserId?: string | null;
+    },
+    result: Company,
+  ];
+  "companies.update": [
+    params: {
+      companyId: string;
+      budgetMonthlyCents: number;
     },
     result: Company,
   ];
