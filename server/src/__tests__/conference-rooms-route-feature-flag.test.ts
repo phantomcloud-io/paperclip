@@ -26,6 +26,12 @@ vi.mock("../services/heartbeat.js", () => ({
 vi.mock("../services/stream-via-phantom.js", () => ({
   resolvePhantomRouting: vi.fn(),
   streamViaPhantom: vi.fn(),
+  isPhantomChatRoute: (result: { route: string }) =>
+    result.route === "phantom_platform" || result.route === "phantom_byok",
+  llmFundingBlockedHttpBody: (code: string) => ({
+    error: code === "TRIAL_BUDGET_EXHAUSTED" ? "Trial budget exhausted" : "BYOK required",
+    code,
+  }),
   PhantomTrialExhaustedError: class PhantomTrialExhaustedError extends Error {},
   PhantomCredentialMissingError: class PhantomCredentialMissingError extends Error {},
 }));

@@ -17,6 +17,8 @@ import {
 import {
   streamViaPhantom,
   resolvePhantomRouting,
+  isPhantomChatRoute,
+  llmFundingBlockedHttpBody,
   PhantomTrialExhaustedError,
   PhantomCredentialMissingError,
 } from "../services/stream-via-phantom.js";
@@ -145,12 +147,15 @@ export function boardChatRoutes(
       companyId,
       resolvedLlm?.provider ?? null,
     );
-    // Allow the request when Phantom is available (trial or BYOK) OR the direct LLM is resolved.
-    const usePhantom = phantomRoute === "phantom_trial" || phantomRoute === "phantom_byok";
+    if (phantomRoute.route === "blocked") {
+      res.status(422).json(llmFundingBlockedHttpBody(phantomRoute.code));
+      return;
+    }
+    // Allow the request when Phantom is available (platform or BYOK) OR the direct LLM is resolved.
+    const usePhantom = isPhantomChatRoute(phantomRoute);
     if (!resolvedLlm && !usePhantom && opts.deploymentMode !== "local_trusted") {
       res.status(422).json({
-        error:
-          "Connect a Model Provider in Company Settings to use Board chat on hosted Paperclip.",
+        error: "Connect a provider under You → Connect Provider to use chat.",
         code: "MODEL_PROVIDER_REQUIRED",
       });
       return;
@@ -315,6 +320,10 @@ export function boardChatRoutes(
           messages: llmMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
+          platformFundingReason:
+            phantomRoute.route === "phantom_platform"
+              ? phantomRoute.platformFundingReason
+              : undefined,
           onUsage: async (usage) => {
             if (ceoAgentId === null) {
               console.warn("[board/chat/stream] company has no CEO agent, skipping cost row", {
@@ -362,7 +371,10 @@ export function boardChatRoutes(
           } catch {
             /* best effort */
           }
-          await finalizePhantomStream("Trial balance exhausted.", "TRIAL_EXHAUSTED");
+          await finalizePhantomStream(
+            "Your trial AI budget is used up. Connect a provider to continue.",
+            "TRIAL_BUDGET_EXHAUSTED",
+          );
           return;
         }
         if (err instanceof PhantomCredentialMissingError) {

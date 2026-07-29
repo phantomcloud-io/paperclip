@@ -38,6 +38,12 @@ vi.mock("../services/board-chat-llm-stream.js", () => ({
 vi.mock("../services/stream-via-phantom.js", () => ({
   resolvePhantomRouting: mockResolvePhantomRouting,
   streamViaPhantom: mockStreamViaPhantom,
+  isPhantomChatRoute: (result: { route: string }) =>
+    result.route === "phantom_platform" || result.route === "phantom_byok",
+  llmFundingBlockedHttpBody: (code: string) => ({
+    error: code === "TRIAL_BUDGET_EXHAUSTED" ? "Trial budget exhausted" : "BYOK required",
+    code,
+  }),
   PhantomTrialExhaustedError: class PhantomTrialExhaustedError extends Error {},
   PhantomCredentialMissingError: class PhantomCredentialMissingError extends Error {},
 }));
@@ -73,7 +79,7 @@ describe("POST /api/board/chat/stream feature flag guard (PAP-137)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
-    mockResolvePhantomRouting.mockResolvedValue("direct");
+    mockResolvePhantomRouting.mockResolvedValue({ route: "direct" });
     mockIsTrialActive.mockResolvedValue(false);
     mockSyncTrialBudgetToPhantomFireAndForget.mockReturnValue(undefined);
   });
@@ -167,7 +173,7 @@ describe("board-chat client disconnect", () => {
 
   beforeEach(() => {
     mockModelProviderService.resolveDefaultForConcierge.mockResolvedValue(null);
-    mockResolvePhantomRouting.mockResolvedValue("direct");
+    mockResolvePhantomRouting.mockResolvedValue({ route: "direct" });
     mockIsTrialActive.mockResolvedValue(false);
     mockSyncTrialBudgetToPhantomFireAndForget.mockReturnValue(undefined);
   });

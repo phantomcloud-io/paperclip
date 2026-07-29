@@ -2,6 +2,8 @@ import type { Db } from "@paperclipai/db";
 import { companies } from "@paperclipai/db";
 import type { ModelProviderId } from "@paperclipai/shared";
 import { eq } from "drizzle-orm";
+import type { LlmFundingBlockCode, PlatformFundingReason } from "./llm-funding.js";
+import { resolveLlmFunding } from "./llm-funding.js";
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
@@ -22,6 +24,8 @@ export type PhantomStreamInput = {
   signal?: AbortSignal;
   onChunk: (text: string) => void;
   onUsage?: (usage: PhantomUsageEvent) => void;
+  /** Resolved hint for Phantom platform-funded chat (trial | creator). */
+  platformFundingReason?: PlatformFundingReason;
 };
 
 export type PhantomUsageEvent = {
@@ -33,9 +37,10 @@ export type PhantomUsageEvent = {
 };
 
 export type PhantomStreamRoutingResult =
-  | { route: "phantom_trial" }
-  | { route: "phantom_byok"; provider: ModelProviderId }
-  | { route: "direct"; resolvedLlm: unknown };
+  | { route: "phantom_platform"; platformFundingReason: PlatformFundingReason }
+  | { route: "phantom_byok"; provider?: ModelProviderId }
+  | { route: "blocked"; code: LlmFundingBlockCode }
+  | { route: "direct" };
 
 export class PhantomTrialExhaustedError extends Error {
   readonly code = "TRIAL_EXHAUSTED";
@@ -49,6 +54,28 @@ export class PhantomCredentialMissingError extends Error {
   constructor() {
     super("Platform LLM credential not configured");
   }
+}
+
+export function isPhantomChatRoute(result: PhantomStreamRoutingResult): boolean {
+  return result.route === "phantom_platform" || result.route === "phantom_byok";
+}
+
+/** User-facing HTTP body for pre-stream funding blocks (no backend product names). */
+export function llmFundingBlockedHttpBody(code: LlmFundingBlockCode): {
+  error: string;
+  code: LlmFundingBlockCode;
+} {
+  if (code === "TRIAL_BUDGET_EXHAUSTED") {
+    return {
+      error:
+        "Your trial AI budget is used up. Connect a provider under You → Connect Provider to continue.",
+      code: "TRIAL_BUDGET_EXHAUSTED",
+    };
+  }
+  return {
+    error: "Connect a provider under You → Connect Provider to use AI features.",
+    code: "BYOK_REQUIRED",
+  };
 }
 
 function isPhantomConfigReady(
@@ -105,34 +132,36 @@ async function resolveCompanyName(db: Db, companyId: string): Promise<string | u
 }
 
 /**
- * Determine routing: phantom (trial or BYOK) vs direct.
- * Returns null when Phantom plugin is not configured (direct path).
- *
- * TODO(M3): Align with `resolveLlmFunding` from `./llm-funding.ts` (L1 locks).
- * Today this only checks plugin config + connected anthropic/openai — it does
- * not enforce trialEndsAt, billingExempt/Creator, or trial budget remaining.
- * Chat/facilitator should map:
- *   customer_byok → phantom_byok
- *   platform_funded → phantom_trial (platform_funded + reason)
- *   blocked → Connect Provider / TRIAL_BUDGET_EXHAUSTED UX (not silent phantom_trial)
+ * Determine chat routing via the authoritative L1 funding resolver.
+ * Returns `direct` when Phantom is not configured or BYOK uses a non-Phantom provider.
  */
 export async function resolvePhantomRouting(
   db: Db,
   companyId: string,
   resolvedProvider: ModelProviderId | null,
-): Promise<"phantom_trial" | "phantom_byok" | "direct"> {
+): Promise<PhantomStreamRoutingResult> {
   const config = await readPhantomPluginConfig(db);
-  if (!isPhantomConfigReady(config)) return "direct";
+  if (!isPhantomConfigReady(config)) return { route: "direct" };
 
-  // Phantom routes if: provider is anthropic/openai, OR no provider is connected
+  const funding = await resolveLlmFunding(db, companyId);
+
+  if (funding.fundingMode === "blocked") {
+    return { route: "blocked", code: funding.code };
+  }
+
+  if (funding.fundingMode === "platform_funded") {
+    return {
+      route: "phantom_platform",
+      platformFundingReason: funding.platformFundingReason,
+    };
+  }
+
+  // customer_byok — Phantom handles anthropic/openai BYOK only.
   if (resolvedProvider !== null && PHANTOM_LLM_PROVIDER_IDS.has(resolvedProvider)) {
-    return "phantom_byok";
+    return { route: "phantom_byok", provider: resolvedProvider };
   }
-  if (resolvedProvider === null) {
-    return "phantom_trial";
-  }
-  // bedrock or other non-Phantom provider: direct
-  return "direct";
+
+  return { route: "direct" };
 }
 
 /**
@@ -167,6 +196,9 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
     system: input.systemPrompt,
     messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
   };
+  if (input.platformFundingReason) {
+    requestBody.platformFundingReason = input.platformFundingReason;
+  }
 
   const response = await fetch(`${baseUrl}/v1/chat/stream`, {
     method: "POST",

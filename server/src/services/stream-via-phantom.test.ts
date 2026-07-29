@@ -1,27 +1,25 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { resolvePhantomRouting, streamViaPhantom } from "./stream-via-phantom.js";
+import {
+  isPhantomChatRoute,
+  llmFundingBlockedHttpBody,
+  resolvePhantomRouting,
+  streamViaPhantom,
+} from "./stream-via-phantom.js";
 
 const mockPluginRegistryService = vi.hoisted(() => ({
   getByKey: vi.fn(),
   getConfig: vi.fn(),
 }));
 
+const mockResolveLlmFunding = vi.hoisted(() => vi.fn());
+
 vi.mock("./plugin-registry.js", () => ({
   pluginRegistryService: vi.fn(() => mockPluginRegistryService),
 }));
 
-function makeDb(connectedProviders: Array<{ provider: string }> = []) {
-  const selectChain = {
-    from: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
-    orderBy: vi.fn().mockReturnThis(),
-    limit: vi.fn().mockResolvedValue(connectedProviders),
-    then: vi.fn((fn: (v: unknown[]) => unknown) => Promise.resolve(fn(connectedProviders))),
-  };
-  return {
-    select: vi.fn().mockReturnValue(selectChain),
-  };
-}
+vi.mock("./llm-funding.js", () => ({
+  resolveLlmFunding: mockResolveLlmFunding,
+}));
 
 function makeDbWithCompanyName(companyName: string | null) {
   const rows = companyName === null ? [] : [{ name: companyName }];
@@ -61,58 +59,128 @@ function emptySseBody() {
   });
 }
 
+describe("llmFundingBlockedHttpBody", () => {
+  it("returns TRIAL_BUDGET_EXHAUSTED copy without backend product names", () => {
+    const body = llmFundingBlockedHttpBody("TRIAL_BUDGET_EXHAUSTED");
+    expect(body.code).toBe("TRIAL_BUDGET_EXHAUSTED");
+    expect(body.error).toMatch(/Connect Provider/i);
+    expect(body.error).not.toMatch(/Paperclip/i);
+  });
+
+  it("returns BYOK_REQUIRED copy without backend product names", () => {
+    const body = llmFundingBlockedHttpBody("BYOK_REQUIRED");
+    expect(body.code).toBe("BYOK_REQUIRED");
+    expect(body.error).toMatch(/Connect Provider/i);
+    expect(body.error).not.toMatch(/Paperclip/i);
+  });
+});
+
+describe("isPhantomChatRoute", () => {
+  it("is true for phantom_platform and phantom_byok", () => {
+    expect(isPhantomChatRoute({ route: "phantom_platform", platformFundingReason: "trial" })).toBe(
+      true,
+    );
+    expect(isPhantomChatRoute({ route: "phantom_byok", provider: "openai" })).toBe(true);
+  });
+
+  it("is false for blocked and direct", () => {
+    expect(isPhantomChatRoute({ route: "blocked", code: "BYOK_REQUIRED" })).toBe(false);
+    expect(isPhantomChatRoute({ route: "direct" })).toBe(false);
+  });
+});
+
 describe("resolvePhantomRouting", () => {
+  const db = {} as any;
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("routes phantom_byok when plugin configured and provider is anthropic", async () => {
+  it("routes phantom_byok when funding is customer_byok and provider is anthropic", async () => {
     configurePlugin();
-    const db = makeDb([{ provider: "anthropic" }]) as any;
+    mockResolveLlmFunding.mockResolvedValue({ fundingMode: "customer_byok" });
     const result = await resolvePhantomRouting(db, "company-1", "anthropic");
-    expect(result).toBe("phantom_byok");
+    expect(result).toEqual({ route: "phantom_byok", provider: "anthropic" });
   });
 
-  it("routes phantom_byok when plugin configured and provider is openai", async () => {
+  it("routes phantom_byok when funding is customer_byok and provider is openai", async () => {
     configurePlugin();
-    const db = makeDb([{ provider: "openai" }]) as any;
+    mockResolveLlmFunding.mockResolvedValue({ fundingMode: "customer_byok" });
     const result = await resolvePhantomRouting(db, "company-1", "openai");
-    expect(result).toBe("phantom_byok");
+    expect(result).toEqual({ route: "phantom_byok", provider: "openai" });
   });
 
-  it("routes phantom_trial when plugin configured and no provider connected", async () => {
+  it("routes phantom_platform (trial) when platform_funded with trial reason", async () => {
     configurePlugin();
-    const db = makeDb([]) as any;
+    mockResolveLlmFunding.mockResolvedValue({
+      fundingMode: "platform_funded",
+      platformFundingReason: "trial",
+    });
     const result = await resolvePhantomRouting(db, "company-1", null);
-    expect(result).toBe("phantom_trial");
+    expect(result).toEqual({
+      route: "phantom_platform",
+      platformFundingReason: "trial",
+    });
   });
 
-  it("routes direct when no plugin configured (no behavior change)", async () => {
+  it("routes phantom_platform (creator) when platform_funded with creator reason", async () => {
+    configurePlugin();
+    mockResolveLlmFunding.mockResolvedValue({
+      fundingMode: "platform_funded",
+      platformFundingReason: "creator",
+    });
+    const result = await resolvePhantomRouting(db, "company-1", null);
+    expect(result).toEqual({
+      route: "phantom_platform",
+      platformFundingReason: "creator",
+    });
+  });
+
+  it("routes blocked when trial budget exhausted", async () => {
+    configurePlugin();
+    mockResolveLlmFunding.mockResolvedValue({
+      fundingMode: "blocked",
+      code: "TRIAL_BUDGET_EXHAUSTED",
+    });
+    const result = await resolvePhantomRouting(db, "company-1", null);
+    expect(result).toEqual({ route: "blocked", code: "TRIAL_BUDGET_EXHAUSTED" });
+  });
+
+  it("routes blocked when BYOK required", async () => {
+    configurePlugin();
+    mockResolveLlmFunding.mockResolvedValue({
+      fundingMode: "blocked",
+      code: "BYOK_REQUIRED",
+    });
+    const result = await resolvePhantomRouting(db, "company-1", null);
+    expect(result).toEqual({ route: "blocked", code: "BYOK_REQUIRED" });
+  });
+
+  it("routes direct when no plugin configured", async () => {
     unconfiguredPlugin();
-    const db = makeDb([]) as any;
     const result = await resolvePhantomRouting(db, "company-1", null);
-    expect(result).toBe("direct");
+    expect(result).toEqual({ route: "direct" });
+    expect(mockResolveLlmFunding).not.toHaveBeenCalled();
   });
 
-  it("routes direct for bedrock provider even when plugin is configured", async () => {
+  it("routes direct for bedrock BYOK even when plugin is configured", async () => {
     configurePlugin();
-    const db = makeDb([{ provider: "bedrock" }]) as any;
+    mockResolveLlmFunding.mockResolvedValue({ fundingMode: "customer_byok" });
     const result = await resolvePhantomRouting(db, "company-1", "bedrock");
-    expect(result).toBe("direct");
+    expect(result).toEqual({ route: "direct" });
   });
 
-  it("routes direct when plugin config is incomplete (missing secret)", async () => {
+  it("routes direct when plugin config is incomplete", async () => {
     mockPluginRegistryService.getByKey.mockResolvedValue({ id: "plugin-1" });
     mockPluginRegistryService.getConfig.mockResolvedValue({
       configJson: {
         phantomApiUrl: "https://phantom.example.com",
         applicationClientId: "client-id",
-        // missing applicationClientSecret
       },
     });
-    const db = makeDb([]) as any;
     const result = await resolvePhantomRouting(db, "company-1", null);
-    expect(result).toBe("direct");
+    expect(result).toEqual({ route: "direct" });
+    expect(mockResolveLlmFunding).not.toHaveBeenCalled();
   });
 });
 
@@ -126,7 +194,7 @@ describe("streamViaPhantom", () => {
     vi.unstubAllGlobals();
   });
 
-  it("includes tenantName (company name) on /v1/chat/stream", async () => {
+  it("includes tenantName and applicationClientId on /v1/chat/stream", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(_input);
       if (url.endsWith("/v1/auth/application/token")) {
@@ -151,6 +219,7 @@ describe("streamViaPhantom", () => {
       companyId: "company-uuid-1",
       systemPrompt: "You are helpful.",
       messages: [{ role: "user", content: "hi" }],
+      platformFundingReason: "trial",
       onChunk: () => {},
     });
 
@@ -160,6 +229,7 @@ describe("streamViaPhantom", () => {
     expect(body.tenantId).toBe("company-uuid-1");
     expect(body.tenantName).toBe("Acme Corp");
     expect(body.applicationId).toBe("client-id");
+    expect(body.platformFundingReason).toBe("trial");
   });
 
   it("omits blank tenantName when company name is missing", async () => {

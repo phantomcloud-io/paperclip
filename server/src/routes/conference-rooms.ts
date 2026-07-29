@@ -55,6 +55,8 @@ import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import {
   streamViaPhantom,
   resolvePhantomRouting,
+  isPhantomChatRoute,
+  llmFundingBlockedHttpBody,
   PhantomTrialExhaustedError,
   PhantomCredentialMissingError,
 } from "../services/stream-via-phantom.js";
@@ -645,19 +647,21 @@ export function conferenceRoomRoutes(
       room.companyId,
       resolvedLlm?.provider ?? null,
     );
-    const useFacilitatorPhantom =
-      phantomRouteFacilitator === "phantom_trial" || phantomRouteFacilitator === "phantom_byok";
+    if (phantomRouteFacilitator.route === "blocked") {
+      res.status(422).json(llmFundingBlockedHttpBody(phantomRouteFacilitator.code));
+      return;
+    }
+    const useFacilitatorPhantom = isPhantomChatRoute(phantomRouteFacilitator);
     if (!resolvedLlm && !useFacilitatorPhantom && opts.deploymentMode !== "local_trusted") {
       res.status(422).json({
-        error:
-          "Connect a Model Provider in Company Settings to use Conference Room chat on hosted Paperclip.",
+        error: "Connect a provider under You → Connect Provider to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
       });
       return;
     }
     if (!resolvedLlm && !useFacilitatorPhantom) {
       res.status(422).json({
-        error: "Connect a Model Provider in Company Settings to use Conference Room chat.",
+        error: "Connect a provider under You → Connect Provider to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
       });
       return;
@@ -976,6 +980,10 @@ export function conferenceRoomRoutes(
           messages: llmMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
+          platformFundingReason:
+            phantomRouteFacilitator.route === "phantom_platform"
+              ? phantomRouteFacilitator.platformFundingReason
+              : undefined,
         });
       } else {
         await streamBoardChatLlm({
@@ -1025,11 +1033,14 @@ export function conferenceRoomRoutes(
       room.companyId,
       resolvedLlm?.provider ?? null,
     );
-    const useAdvisorPhantom =
-      phantomRouteAdvisor === "phantom_trial" || phantomRouteAdvisor === "phantom_byok";
+    if (phantomRouteAdvisor.route === "blocked") {
+      res.status(422).json(llmFundingBlockedHttpBody(phantomRouteAdvisor.code));
+      return;
+    }
+    const useAdvisorPhantom = isPhantomChatRoute(phantomRouteAdvisor);
     if (!resolvedLlm && !useAdvisorPhantom) {
       res.status(422).json({
-        error: "Connect a Model Provider in Company Settings to use Conference Room chat.",
+        error: "Connect a provider under You → Connect Provider to use Conference Room chat.",
         code: "MODEL_PROVIDER_REQUIRED",
       });
       return;
@@ -1248,6 +1259,10 @@ export function conferenceRoomRoutes(
           messages: llmMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
+          platformFundingReason:
+            phantomRouteAdvisor.route === "phantom_platform"
+              ? phantomRouteAdvisor.platformFundingReason
+              : undefined,
         });
       } else {
         await streamBoardChatLlm({
