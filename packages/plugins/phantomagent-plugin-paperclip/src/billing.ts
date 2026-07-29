@@ -68,6 +68,33 @@ export const EXEMPT_BUDGETS = {
 /** Catalog tier used for Phase 4 / share-create gates when exempt. */
 export const EXEMPT_GATE_TIER: SubscriptionTier = "power";
 
+/** Stable code for Proxy clients when create-share is denied. */
+export const COLLABORATION_REQUIRED_CODE = "collaboration_required";
+
+const CANCELED_STRIPE_STATUSES = new Set(["canceled", "unpaid", "incomplete_expired"]);
+
+/**
+ * Phase 4 — Collaboration capability for create-share.
+ * Personal may accept invites; only inviting/creating a share needs this.
+ * Active trial includes Collaboration ("7 days of full access").
+ */
+export function hasCollaborationCapability(
+  state: Pick<CompanyBillingState, "subscriptionTier" | "stripeStatus" | "trialEndsAt" | "billingExempt"> | null,
+  now: Date = new Date(),
+): boolean {
+  if (!state) return true;
+  if (state.billingExempt) return true;
+  if (state.stripeStatus && CANCELED_STRIPE_STATUSES.has(state.stripeStatus)) return false;
+  if (state.subscriptionTier === "basic" || state.subscriptionTier === "power") return true;
+  const onTrial = state.subscriptionTier === "trial" || state.stripeStatus === "trialing";
+  if (!onTrial) return false;
+  if (state.trialEndsAt) {
+    const endMs = Date.parse(state.trialEndsAt);
+    if (Number.isFinite(endMs) && endMs <= now.getTime()) return false;
+  }
+  return true;
+}
+
 type StripeEnv = {
   secretKey: string;
   webhookSecret: string;
@@ -591,6 +618,14 @@ function billingStatusBody(companyId: string, state: CompanyBillingState | null)
     trialStartedAt: exempt ? null : (state?.trialStartedAt ?? null),
     trialEndsAt: exempt ? null : (state?.trialEndsAt ?? null),
     trialConsumedAt: exempt ? null : (state?.trialConsumedAt ?? null),
+    /** Phase 4 — create-share (invite) capability; accept stays ungated. */
+    capabilities: {
+      createSharedProject: hasCollaborationCapability(
+        exempt
+          ? { subscriptionTier: EXEMPT_GATE_TIER, stripeStatus: null, trialEndsAt: null, billingExempt: true }
+          : state ?? { subscriptionTier: "trial", stripeStatus: null, trialEndsAt: null, billingExempt: false },
+      ),
+    },
     updatedAt: state?.updatedAt ?? null,
   };
 }

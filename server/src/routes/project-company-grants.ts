@@ -9,6 +9,7 @@ import { badRequest } from "../errors.js";
 import { logActivity } from "../services/index.js";
 import { conferenceRoomService } from "../services/conference-rooms.js";
 import { projectCompanyGrantService } from "../services/project-company-grants.js";
+import { assertCanCreateSharedProject } from "../services/proxy-collaboration-gate.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 import { createCompanySearchRateLimiter, type CompanySearchRateLimiter } from "../services/company-search-rate-limit.js";
 
@@ -108,6 +109,9 @@ export function projectCompanyGrantRoutes(
     const projectId = req.params.projectId as string;
     const project = await svc.getProjectOrThrow(projectId);
     assertCompanyAccess(req, project.companyId);
+    // Phase 4: create-share requires Collaboration (trial/basic/power/exempt).
+    // Accept stays ungated — Personal may join invites.
+    await assertCanCreateSharedProject(db, project.companyId);
 
     const body = req.body ?? {};
     const userId = typeof body.userId === "string" ? body.userId.trim() : "";

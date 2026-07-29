@@ -5,6 +5,7 @@ import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import {
   addDaysIso,
+  hasCollaborationCapability,
   isActorBillingExempt,
   shouldGrantStripeTrial,
   TRIAL_PERIOD_DAYS,
@@ -62,6 +63,38 @@ describe("trial helpers", () => {
     expect(shouldGrantStripeTrial({ ...fresh, trialConsumedAt: new Date().toISOString() })).toBe(false);
     expect(shouldGrantStripeTrial({ ...fresh, stripeStatus: "trialing" })).toBe(false);
     expect(shouldGrantStripeTrial({ ...fresh, billingExempt: true })).toBe(false);
+  });
+});
+
+describe("hasCollaborationCapability (Phase 4)", () => {
+  const now = new Date("2026-07-28T12:00:00.000Z");
+  const base: CompanyBillingState = {
+    companyId: "co_1",
+    subscriptionTier: "trial",
+    stripeCustomerId: null,
+    stripeSubscriptionId: null,
+    stripePriceId: null,
+    stripeStatus: null,
+    trialStartedAt: "2026-07-21T00:00:00.000Z",
+    trialEndsAt: "2026-07-28T00:00:00.000Z",
+    trialConsumedAt: null,
+    billingExempt: false,
+    updatedAt: now.toISOString(),
+  };
+
+  it("allows active trial and paid tiers; denies expired trial and canceled", () => {
+    expect(hasCollaborationCapability(null, now)).toBe(true);
+    expect(
+      hasCollaborationCapability({ ...base, trialEndsAt: "2026-08-04T00:00:00.000Z" }, now),
+    ).toBe(true);
+    expect(hasCollaborationCapability({ ...base, subscriptionTier: "basic" }, now)).toBe(true);
+    expect(hasCollaborationCapability({ ...base, billingExempt: true }, now)).toBe(true);
+    expect(
+      hasCollaborationCapability({ ...base, trialEndsAt: "2026-07-20T00:00:00.000Z" }, now),
+    ).toBe(false);
+    expect(
+      hasCollaborationCapability({ ...base, stripeStatus: "canceled", trialEndsAt: "2026-08-04T00:00:00.000Z" }, now),
+    ).toBe(false);
   });
 });
 
@@ -290,6 +323,7 @@ describe("billing-status trial window", () => {
     expect(body.billingExempt).toBe(false);
     expect(body.aiMonthlyLimitUsd).toBe(5);
     expect(body.companyBudgetMonthlyCents).toBe(500);
+    expect(body.capabilities).toEqual({ createSharedProject: true });
     expect(typeof body.trialStartedAt).toBe("string");
     expect(typeof body.trialEndsAt).toBe("string");
     const started = new Date(body.trialStartedAt as string).getTime();
