@@ -1102,9 +1102,10 @@ export interface PluginTelemetryClient {
 }
 
 /**
- * `ctx.companies` — read company metadata and bootstrap a personal company.
+ * `ctx.companies` — read company metadata and bootstrap/update a personal company.
  *
- * Requires `companies.read` for list/get; `companies.bootstrap` for bootstrap.
+ * Requires `companies.read` for list/get; `companies.bootstrap` for bootstrap;
+ * `companies.update` for update.
  */
 export interface PluginCompaniesClient {
   /**
@@ -1127,6 +1128,15 @@ export interface PluginCompaniesClient {
     budgetMonthlyCents?: number;
     ownerPrincipalId: string;
     actorUserId?: string | null;
+  }): Promise<Company>;
+
+  /**
+   * Patch mutable company fields (currently `budgetMonthlyCents`).
+   * Also upserts the company-scoped monthly budget policy when budget is set.
+   */
+  update(input: {
+    companyId: string;
+    budgetMonthlyCents: number;
   }): Promise<Company>;
 }
 
@@ -1980,7 +1990,7 @@ export interface PluginContext {
   /** Resolve and reconcile plugin-managed company skills. Requires `skills.managed`. */
   skills: PluginSkillsClient;
 
-  /** Read company metadata. Requires `companies.read`. */
+  /** Read/update company metadata. Requires `companies.read` / `companies.bootstrap` / `companies.update`. */
   companies: PluginCompaniesClient;
 
   /** Read and write issues, comments, and documents. Requires issue capabilities. */

@@ -27,6 +27,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "api.routes.register",
     "companies.bootstrap",
     "companies.read",
+    "companies.update",
     "issue.interactions.read",
     "issue.interactions.resolve",
     "issues.read",

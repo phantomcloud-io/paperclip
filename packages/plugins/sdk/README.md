@@ -309,6 +309,8 @@ Declare in `manifest.capabilities`. Grouped by scope:
 | Scope | Capability |
 |-------|------------|
 | **Company** | `companies.read` |
+| | `companies.bootstrap` |
+| | `companies.update` |
 | | `projects.read` |
 | | `project.workspaces.read` |
 | | `issues.read` |

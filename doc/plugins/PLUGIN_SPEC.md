@@ -803,6 +803,8 @@ The host enforces capabilities in the SDK layer and refuses calls outside the gr
 
 ### Data Write
 
+- `companies.bootstrap`
+- `companies.update`
 - `issues.create`
 - `issues.update`
 - `issue.comments.create`

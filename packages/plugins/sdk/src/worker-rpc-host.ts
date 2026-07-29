@@ -758,6 +758,13 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             actorUserId: input.actorUserId,
           });
         },
+
+        async update(input) {
+          return callHost("companies.update", {
+            companyId: input.companyId,
+            budgetMonthlyCents: input.budgetMonthlyCents,
+          });
+        },
       },
 
       issues: {

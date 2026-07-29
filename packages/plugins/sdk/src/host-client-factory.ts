@@ -177,11 +177,12 @@ export interface HostServices {
     log(params: WorkerToHostMethods["log"][0]): Promise<void>;
   };
 
-  /** Provides `companies.list`, `companies.get`, `companies.bootstrap`. */
+  /** Provides `companies.list`, `companies.get`, `companies.bootstrap`, `companies.update`. */
   companies: {
     list(params: WorkerToHostMethods["companies.list"][0]): Promise<WorkerToHostMethods["companies.list"][1]>;
     get(params: WorkerToHostMethods["companies.get"][0]): Promise<WorkerToHostMethods["companies.get"][1]>;
     bootstrap(params: WorkerToHostMethods["companies.bootstrap"][0]): Promise<WorkerToHostMethods["companies.bootstrap"][1]>;
+    update(params: WorkerToHostMethods["companies.update"][0]): Promise<WorkerToHostMethods["companies.update"][1]>;
   };
 
   /** Provides `projects.list`, `projects.get`, `projects.listWorkspaces`, `projects.getPrimaryWorkspace`, `projects.getWorkspaceForIssue`. */
@@ -410,6 +411,7 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   "companies.list": "companies.read",
   "companies.get": "companies.read",
   "companies.bootstrap": "companies.bootstrap",
+  "companies.update": "companies.update",
 
   // Projects
   "projects.list": "projects.read",
@@ -750,6 +752,9 @@ export function createHostClientHandlers(
     }),
     "companies.bootstrap": gated("companies.bootstrap", async (params) => {
       return services.companies.bootstrap(params);
+    }),
+    "companies.update": gated("companies.update", async (params) => {
+      return services.companies.update(params);
     }),
 
     // Projects

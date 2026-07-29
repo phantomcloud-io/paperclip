@@ -46,6 +46,7 @@ const OPERATION_CAPABILITIES: Record<string, readonly PluginCapability[]> = {
   "companies.list": ["companies.read"],
   "companies.get": ["companies.read"],
   "companies.bootstrap": ["companies.bootstrap"],
+  "companies.update": ["companies.update"],
   "projects.list": ["projects.read"],
   "projects.get": ["projects.read"],
   "projects.managed.get": ["projects.managed"],

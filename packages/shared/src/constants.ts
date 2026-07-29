@@ -1094,6 +1094,8 @@ export const PLUGIN_CAPABILITIES = [
   "companies.read",
   /** Create one personal company for an authenticated board user (Proxy onboarding). */
   "companies.bootstrap",
+  /** Patch company fields plugins may mutate (e.g. budgetMonthlyCents for billing). */
+  "companies.update",
   "projects.read",
   "project.workspaces.read",
   "execution.workspaces.read",
