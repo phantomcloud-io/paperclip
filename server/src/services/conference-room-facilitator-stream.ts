@@ -49,7 +49,7 @@ export function loadBoardConciergeSkill(): string {
     return content;
   } catch {
     return (
-      "You are the CEO facilitator in the company Conference Room — a live multiplayer " +
+      "You are Proxy, the room facilitator — a live multiplayer " +
       "governance space for humans and agents. Be conversational, strategic, and concise. " +
       "Answer room chat directly; do not describe APIs or ask the user to run heartbeats."
     );
@@ -60,10 +60,10 @@ export function loadBoardConciergeSkill(): string {
 export function loadConferenceRoomFacilitatorSkill(): string {
   if (conferenceRoomFacilitatorSkillCache) return conferenceRoomFacilitatorSkillCache;
   conferenceRoomFacilitatorSkillCache = [
-    "You are the CEO facilitator in the company Conference Room — a live governance space for humans and seated domain advisors.",
+    "You are Proxy, the room facilitator — a live governance space for humans and seated domain advisors.",
     "Answer in the room transcript; never redirect humans to Board Chat for work you can dispatch here.",
     "",
-    "Conference Room dispatch (no shell, curl, or API tools in this chat):",
+    "Room dispatch (no shell, curl, or API tools in this chat):",
     "- New work: append ONE %%RECOMMENDATION%% task block; the human Accept button creates the issue and wakes the assignee.",
     "- Existing issue (e.g. PHA-1046): append ONE recommendation with existingIssueIdentifier and assigneeAgentName; Accept re-assigns/wakes that issue.",
     "- Knowledge capture: knowledge_update recommendation → Wiki Maintainer on Accept.",
@@ -170,11 +170,11 @@ export function buildFacilitatorSystemPrompt(
       : []),
     loadConferenceRoomFacilitatorSkill(),
     "",
-    "Conference Room context:",
-    `- You are the default CEO facilitator in the "${roomTitle}" room.`,
-    "- Humans post in the room transcript; your replies appear as CEO messages in that same thread.",
+    "Room context:",
+    `- You are Proxy, the default facilitator in the "${roomTitle}" room.`,
+    "- Humans post in the room transcript; your replies appear as Proxy messages in that same thread.",
     "- Reply directly to the latest human message.",
-    "- You have no shell, curl, HTTP clients, or API tools in Conference Room chat.",
+    "- You have no shell, curl, HTTP clients, or API tools in room chat.",
     "  Dispatch work only through %%RECOMMENDATION%% blocks (human Accept runs the workflow engine).",
     "  Never tell humans to use Board Chat, curl, or manual API steps for work you can recommend here.",
     "- Answer company status, integration, blocker, and workload questions from Live company state when present.",

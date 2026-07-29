@@ -309,11 +309,43 @@ describe("conferenceRoomService", () => {
     });
 
     expect(rooms).toHaveLength(1);
+    expect(rooms[0]!.title).toBe("Proxy");
     expect(db._tables.roomParticipants).toHaveLength(1);
     expect(db._tables.roomParticipants[0]).toMatchObject({
       roomId: rooms[0]!.id,
       participantType: "agent",
       agentId: "ceo-1",
+      role: "facilitator",
+    });
+  });
+
+  it("auto-creates Proxy facilitator when company has no CEO agent", async () => {
+    const db = createMemoryDb();
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+
+    const rooms = await service.listRooms("company-1", {
+      actorType: "user",
+      actorId: "owner-1",
+      userId: "owner-1",
+      membershipRole: "owner",
+      isLocalImplicit: true,
+    });
+
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0]!.title).toBe("Proxy");
+    expect(db._tables.agents).toHaveLength(1);
+    expect(db._tables.agents[0]).toMatchObject({
+      companyId: "company-1",
+      role: "ceo",
+      name: "Proxy",
+      title: "Facilitator",
+    });
+    expect(db._tables.roomParticipants).toHaveLength(1);
+    expect(db._tables.roomParticipants[0]).toMatchObject({
+      roomId: rooms[0]!.id,
+      agentId: db._tables.agents[0]!.id,
       role: "facilitator",
     });
   });

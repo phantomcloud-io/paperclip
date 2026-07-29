@@ -83,7 +83,10 @@ type ConferenceRoomServiceDeps = {
   enqueueWakeup?: ConferenceRoomWakeup;
 };
 
-const DEFAULT_ROOM_TITLE = "Conference Room";
+/** Product-facing default room title (never "Conference Room" / CEO branding). */
+const DEFAULT_ROOM_TITLE = "Proxy";
+/** Product name for the default facilitator agent (role remains `ceo` internally). */
+const DEFAULT_FACILITATOR_AGENT_NAME = "Proxy";
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 const SYSTEM_ROOM_ACTOR: ActorContext = {
   actorType: "system",
@@ -93,7 +96,7 @@ const SYSTEM_ROOM_ACTOR: ActorContext = {
   isLocalImplicit: false,
 };
 const STANDING_ISSUE_FACILITATION = [
-  "Standing issue for Conference Room CEO facilitation.",
+  "Standing issue for Proxy room facilitation.",
   "",
   "When woken with reason `conference_room_message`, reply in the room thread (not only on this issue):",
   "",
@@ -482,7 +485,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       throw unprocessable("Advisor agent is not active in this company");
     }
     if (agent.role === "ceo") {
-      throw unprocessable("CEO is the room facilitator — invite a domain advisor instead");
+      throw unprocessable("Proxy is already the room facilitator — invite a domain advisor instead");
     }
 
     const existing = await getActiveAgentParticipant(room.id, agentId);
@@ -582,22 +585,70 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     );
   }
 
+  async function ensureDefaultRoomTitle(room: typeof rooms.$inferSelect) {
+    if (room.title.trim() !== "Conference Room") return room;
+    const [updated] = await db
+      .update(rooms)
+      .set({ title: DEFAULT_ROOM_TITLE, updatedAt: new Date() })
+      .where(eq(rooms.id, room.id))
+      .returning();
+    return updated ?? room;
+  }
+
+  /**
+   * Ensure the company has a facilitator agent (role `ceo`, product name Proxy).
+   * Proxy bootstrap historically created rooms without hiring a CEO — voice/chat
+   * then 422'd with "no CEO facilitator". Auto-create so rooms stay usable.
+   */
+  async function ensureFacilitatorAgent(companyId: string) {
+    const existing = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, companyId), eq(agents.role, "ceo")))
+      .orderBy(asc(agents.createdAt))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (existing) return existing;
+
+    const [created] = await db
+      .insert(agents)
+      .values({
+        companyId,
+        name: DEFAULT_FACILITATOR_AGENT_NAME,
+        role: "ceo",
+        title: "Facilitator",
+        status: "idle",
+        adapterType: "process",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+        budgetMonthlyCents: 0,
+        spentMonthlyCents: 0,
+      })
+      .returning();
+
+    await logActivity(db, {
+      companyId,
+      actorType: "system",
+      actorId: "system",
+      action: "agent.created",
+      entityType: "agent",
+      entityId: created.id,
+      details: {
+        name: created.name,
+        role: created.role,
+        source: "conference_room.ensure_facilitator",
+      },
+    });
+    return created;
+  }
+
   async function ensureCeoParticipant(
     room: typeof rooms.$inferSelect,
     actor: ActorContext,
   ) {
-    // Optional lookup: findCeoAgent throws when absent, but newly-created
-    // companies have no CEO agent yet. Return null silently so company
-    // creation and first-user room bootstrap can proceed; the CEO is seeded
-    // on the next ensureCeoParticipant call once one is hired.
-    const ceo = await db
-      .select()
-      .from(agents)
-      .where(and(eq(agents.companyId, room.companyId), eq(agents.role, "ceo")))
-      .orderBy(asc(agents.createdAt))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
-    if (!ceo) return null;
+    room = await ensureDefaultRoomTitle(room);
+    const ceo = await ensureFacilitatorAgent(room.companyId);
     const existing = await getActiveAgentParticipant(room.id, ceo.id);
     if (existing) return existing;
 
@@ -875,23 +926,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
   }
 
   async function findCeoAgent(companyId: string) {
-    // No ORDER BY here meant Postgres row order wasn't guaranteed stable
-    // across calls for a company with more than one role="ceo" agent
-    // (e.g. a leftover duplicate from testing/re-onboarding). Different
-    // requests could then resolve a *different* "the CEO" and each one
-    // gets ensureCeoParticipant'd in — since that check is scoped to the
-    // specific agentId, not "is any facilitator already seated", the
-    // result was two distinct facilitator participants in the same room.
     // Deterministic pick: the oldest role="ceo" agent always wins.
-    const ceo = await db
-      .select()
-      .from(agents)
-      .where(and(eq(agents.companyId, companyId), eq(agents.role, "ceo")))
-      .orderBy(asc(agents.createdAt))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
-    if (!ceo) throw unprocessable("Company has no CEO agent to assign");
-    return ceo;
+    // Auto-create Proxy when missing (same heal path as ensureCeoParticipant).
+    return ensureFacilitatorAgent(companyId);
   }
 
   async function resolveRecommendationAssignee(
@@ -1274,6 +1311,12 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         if (actor.userId) {
           await tryAutoJoinDefaultRoomMember(existing[0]!, actor);
         }
+        const refreshed = await db
+          .select()
+          .from(rooms)
+          .where(eq(rooms.id, existing[0]!.id))
+          .then((rows) => rows[0] ?? null);
+        if (refreshed) existing[0] = refreshed;
       }
 
       const grantProjectIds = await listActiveGrantProjectIds(companyId, actor.userId);
@@ -1295,8 +1338,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     },
 
     getRoom: async (roomId: string, actor: ActorContext) => {
-      const room = await assertRoomAccess(roomId, actor);
+      let room = await assertRoomAccess(roomId, actor);
       await ensureCeoParticipant(room, actor);
+      room = await getRoomOrThrow(roomId);
       const members = await listActiveMembers(roomId);
       const participants = await listActiveParticipants(roomId);
       return { ...room, members, participants };
@@ -2009,7 +2053,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
 
     assignToCeo: async (decisionId: string, data: AssignDecision, actor: ActorContext) => {
       if (!isOwnerOrAdmin(actor)) {
-        throw forbidden("Only Owner/Admin can assign decisions to the CEO");
+        throw forbidden("Only Owner/Admin can assign decisions to the facilitator");
       }
       const decision = await getDecisionOrThrow(decisionId);
       if (decision.roomId) await assertRoomAccess(decision.roomId, actor);

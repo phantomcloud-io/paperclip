@@ -684,7 +684,7 @@ export function conferenceRoomRoutes(
     )?.agentId;
     if (!ceoAgentId) {
       streamSlot.release();
-      res.status(422).json({ error: "Conference Room has no CEO facilitator participant" });
+      res.status(422).json({ error: "Room has no facilitator seated", code: "FACILITATOR_REQUIRED" });
       return;
     }
 
