@@ -758,10 +758,15 @@ const plugin = definePlugin({
       }
 
       case "list-organization": {
-        requireBoardUser(input);
+        const userId = requireBoardUser(input);
         const projects = await ctx.projects.list({ companyId: input.companyId, limit: 200 });
         const groups = await Promise.all(projects.map(async (project) => {
-          const issues = await ctx.issues.list({ companyId: input.companyId, projectId: project.id, limit: 500 });
+          const issues = await ctx.issues.list({
+            companyId: input.companyId,
+            projectId: project.id,
+            viewerUserId: userId,
+            limit: 500,
+          });
           const agentIds = Array.from(new Set(
             issues.map((issue) => issue.assigneeAgentId).filter((id): id is string => Boolean(id)),
           ));
@@ -778,9 +783,13 @@ const plugin = definePlugin({
       }
 
       case "list-projects": {
-        requireBoardUser(input);
+        const userId = requireBoardUser(input);
         const projects = await ctx.projects.list({ companyId: input.companyId, limit: 200 });
-        const issues = await ctx.issues.list({ companyId: input.companyId, limit: 500 });
+        const issues = await ctx.issues.list({
+          companyId: input.companyId,
+          viewerUserId: userId,
+          limit: 500,
+        });
         const issueIdsByProject = new Map<string, string[]>();
         for (const issue of issues) {
           if (!issue.projectId) continue;
@@ -807,7 +816,7 @@ const plugin = definePlugin({
       }
 
       case "list-issues": {
-        requireBoardUser(input);
+        const userId = requireBoardUser(input);
         const projectId =
           typeof input.query.projectId === "string" && input.query.projectId.trim().length > 0
             ? input.query.projectId.trim()
@@ -815,6 +824,7 @@ const plugin = definePlugin({
         const issues = await ctx.issues.list({
           companyId: input.companyId,
           projectId,
+          viewerUserId: userId,
           limit: 500,
         });
         return {
@@ -825,14 +835,22 @@ const plugin = definePlugin({
                 : issue.status === "in_progress" || issue.status === "in_review"
                   ? 1
                   : 0;
+            const createdByCompanyId =
+              typeof (issue as { createdByCompanyId?: unknown }).createdByCompanyId === "string"
+                ? (issue as { createdByCompanyId: string }).createdByCompanyId
+                : issue.companyId;
+            const executionCompanyId =
+              typeof (issue as { executionCompanyId?: unknown }).executionCompanyId === "string"
+                ? (issue as { executionCompanyId: string }).executionCompanyId
+                : issue.companyId;
             return {
               id: issue.id,
               identifier: issue.identifier ?? issue.id.slice(0, 8),
               title: issue.title,
               description: issue.description?.trim() || "",
               projectId: issue.projectId ?? "",
-              createdByCompanyId: issue.companyId,
-              executionCompanyId: issue.companyId,
+              createdByCompanyId,
+              executionCompanyId,
               createdByUserId: issue.createdByUserId ?? undefined,
               owner: "",
               ownerInitial: "",

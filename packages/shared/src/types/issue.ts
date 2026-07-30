@@ -705,6 +705,10 @@ export interface IssueWatchdog extends IssueWatchdogSummary {
 export interface Issue {
   id: string;
   companyId: string;
+  /** Provisioning company. V1: equals companyId / executionCompanyId. */
+  createdByCompanyId: string;
+  /** Executing company. V1: equals createdByCompanyId. */
+  executionCompanyId: string;
   projectId: string | null;
   projectWorkspaceId: string | null;
   goalId: string | null;
