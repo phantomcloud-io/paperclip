@@ -6,10 +6,11 @@
  * Never company_join. Workspace/agents/trust/knowledge stay hard-denied.
  */
 
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   authUsers,
+  companies,
   companyMemberships,
   projectCompanyGrants,
   projects,
@@ -326,6 +327,11 @@ export function projectCompanyGrantService(db: Db) {
   /**
    * First-invite discovery: exact email → Proxy user + their personal company.
    * Not a browse-all directory — lookup only.
+   *
+   * Multi-company: prefer the oldest active *owned* company whose company row
+   * is active — same heuristic as `companies.bootstrap` / Proxy identity heal
+   * (avoids inviting the empty sibling minted after a remapped subject).
+   * If the user has no owner memberships, fall back to oldest active membership.
    */
   async function lookupByEmail(email: string): Promise<{
     userId: string;
@@ -344,17 +350,26 @@ export function projectCompanyGrantService(db: Db) {
       .then((rows) => rows[0] ?? null);
     if (!user) return null;
 
-    const membership = await db
-      .select({ companyId: companyMemberships.companyId })
+    const memberships = await db
+      .select({
+        companyId: companyMemberships.companyId,
+        membershipRole: companyMemberships.membershipRole,
+        createdAt: companyMemberships.createdAt,
+      })
       .from(companyMemberships)
+      .innerJoin(companies, eq(companies.id, companyMemberships.companyId))
       .where(
         and(
           eq(companyMemberships.principalType, "user"),
           eq(companyMemberships.principalId, user.id),
           eq(companyMemberships.status, "active"),
+          eq(companies.status, "active"),
         ),
       )
-      .then((rows) => rows[0] ?? null);
+      .orderBy(asc(companyMemberships.createdAt));
+
+    const owned = memberships.filter((row) => row.membershipRole === "owner");
+    const membership = owned[0] ?? memberships[0] ?? null;
     if (!membership) return null;
 
     return {

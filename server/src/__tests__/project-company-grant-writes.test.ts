@@ -291,6 +291,94 @@ describeEmbeddedPostgres("project-company grant write APIs", () => {
     expect(grants).toHaveLength(0);
   });
 
+  it("proxy-user-lookup prefers oldest active owned company when invitee has siblings", async () => {
+    const searchingCompany = await seedCompany(db, "LookupOldestSearcher");
+    const olderCompany = await seedCompany(db, "LookupOldestOwned");
+    const newerCompany = await seedCompany(db, "LookupNewerSibling");
+    const searcherUserId = `searcher-${randomUUID()}`;
+    const targetUserId = `target-${randomUUID()}`;
+    await seedMembership(db, searchingCompany.id, searcherUserId);
+    await seedAuthUser(db, { id: targetUserId, email: `${targetUserId}@example.com` });
+
+    const olderAt = new Date("2026-01-01T00:00:00.000Z");
+    const newerAt = new Date("2026-06-01T00:00:00.000Z");
+    // Insert newer first so unordered SELECT would prefer it; lookup must still pick oldest.
+    await db.insert(companyMemberships).values({
+      companyId: newerCompany.id,
+      principalType: "user",
+      principalId: targetUserId,
+      status: "active",
+      membershipRole: "owner",
+      createdAt: newerAt,
+      updatedAt: newerAt,
+    });
+    await db.insert(companyMemberships).values({
+      companyId: olderCompany.id,
+      principalType: "user",
+      principalId: targetUserId,
+      status: "active",
+      membershipRole: "owner",
+      createdAt: olderAt,
+      updatedAt: olderAt,
+    });
+
+    const app = await createApp(db, boardActor({ userId: searcherUserId, companyIds: [searchingCompany.id] }));
+    const res = await request(app).get(
+      `/api/companies/${searchingCompany.id}/proxy-user-lookup?email=${encodeURIComponent(`${targetUserId}@example.com`)}`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      userId: targetUserId,
+      companyId: olderCompany.id,
+      email: `${targetUserId}@example.com`,
+    });
+  });
+
+  it("proxy-user-lookup ignores archived companies when resolving personal company", async () => {
+    const searchingCompany = await seedCompany(db, "LookupArchSearcher");
+    const archivedCompany = await seedCompany(db, "LookupArchived");
+    const activeCompany = await seedCompany(db, "LookupActiveOwned");
+    const searcherUserId = `searcher-${randomUUID()}`;
+    const targetUserId = `target-${randomUUID()}`;
+    await seedMembership(db, searchingCompany.id, searcherUserId);
+    await seedAuthUser(db, { id: targetUserId, email: `${targetUserId}@example.com` });
+
+    await db
+      .update(companies)
+      .set({ status: "archived", updatedAt: new Date() })
+      .where(eq(companies.id, archivedCompany.id));
+
+    const archivedAt = new Date("2026-01-01T00:00:00.000Z");
+    const activeAt = new Date("2026-06-01T00:00:00.000Z");
+    await db.insert(companyMemberships).values({
+      companyId: archivedCompany.id,
+      principalType: "user",
+      principalId: targetUserId,
+      status: "active",
+      membershipRole: "owner",
+      createdAt: archivedAt,
+      updatedAt: archivedAt,
+    });
+    await db.insert(companyMemberships).values({
+      companyId: activeCompany.id,
+      principalType: "user",
+      principalId: targetUserId,
+      status: "active",
+      membershipRole: "owner",
+      createdAt: activeAt,
+      updatedAt: activeAt,
+    });
+
+    const app = await createApp(db, boardActor({ userId: searcherUserId, companyIds: [searchingCompany.id] }));
+    const res = await request(app).get(
+      `/api/companies/${searchingCompany.id}/proxy-user-lookup?email=${encodeURIComponent(`${targetUserId}@example.com`)}`,
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.companyId).toBe(activeCompany.id);
+  });
+
   it("rate-limits repeated proxy-user-lookup calls before hitting the DB again", async () => {
     const searchingCompany = await seedCompany(db, "LookupSearcher");
     const targetCompany = await seedCompany(db, "LookupTarget");
