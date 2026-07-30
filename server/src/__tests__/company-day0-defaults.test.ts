@@ -85,6 +85,7 @@ describeEmbeddedPostgres("company day-0 defaults", () => {
       .then((rows) => rows[0] ?? null);
     expect(facilitator).toBeTruthy();
     expect(facilitator!.name).toBe(DEFAULT_FACILITATOR_AGENT_NAME);
+    expect(facilitator!.adapterType).toBe("claude_local");
     expect(facilitator!.name.toLowerCase()).not.toContain("ceo");
     expect(facilitator!.name.toLowerCase()).not.toContain("paperclip");
     expect(facilitator!.name.toLowerCase()).not.toContain("phantom");
@@ -253,6 +254,42 @@ describeEmbeddedPostgres("company day-0 defaults", () => {
     expect(second.personalProjectsCreated).toBe(0);
     expect(second.facilitatorsEnsured).toBe(0);
     expect(second.roomsEnsured).toBe(0);
+  });
+
+  it("repairs day-0 Proxy seeded as process without command", async () => {
+    const companyId = randomUUID();
+    const ownerId = `user-${randomUUID()}`;
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Broken Proxy Co",
+      issuePrefix: issuePrefix(companyId),
+    });
+    await accessService(db).ensureMembership(companyId, "user", ownerId, "owner", "active");
+    await db.insert(agents).values({
+      companyId,
+      name: DEFAULT_FACILITATOR_AGENT_NAME,
+      role: "ceo",
+      title: "Facilitator",
+      status: "error",
+      adapterType: "process",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+      budgetMonthlyCents: 0,
+      spentMonthlyCents: 0,
+      errorReason: "Process adapter missing command",
+    });
+
+    await ensureCompanyDay0Defaults(db, {
+      companyId,
+      ownerUserId: ownerId,
+      source: "test.repair",
+    });
+
+    const shape = await assertDay0Shape(companyId);
+    expect(shape.facilitator!.adapterType).toBe("claude_local");
+    expect(shape.facilitator!.status).toBe("idle");
+    expect(shape.facilitator!.errorReason).toBeNull();
   });
 
   it("board-style company create path can be healed via ensure after membership", async () => {

@@ -17,19 +17,31 @@ export const LOCAL_WORKER_ADAPTER_TYPES = new Set([
   "pi_local",
 ]);
 
-/** Explicit overrides when local adapter id does not follow `{base}_local` → `{base}_phantom_agent`. */
-const LOCAL_ADAPTER_PHANTOM_FACADE_OVERRIDES: Record<string, string> = {
-  cursor: "cursor_phantom_agent",
+/**
+ * Explicit overrides when local adapter id does not follow `{base}_local` → `{base}_phantom_agent`.
+ * Prefer these first; convention candidates still follow as fallbacks.
+ */
+const LOCAL_ADAPTER_PHANTOM_FACADE_OVERRIDES: Record<string, string[]> = {
+  cursor: ["cursor_phantom_agent"],
+  // Facade package registers `claude_code_phantom_agent`, not `claude_phantom_agent`.
+  claude_local: ["claude_code_phantom_agent", "claude_phantom_agent"],
 };
 
 export function phantomFacadeCandidatesForLocalAdapter(localAdapterType: string): string[] {
-  const override = LOCAL_ADAPTER_PHANTOM_FACADE_OVERRIDES[localAdapterType];
-  if (override) return [override];
-
   const candidates: string[] = [];
+  const seen = new Set<string>();
+  const push = (type: string) => {
+    if (!type || seen.has(type)) return;
+    seen.add(type);
+    candidates.push(type);
+  };
+
+  for (const override of LOCAL_ADAPTER_PHANTOM_FACADE_OVERRIDES[localAdapterType] ?? []) {
+    push(override);
+  }
   if (localAdapterType.endsWith("_local")) {
     const base = localAdapterType.slice(0, -"_local".length);
-    if (base) candidates.push(`${base}_phantom_agent`);
+    if (base) push(`${base}_phantom_agent`);
   }
   return candidates;
 }
@@ -77,22 +89,8 @@ export async function resolvePhantomWorkerAdapter(
     return { ok: true, adapterType: input.adapterType, remappedFrom: null };
   }
 
-  if (input.role === "ceo") {
-    return {
-      ok: false,
-      message:
-        "CEO does not run local adapters. Use Conference Room (Model Provider) for advisor chat and Accept recommendations to assign worker agents (Phantom Agent).",
-      resultJson: {
-        configurationIncomplete: {
-          reason: "ceo_local_adapter_blocked",
-          adapterType: input.adapterType,
-          remediation:
-            "Unassign tracking epics from CEO or switch CEO to a non-local adapter. Executable work belongs on Repository Engineer via Accept cards.",
-        },
-      },
-    };
-  }
-
+  // Proxy/CEO may still execute assigned issues (worker behavior). Conference Room
+  // advisor chat uses the Model Provider stream lane and does not need this path.
   const phantomReady = await isPhantomAgentPluginReady(db);
   if (!phantomReady) {
     return { ok: true, adapterType: input.adapterType, remappedFrom: null };

@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("../adapters/registry.js", () => ({
   findServerAdapter: vi.fn((type: string) =>
-    ["cursor_phantom_agent", "hermes_phantom_agent", "codex_phantom_agent"].includes(type)
+    ["cursor_phantom_agent", "hermes_phantom_agent", "codex_phantom_agent", "claude_code_phantom_agent"].includes(type)
       ? { type }
       : null,
   ),
@@ -48,17 +48,32 @@ describe("phantom-execution-policy", () => {
     expect(phantomFacadeForLocalAdapter("codex_local")).toBe("codex_phantom_agent");
   });
 
-  it("blocks CEO local adapter runs", async () => {
+  it("maps claude_local to claude_code_phantom_agent when facade is registered", () => {
+    expect(phantomFacadeForLocalAdapter("claude_local")).toBe("claude_code_phantom_agent");
+  });
+
+  it("allows CEO local adapters to remap like other workers when Phantom is ready", async () => {
     const result = await resolvePhantomWorkerAdapter({} as never, {
       adapterType: "cursor",
       role: "ceo",
     });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.resultJson.configurationIncomplete).toMatchObject({
-        reason: "ceo_local_adapter_blocked",
-      });
-    }
+    expect(result).toEqual({
+      ok: true,
+      adapterType: "cursor_phantom_agent",
+      remappedFrom: "cursor",
+    });
+  });
+
+  it("remaps CEO claude_local to claude_code_phantom_agent when plugin is ready", async () => {
+    const result = await resolvePhantomWorkerAdapter({} as never, {
+      adapterType: "claude_local",
+      role: "ceo",
+    });
+    expect(result).toEqual({
+      ok: true,
+      adapterType: "claude_code_phantom_agent",
+      remappedFrom: "claude_local",
+    });
   });
 
   it("remaps worker local cursor to phantom facade when plugin is ready", async () => {

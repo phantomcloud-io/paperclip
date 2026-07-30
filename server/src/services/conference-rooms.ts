@@ -90,6 +90,11 @@ type ConferenceRoomServiceDeps = {
 const DEFAULT_ROOM_TITLE = "Proxy";
 /** Product name for the default facilitator agent (role remains `ceo` internally). */
 const DEFAULT_FACILITATOR_AGENT_NAME = "Proxy";
+/**
+ * Day-0 Proxy facilitator adapter. Matches teams-catalog's safe default so heartbeats
+ * can run (process + empty config throws "Process adapter missing command").
+ */
+const DEFAULT_FACILITATOR_ADAPTER_TYPE = "claude_local";
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 const SYSTEM_ROOM_ACTOR: ActorContext = {
   actorType: "system",
@@ -162,6 +167,20 @@ type ActorContext = {
 function isOwnerOrAdmin(actor: ActorContext): boolean {
   if (actor.isLocalImplicit) return true;
   return actor.membershipRole != null && OWNER_ADMIN_ROLES.has(actor.membershipRole);
+}
+
+/** True when a process adapter cannot execute (no command) — day-0 Proxy bug. */
+export function isUnrunnableProcessFacilitatorAdapter(
+  adapterType: string,
+  adapterConfig: unknown,
+): boolean {
+  if (adapterType !== "process") return false;
+  const cfg =
+    typeof adapterConfig === "object" && adapterConfig !== null && !Array.isArray(adapterConfig)
+      ? (adapterConfig as Record<string, unknown>)
+      : {};
+  const command = typeof cfg.command === "string" ? cfg.command.trim() : "";
+  return command.length === 0;
 }
 
 export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = {}) {
@@ -617,6 +636,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
    * Ensure the company has a facilitator agent (role `ceo`, product name Proxy).
    * Proxy bootstrap historically created rooms without hiring a CEO — voice/chat
    * then 422'd with "no CEO facilitator". Auto-create so rooms stay usable.
+   *
+   * Also repairs day-0 agents that were seeded as `process` with no command
+   * (unrunnable; heartbeats fail with "Process adapter missing command").
    */
   async function ensureFacilitatorAgent(companyId: string) {
     const existing = await db
@@ -626,7 +648,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .orderBy(asc(agents.createdAt))
       .limit(1)
       .then((rows) => rows[0] ?? null);
-    if (existing) return existing;
+    if (existing) {
+      return repairUnrunnableFacilitatorAdapter(existing);
+    }
 
     const [created] = await db
       .insert(agents)
@@ -636,7 +660,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         role: "ceo",
         title: "Facilitator",
         status: "idle",
-        adapterType: "process",
+        adapterType: DEFAULT_FACILITATOR_ADAPTER_TYPE,
         adapterConfig: {},
         runtimeConfig: {},
         permissions: {},
@@ -655,10 +679,50 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       details: {
         name: created.name,
         role: created.role,
+        adapterType: created.adapterType,
         source: "conference_room.ensure_facilitator",
       },
     });
     return created;
+  }
+
+  async function repairUnrunnableFacilitatorAdapter(agent: typeof agents.$inferSelect) {
+    if (!isUnrunnableProcessFacilitatorAdapter(agent.adapterType, agent.adapterConfig)) {
+      return agent;
+    }
+
+    const nextStatus = agent.status === "error" ? "idle" : agent.status;
+    const [updated] = await db
+      .update(agents)
+      .set({
+        adapterType: DEFAULT_FACILITATOR_ADAPTER_TYPE,
+        adapterConfig: {},
+        status: nextStatus,
+        errorReason: nextStatus === "error" ? agent.errorReason : null,
+        updatedAt: new Date(),
+      })
+      .where(eq(agents.id, agent.id))
+      .returning();
+
+    await logActivity(db, {
+      companyId: agent.companyId,
+      actorType: "system",
+      actorId: "system",
+      action: "agent.updated",
+      entityType: "agent",
+      entityId: agent.id,
+      details: {
+        name: agent.name,
+        role: agent.role,
+        source: "conference_room.repair_facilitator_adapter",
+        previousAdapterType: agent.adapterType,
+        adapterType: DEFAULT_FACILITATOR_ADAPTER_TYPE,
+        previousStatus: agent.status,
+        status: nextStatus,
+        reason: "process_adapter_missing_command",
+      },
+    });
+    return updated ?? agent;
   }
 
   async function ensureCeoParticipant(
