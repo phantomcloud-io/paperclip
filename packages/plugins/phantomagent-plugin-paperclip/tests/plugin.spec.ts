@@ -1,10 +1,18 @@
 import { generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { pluginManifestV1Schema, type Agent, type Issue, type Project } from "@paperclipai/shared";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
-import { canonicalizeHydrationGrantRequest, type HydrationGrantRequest } from "../src/hydration-grant.js";
+import {
+  canonicalizeHydrationGrantRequest,
+  PAPERCLIP_HYDRATION_GRANT_HMAC_ENV,
+  type HydrationGrantRequest,
+} from "../src/hydration-grant.js";
+
+const TEST_HYDRATION_GRANT_HMAC_KEY = "test-paperclip-hydration-grant-hmac-key";
+const TEST_APPLICATION_CLIENT_ID = "app-client";
+const TEST_BROWSER_RUNTIME_ID = "runtime-1";
 
 function generateDeviceKeypair() {
   return generateKeyPairSync("ec", {
@@ -943,12 +951,31 @@ describe("phantomagent.plugin-paperclip", () => {
   });
 
   describe("respond-with-grant", () => {
-    async function setupGrantScenario(payloadOverrides: Record<string, unknown> = {}) {
+    beforeEach(() => {
+      process.env[PAPERCLIP_HYDRATION_GRANT_HMAC_ENV] = TEST_HYDRATION_GRANT_HMAC_KEY;
+    });
+    afterEach(() => {
+      delete process.env[PAPERCLIP_HYDRATION_GRANT_HMAC_ENV];
+    });
+
+    async function setupGrantScenario(
+      payloadOverrides: Record<string, unknown> = {},
+      options: { applicationClientId?: string | null } = {},
+    ) {
       const companyId = randomUUID();
       const issueId = randomUUID();
+      const config =
+        options.applicationClientId === null
+          ? {}
+          : {
+              applicationClientId: options.applicationClientId ?? TEST_APPLICATION_CLIENT_ID,
+              phantomApiUrl: "https://api.example.test",
+              applicationClientSecret: "secret",
+            };
       const harness = createTestHarness({
         manifest,
         capabilities: [...manifest.capabilities, "issue.interactions.create"],
+        config,
       });
       harness.seed({
         issues: [issue({ id: issueId, companyId, title: "Browser takeover needed", assigneeUserId: BOARD_USER_ID })],
@@ -1012,6 +1039,24 @@ describe("phantomagent.plugin-paperclip", () => {
       };
     }
 
+    function grantBody(
+      companyId: string,
+      issueId: string,
+      request: HydrationGrantRequest,
+      signature: string,
+      extras: Record<string, unknown> = {},
+    ) {
+      return {
+        companyId,
+        issueId,
+        deviceId: "device-1",
+        request,
+        signature,
+        browserRuntimeId: TEST_BROWSER_RUNTIME_ID,
+        ...extras,
+      };
+    }
+
     it("accepts a validly signed grant, resolves the interaction, and returns the issued grant", async () => {
       const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
       const request = grantRequest(interactionId);
@@ -1023,7 +1068,7 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-1", request, signature },
+        body: grantBody(companyId, issueId, request, signature),
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
@@ -1042,8 +1087,13 @@ describe("phantomagent.plugin-paperclip", () => {
           policyVersion: 1,
           nonce: "nonce-1",
           signature,
+          applicationClientId: TEST_APPLICATION_CLIENT_ID,
+          browserRuntimeId: TEST_BROWSER_RUNTIME_ID,
+          allowedOperation: "hydrate_profile",
         },
       });
+      const grant = (response?.body as { grant?: { issuerMac?: string } })?.grant;
+      expect(grant?.issuerMac).toBeTruthy();
 
       const stillPending = await plugin.definition.onApiRequest?.({
         routeKey: "list-approvals",
@@ -1070,7 +1120,7 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-1", request: firstRequest, signature: firstSignature },
+        body: grantBody(companyId, issueId, firstRequest, firstSignature),
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
@@ -1091,7 +1141,7 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-1", request: secondRequest, signature: secondSignature },
+        body: grantBody(companyId, issueId, secondRequest, secondSignature),
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
@@ -1111,15 +1161,12 @@ describe("phantomagent.plugin-paperclip", () => {
         params: { interactionId },
         query: {},
         body: {
-          companyId,
-          issueId,
-          deviceId: "device-1",
+          ...grantBody(companyId, issueId, request, signature),
           // signature was computed over the well-formed request above, but the
           // wire body's allowedCapabilities is malformed -- must 400, not
           // silently coerce to [] and proceed (which would also fail signature
           // verification anyway, but for the wrong reason).
           request: { ...request, allowedCapabilities: [42, "navigate"] },
-          signature,
         },
         actor: apiActor(BOARD_USER_ID),
         companyId,
@@ -1139,7 +1186,7 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-1", request, signature },
+        body: grantBody(companyId, issueId, request, signature),
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
@@ -1158,7 +1205,7 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-1", request, signature },
+        body: grantBody(companyId, issueId, request, signature),
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
@@ -1178,7 +1225,7 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-1", request, signature },
+        body: grantBody(companyId, issueId, request, signature),
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
@@ -1210,7 +1257,7 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-1", request, signature },
+        body: grantBody(companyId, issueId, request, signature),
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
@@ -1240,12 +1287,79 @@ describe("phantomagent.plugin-paperclip", () => {
         path: `/approvals/${interactionId}/respond-with-grant`,
         params: { interactionId },
         query: {},
-        body: { companyId, issueId, deviceId: "device-no-key", request, signature },
+        body: {
+          ...grantBody(companyId, issueId, request, signature),
+          deviceId: "device-no-key",
+        },
         actor: apiActor(BOARD_USER_ID),
         companyId,
         headers: {},
       });
       expect(response?.status).toBe(400);
+    });
+
+    it("fail-closed: 503 when plugin applicationClientId is missing (ownership / issuer config)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario({}, { applicationClientId: null });
+      const request = grantRequest(interactionId);
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(503);
+    });
+
+    it("fail-closed: 400 when neither browserRuntimeId nor executionId is provided", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId);
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: {
+          companyId,
+          issueId,
+          deviceId: "device-1",
+          request,
+          signature,
+        },
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(400);
+    });
+
+    it("fail-closed: 503 when PAPERCLIP_HYDRATION_GRANT_HMAC_KEY is unset", async () => {
+      delete process.env[PAPERCLIP_HYDRATION_GRANT_HMAC_ENV];
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId);
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(503);
     });
   });
 

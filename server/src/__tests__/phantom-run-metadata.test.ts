@@ -62,6 +62,11 @@ describe("attachHydrationGrantRunMetadata", () => {
       policyVersion: 1,
       nonce: "nonce-1",
       signature: "c2lnbmF0dXJl",
+      applicationClientId: "app-client",
+      browserRuntimeId: "runtime-1",
+      executionId: null,
+      allowedOperation: "hydrate_profile",
+      issuerMac: "test-issuer-mac",
       ...overrides,
     };
   }
