@@ -40,6 +40,8 @@ async function flushReact() {
 
 const CONFERENCE_TOGGLE_SELECTOR =
   'button[aria-label="Toggle conference room chat experimental setting"]';
+const CROSS_COMPANY_PROJECT_ROOMS_TOGGLE_SELECTOR =
+  'button[aria-label="Toggle cross-company project rooms experimental setting"]';
 const STREAMLINED_TOGGLE_SELECTOR =
   'button[aria-label="Toggle streamlined left navigation experimental setting"]';
 const TASK_WATCHDOGS_TOGGLE_SELECTOR =
@@ -132,6 +134,26 @@ describe("InstanceExperimentalSettings — Conference Room Chat card (PAP-11233)
     const headings = [...container.querySelectorAll("section h2")].map((h) => h.textContent);
     expect(headings).toContain("Conference Room Chat");
     expect(container.querySelector(CONFERENCE_TOGGLE_SELECTOR)).not.toBeNull();
+  });
+
+  it("renders and patches the Cross-Company Project Rooms experimental toggle", async () => {
+    await renderPage();
+
+    expect(container.textContent).toContain("Cross-Company Project Rooms");
+    expect(container.textContent).toContain("Private company Proxy rooms stay 1:1");
+
+    const toggle = container.querySelector<HTMLButtonElement>(CROSS_COMPANY_PROJECT_ROOMS_TOGGLE_SELECTOR);
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => {
+      toggle?.click();
+    });
+    await flushReact();
+
+    expect(mockInstanceSettingsApi.updateExperimental).toHaveBeenCalledWith({
+      enableCrossCompanyProjectRooms: true,
+    });
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
   });
 
   it("does not render the Pipelines experimental setting for now", async () => {

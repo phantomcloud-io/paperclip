@@ -340,11 +340,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .then((rows) => rows[0] ?? null);
   }
 
-  // SHARED_PROJECTS.md's locked Phase 1 scope explicitly defers "conference
-  // room / invite chat" to a separate product decision -- the cross-company
-  // room bridge below shipped ahead of that decision via a PR-merge stream.
-  // Gated back off pending an explicit call; flip via instance experimental
-  // settings (enableCrossCompanyProjectRooms), not a code change.
+  // SHARED_PROJECTS / Proxy: cross-company project rooms are opt-in via
+  // instance experimental enableCrossCompanyProjectRooms (default off).
+  // Flip for dogfood — never seats collaborators into private Proxy rooms.
   const crossCompanyProjectRoomsEnabled =
     deps.isCrossCompanyProjectRoomsEnabled
     ?? (async () => {

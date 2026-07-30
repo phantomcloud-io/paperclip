@@ -50,3 +50,4 @@ Before enabling an experimental feature:
 
 - See the CLI caveat in [Control-Plane Commands](/cli/control-plane-commands).
 - See the repo CLI reference in [`doc/CLI.md`](https://github.com/paperclipai/paperclip/blob/master/doc/CLI.md) when working from the repository.
+- Cross-company project rooms (Proxy Shared Projects): [`doc/experimental/cross-company-project-rooms.md`](https://github.com/paperclipai/paperclip/blob/master/doc/experimental/cross-company-project-rooms.md).

@@ -48,11 +48,10 @@ export const instanceExperimentalSettingsSchema = z.object({
   /**
    * Gates the cross-company project-grant room bridge specifically (auto-
    * creating a shared room on grant invite/accept, letting a grant holder
-   * post without company membership). Default OFF: SHARED_PROJECTS.md's
-   * locked Phase 1 scope explicitly defers "conference room / invite chat"
-   * to a separate product decision -- this shipped ahead of that decision
-   * via a PR-merge stream, independent of enableConferenceRoomMultiplayer
-   * (same-company multiplayer), and is gated back off pending that call.
+   * post without company membership). Default OFF so private instances and
+   * non-Proxy deployments stay closed; Proxy dogfood enables via Instance
+   * Experimental settings (see doc/experimental/cross-company-project-rooms.md).
+   * Independent of enableConferenceRoomMultiplayer (same-company multiplayer).
    */
   enableCrossCompanyProjectRooms: z.boolean().default(false),
   enableTaskWatchdogs: z.boolean().default(false),

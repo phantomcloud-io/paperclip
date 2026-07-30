@@ -3,7 +3,7 @@ import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { activityLog, agents, authUsers, companies, companyMemberships, createDb, projectCompanyGrants, projects, roomMembers, roomParticipants, rooms } from "@paperclipai/db";
+import { activityLog, agents, authUsers, companies, companyMemberships, createDb, instanceSettings, projectCompanyGrants, projects, roomMembers, roomParticipants, rooms } from "@paperclipai/db";
 import { createCompanySearchRateLimiter } from "../services/company-search-rate-limit.js";
 import {
   getEmbeddedPostgresTestSupport,
@@ -102,6 +102,38 @@ async function seedAuthUser(db: Db, input: { id: string; email: string; name?: s
   });
 }
 
+async function setCrossCompanyProjectRoomsEnabled(db: Db, enabled: boolean) {
+  const now = new Date();
+  const existing = await db.select().from(instanceSettings).then((rows) => rows[0] ?? null);
+  if (existing) {
+    const experimental = {
+      ...((existing.experimental as Record<string, unknown> | null) ?? {}),
+      enableCrossCompanyProjectRooms: enabled,
+    };
+    await db
+      .update(instanceSettings)
+      .set({ experimental, updatedAt: now })
+      .where(eq(instanceSettings.id, existing.id));
+    return;
+  }
+  await db.insert(instanceSettings).values({
+    singletonKey: "default",
+    general: {},
+    experimental: { enableCrossCompanyProjectRooms: enabled },
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+async function seedCeo(db: Db, companyId: string) {
+  await db.insert(agents).values({
+    companyId,
+    name: "Proxy",
+    role: "ceo",
+    status: "active",
+  });
+}
+
 describeEmbeddedPostgres("project-company grant write APIs", () => {
   let db!: Db;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
@@ -122,6 +154,7 @@ describeEmbeddedPostgres("project-company grant write APIs", () => {
     await db.delete(activityLog);
     await db.delete(companies);
     await db.delete(authUsers);
+    await db.delete(instanceSettings);
   });
 
   afterAll(async () => {
@@ -406,5 +439,114 @@ describeEmbeddedPostgres("project-company grant write APIs", () => {
     expect(limited.status).toBe(429);
     expect(limited.body).toMatchObject({ error: "Lookup rate limit exceeded", retryAfterSeconds: 60 });
     expect(limited.headers["retry-after"]).toBe("60");
+  });
+
+  it("active invite does not create a project room when enableCrossCompanyProjectRooms is off", async () => {
+    await setCrossCompanyProjectRoomsEnabled(db, false);
+    const ownerCompany = await seedCompany(db, "OwnerRoomOff");
+    const collabCompany = await seedCompany(db, "CollabRoomOff");
+    const ownerUserId = `owner-${randomUUID()}`;
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    await seedMembership(db, collabCompany.id, collabUserId);
+    await seedCeo(db, ownerCompany.id);
+    const project = await seedProject(db, ownerCompany.id, "RoomOff");
+
+    const [privateRoom] = await db
+      .insert(rooms)
+      .values({
+        companyId: ownerCompany.id,
+        title: "Proxy",
+        kind: "conference",
+        status: "active",
+        createdByUserId: ownerUserId,
+      })
+      .returning();
+
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const inviteRes = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: collabUserId, companyId: collabCompany.id });
+
+    expect(inviteRes.status).toBe(201);
+    const projectRooms = await db.select().from(rooms).where(eq(rooms.projectId, project.id));
+    expect(projectRooms).toHaveLength(0);
+    const privateMembers = await db.select().from(roomMembers).where(eq(roomMembers.roomId, privateRoom!.id));
+    expect(privateMembers.some((member) => member.userId === collabUserId)).toBe(false);
+  });
+
+  it("active invite creates a project_shared room when enableCrossCompanyProjectRooms is on", async () => {
+    await setCrossCompanyProjectRoomsEnabled(db, true);
+    const ownerCompany = await seedCompany(db, "OwnerRoomOn");
+    const collabCompany = await seedCompany(db, "CollabRoomOn");
+    const ownerUserId = `owner-${randomUUID()}`;
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    await seedMembership(db, collabCompany.id, collabUserId);
+    await seedCeo(db, ownerCompany.id);
+    const project = await seedProject(db, ownerCompany.id, "RoomOn");
+
+    const [privateRoom] = await db
+      .insert(rooms)
+      .values({
+        companyId: ownerCompany.id,
+        title: "Proxy",
+        kind: "conference",
+        status: "active",
+        createdByUserId: ownerUserId,
+      })
+      .returning();
+    await db.insert(roomMembers).values({
+      roomId: privateRoom!.id,
+      companyId: ownerCompany.id,
+      userId: ownerUserId,
+      role: "member",
+    });
+
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const inviteRes = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: collabUserId, companyId: collabCompany.id });
+
+    expect(inviteRes.status).toBe(201);
+    const projectRooms = await db.select().from(rooms).where(eq(rooms.projectId, project.id));
+    expect(projectRooms).toHaveLength(1);
+    expect(projectRooms[0]).toMatchObject({
+      kind: "project_shared",
+      companyId: ownerCompany.id,
+      projectId: project.id,
+    });
+
+    const privateMembers = await db.select().from(roomMembers).where(eq(roomMembers.roomId, privateRoom!.id));
+    expect(privateMembers).toHaveLength(1);
+    expect(privateMembers[0]?.userId).toBe(ownerUserId);
+    expect(privateMembers.some((member) => member.userId === collabUserId)).toBe(false);
+  });
+
+  it("accept creates a project_shared room when enableCrossCompanyProjectRooms is on", async () => {
+    await setCrossCompanyProjectRoomsEnabled(db, true);
+    const ownerCompany = await seedCompany(db, "OwnerAcceptRoom");
+    const collabCompany = await seedCompany(db, "CollabAcceptRoom");
+    const ownerUserId = `owner-${randomUUID()}`;
+    const collabUserId = `collab-${randomUUID()}`;
+    await seedMembership(db, ownerCompany.id, ownerUserId);
+    await seedMembership(db, collabCompany.id, collabUserId);
+    await seedCeo(db, ownerCompany.id);
+    const project = await seedProject(db, ownerCompany.id, "AcceptRoom");
+
+    const ownerApp = await createApp(db, boardActor({ userId: ownerUserId, companyIds: [ownerCompany.id] }));
+    const inviteRes = await request(ownerApp)
+      .post(`/api/projects/${project.id}/grants`)
+      .send({ userId: collabUserId, companyId: collabCompany.id, status: "pending" });
+    expect(inviteRes.status).toBe(201);
+    expect(await db.select().from(rooms).where(eq(rooms.projectId, project.id))).toHaveLength(0);
+
+    const collabApp = await createApp(db, boardActor({ userId: collabUserId, companyIds: [collabCompany.id] }));
+    const accept = await request(collabApp).post(`/api/project-company-grants/${inviteRes.body.id}/accept`);
+    expect(accept.status).toBe(200);
+
+    const projectRooms = await db.select().from(rooms).where(eq(rooms.projectId, project.id));
+    expect(projectRooms).toHaveLength(1);
+    expect(projectRooms[0]?.kind).toBe("project_shared");
   });
 });

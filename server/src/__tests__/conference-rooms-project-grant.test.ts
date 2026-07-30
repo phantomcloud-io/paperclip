@@ -390,4 +390,141 @@ describe("conference room project grant bridge", () => {
     const second = await backfillProjectRoomsFromGrants(db as never, { isCrossCompanyProjectRoomsEnabled });
     expect(second).toEqual({ projectsScanned: 1, roomsCreated: 0 });
   });
+
+  it("ensureProjectRoom and list/backfill no-op when the experimental gate is off", async () => {
+    const db = createMemoryDb();
+    db._tables.projects.push({
+      id: "project-1",
+      companyId: "owner-co",
+      name: "Proxy Share Dogfood",
+      status: "active",
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "owner-co",
+      role: "ceo",
+      status: "active",
+      name: "Proxy",
+      createdAt: new Date(),
+    });
+    db._tables.rooms.push({
+      id: "private-proxy",
+      companyId: "owner-co",
+      projectId: null,
+      title: "Proxy",
+      kind: "conference",
+      status: "active",
+      createdAt: new Date("2026-01-01"),
+      updatedAt: new Date("2026-01-01"),
+      conversationMode: "discussion",
+    });
+    db._tables.projectCompanyGrants.push({
+      id: "grant-1",
+      projectId: "project-1",
+      grantedToCompanyId: "guest-co",
+      userId: "guest-user",
+      status: "active",
+      role: "collaborator",
+    });
+
+    const { conferenceRoomService, backfillProjectRoomsFromGrants } = await import(
+      "../services/conference-rooms.js"
+    );
+    const svc = conferenceRoomService(db as never, {
+      isCrossCompanyProjectRoomsEnabled: async () => false,
+    });
+
+    const room = await svc.ensureProjectRoom("project-1", {
+      actorType: "user",
+      actorId: "owner-user",
+      userId: "owner-user",
+      membershipRole: "owner",
+      isLocalImplicit: false,
+    });
+    expect(room).toBeNull();
+    expect(db._tables.rooms.filter((row) => row.projectId === "project-1")).toHaveLength(0);
+    expect(db._tables.roomMembers.some((member) => member.userId === "guest-user")).toBe(false);
+    expect(db._tables.rooms.find((row) => row.id === "private-proxy")?.projectId).toBeNull();
+
+    const listed = await svc.listRooms("guest-co", {
+      actorType: "user",
+      actorId: "guest-user",
+      userId: "guest-user",
+      membershipRole: "owner",
+      isLocalImplicit: false,
+    });
+    expect(listed.every((row) => row.projectId == null)).toBe(true);
+
+    const stats = await backfillProjectRoomsFromGrants(db as never, {
+      isCrossCompanyProjectRoomsEnabled: async () => false,
+    });
+    expect(stats).toEqual({ projectsScanned: 0, roomsCreated: 0 });
+  });
+
+  it("ensureProjectRoom when enabled creates project_shared without seating guests into the private Proxy room", async () => {
+    const db = createMemoryDb();
+    db._tables.projects.push({
+      id: "project-1",
+      companyId: "owner-co",
+      name: "Proxy Share Dogfood",
+      status: "active",
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "owner-co",
+      role: "ceo",
+      status: "active",
+      name: "Proxy",
+      createdAt: new Date(),
+    });
+    db._tables.rooms.push({
+      id: "private-proxy",
+      companyId: "owner-co",
+      projectId: null,
+      title: "Proxy",
+      kind: "conference",
+      status: "active",
+      createdAt: new Date("2026-01-01"),
+      updatedAt: new Date("2026-01-01"),
+      conversationMode: "discussion",
+    });
+    db._tables.roomMembers.push({
+      id: "private-member-owner",
+      roomId: "private-proxy",
+      userId: "owner-user",
+      role: "member",
+      leftAt: null,
+      expiresAt: null,
+      joinedAt: new Date("2026-01-01"),
+    });
+    db._tables.projectCompanyGrants.push({
+      id: "grant-1",
+      projectId: "project-1",
+      grantedToCompanyId: "guest-co",
+      userId: "guest-user",
+      status: "active",
+      role: "collaborator",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const svc = conferenceRoomService(db as never, {
+      isCrossCompanyProjectRoomsEnabled: async () => true,
+    });
+
+    const room = await svc.ensureProjectRoom("project-1", {
+      actorType: "user",
+      actorId: "owner-user",
+      userId: "owner-user",
+      membershipRole: "owner",
+      isLocalImplicit: false,
+    });
+    if (!room) throw new Error("expected ensureProjectRoom to create a room");
+
+    expect(room.kind).toBe("project_shared");
+    expect(room.projectId).toBe("project-1");
+    expect(db._tables.roomMembers.some((member) => member.roomId === "private-proxy" && member.userId === "guest-user")).toBe(
+      false,
+    );
+    expect(db._tables.roomMembers.filter((member) => member.roomId === "private-proxy")).toHaveLength(1);
+  });
 });

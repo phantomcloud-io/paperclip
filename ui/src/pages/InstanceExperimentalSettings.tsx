@@ -239,6 +239,8 @@ export function InstanceExperimentalSettings() {
   const enableConferenceRoomChat = experimentalQuery.data?.enableConferenceRoomChat === true;
   const enableConferenceRoomMultiplayer =
     experimentalQuery.data?.enableConferenceRoomMultiplayer === true;
+  const enableCrossCompanyProjectRooms =
+    experimentalQuery.data?.enableCrossCompanyProjectRooms === true;
   const enableIssuePlanDecompositions =
     experimentalQuery.data?.enableIssuePlanDecompositions === true;
   const enableExperimentalFileViewer =
@@ -462,6 +464,29 @@ export function InstanceExperimentalSettings() {
           </div>
         </section>
       ) : null}
+
+      <section className="rounded-xl border border-border bg-card p-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <h2 className="text-sm font-semibold">Cross-Company Project Rooms</h2>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              When a project is shared across companies, create a dedicated project room and let grant holders
+              read/post there. Private company Proxy rooms stay 1:1 — collaborators are never seated into them.
+              Default off; enable only for instances that intentionally dogfood shared-project chat.
+            </p>
+          </div>
+          <ToggleSwitch
+            checked={enableCrossCompanyProjectRooms}
+            onCheckedChange={() =>
+              toggleMutation.mutate({
+                enableCrossCompanyProjectRooms: !enableCrossCompanyProjectRooms,
+              })
+            }
+            disabled={toggleMutation.isPending}
+            aria-label="Toggle cross-company project rooms experimental setting"
+          />
+        </div>
+      </section>
 
       <section className="rounded-xl border border-border bg-card p-5">
         <div className="flex items-start justify-between gap-4">
