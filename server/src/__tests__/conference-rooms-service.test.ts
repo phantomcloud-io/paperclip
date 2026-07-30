@@ -25,6 +25,14 @@ vi.mock("../services/issues.js", () => ({
   }),
 }));
 
+// Cross-company rooms are gated by instance experimental settings (default off).
+// Mock so listRooms does not pull a real instanceSettings row through the memory db.
+vi.mock("../services/instance-settings.js", () => ({
+  instanceSettingsService: () => ({
+    getExperimental: async () => ({ enableCrossCompanyProjectRooms: false }),
+  }),
+}));
+
 type Row = Record<string, unknown>;
 
 function createMemoryDb() {
@@ -269,6 +277,15 @@ vi.mock("@paperclipai/db", () => ({
     "membershipRole",
   ]),
   agents: table("agents", ["id", "companyId", "role", "name", "createdAt"]),
+  instanceSettings: table("instanceSettings", [
+    "id",
+    "singletonKey",
+    "defaultEnvironmentId",
+    "general",
+    "experimental",
+    "createdAt",
+    "updatedAt",
+  ]),
 }));
 
 vi.mock("drizzle-orm", () => ({

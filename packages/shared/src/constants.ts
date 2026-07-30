@@ -1335,6 +1335,7 @@ export const CREDENTIAL_REF_KINDS = [
   "oauth_connection",
   "llm_api_key",
   "sts_assume_role",
+  "delegated_session",
 ] as const;
 export type CredentialRefKind = (typeof CREDENTIAL_REF_KINDS)[number];
 
