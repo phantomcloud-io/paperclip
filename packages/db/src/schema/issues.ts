@@ -24,6 +24,18 @@ export const issues = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     companyId: uuid("company_id").notNull().references(() => companies.id),
+    /**
+     * Company that provisioned the issue (Proxy actor). V1: always equals
+     * `companyId` / `executionCompanyId`. Never silently use `projects.companyId`.
+     * DB enforces NOT NULL; BEFORE INSERT trigger backfills from company_id when omitted.
+     */
+    createdByCompanyId: uuid("created_by_company_id").references(() => companies.id),
+    /**
+     * Company whose agents/budget/credentials execute the issue. V1: always
+     * equals `createdByCompanyId`. Cross-company assign is V2 + acceptance.
+     * DB enforces NOT NULL; BEFORE INSERT trigger backfills from company_id when omitted.
+     */
+    executionCompanyId: uuid("execution_company_id").references(() => companies.id),
     projectId: uuid("project_id").references(() => projects.id),
     projectWorkspaceId: uuid("project_workspace_id").references(() => projectWorkspaces.id, { onDelete: "set null" }),
     goalId: uuid("goal_id").references(() => goals.id),
@@ -86,6 +98,11 @@ export const issues = pgTable(
     responsibleUserIdx: index("issues_company_responsible_user_idx").on(table.companyId, table.responsibleUserId),
     parentIdx: index("issues_company_parent_idx").on(table.companyId, table.parentId),
     projectIdx: index("issues_company_project_idx").on(table.companyId, table.projectId),
+    executionCompanyIdx: index("issues_company_execution_company_idx").on(table.companyId, table.executionCompanyId),
+    projectExecutionCompanyIdx: index("issues_project_execution_company_idx").on(
+      table.projectId,
+      table.executionCompanyId,
+    ),
     originIdx: index("issues_company_origin_idx").on(table.companyId, table.originKind, table.originId),
     projectWorkspaceIdx: index("issues_company_project_workspace_idx").on(table.companyId, table.projectWorkspaceId),
     executionWorkspaceIdx: index("issues_company_execution_workspace_idx").on(table.companyId, table.executionWorkspaceId),

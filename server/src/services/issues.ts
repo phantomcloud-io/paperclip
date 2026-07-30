@@ -31,6 +31,7 @@ import {
   issueThreadInteractions,
   issues,
   labels,
+  projectCompanyGrants,
   projectWorkspaces,
   projects,
   workspaceOperations,
@@ -62,7 +63,7 @@ import {
   isUuidLike,
   normalizeIssueIdentifier as normalizeIssueReferenceIdentifier,
 } from "@paperclipai/shared";
-import { conflict, HttpError, notFound, unprocessable } from "../errors.js";
+import { conflict, forbidden, HttpError, notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { parseObject } from "../adapters/utils.js";
 import {
@@ -370,6 +371,91 @@ export function parseStatusFilter(input: string | readonly string[] | undefined)
     .filter(Boolean);
 }
 
+/**
+ * Issues visible to a company board: own execution-company rows, plus every
+ * issue on projects this company owns, plus issues on projects with an active
+ * project-company grant to this company (optionally narrowed to viewerUserId).
+ */
+function companySharedProjectVisibilityCondition(companyId: string, viewerUserId?: string): SQL {
+  const ownedProjectIssues = sql<boolean>`
+    EXISTS (
+      SELECT 1
+      FROM ${projects}
+      WHERE ${projects.id} = ${issues.projectId}
+        AND ${projects.companyId} = ${companyId}
+    )
+  `;
+  const grantedProjectIssues = viewerUserId
+    ? sql<boolean>`
+        EXISTS (
+          SELECT 1
+          FROM ${projectCompanyGrants}
+          WHERE ${projectCompanyGrants.projectId} = ${issues.projectId}
+            AND ${projectCompanyGrants.grantedToCompanyId} = ${companyId}
+            AND ${projectCompanyGrants.userId} = ${viewerUserId}
+            AND ${projectCompanyGrants.status} = 'active'
+        )
+      `
+    : sql<boolean>`
+        EXISTS (
+          SELECT 1
+          FROM ${projectCompanyGrants}
+          WHERE ${projectCompanyGrants.projectId} = ${issues.projectId}
+            AND ${projectCompanyGrants.grantedToCompanyId} = ${companyId}
+            AND ${projectCompanyGrants.status} = 'active'
+        )
+      `;
+  return or(eq(issues.companyId, companyId), ownedProjectIssues, grantedProjectIssues)!;
+}
+
+function withIssueAttribution<T extends {
+  companyId: string;
+  createdByCompanyId?: string | null;
+  executionCompanyId?: string | null;
+}>(row: T): T & { createdByCompanyId: string; executionCompanyId: string } {
+  return {
+    ...row,
+    createdByCompanyId: row.createdByCompanyId ?? row.companyId,
+    executionCompanyId: row.executionCompanyId ?? row.companyId,
+  };
+}
+
+/**
+ * Shared Projects Phase 2: actor company may attach an issue to a project only
+ * when it owns the project or holds an active project-company grant. Never
+ * rewrite execution onto projects.companyId.
+ */
+async function assertCanProvisionOnProject(
+  dbOrTx: Pick<Db, "select">,
+  companyId: string,
+  projectId: string | null | undefined,
+) {
+  if (!projectId) return;
+  const project = await dbOrTx
+    .select({ id: projects.id, companyId: projects.companyId })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .then((rows) => rows[0] ?? null);
+  if (!project) {
+    throw notFound("Project not found");
+  }
+  if (project.companyId === companyId) return;
+  const grant = await dbOrTx
+    .select({ id: projectCompanyGrants.id })
+    .from(projectCompanyGrants)
+    .where(
+      and(
+        eq(projectCompanyGrants.projectId, projectId),
+        eq(projectCompanyGrants.grantedToCompanyId, companyId),
+        eq(projectCompanyGrants.status, "active"),
+      ),
+    )
+    .then((rows) => rows[0] ?? null);
+  if (!grant) {
+    throw forbidden("No active project grant for this company on the target project");
+  }
+}
+
 export interface IssueFilters {
   attention?: "blocked";
   status?: string | readonly string[];
@@ -389,6 +475,12 @@ export interface IssueFilters {
   inboxArchivedByUserId?: string;
   unreadForUserId?: string;
   projectId?: string;
+  /**
+   * When set, expand list visibility to issues on projects this company owns
+   * or (with an active grant for this user) collaborates on — regardless of
+   * `issues.companyId` / execution company. Shared Projects Phase 2 board path.
+   */
+  viewerUserId?: string;
   workspaceId?: string;
   executionWorkspaceId?: string;
   parentId?: string;
@@ -2332,6 +2424,8 @@ async function listIssueBlockerAttentionMap(
 const issueListSelect = {
   id: issues.id,
   companyId: issues.companyId,
+  createdByCompanyId: sql<string>`coalesce(${issues.createdByCompanyId}, ${issues.companyId})`,
+  executionCompanyId: sql<string>`coalesce(${issues.executionCompanyId}, ${issues.companyId})`,
   projectId: issues.projectId,
   projectWorkspaceId: issues.projectWorkspaceId,
   goalId: issues.goalId,
@@ -3558,7 +3652,7 @@ export function issueService(db: Db) {
       .where(eq(issues.id, id))
       .then((rows) => rows[0] ?? null);
     if (!row) return null;
-    const [enriched] = await withIssueLabels(db, [row]);
+    const [enriched] = await withIssueLabels(db, [withIssueAttribution(row)]);
     return enriched;
   }
 
@@ -3569,7 +3663,7 @@ export function issueService(db: Db) {
       .where(eq(issues.identifier, identifier.toUpperCase()))
       .then((rows) => rows[0] ?? null);
     if (!row) return null;
-    const [enriched] = await withIssueLabels(db, [row]);
+    const [enriched] = await withIssueLabels(db, [withIssueAttribution(row)]);
     return enriched;
   }
 
@@ -4522,7 +4616,8 @@ export function issueService(db: Db) {
         });
       }
 
-      const conditions = [eq(issues.companyId, companyId)];
+      const viewerUserId = filters?.viewerUserId?.trim() || undefined;
+      const conditions = [companySharedProjectVisibilityCondition(companyId, viewerUserId)];
       const assigneeAgentFilter = parseIssueAssigneeAgentFilter(filters?.assigneeAgentId);
       assertValidAssigneeAgentFilter(assigneeAgentFilter);
       const limit = typeof filters?.limit === "number" && Number.isFinite(filters.limit)
@@ -4769,7 +4864,11 @@ export function issueService(db: Db) {
         return countBlockedInboxIssues(db, companyId, filters);
       }
 
-      const conditions = [eq(issues.companyId, companyId), isNull(issues.hiddenAt)];
+      const viewerUserId = filters?.viewerUserId?.trim() || undefined;
+      const conditions = [
+        companySharedProjectVisibilityCondition(companyId, viewerUserId),
+        isNull(issues.hiddenAt),
+      ];
       const statuses = parseStatusFilter(filters?.status);
       if (statuses.length === 1) conditions.push(eq(issues.status, statuses[0]!));
       else if (statuses.length > 1) conditions.push(inArray(issues.status, statuses));
@@ -5883,6 +5982,11 @@ export function issueService(db: Db) {
         trustExplicitResponsibleUserId,
         ...issueData
       } = data;
+      // Shared Projects Phase 2: attribution is always the actor company
+      // (`companyId` on this create). Never accept client overrides and never
+      // fall back to projects.companyId.
+      delete (issueData as { createdByCompanyId?: unknown }).createdByCompanyId;
+      delete (issueData as { executionCompanyId?: unknown }).executionCompanyId;
       const isolatedWorkspacesEnabled = (await instanceSettings.getExperimental()).enableIsolatedWorkspaces;
       if (!isolatedWorkspacesEnabled) {
         delete issueData.executionWorkspaceId;
@@ -5952,6 +6056,7 @@ export function issueService(db: Db) {
           const workspace = await assertValidExecutionWorkspace(companyId, null, executionWorkspaceId, tx);
           issueData.projectId = workspace.projectId;
         }
+        await assertCanProvisionOnProject(tx, companyId, issueData.projectId);
         const projectGoalId = await getProjectDefaultGoalId(tx, companyId, issueData.projectId);
         // Cache the project policy lookup for this insert so the default
         // workspace-settings block does not re-query the project row.
@@ -6053,6 +6158,8 @@ export function issueService(db: Db) {
           ...(executionWorkspacePreference ? { executionWorkspacePreference } : {}),
           ...(executionWorkspaceSettings ? { executionWorkspaceSettings } : {}),
           companyId,
+          createdByCompanyId: companyId,
+          executionCompanyId: companyId,
           issueNumber,
           identifier,
         } as typeof issues.$inferInsert;
@@ -6132,6 +6239,9 @@ export function issueService(db: Db) {
         actorUserId,
         ...issueData
       } = data;
+      // V1 attribution is immutable — cross-company reassignment is V2.
+      delete (issueData as { createdByCompanyId?: unknown }).createdByCompanyId;
+      delete (issueData as { executionCompanyId?: unknown }).executionCompanyId;
       const isolatedWorkspacesEnabled = (await instanceSettings.getExperimental()).enableIsolatedWorkspaces;
       if (!isolatedWorkspacesEnabled) {
         delete issueData.executionWorkspaceId;

@@ -1254,6 +1254,8 @@ export interface WorkerToHostMethods {
     params: {
       companyId: string;
       projectId?: string;
+      /** When set, narrow grant-shared project visibility to this board user. */
+      viewerUserId?: string;
       assigneeAgentId?: string;
       originKind?: string;
       originKindPrefix?: string;

@@ -96,6 +96,7 @@ export type AuthorizationDecision = {
     | "allow_company_member"
     | "allow_simple_company_member"
     | "allow_project_grant"
+    | "allow_project_owner_company_member"
     | "allow_manager_chain"
     | "deny_unauthenticated"
     | "deny_company_boundary"
@@ -1484,12 +1485,16 @@ export function authorizationService(db: Db) {
               explanation: `Viewer membership does not grant ${input.action}.`,
             });
           }
-          // Phase 1 opt-in (docs/SHARED_PROJECTS.md in proxy-mobile): the
+          // Phase 1+2 opt-in (docs/SHARED_PROJECTS.md in proxy-mobile): the
           // ONLY cross-company access this codebase grants. Scoped tightly
           // -- issue:read/project:read only, and only against a specific
           // project (never a company-wide list, which has no projectId to
           // check a grant against). agent:read, company_scope:read,
           // runtime:manage, and secrets:read never reach this branch.
+          //
+          // Phase 2: also allow members of the *project owning* company to
+          // read issues whose execution company differs (collaborator-
+          // provisioned tasks on an owned shared project).
           if (
             (input.action === "issue:read" || input.action === "project:read") &&
             (input.resource.type === "issue" || input.resource.type === "project") &&
@@ -1502,6 +1507,23 @@ export function authorizationService(db: Db) {
                 reason: "allow_project_grant",
                 explanation: `Allowed by active project-company grant on project ${input.resource.projectId}.`,
               });
+            }
+            const project = await loadProject(input.resource.projectId);
+            if (project && project.companyId !== companyId) {
+              const ownerMembership = await getActiveMembership(
+                project.companyId,
+                "user",
+                input.actor.userId,
+              );
+              if (ownerMembership) {
+                return allow({
+                  action: input.action,
+                  reason: "allow_project_owner_company_member",
+                  explanation:
+                    `Allowed by membership in project-owning company ${project.companyId} ` +
+                    `for shared-project issue visibility (execution company ${companyId}).`,
+                });
+              }
             }
           }
           return deny({

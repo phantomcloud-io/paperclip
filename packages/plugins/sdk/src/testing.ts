@@ -1644,6 +1644,8 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         const record: Issue = {
           id: randomUUID(),
           companyId: input.companyId,
+          createdByCompanyId: input.companyId,
+          executionCompanyId: input.companyId,
           projectId: input.projectId ?? null,
           projectWorkspaceId: null,
           goalId: input.goalId ?? null,
