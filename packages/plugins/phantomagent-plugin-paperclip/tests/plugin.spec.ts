@@ -244,6 +244,115 @@ describe("phantomagent.plugin-paperclip", () => {
       expect(secondBody.companyBudgetMonthlyCents).toBe(500);
     });
 
+    it("heals identity map to the oldest owned company when map points at a sibling", async () => {
+      const harness = createTestHarness({ manifest });
+      await plugin.definition.setup(harness.ctx);
+
+      const olderCreatedAt = new Date("2026-07-28T15:22:00.000Z");
+      const newerCreatedAt = new Date("2026-07-29T18:10:00.000Z");
+      const olderCompanyId = randomUUID();
+      const newerCompanyId = randomUUID();
+      harness.seed({
+        companies: [
+          {
+            id: olderCompanyId,
+            name: "Ben's Company",
+            description: null,
+            status: "active",
+            pauseReason: null,
+            pausedAt: null,
+            issuePrefix: "BENA",
+            issueCounter: 40,
+            budgetMonthlyCents: 0,
+            spentMonthlyCents: 0,
+            attachmentMaxBytes: 0,
+            defaultResponsibleUserId: BOARD_USER_ID,
+            requireBoardApprovalForNewAgents: false,
+            feedbackDataSharingEnabled: false,
+            feedbackDataSharingConsentAt: null,
+            feedbackDataSharingConsentByUserId: null,
+            feedbackDataSharingTermsVersion: null,
+            brandColor: null,
+            logoAssetId: null,
+            logoUrl: null,
+            preferredDefaultProvider: "openai",
+            preferredDefaultModel: "gpt-4o",
+            createdAt: olderCreatedAt,
+            updatedAt: olderCreatedAt,
+          },
+          {
+            id: newerCompanyId,
+            name: "Ben's Company",
+            description: null,
+            status: "active",
+            pauseReason: null,
+            pausedAt: null,
+            issuePrefix: "BENAA",
+            issueCounter: 0,
+            budgetMonthlyCents: 0,
+            spentMonthlyCents: 0,
+            attachmentMaxBytes: 0,
+            defaultResponsibleUserId: BOARD_USER_ID,
+            requireBoardApprovalForNewAgents: false,
+            feedbackDataSharingEnabled: false,
+            feedbackDataSharingConsentAt: null,
+            feedbackDataSharingConsentByUserId: null,
+            feedbackDataSharingTermsVersion: null,
+            brandColor: null,
+            logoAssetId: null,
+            logoUrl: null,
+            preferredDefaultProvider: "openai",
+            preferredDefaultModel: "gpt-4o",
+            createdAt: newerCreatedAt,
+            updatedAt: newerCreatedAt,
+          },
+        ],
+      });
+
+      await harness.ctx.state.set(
+        { scopeKind: "instance", namespace: "proxy.identity", stateKey: "companyMap" },
+        {
+          "google:board-user-1": {
+            subjectId: "google:board-user-1",
+            companyId: newerCompanyId,
+            principalId: BOARD_USER_ID,
+            displayName: "Ben's Company",
+            createdAt: newerCreatedAt.toISOString(),
+            subscriptionTier: "power",
+            companyBudgetMonthlyCents: 0,
+            aiMonthlyLimitUsd: null,
+          },
+        },
+      );
+
+      const healed = await plugin.definition.onApiRequest?.({
+        routeKey: "bootstrap-company",
+        method: "POST",
+        path: "/companies/bootstrap",
+        params: {},
+        query: {},
+        body: {
+          subjectId: "google:board-user-1",
+          displayName: "Should Not Matter",
+          subscriptionTier: "power",
+        },
+        actor: apiActor(BOARD_USER_ID),
+        companyId: "",
+        headers: {},
+      });
+
+      const body = healed?.body as { companyId: string; isNewCompany: boolean };
+      expect(body.companyId).toBe(olderCompanyId);
+      expect(body.isNewCompany).toBe(false);
+
+      const map = await harness.ctx.state.get({
+        scopeKind: "instance",
+        namespace: "proxy.identity",
+        stateKey: "companyMap",
+      }) as Record<string, { companyId: string }>;
+      expect(map["google:board-user-1"]?.companyId).toBe(olderCompanyId);
+    });
+
     it("rejects bootstrap without a board user or subjectId", async () => {
       const harness = createTestHarness({ manifest });
       await plugin.definition.setup(harness.ctx);

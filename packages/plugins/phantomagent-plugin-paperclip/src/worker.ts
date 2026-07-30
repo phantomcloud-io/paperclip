@@ -362,6 +362,32 @@ const plugin = definePlugin({
           if (existing.principalId !== userId) {
             return { status: 403, body: { error: "This identity is already bound to a different account" } };
           }
+          // Heal stale identity-map siblings: before companies.bootstrap became
+          // oldest-owned idempotent, a wiped/remapped subject could mint a
+          // second empty personal company. The map entry still points at that
+          // twin while the owner's real work lives on the oldest owned company.
+          // Re-run bootstrap reuse and rewrite the map when they diverge.
+          const { company } = await ctx.companies.bootstrap({
+            name: existing.displayName,
+            budgetMonthlyCents: existing.companyBudgetMonthlyCents,
+            ownerPrincipalId: userId,
+            actorUserId: userId,
+          });
+          if (company.id !== existing.companyId) {
+            const healed: IdentityCompanyMapping = {
+              ...existing,
+              companyId: company.id,
+            };
+            map[subjectId] = healed;
+            await writeIdentityMap(ctx, map);
+            return {
+              body: {
+                ...healed,
+                isNewCompany: false,
+                budgetPolicySynced: true,
+              },
+            };
+          }
           return {
             body: {
               ...existing,
