@@ -1400,6 +1400,39 @@ export function buildHostServices(
             ? Math.max(0, Math.floor(params.budgetMonthlyCents))
             : 0;
 
+        // One personal company per board user: reuse the oldest active owned
+        // company instead of minting siblings (BENA vs BENAA) when plugin
+        // identity state was wiped or subject remapped.
+        // Known residual risk, not closed by this fix: (1) this reuses ANY
+        // active company where ownerPrincipalId has an owner membership, not
+        // specifically one previously created via companies.bootstrap -- a
+        // principal that also owns a company through a different path
+        // (e.g. the instance-admin POST /companies route) would have that
+        // company adopted as their "Proxy personal company" here; nothing
+        // tags bootstrap-created companies to disambiguate. (2) the read
+        // (listUserCompanyAccess) and the eventual create aren't
+        // transactional/locked, so two concurrent bootstrap calls for the
+        // same ownerPrincipalId can still both observe zero owned companies
+        // and both create one.
+        const memberships = await access.listUserCompanyAccess(ownerPrincipalId);
+        const ownedActive = memberships
+          .filter((row) => row.status === "active" && row.membershipRole === "owner")
+          .sort(
+            (a, b) =>
+              new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+          );
+        for (const membership of ownedActive) {
+          const existingCompany = await companies.getById(membership.companyId);
+          if (!existingCompany || existingCompany.status !== "active") continue;
+          await ensureCompanyDay0Defaults(db, {
+            companyId: existingCompany.id,
+            ownerUserId: ownerPrincipalId,
+            actorUserId,
+            source: "companies.bootstrap",
+          });
+          return { company: existingCompany as Company, isNewCompany: false };
+        }
+
         const company = await companies.create({
           name,
           budgetMonthlyCents,
@@ -1443,7 +1476,7 @@ export function buildHostServices(
             actorUserId,
           );
         }
-        return company as Company;
+        return { company: company as Company, isNewCompany: true };
       },
       async update(params) {
         const companyId = ensureCompanyId(params.companyId);

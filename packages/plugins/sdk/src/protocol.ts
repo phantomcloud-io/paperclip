@@ -1147,7 +1147,7 @@ export interface WorkerToHostMethods {
       ownerPrincipalId: string;
       actorUserId?: string | null;
     },
-    result: Company,
+    result: { company: Company; isNewCompany: boolean },
   ];
   "companies.update": [
     params: {

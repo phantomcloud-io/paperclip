@@ -1546,6 +1546,15 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         if (!name) throw new Error("name is required");
         const ownerPrincipalId = input.ownerPrincipalId.trim();
         if (!ownerPrincipalId) throw new Error("ownerPrincipalId is required");
+        // Mirrors the real host's reuse-by-ownerPrincipalId idempotency
+        // (server/src/services/plugin-host-services.ts) so plugin unit tests
+        // exercise the same isNewCompany semantics as production.
+        const owned = [...companies.values()]
+          .filter((c) => c.status === "active" && c.defaultResponsibleUserId === ownerPrincipalId)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+        if (owned[0]) {
+          return { company: owned[0], isNewCompany: false };
+        }
         const now = new Date();
         const company: Company = {
           id: randomUUID(),
@@ -1574,7 +1583,7 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
           updatedAt: now,
         };
         companies.set(company.id, company);
-        return company;
+        return { company, isNewCompany: true };
       },
       async update(input) {
         requireCapability(manifest, capabilitySet, "companies.update");

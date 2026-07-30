@@ -384,7 +384,7 @@ const plugin = definePlugin({
           ?? stringField(body.companyDisplayName)
           ?? "My Company";
 
-        const company = await ctx.companies.bootstrap({
+        const { company, isNewCompany } = await ctx.companies.bootstrap({
           name: displayName,
           budgetMonthlyCents: budget.companyBudgetMonthlyCents,
           ownerPrincipalId: userId,
@@ -404,20 +404,29 @@ const plugin = definePlugin({
         map[subjectId] = mapping;
         await writeIdentityMap(ctx, map);
 
-        if (billingExempt) {
-          await initializeExemptBillingState(ctx, company.id);
-          void syncOuBudgetBestEffort(ctx, company.id, EXEMPT_BUDGETS.aiMonthlyLimitUsd);
-        } else {
-          // Persist 7-day trial window so GET /billing/status can sync Proxy UsagePeriod.
-          await initializeTrialBillingState(ctx, company.id, subscriptionTier);
+        // Only arm billing/trial state for a genuinely new company. This
+        // subjectId's own identity-map entry was missing (handled above,
+        // separately, for the common re-auth case), but the host can still
+        // reuse an existing company here (wiped/remapped identity state) --
+        // resetting the trial window on that path would let a client
+        // repeatedly clear its local subjectId mapping to get an indefinite
+        // trial reset with zero data loss.
+        if (isNewCompany) {
+          if (billingExempt) {
+            await initializeExemptBillingState(ctx, company.id);
+            void syncOuBudgetBestEffort(ctx, company.id, EXEMPT_BUDGETS.aiMonthlyLimitUsd);
+          } else {
+            // Persist 7-day trial window so GET /billing/status can sync Proxy UsagePeriod.
+            await initializeTrialBillingState(ctx, company.id, subscriptionTier);
+          }
         }
 
         return {
-          status: 201,
+          status: isNewCompany ? 201 : 200,
           body: {
             ...mapping,
             billingExempt,
-            isNewCompany: true,
+            isNewCompany,
             budgetPolicySynced: true,
           },
         };

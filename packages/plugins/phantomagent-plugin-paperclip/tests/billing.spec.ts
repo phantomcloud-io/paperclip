@@ -115,7 +115,7 @@ describe("billing-change-plan local trial", () => {
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
 
-    const company = await harness.ctx.companies.bootstrap({
+    const { company } = await harness.ctx.companies.bootstrap({
       name: "Billing Co",
       budgetMonthlyCents: 500,
       ownerPrincipalId: "board-user-1",
@@ -160,7 +160,7 @@ describe("billingExempt dogfood", () => {
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
 
-    const company = await harness.ctx.companies.bootstrap({
+    const { company } = await harness.ctx.companies.bootstrap({
       name: "Exempt Co",
       budgetMonthlyCents: 500,
       ownerPrincipalId: "board-user-exempt",
@@ -204,7 +204,7 @@ describe("billingExempt dogfood", () => {
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
 
-    const company = await harness.ctx.companies.bootstrap({
+    const { company } = await harness.ctx.companies.bootstrap({
       name: "Trial Co",
       budgetMonthlyCents: 500,
       ownerPrincipalId: "board-user-trial",
@@ -245,7 +245,7 @@ describe("billingExempt dogfood", () => {
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
 
-    const company = await harness.ctx.companies.bootstrap({
+    const { company } = await harness.ctx.companies.bootstrap({
       name: "Exempt Checkout Co",
       budgetMonthlyCents: 0,
       ownerPrincipalId: "board-user-ex2",
@@ -291,7 +291,7 @@ describe("billing-status trial window", () => {
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
 
-    const company = await harness.ctx.companies.bootstrap({
+    const { company } = await harness.ctx.companies.bootstrap({
       name: "Trial Status Co",
       budgetMonthlyCents: 500,
       ownerPrincipalId: "board-user-2",

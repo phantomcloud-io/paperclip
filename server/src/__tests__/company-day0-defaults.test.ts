@@ -173,12 +173,13 @@ describeEmbeddedPostgres("company day-0 defaults", () => {
     const host = buildHostServices(db, pluginId, "paperclip.day0-test", createEventBusStub());
     const ownerId = `board-${randomUUID()}`;
 
-    const company = await host.companies.bootstrap({
+    const { company, isNewCompany } = await host.companies.bootstrap({
       name: "Bootstrap Day0",
       ownerPrincipalId: ownerId,
       actorUserId: ownerId,
       budgetMonthlyCents: 0,
     });
+    expect(isNewCompany).toBe(true);
 
     const shape = await assertDay0Shape(company.id);
     const labels = [shape.facilitator!.name, shape.room!.title, shape.personal!.name].join(" ");
@@ -186,6 +187,45 @@ describeEmbeddedPostgres("company day-0 defaults", () => {
     expect(labels.toLowerCase()).not.toContain("paperclip");
     expect(labels.toLowerCase()).not.toContain("phantom");
     expect(labels.toLowerCase()).not.toContain("life");
+
+    host.dispose();
+  });
+
+  it("companies.bootstrap reuses the oldest active owned company", async () => {
+    const pluginId = randomUUID();
+    const host = buildHostServices(db, pluginId, "paperclip.day0-reuse", createEventBusStub());
+    const ownerId = `board-${randomUUID()}`;
+
+    const first = await host.companies.bootstrap({
+      name: "First Company",
+      ownerPrincipalId: ownerId,
+      actorUserId: ownerId,
+      budgetMonthlyCents: 0,
+    });
+    const second = await host.companies.bootstrap({
+      name: "Should Not Create",
+      ownerPrincipalId: ownerId,
+      actorUserId: ownerId,
+      budgetMonthlyCents: 0,
+    });
+
+    expect(first.isNewCompany).toBe(true);
+    expect(second.isNewCompany).toBe(false);
+    expect(second.company.id).toBe(first.company.id);
+
+    const owned = await db
+      .select()
+      .from(companies)
+      .innerJoin(companyMemberships, eq(companyMemberships.companyId, companies.id))
+      .where(
+        and(
+          eq(companyMemberships.principalType, "user"),
+          eq(companyMemberships.principalId, ownerId),
+          eq(companyMemberships.membershipRole, "owner"),
+          eq(companyMemberships.status, "active"),
+        ),
+      );
+    expect(owned).toHaveLength(1);
 
     host.dispose();
   });

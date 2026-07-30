@@ -1120,15 +1120,20 @@ export interface PluginCompaniesClient {
 
   /**
    * Create one personal company for an authenticated board user (in-process;
-   * not the instance-admin HTTP route). Caller is responsible for identity→company
-   * idempotency in plugin state.
+   * not the instance-admin HTTP route). Idempotent by `ownerPrincipalId`: if
+   * that principal already owns an active company, the oldest one is reused
+   * instead of minting a sibling -- callers must check `isNewCompany` before
+   * treating the result as freshly provisioned (e.g. before (re)starting a
+   * trial/billing window), since a cache-miss in the caller's own
+   * identity→company map (a wiped/remapped subjectId) no longer implies a
+   * genuinely new company.
    */
   bootstrap(input: {
     name: string;
     budgetMonthlyCents?: number;
     ownerPrincipalId: string;
     actorUserId?: string | null;
-  }): Promise<Company>;
+  }): Promise<{ company: Company; isNewCompany: boolean }>;
 
   /**
    * Patch mutable company fields (currently `budgetMonthlyCents`).
