@@ -5,12 +5,16 @@ import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import {
   addDaysIso,
+  applyTier,
+  EXEMPT_GATE_TIER,
   hasCollaborationCapability,
   isActorBillingExempt,
   shouldGrantStripeTrial,
+  TIER_BUDGETS,
   TRIAL_PERIOD_DAYS,
   verifyStripeWebhookSignature,
   type CompanyBillingState,
+  type IdentityMapUpdater,
 } from "../src/billing.js";
 
 const EXEMPT_ENV_KEYS = ["PROXY_BILLING_EXEMPT_EMAILS", "PROXY_BILLING_EXEMPT_SUBJECTS"] as const;
@@ -155,16 +159,77 @@ describe("billing-change-plan local trial", () => {
 });
 
 describe("billingExempt dogfood", () => {
-  it("stamps exempt status + uncapped budgets for allowlisted email", async () => {
+  it("stamps exempt status but keeps a previously-configured budget across a billing-status refresh", async () => {
     process.env.PROXY_BILLING_EXEMPT_EMAILS = "bvanhou@gmail.com";
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
 
+    // Company already has a real, user-configured $5 budget (e.g. set via
+    // PATCH /companies/:companyId/budgets before -- or while -- the account
+    // is exempt). billingExempt must bypass charging without silently
+    // resetting this back to 0/null on every billing-status refresh.
     const { company } = await harness.ctx.companies.bootstrap({
       name: "Exempt Co",
       budgetMonthlyCents: 500,
       ownerPrincipalId: "board-user-exempt",
       actorUserId: "board-user-exempt",
+    });
+
+    const requestBillingStatus = () =>
+      plugin.definition.onApiRequest?.({
+        routeKey: "billing-status",
+        method: "GET",
+        path: "/billing/status",
+        params: {},
+        query: { companyId: company.id },
+        body: null,
+        actor: {
+          actorType: "user",
+          actorId: "board-user-exempt",
+          userId: "board-user-exempt",
+          agentId: null,
+          runId: null,
+          email: "bvanhou@gmail.com",
+        },
+        companyId: company.id,
+        headers: {},
+      });
+
+    const res = await requestBillingStatus();
+    expect(res?.status ?? 200).toBe(200);
+    expect(res?.body).toMatchObject({
+      billingExempt: true,
+      subscriptionTier: "power",
+      companyBudgetMonthlyCents: 500,
+      aiMonthlyLimitUsd: 5,
+      trialEndsAt: null,
+      stripeStatus: null,
+    });
+    const updated = await harness.ctx.companies.get(company.id);
+    expect(updated?.budgetMonthlyCents).toBe(500);
+
+    // A second refresh (simulating a repeated GET /billing/status, the same
+    // shape of call that previously reset the budget five times in one day)
+    // must not erode the configured budget either.
+    const res2 = await requestBillingStatus();
+    expect(res2?.body).toMatchObject({
+      companyBudgetMonthlyCents: 500,
+      aiMonthlyLimitUsd: 5,
+    });
+    const updatedAgain = await harness.ctx.companies.get(company.id);
+    expect(updatedAgain?.budgetMonthlyCents).toBe(500);
+  });
+
+  it("defaults to unset/no-cap (not a hard $0 block) for a fresh exempt company with no configured budget", async () => {
+    process.env.PROXY_BILLING_EXEMPT_EMAILS = "bvanhou@gmail.com";
+    const harness = createTestHarness({ manifest });
+    await plugin.definition.setup(harness.ctx);
+
+    const { company } = await harness.ctx.companies.bootstrap({
+      name: "Fresh Exempt Co",
+      budgetMonthlyCents: 0,
+      ownerPrincipalId: "board-user-exempt-fresh",
+      actorUserId: "board-user-exempt-fresh",
     });
 
     const res = await plugin.definition.onApiRequest?.({
@@ -176,8 +241,8 @@ describe("billingExempt dogfood", () => {
       body: null,
       actor: {
         actorType: "user",
-        actorId: "board-user-exempt",
-        userId: "board-user-exempt",
+        actorId: "board-user-exempt-fresh",
+        userId: "board-user-exempt-fresh",
         agentId: null,
         runId: null,
         email: "bvanhou@gmail.com",
@@ -192,11 +257,7 @@ describe("billingExempt dogfood", () => {
       subscriptionTier: "power",
       companyBudgetMonthlyCents: 0,
       aiMonthlyLimitUsd: null,
-      trialEndsAt: null,
-      stripeStatus: null,
     });
-    const updated = await harness.ctx.companies.get(company.id);
-    expect(updated?.budgetMonthlyCents).toBe(0);
   });
 
   it("does not stamp exempt for non-allowlisted email", async () => {
@@ -282,6 +343,99 @@ describe("billingExempt dogfood", () => {
       billingExempt: true,
       url: null,
       tier: "power",
+    });
+  });
+});
+
+describe("applyTier", () => {
+  const noopIdentityMap: IdentityMapUpdater = async () => {};
+
+  it("keeps an exempt company's configured budget across repeated refreshes (e.g. stray Stripe webhooks)", async () => {
+    process.env.PROXY_BILLING_EXEMPT_EMAILS = "bvanhou@gmail.com";
+    const harness = createTestHarness({ manifest });
+    await plugin.definition.setup(harness.ctx);
+
+    const { company } = await harness.ctx.companies.bootstrap({
+      name: "Exempt Refresh Co",
+      budgetMonthlyCents: 500,
+      ownerPrincipalId: "board-user-refresh",
+      actorUserId: "board-user-refresh",
+    });
+
+    // Establish exempt state the same way handleBillingStatus does.
+    const initial = await plugin.definition.onApiRequest?.({
+      routeKey: "billing-status",
+      method: "GET",
+      path: "/billing/status",
+      params: {},
+      query: { companyId: company.id },
+      body: null,
+      actor: {
+        actorType: "user",
+        actorId: "board-user-refresh",
+        userId: "board-user-refresh",
+        agentId: null,
+        runId: null,
+        email: "bvanhou@gmail.com",
+      },
+      companyId: company.id,
+      headers: {},
+    });
+    expect(initial?.body).toMatchObject({ billingExempt: true, companyBudgetMonthlyCents: 500 });
+
+    // Simulate the harness re-running applyTier's already-exempt branch
+    // directly, the same path a stray/replayed Stripe webhook would hit.
+    for (let i = 0; i < 3; i++) {
+      const kept = await applyTier(
+        harness.ctx,
+        company.id,
+        "trial",
+        { status: "canceled" },
+        noopIdentityMap,
+      );
+      expect(kept.billingExempt).toBe(true);
+      expect(kept.subscriptionTier).toBe(EXEMPT_GATE_TIER);
+      const current = await harness.ctx.companies.get(company.id);
+      expect(current?.budgetMonthlyCents).toBe(500);
+    }
+  });
+
+  it("still applies TIER_BUDGETS for a non-exempt company (tier logic unaffected)", async () => {
+    const harness = createTestHarness({ manifest });
+    await plugin.definition.setup(harness.ctx);
+
+    const { company } = await harness.ctx.companies.bootstrap({
+      name: "Paid Tier Co",
+      budgetMonthlyCents: TIER_BUDGETS.trial.companyBudgetMonthlyCents,
+      ownerPrincipalId: "board-user-paid",
+      actorUserId: "board-user-paid",
+    });
+
+    const patches: Array<{
+      subscriptionTier: string;
+      companyBudgetMonthlyCents: number;
+      aiMonthlyLimitUsd: number | null;
+    }> = [];
+    const recordingIdentityMap: IdentityMapUpdater = async (_ctx, _companyId, patch) => {
+      patches.push(patch);
+    };
+
+    const next = await applyTier(
+      harness.ctx,
+      company.id,
+      "power",
+      { status: "active", subscriptionId: "sub_123", markTrialConsumed: true },
+      recordingIdentityMap,
+    );
+
+    expect(next.billingExempt).toBe(false);
+    expect(next.subscriptionTier).toBe("power");
+    const updated = await harness.ctx.companies.get(company.id);
+    expect(updated?.budgetMonthlyCents).toBe(TIER_BUDGETS.power.companyBudgetMonthlyCents);
+    expect(patches).toContainEqual({
+      subscriptionTier: "power",
+      companyBudgetMonthlyCents: TIER_BUDGETS.power.companyBudgetMonthlyCents,
+      aiMonthlyLimitUsd: TIER_BUDGETS.power.aiMonthlyLimitUsd,
     });
   });
 });

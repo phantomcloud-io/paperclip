@@ -12,6 +12,12 @@ vi.mock("../services/room-live-events.js", () => ({
   publishRoomLiveEvent: mockPublishRoomLiveEvent,
 }));
 
+vi.mock("../services/instance-settings.js", () => ({
+  instanceSettingsService: () => ({
+    getExperimental: async () => ({ enableCrossCompanyProjectRooms: false }),
+  }),
+}));
+
 vi.mock("../services/issues.js", () => ({
   issueService: () => ({
     create: mockIssueCreate,

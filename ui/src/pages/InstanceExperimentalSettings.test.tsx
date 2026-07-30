@@ -57,6 +57,7 @@ function defaultExperimentalSettings(): InstanceExperimentalSettingsPayload {
     enablePipelines: false,
     enableConferenceRoomChat: false,
     enableConferenceRoomMultiplayer: false,
+    enableCrossCompanyProjectRooms: false,
     enableIssuePlanDecompositions: false,
     enableExperimentalFileViewer: false,
     enableExternalObjects: false,
