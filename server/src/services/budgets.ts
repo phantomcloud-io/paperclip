@@ -24,8 +24,6 @@ import type {
 } from "@paperclipai/shared";
 import { notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
-import { isTrialActive, getRemainingTrialBalanceCents } from "./trial-balance.js";
-import { isPhantomPluginConfigured } from "./stream-via-phantom.js";
 
 type ScopeRecord = {
   companyId: string;
@@ -758,20 +756,11 @@ export function budgetService(db: Db, hooks: BudgetServiceHooks = {}) {
         };
       }
 
-      // Trial gate: only applies when Phantom plugin is configured AND trial is active.
-      // Instances without the plugin have zero trial behavior.
-      const trialActive = await isTrialActive(db, companyId);
-      if (trialActive && await isPhantomPluginConfigured(db)) {
-        const remaining = await getRemainingTrialBalanceCents(db, companyId);
-        if (remaining <= 0) {
-          return {
-            scopeType: "company" as const,
-            scopeId: companyId,
-            scopeName: company.name,
-            reason: "Trial balance exhausted. Please connect a model provider to continue.",
-          };
-        }
-      }
+      // Budget SoT (BENA-20): when the Phantom plugin is configured, Paperclip does
+      // NOT hard-stop on local TRIAL_BALANCE_CAP remaining. Cap seeds Phantom
+      // BudgetPolicy once; Phantom owns live allotment / enforcement thereafter.
+      // Instances without the plugin keep zero trial behavior (no local trial gate).
+      // WHY: dual hard-stop + remaining-overwrite made Phantom UI raises useless.
 
       const companyPolicy = await db
         .select()

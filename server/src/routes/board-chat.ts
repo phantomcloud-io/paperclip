@@ -22,8 +22,6 @@ import {
   PhantomTrialExhaustedError,
   PhantomCredentialMissingError,
 } from "../services/stream-via-phantom.js";
-import { syncTrialBudgetToPhantomFireAndForget } from "../services/phantom-trial-budget-sync.js";
-import { isTrialActive } from "../services/trial-balance.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
 
 /**
@@ -353,11 +351,8 @@ export function boardChatRoutes(
                 costCents,
                 occurredAt: new Date(),
               });
-              // Update Phantom trial balance after writing cost event (fire-and-forget).
-              const trialActive = await isTrialActive(db, companyId);
-              if (trialActive) {
-                syncTrialBudgetToPhantomFireAndForget(db, companyId);
-              }
+              // Do not push remaining trial balance to Phantom after spend —
+              // BudgetPolicy is seeded once at company create; Phantom owns live allotment.
             } catch (err) {
               console.error("[board/chat/stream] cost event write failed:", err instanceof Error ? err.message : String(err));
             }

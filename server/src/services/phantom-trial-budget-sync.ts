@@ -3,7 +3,7 @@ import { companies } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
-import { getRemainingTrialBalanceCents } from "./trial-balance.js";
+import { getTrialBalanceCapCents } from "./trial-balance.js";
 
 type PhantomPluginConfig = {
   phantomApiUrl?: string;
@@ -65,8 +65,11 @@ async function resolveCompanyName(db: Db, companyId: string): Promise<string | u
 }
 
 /**
- * Push remaining trial balance to Phantom. Fire-and-forget safe — errors are
- * logged but never thrown (callers must not block on this).
+ * Seed Phantom BudgetPolicy from TRIAL_BALANCE_CAP_CENTS (seed-only).
+ *
+ * WHY: Phantom owns live allotment after seed. Pushing cap−spend after every
+ * cost event overwrote operator raises in Phantom and dual-gated heartbeats.
+ * Call this at company creation (and explicit re-seed), not after each spend.
  */
 export async function syncTrialBudgetToPhantom(
   db: Db,
@@ -76,7 +79,7 @@ export async function syncTrialBudgetToPhantom(
   const config = await readPhantomPluginConfig(db);
   if (!isPhantomConfigReady(config)) return;
 
-  const remaining = await getRemainingTrialBalanceCents(db, companyId);
+  const seedUsd = getTrialBalanceCapCents() / 100;
   const tenantName = await resolveCompanyName(db, companyId);
   const baseUrl = config.phantomApiUrl.replace(/\/+$/, "");
   const token = await authenticateApplicationClient(config);
@@ -87,13 +90,13 @@ export async function syncTrialBudgetToPhantom(
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
       Accept: "application/json",
-      "X-Phantom-Source": "paperclip-trial-budget-sync",
+      "X-Phantom-Source": "paperclip-trial-budget-seed",
     },
     body: JSON.stringify({
       applicationId: config.applicationClientId,
       tenantId: companyId,
       tenantName,
-      aiMonthlyLimitUsd: remaining / 100,
+      aiMonthlyLimitUsd: seedUsd,
     }),
   });
   if (!resp.ok) {
@@ -103,7 +106,7 @@ export async function syncTrialBudgetToPhantom(
 
 /**
  * Fire-and-forget wrapper: logs errors, never throws.
- * Use after each trial cost event write and at company creation.
+ * Intended for company-creation seed only — not per-cost remaining sync.
  */
 export function syncTrialBudgetToPhantomFireAndForget(
   db: Db,
@@ -111,6 +114,6 @@ export function syncTrialBudgetToPhantomFireAndForget(
   fetchImpl?: typeof fetch,
 ): void {
   syncTrialBudgetToPhantom(db, companyId, fetchImpl).catch((err) => {
-    console.error("[phantom-trial-budget-sync] sync failed:", err instanceof Error ? err.message : String(err));
+    console.error("[phantom-trial-budget-sync] seed failed:", err instanceof Error ? err.message : String(err));
   });
 }
