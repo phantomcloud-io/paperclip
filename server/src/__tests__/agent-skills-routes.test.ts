@@ -1,6 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getTableName } from "drizzle-orm";
 
 const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -146,16 +147,51 @@ function registerModuleMocks() {
   }));
 }
 
-function createDb(requireBoardApprovalForNewAgents = false) {
+// Minimal thenable that also supports the chained `.orderBy().limit()` shape
+// used by findFacilitatorAgent, while still being directly awaitable/`.then`-able
+// the way the plain company lookup query is used.
+function queryChain<T>(rows: T[]) {
+  const chain = Promise.resolve(rows) as Promise<T[]> & {
+    orderBy: () => typeof chain;
+    limit: () => typeof chain;
+  };
+  chain.orderBy = () => chain;
+  chain.limit = () => chain;
+  return chain;
+}
+
+function createDb(
+  requireBoardApprovalForNewAgents = false,
+  opts: { facilitatorAgentId?: string | null } = {},
+) {
   return {
     select: vi.fn(() => ({
-      from: vi.fn(() => ({
-        where: vi.fn(async () => [
-          {
-            id: "company-1",
-            requireBoardApprovalForNewAgents,
-          },
-        ]),
+      from: vi.fn((table: unknown) => ({
+        where: vi.fn(() => {
+          // Dispatch on the drizzle table's registered name rather than object
+          // identity: vi.resetModules() between tests can give the route
+          // handler (loaded via vi.importActual) a distinct "@paperclipai/db"
+          // module instance than the one statically imported here, so `agents`
+          // and `companies` object references won't be === across that boundary.
+          // getTableName reads a Symbol.for-based (globally shared) registry key,
+          // so it stays reliable across separate module instances.
+          const tableName = getTableName(table as Parameters<typeof getTableName>[0]);
+          if (tableName === "agents") {
+            const rows = opts.facilitatorAgentId
+              ? [{ id: opts.facilitatorAgentId, companyId: "company-1", role: "ceo" }]
+              : [];
+            return queryChain(rows);
+          }
+          if (tableName === "companies") {
+            return queryChain([
+              {
+                id: "company-1",
+                requireBoardApprovalForNewAgents,
+              },
+            ]);
+          }
+          return queryChain([]);
+        }),
       })),
     })),
   };
@@ -870,5 +906,88 @@ describe.sequential("agent skill routes", () => {
     expect(res.body.error).toContain("New agents must use instructionsBundle/AGENTS.md");
     expect(mockAgentService.create).not.toHaveBeenCalled();
     expect(mockAgentInstructionsService.materializeManagedBundle).not.toHaveBeenCalled();
+  });
+
+  describe("defaults reportsTo to the company's Proxy facilitator", () => {
+    const facilitatorAgentId = "55555555-5555-4555-8555-555555555555";
+    const otherAgentId = "66666666-6666-4666-8666-666666666666";
+
+    it("defaults reportsTo to the facilitator when the request omits it", async () => {
+      const db = createDb(false, { facilitatorAgentId });
+
+      const res = await request(await createApp(db))
+        .post("/api/companies/company-1/agent-hires")
+        .send({
+          name: "QA Agent",
+          role: "engineer",
+          adapterType: "claude_local",
+          adapterConfig: {},
+        });
+
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(mockAgentService.create).toHaveBeenCalledWith(
+        "company-1",
+        expect.objectContaining({ reportsTo: facilitatorAgentId }),
+      );
+    });
+
+    it("preserves an explicit reportsTo: null as a deliberate no-manager choice", async () => {
+      const db = createDb(false, { facilitatorAgentId });
+
+      const res = await request(await createApp(db))
+        .post("/api/companies/company-1/agent-hires")
+        .send({
+          name: "QA Agent",
+          role: "engineer",
+          adapterType: "claude_local",
+          adapterConfig: {},
+          reportsTo: null,
+        });
+
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(mockAgentService.create).toHaveBeenCalledWith(
+        "company-1",
+        expect.objectContaining({ reportsTo: null }),
+      );
+    });
+
+    it("preserves an explicit reportsTo pointing at another agent", async () => {
+      const db = createDb(false, { facilitatorAgentId });
+
+      const res = await request(await createApp(db))
+        .post("/api/companies/company-1/agent-hires")
+        .send({
+          name: "QA Agent",
+          role: "engineer",
+          adapterType: "claude_local",
+          adapterConfig: {},
+          reportsTo: otherAgentId,
+        });
+
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(mockAgentService.create).toHaveBeenCalledWith(
+        "company-1",
+        expect.objectContaining({ reportsTo: otherAgentId }),
+      );
+    });
+
+    it("does not force a newly hired ceo-role agent's reportsTo onto the existing facilitator", async () => {
+      const db = createDb(false, { facilitatorAgentId });
+
+      const res = await request(await createApp(db))
+        .post("/api/companies/company-1/agent-hires")
+        .send({
+          name: "Second CEO",
+          role: "ceo",
+          adapterType: "claude_local",
+          adapterConfig: {},
+        });
+
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      const createInput = mockAgentService.create.mock.calls.at(-1)?.[1] as
+        | { reportsTo?: string | null }
+        | undefined;
+      expect(createInput?.reportsTo).toBeUndefined();
+    });
   });
 });

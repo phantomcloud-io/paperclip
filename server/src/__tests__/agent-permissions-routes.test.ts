@@ -1,5 +1,6 @@
 import express from "express";
 import request from "supertest";
+import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_OPENCODE_LOCAL_MODEL } from "@paperclipai/adapter-opencode-local";
 import { LOW_TRUST_REVIEW_PRESET } from "@paperclipai/shared";
@@ -209,21 +210,38 @@ function registerModuleMocks() {
   }));
 }
 
+function queryChain<T>(rows: T[]) {
+  const chain = Promise.resolve(rows) as Promise<T[]> & {
+    orderBy: () => typeof chain;
+    limit: () => typeof chain;
+  };
+  chain.orderBy = () => chain;
+  chain.limit = () => chain;
+  return chain;
+}
+
 function createDbStub(options: { requireBoardApprovalForNewAgents?: boolean } = {}) {
+  // Hire paths call findFacilitatorAgent (agents table + orderBy/limit) before the
+  // companies lookup; dispatch by drizzle table name and support both shapes.
   return {
-    select: vi.fn().mockReturnValue({
-      from: vi.fn().mockReturnValue({
-        where: vi.fn().mockReturnValue({
-          then: vi.fn((resolve) =>
-            Promise.resolve(resolve([{
+    select: vi.fn(() => ({
+      from: vi.fn((table: unknown) => ({
+        where: vi.fn(() => {
+          const tableName = getTableName(table as Parameters<typeof getTableName>[0]);
+          if (tableName === "agents") {
+            return queryChain([]);
+          }
+          if (tableName === "companies") {
+            return queryChain([{
               id: companyId,
-              name: "Paperclip",
+              name: "Acme",
               requireBoardApprovalForNewAgents: options.requireBoardApprovalForNewAgents ?? false,
-            }])),
-          ),
+            }]);
+          }
+          return queryChain([]);
         }),
-      }),
-    }),
+      })),
+    })),
   };
 }
 

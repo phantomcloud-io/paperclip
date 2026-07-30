@@ -33,7 +33,7 @@ function isPersonalProjectName(name: string): boolean {
   return name.trim().toLowerCase() === DEFAULT_PERSONAL_PROJECT_NAME.toLowerCase();
 }
 
-async function findFacilitatorAgent(db: Db, companyId: string) {
+export async function findFacilitatorAgent(db: Db, companyId: string) {
   return db
     .select()
     .from(agents)
