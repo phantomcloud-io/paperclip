@@ -588,7 +588,12 @@ describeEmbeddedPostgres("paperclipai company import/export e2e", () => {
     expect(new Set(twiceImportedAgents.map((agent) => agent.name)).size).toBe(
       twiceImportedAgents.length,
     );
-    expect(twiceImportedProjects).toHaveLength(2);
+    // Day-0 seeds Personal on company create; export also includes Personal + the
+    // hired source project. Rename re-import adds collision copies → ≥2 projects.
+    expect(twiceImportedProjects.length).toBeGreaterThanOrEqual(2);
+    expect(twiceImportedProjects.map((project) => project.name)).toEqual(
+      expect.arrayContaining([sourceProject.name, "Personal"]),
+    );
     expect(twiceImportedMatchingIssues).toHaveLength(2);
     expect(new Set(twiceImportedMatchingIssues.map((issue) => issue.identifier)).size).toBe(2);
 

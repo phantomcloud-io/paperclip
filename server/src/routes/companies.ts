@@ -18,6 +18,7 @@ import {
   updateCompanySchema,
 } from "@paperclipai/shared";
 import { badRequest, forbidden } from "../errors.js";
+import { ensureCompanyDay0Defaults } from "../services/company-day0-defaults.js";
 import { validate } from "../middleware/validate.js";
 import {
   accessService,
@@ -393,6 +394,12 @@ export function companyRoutes(db: Db, storage?: StorageService) {
       userId: ownerPrincipalId,
       invitedByUserId: req.actor.userId ?? null,
       membershipRole: "owner",
+    });
+    await ensureCompanyDay0Defaults(db, {
+      companyId: company.id,
+      ownerUserId: ownerPrincipalId,
+      actorUserId: req.actor.userId ?? ownerPrincipalId,
+      source: "companies.create",
     });
     await logActivity(db, {
       companyId: company.id,

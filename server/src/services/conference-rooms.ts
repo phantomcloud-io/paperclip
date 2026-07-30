@@ -2468,7 +2468,13 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       const existing = await db
         .select()
         .from(rooms)
-        .where(and(eq(rooms.companyId, companyId), eq(rooms.status, "active")))
+        .where(
+          and(
+            eq(rooms.companyId, companyId),
+            eq(rooms.status, "active"),
+            isNull(rooms.projectId),
+          ),
+        )
         .orderBy(asc(rooms.createdAt));
 
       const room =
@@ -2487,6 +2493,32 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         options,
       );
       return room;
+    },
+
+    /**
+     * Ensure the company-default room (title Proxy) exists with a Proxy facilitator seated.
+     * Does not require a human member — used by day-0 bootstrap / backfill.
+     */
+    ensureDefaultRoomAndFacilitator: async (
+      companyId: string,
+      actor: ActorContext = SYSTEM_ROOM_ACTOR,
+    ) => {
+      const existing = await db
+        .select()
+        .from(rooms)
+        .where(
+          and(
+            eq(rooms.companyId, companyId),
+            eq(rooms.status, "active"),
+            isNull(rooms.projectId),
+          ),
+        )
+        .orderBy(asc(rooms.createdAt));
+
+      const room =
+        existing[0] ?? (await thisCreateDefaultRoom(companyId, actor));
+      await ensureCeoParticipant(room, actor);
+      return await getRoomOrThrow(room.id);
     },
 
     ensureProjectRoom,

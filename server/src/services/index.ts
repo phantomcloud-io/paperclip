@@ -122,6 +122,14 @@ export {
   conferenceRoomService,
   type ProjectRoomBackfillStats,
 } from "./conference-rooms.js";
+export {
+  backfillCompanyDay0Defaults,
+  ensureCompanyDay0Defaults,
+  DEFAULT_FACILITATOR_AGENT_NAME,
+  DEFAULT_PERSONAL_PROJECT_NAME,
+  type CompanyDay0BackfillStats,
+  type CompanyDay0EnsureResult,
+} from "./company-day0-defaults.js";
 export { companyIntegrationService } from "./company-integrations.js";
 export { modelProviderService } from "./model-providers.js";
 export type { CompanyIntegrationActor } from "./company-integrations.js";

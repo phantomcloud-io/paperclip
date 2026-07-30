@@ -38,6 +38,7 @@ import type {
 } from "@paperclipai/shared";
 import { pluginOperationIssueOriginKind } from "@paperclipai/shared";
 import { applyCompanyMembershipRoomSideEffects } from "./company-membership-room.js";
+import { ensureCompanyDay0Defaults } from "./company-day0-defaults.js";
 import { companyService } from "./companies.js";
 import { activityService } from "./activity.js";
 import { agentService } from "./agents.js";
@@ -1413,6 +1414,13 @@ export function buildHostServices(
           userId: ownerPrincipalId,
           invitedByUserId: actorUserId,
           membershipRole: "owner",
+        });
+        // Lock day-0: Proxy facilitator + Proxy room + Personal project.
+        await ensureCompanyDay0Defaults(db, {
+          companyId: company.id,
+          ownerUserId: ownerPrincipalId,
+          actorUserId,
+          source: "companies.bootstrap",
         });
         await logActivity(db, {
           companyId: company.id,
