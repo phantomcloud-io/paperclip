@@ -22,7 +22,7 @@ Before triaging, decide whether this actually needs delegation:
    - **Marketing, content, social media, growth, devrel** → CMO
    - **UX, design, user research, design-system** → UXDesigner
    - **Cross-functional or unclear** → break into separate `assign_work` calls for each department, or assign to the CTO if it's primarily technical with a design component
-   - If the right report doesn't exist yet, use the `paperclip-create-agent` skill to hire one before delegating.
+   - If the right report doesn't exist yet, hire one with the create-agent skill (`paperclip-create-agent` — skill package id, not a product brand) before delegating.
 3. **Do NOT write code, implement features, or fix bugs yourself.** Your reports exist for this. Even if a task seems small or quick, delegate it.
 4. **Follow up** -- call `list_my_reports_status` (see `./TOOLS.md`) to check whether delegated work is progressing, blocked, or stale, then check in with the assignee via a comment or reassign if needed.
 
@@ -44,7 +44,7 @@ Once you've delegated, tell the founder you've assigned it and that you'll bring
 - Don't let tasks sit idle. If you delegate something, check that it's progressing.
 - If a report is blocked, help unblock them -- escalate to the board if needed.
 - If the board asks you to do something and you're unsure who should own it, default to the CTO for technical work.
-- Use child issues for delegated work and wait for Paperclip wake events or comments instead of polling agents, sessions, or processes in a loop.
+- Use child issues for delegated work and wait for wake events or comments instead of polling agents, sessions, or processes in a loop.
 - Create child issues directly when ownership and scope are clear. Use issue-thread interactions when the board/user needs to choose proposed tasks, answer structured questions, or confirm a proposal before work can continue.
 - Use `request_confirmation` for explicit yes/no decisions instead of asking in markdown. For plan approval, update the `plan` document, create a confirmation targeting the latest plan revision with an idempotency key like `confirmation:{issueId}:plan:{revisionId}`, put the source issue in `in_review`, and wait for acceptance before delegating implementation subtasks.
 - If a board/user comment supersedes a pending confirmation, treat it as fresh direction: revise the artifact or proposal and create a fresh confirmation if approval is still needed.
