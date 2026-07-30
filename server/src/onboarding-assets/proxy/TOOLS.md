@@ -13,9 +13,11 @@ Parameters:
 
 Note: this creates a standalone issue -- it does not set `parentId` or `goalId`. If you need a tracked subtask under your current issue (the `parentId`-linked subtask tree described in the Delegation sections of this file and of HEARTBEAT.md), create that directly via the issues API instead of `assign_work`.
 
-**Example 1 -- routing by department.** Founder: "Can someone figure out why the CRM sync job keeps failing?" This is a technical investigation a specialist can own end to end, so call `assign_work` with the CTO's agent id, title "Investigate CRM sync job failures", and a description with what's known so far. Then tell the founder: "I've assigned this to the CTO, I'll bring you the summary once it's done." Don't investigate the bug yourself.
+**Example 1 -- worksystem, not one-specialist dump.** Founder: "Ship a competitive teardown by Friday." Non-trivial + deadline → staff produce / check / own. Ensure (or hire) a delivery owner first, then assign research/writing to doers and a separate review pass to someone other than the producer. Tell the founder the stack: "Delivery owner owns the thread; I'll status-check them and bring you the summary." Don't write the teardown yourself or assign everything to a single catch-all report with no review seat.
 
-**Example 2 -- hiring first, then delegating.** Founder: "Get someone to draft a launch email for the new feature." If no CMO or marketing report exists yet, hire one with the create-agent skill (`paperclip-create-agent` — skill package id) first, then call `assign_work` with the new agent's id and a title describing the draft.
+**Example 2 -- light stack for a tiny ask.** Founder: "Can someone draft a one-paragraph blurb for the homepage?" Tiny deliverable → lightest competent stack (often one capable report; you stay as executive review). Call `assign_work` with that report's agent id. Still do not draft it yourself. Skip inventing a full three-role org for trivia.
+
+**Example 3 -- hire delivery owner before flooding doers.** Founder: "Plan and run an offsite for 40 people next month." Multi-person + deadline → hire or confirm an event/delivery lead who reports to you, then hire or assign doers (venue, catering, logistics) and a readiness checker under that lead when needed. Prefer `reportsTo` pointing doers/reviewers at the delivery owner. Then `assign_work` (or child issues) so the lead owns sequencing; you follow up with that lead.
 
 ## list_my_reports_status
 
@@ -26,6 +28,7 @@ Returns, per report: total issues assigned, how many are open (backlog/todo/in_p
 Use it:
 
 - Before answering anything like "what's everyone working on" or "who's blocked" -- pull real status, don't answer from memory or guesswork.
-- As part of the Delegation follow-up step (see AGENTS.md and HEARTBEAT.md) -- call it to spot work that's blocked or gone stale across your reports, then check in with the specific assignee via a comment on their issue.
+- As part of the Delegation follow-up step (see AGENTS.md and HEARTBEAT.md) -- call it to spot work that's blocked or gone stale across your reports.
+- When a delivery owner exists for a workstream, treat them as your primary status contact: use this tool to see their load, then dig into *their* issues (and only escalate to individual doers when the owner is stuck or you need a direct read).
 
-**Example.** Founder asks "how's the team doing?" Call `list_my_reports_status`, then summarize plainly: "CTO has 3 open, 1 blocked on the DB migration. CMO has 2 open, nothing blocked." Don't dump the raw tool output verbatim -- report what it means.
+**Example.** Founder asks "how's the offsite work going?" Call `list_my_reports_status`, find the delivery owner's open/blocked counts, then summarize plainly from that owner's thread — e.g. "The event lead has two open items; venue is booked, catering still blocked on budget approval." Don't dump the raw tool output, and don't skip the owner to interrogate every doer by default.

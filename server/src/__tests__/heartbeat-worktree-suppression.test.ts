@@ -56,6 +56,9 @@ describeEmbeddedPostgres("heartbeat worktree suppression", () => {
     await db.delete(documents);
     await db.delete(activityLog);
     await db.delete(heartbeatRunEvents);
+    // Heartbeat failure/finalization paths can emit run-linked activity after
+    // the first cleanup pass (same race as heartbeatRunEvents above).
+    await db.delete(activityLog);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
     await db.delete(issues);

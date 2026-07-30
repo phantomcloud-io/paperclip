@@ -19,6 +19,6 @@ describe("loadDefaultAgentInstructionsBundle", () => {
     const bundle = await loadDefaultAgentInstructionsBundle("proxy");
 
     expect(Object.keys(bundle).sort()).toEqual(["AGENTS.md", "HEARTBEAT.md", "SOUL.md", "TOOLS.md"]);
-    expect(bundle["SOUL.md"]).toContain("You are Proxy, the founder's coordinator");
+    expect(bundle["SOUL.md"]).toContain("You are Proxy, the founder's org designer and executive coordinator");
   });
 });
