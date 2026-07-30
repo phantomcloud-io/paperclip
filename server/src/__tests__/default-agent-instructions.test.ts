@@ -1,0 +1,24 @@
+import { describe, expect, it } from "vitest";
+import {
+  loadDefaultAgentInstructionsBundle,
+  resolveDefaultAgentInstructionsBundleRole,
+} from "../services/default-agent-instructions.js";
+
+describe("resolveDefaultAgentInstructionsBundleRole", () => {
+  it("resolves the ceo db role to the proxy bundle", () => {
+    expect(resolveDefaultAgentInstructionsBundleRole("ceo")).toBe("proxy");
+  });
+
+  it("resolves any other role to the default bundle", () => {
+    expect(resolveDefaultAgentInstructionsBundleRole("cto")).toBe("default");
+  });
+});
+
+describe("loadDefaultAgentInstructionsBundle", () => {
+  it("loads all 4 files for the proxy bundle, with the Proxy persona in SOUL.md", async () => {
+    const bundle = await loadDefaultAgentInstructionsBundle("proxy");
+
+    expect(Object.keys(bundle).sort()).toEqual(["AGENTS.md", "HEARTBEAT.md", "SOUL.md", "TOOLS.md"]);
+    expect(bundle["SOUL.md"]).toContain("You are Proxy, the founder's coordinator");
+  });
+});
