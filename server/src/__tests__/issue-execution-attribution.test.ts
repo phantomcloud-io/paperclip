@@ -98,7 +98,10 @@ describeEmbeddedPostgres("Shared Projects Phase 2 — issue execution attributio
         status: "todo",
         priority: "medium",
       }),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({
+      status: 403,
+      message: expect.stringMatching(/revoked|No active project grant/i),
+    });
   });
 
   it("lists all project issues for grant holders and project owners", async () => {

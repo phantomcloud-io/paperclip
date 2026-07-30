@@ -562,6 +562,8 @@ function paperclipIssue(overrides: Partial<Issue> = {}): Issue {
   return {
     id: "66666666-6666-4666-8666-666666666666",
     companyId: COMPANY_ID,
+    createdByCompanyId: COMPANY_ID,
+    executionCompanyId: COMPANY_ID,
     projectId: null,
     projectWorkspaceId: null,
     goalId: null,

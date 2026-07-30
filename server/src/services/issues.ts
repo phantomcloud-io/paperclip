@@ -420,10 +420,33 @@ function withIssueAttribution<T extends {
   };
 }
 
+const REVOKED_GRANT_NEW_WORK_MESSAGE =
+  "Project access was revoked; new creates and assigns on this project are blocked";
+
+async function hasActiveProjectCompanyGrant(
+  dbOrTx: Pick<Db, "select">,
+  companyId: string,
+  projectId: string,
+): Promise<boolean> {
+  const grant = await dbOrTx
+    .select({ id: projectCompanyGrants.id })
+    .from(projectCompanyGrants)
+    .where(
+      and(
+        eq(projectCompanyGrants.projectId, projectId),
+        eq(projectCompanyGrants.grantedToCompanyId, companyId),
+        eq(projectCompanyGrants.status, "active"),
+      ),
+    )
+    .then((rows) => rows[0] ?? null);
+  return Boolean(grant);
+}
+
 /**
- * Shared Projects Phase 2: actor company may attach an issue to a project only
- * when it owns the project or holds an active project-company grant. Never
- * rewrite execution onto projects.companyId.
+ * Shared Projects Phase 2/3: actor company may attach an issue to a project only
+ * when it owns the project or holds an active project-company grant. Revoke/leave
+ * flips grant status first — this check is the atomic block on new provisioning.
+ * Never rewrite execution onto projects.companyId.
  */
 async function assertCanProvisionOnProject(
   dbOrTx: Pick<Db, "select">,
@@ -440,19 +463,51 @@ async function assertCanProvisionOnProject(
     throw notFound("Project not found");
   }
   if (project.companyId === companyId) return;
-  const grant = await dbOrTx
-    .select({ id: projectCompanyGrants.id })
-    .from(projectCompanyGrants)
-    .where(
-      and(
-        eq(projectCompanyGrants.projectId, projectId),
-        eq(projectCompanyGrants.grantedToCompanyId, companyId),
-        eq(projectCompanyGrants.status, "active"),
-      ),
-    )
+  if (!(await hasActiveProjectCompanyGrant(dbOrTx, companyId, projectId))) {
+    throw forbidden(REVOKED_GRANT_NEW_WORK_MESSAGE);
+  }
+}
+
+/**
+ * Lean revoke policy (WP4): after grant revoke/leave, block all new creates/assigns
+ * and starting work on that project. Issues already `in_progress` for the revoked
+ * company may finish (status/completion updates; same-agent checkout continuation).
+ */
+async function assertSharedProjectMutationAllowed(
+  dbOrTx: Pick<Db, "select">,
+  companyId: string,
+  issue: { projectId: string | null; status: string },
+  mutation: {
+    isNewAssign: boolean;
+    isStartingWork: boolean;
+    changingProjectId: boolean;
+    nextProjectId?: string | null;
+  },
+) {
+  const projectId = mutation.changingProjectId
+    ? (mutation.nextProjectId ?? null)
+    : issue.projectId;
+  if (!projectId) return;
+
+  const project = await dbOrTx
+    .select({ id: projects.id, companyId: projects.companyId })
+    .from(projects)
+    .where(eq(projects.id, projectId))
     .then((rows) => rows[0] ?? null);
-  if (!grant) {
-    throw forbidden("No active project grant for this company on the target project");
+  if (!project) {
+    throw notFound("Project not found");
+  }
+  if (project.companyId === companyId) return;
+  if (await hasActiveProjectCompanyGrant(dbOrTx, companyId, projectId)) return;
+
+  const alreadyInFlight = issue.status === "in_progress";
+  if (mutation.isNewAssign || mutation.isStartingWork || mutation.changingProjectId) {
+    throw forbidden(REVOKED_GRANT_NEW_WORK_MESSAGE);
+  }
+  if (!alreadyInFlight) {
+    // Non-in-flight issues on a foreign project without an active grant: allow
+    // benign completion/cancel edits, but not new work (covered above).
+    return;
   }
 }
 
@@ -6334,6 +6389,24 @@ export function issueService(db: Db) {
         }
       }
 
+      const isNewAssign =
+        (issueData.assigneeAgentId !== undefined &&
+          issueData.assigneeAgentId !== existing.assigneeAgentId) ||
+        (issueData.assigneeUserId !== undefined &&
+          issueData.assigneeUserId !== existing.assigneeUserId);
+      const isStartingWork =
+        Boolean(issueData.status) &&
+        issueData.status === "in_progress" &&
+        existing.status !== "in_progress";
+      const changingProjectId =
+        issueData.projectId !== undefined && issueData.projectId !== existing.projectId;
+      await assertSharedProjectMutationAllowed(dbOrTx, existing.companyId, existing, {
+        isNewAssign,
+        isStartingWork,
+        changingProjectId,
+        nextProjectId: nextProjectId,
+      });
+
       applyStatusSideEffects(issueData.status, patch);
       if (issueData.status && issueData.status !== "done") {
         patch.completedAt = null;
@@ -6521,13 +6594,29 @@ export function issueService(db: Db) {
       }),
 
     checkout: async (id: string, agentId: string, expectedStatuses: string[], checkoutRunId: string | null) => {
-      const issueCompany = await db
-        .select({ companyId: issues.companyId })
+      const issueRow = await db
+        .select({
+          companyId: issues.companyId,
+          projectId: issues.projectId,
+          status: issues.status,
+          assigneeAgentId: issues.assigneeAgentId,
+        })
         .from(issues)
         .where(eq(issues.id, id))
         .then((rows) => rows[0] ?? null);
-      if (!issueCompany) throw notFound("Issue not found");
+      if (!issueRow) throw notFound("Issue not found");
+      const issueCompany = issueRow;
       await assertAssignableAgent(db, issueCompany.companyId, agentId, { kind: "work" });
+
+      // WP4 lean revoke: checkout that starts/assigns work needs an active grant.
+      // Same-agent continuation on an already in_progress issue may finish.
+      const isContinuation =
+        issueRow.status === "in_progress" && issueRow.assigneeAgentId === agentId;
+      await assertSharedProjectMutationAllowed(db, issueCompany.companyId, issueRow, {
+        isNewAssign: !isContinuation && issueRow.assigneeAgentId !== agentId,
+        isStartingWork: !isContinuation && issueRow.status !== "in_progress",
+        changingProjectId: false,
+      });
 
       const now = new Date();
       const activePauseHold = await treeControlSvc.getActivePauseHoldGate(issueCompany.companyId, id);
