@@ -227,16 +227,19 @@ async function resolveBoardActorForRoom(
       throw forbidden("User does not have access to this project room");
     }
 
-    const memberships =
-      req.actor.type === "board" ? (req.actor.memberships ?? []) : null;
-    const membership = memberships?.find((item) => item.companyId === grant.grantedToCompanyId) ?? null;
-
+    // membershipRole must stay null here, always. This actor represents a
+    // cross-company project-grant holder, not a real member of room.companyId
+    // -- their role in grant.grantedToCompanyId (their own company) has no
+    // bearing on room.companyId and must never reach isOwnerOrAdmin(), which
+    // gates room settings/invite/remove/approval writes. postMessage doesn't
+    // need membershipRole: it authorizes via hasGrantProjectRoomAccess, which
+    // re-derives the grant from the DB independently.
     return {
       actorType: "user" as const,
       actorId: userId,
       userId,
       agentId: null,
-      membershipRole: membership?.membershipRole ?? null,
+      membershipRole: null,
       isLocalImplicit: req.actor.type === "board" && req.actor.source === "local_implicit",
     };
   }

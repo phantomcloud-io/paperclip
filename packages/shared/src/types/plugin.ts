@@ -507,7 +507,15 @@ export interface PluginDatabaseDeclaration {
 export type PluginApiRouteCompanyResolution =
   | { from: "body"; key: string }
   | { from: "query"; key: string }
-  | { from: "issue"; param: string };
+  | { from: "issue"; param: string }
+  /**
+   * Resolves companyId from the resource's own owning row, not a
+   * client-supplied value -- required whenever a route param references a
+   * cross-company-guessable id (a browser session UUID) so a caller can't
+   * pass a companyId they legitimately belong to alongside a resource id
+   * that belongs to someone else's company.
+   */
+  | { from: "browserSession"; param: string };
 
 export interface PluginApiRouteDeclaration {
   /** Stable plugin-defined route key passed to the worker. */

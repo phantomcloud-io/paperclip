@@ -186,7 +186,11 @@ const manifest: PaperclipPluginManifestV1 = {
       path: "/browser-sessions/:sessionId/viewer",
       auth: "proxy",
       capability: "api.routes.register",
-      companyResolution: { from: "body", key: "companyId" },
+      // Must resolve from the session's own row, not a client-supplied
+      // companyId -- otherwise a caller can pass a companyId they legitimately
+      // belong to alongside a sessionId belonging to a different company and
+      // mint a viewer token for someone else's live browser session.
+      companyResolution: { from: "browserSession", param: "sessionId" },
     },
     {
       routeKey: "billing-status",

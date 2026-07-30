@@ -606,6 +606,7 @@ export const pluginApiRouteDeclarationSchema = z.object({
     z.object({ from: z.literal("body"), key: z.string().min(1) }),
     z.object({ from: z.literal("query"), key: z.string().min(1) }),
     z.object({ from: z.literal("issue"), param: z.string().min(1) }),
+    z.object({ from: z.literal("browserSession"), param: z.string().min(1) }),
   ]).optional(),
 });
 

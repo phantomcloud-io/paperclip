@@ -350,7 +350,18 @@ const plugin = definePlugin({
 
         const map = await readIdentityMap(ctx);
         const existing = map[subjectId];
+        // subjectId is client-supplied and not otherwise authenticated. This
+        // used to return `existing` (companyId/principalId/budget included)
+        // to *any* caller who supplied a matching subjectId, with no check
+        // that the caller is the real user it was bootstrapped for -- one
+        // board user could read another user's companyId/principalId by
+        // reusing or guessing their subjectId. Only take the cached fast
+        // path when the authenticated caller is who it was created for;
+        // otherwise refuse rather than leak or silently rebind it.
         if (existing) {
+          if (existing.principalId !== userId) {
+            return { status: 403, body: { error: "This identity is already bound to a different account" } };
+          }
           return {
             body: {
               ...existing,

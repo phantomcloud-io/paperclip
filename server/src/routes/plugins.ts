@@ -56,6 +56,7 @@ import {
 import { logActivity } from "../services/activity-log.js";
 import { publishGlobalLiveEvent } from "../services/live-events.js";
 import { issueService } from "../services/issues.js";
+import { browserSessionService } from "../services/browser-sessions.js";
 import type { PluginJobScheduler } from "../services/plugin-job-scheduler.js";
 import type { PluginJobStore } from "../services/plugin-job-store.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
@@ -516,6 +517,7 @@ export function pluginRoutes(
     workerManager: bridgeDeps?.workerManager ?? webhookDeps?.workerManager,
   });
   const issuesSvc = issueService(db);
+  const browserSessionsSvc = browserSessionService(db);
 
   function matchScopedApiRoute(route: PluginApiRouteDeclaration, method: string, requestPath: string) {
     if (route.method !== method) return null;
@@ -600,6 +602,17 @@ export function pluginRoutes(
     if (resolution.from === "query") {
       const value = req.query[resolution.key ?? ""];
       return typeof value === "string" ? value : null;
+    }
+
+    if (resolution.from === "browserSession") {
+      const sessionId = params[resolution.param ?? ""];
+      if (!sessionId) return null;
+      try {
+        const session = await browserSessionsSvc.getOrThrow(sessionId);
+        return session.companyId;
+      } catch {
+        return null;
+      }
     }
 
     const issueId = params[resolution.param ?? ""];
