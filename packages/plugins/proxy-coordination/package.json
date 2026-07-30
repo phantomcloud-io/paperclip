@@ -1,0 +1,38 @@
+{
+  "name": "@paperclipai/plugin-proxy-coordination",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Delegation and reporting tools for the Proxy coordinator agent",
+  "scripts": {
+    "build": "node ./esbuild.config.mjs",
+    "build:rollup": "rollup -c",
+    "dev": "node ./esbuild.config.mjs --watch",
+    "test": "vitest run --config ./vitest.config.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js"
+  },
+  "keywords": [
+    "paperclip",
+    "plugin",
+    "automation"
+  ],
+  "author": "Paperclip",
+  "license": "MIT",
+  "dependencies": {
+    "@paperclipai/plugin-sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@paperclipai/shared": "workspace:*",
+    "@rollup/plugin-node-resolve": "^16.0.1",
+    "@rollup/plugin-typescript": "^12.1.2",
+    "@types/node": "^24.6.0",
+    "esbuild": "^0.27.3",
+    "rollup": "^4.38.0",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
