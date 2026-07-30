@@ -202,6 +202,10 @@ async function resolveBoardActorForRoom(
     return resolveBoardActor(req, room.companyId);
   } catch (companyErr) {
     if (!room.projectId) throw companyErr;
+    // Gated: SHARED_PROJECTS.md's locked Phase 1 scope defers cross-company
+    // conference room access to a separate product decision.
+    const experimental = await instanceSettingsService(db).getExperimental();
+    if (experimental.enableCrossCompanyProjectRooms !== true) throw companyErr;
     const userId =
       req.actor.type === "board" && typeof req.actor.userId === "string"
         ? req.actor.userId

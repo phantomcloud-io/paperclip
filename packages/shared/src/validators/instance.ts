@@ -45,6 +45,16 @@ export const instanceExperimentalSettingsSchema = z.object({
   enablePipelines: z.boolean().default(false),
   enableConferenceRoomChat: z.boolean().default(false),
   enableConferenceRoomMultiplayer: z.boolean().default(false),
+  /**
+   * Gates the cross-company project-grant room bridge specifically (auto-
+   * creating a shared room on grant invite/accept, letting a grant holder
+   * post without company membership). Default OFF: SHARED_PROJECTS.md's
+   * locked Phase 1 scope explicitly defers "conference room / invite chat"
+   * to a separate product decision -- this shipped ahead of that decision
+   * via a PR-merge stream, independent of enableConferenceRoomMultiplayer
+   * (same-company multiplayer), and is gated back off pending that call.
+   */
+  enableCrossCompanyProjectRooms: z.boolean().default(false),
   enableTaskWatchdogs: z.boolean().default(false),
   enableIssuePlanDecompositions: z.boolean().default(false),
   enableExperimentalFileViewer: z.boolean().default(false),

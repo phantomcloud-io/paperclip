@@ -265,7 +265,7 @@ describe("conference room project grant bridge", () => {
     });
 
     const { conferenceRoomService } = await import("../services/conference-rooms.js");
-    const svc = conferenceRoomService(db as never);
+    const svc = conferenceRoomService(db as never, { isCrossCompanyProjectRoomsEnabled: async () => true });
 
     const room = await svc.ensureProjectRoom("project-1", {
       actorType: "user",
@@ -274,6 +274,7 @@ describe("conference room project grant bridge", () => {
       membershipRole: "owner",
       isLocalImplicit: false,
     });
+    if (!room) throw new Error("expected ensureProjectRoom to create a room");
 
     expect(room.kind).toBe("project_shared");
     expect(room.projectId).toBe("project-1");
@@ -332,7 +333,7 @@ describe("conference room project grant bridge", () => {
     });
 
     const { conferenceRoomService } = await import("../services/conference-rooms.js");
-    const svc = conferenceRoomService(db as never);
+    const svc = conferenceRoomService(db as never, { isCrossCompanyProjectRoomsEnabled: async () => true });
 
     const listed = await svc.listRooms("guest-co", {
       actorType: "user",
@@ -374,12 +375,13 @@ describe("conference room project grant bridge", () => {
     });
 
     const { backfillProjectRoomsFromGrants } = await import("../services/conference-rooms.js");
-    const stats = await backfillProjectRoomsFromGrants(db as never);
+    const isCrossCompanyProjectRoomsEnabled = async () => true;
+    const stats = await backfillProjectRoomsFromGrants(db as never, { isCrossCompanyProjectRoomsEnabled });
 
     expect(stats).toEqual({ projectsScanned: 1, roomsCreated: 1 });
     expect(db._tables.rooms.some((room) => room.projectId === "project-1")).toBe(true);
 
-    const second = await backfillProjectRoomsFromGrants(db as never);
+    const second = await backfillProjectRoomsFromGrants(db as never, { isCrossCompanyProjectRoomsEnabled });
     expect(second).toEqual({ projectsScanned: 1, roomsCreated: 0 });
   });
 });

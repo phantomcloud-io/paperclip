@@ -23,6 +23,7 @@ describe("instance settings service", () => {
       enableStreamlinedLeftNavigation: true,
       enableConferenceRoomChat: false,
       enableConferenceRoomMultiplayer: false,
+      enableCrossCompanyProjectRooms: false,
       enableExternalObjects: false,
       enablePipelines: false,
       enableIssuePlanDecompositions: true,

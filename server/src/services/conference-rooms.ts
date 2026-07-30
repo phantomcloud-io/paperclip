@@ -61,6 +61,7 @@ import {
   type RoomRecommendationRecord,
 } from "./conference-room-recommendations.js";
 import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
+import { instanceSettingsService } from "./instance-settings.js";
 import { projectService } from "./projects.js";
 import { publishRoomLiveEvent } from "./room-live-events.js";
 import { abortConferenceRoomStreams } from "./conference-room-stream-abort.js";
@@ -81,6 +82,8 @@ type ConferenceRoomWakeup = (
 
 type ConferenceRoomServiceDeps = {
   enqueueWakeup?: ConferenceRoomWakeup;
+  /** Injectable for tests; defaults to the real instance-settings-backed check. */
+  isCrossCompanyProjectRoomsEnabled?: () => Promise<boolean>;
 };
 
 /** Product-facing default room title (never "Conference Room" / CEO branding). */
@@ -318,17 +321,31 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .then((rows) => rows[0] ?? null);
   }
 
+  // SHARED_PROJECTS.md's locked Phase 1 scope explicitly defers "conference
+  // room / invite chat" to a separate product decision -- the cross-company
+  // room bridge below shipped ahead of that decision via a PR-merge stream.
+  // Gated back off pending an explicit call; flip via instance experimental
+  // settings (enableCrossCompanyProjectRooms), not a code change.
+  const crossCompanyProjectRoomsEnabled =
+    deps.isCrossCompanyProjectRoomsEnabled
+    ?? (async () => {
+      const experimental = await instanceSettingsService(db).getExperimental();
+      return experimental.enableCrossCompanyProjectRooms === true;
+    });
+
   async function hasGrantProjectRoomAccess(
     room: typeof rooms.$inferSelect,
     actor: ActorContext,
   ): Promise<boolean> {
     if (!room.projectId || !actor.userId) return false;
+    if (!(await crossCompanyProjectRoomsEnabled())) return false;
     const grant = await getActiveProjectGrantForUser(room.projectId, actor.userId);
     return grant != null;
   }
 
   async function listActiveGrantProjectIds(companyId: string, userId: string | null): Promise<string[]> {
     if (!userId) return [];
+    if (!(await crossCompanyProjectRoomsEnabled())) return [];
 
     const asGrantee = await db
       .select({ projectId: projectCompanyGrants.projectId })
@@ -364,6 +381,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
   }
 
   async function ensureProjectRoom(projectId: string, actor: ActorContext) {
+    if (!(await crossCompanyProjectRoomsEnabled())) return null;
     const project = await db
       .select()
       .from(projects)
@@ -1322,7 +1340,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       const grantProjectIds = await listActiveGrantProjectIds(companyId, actor.userId);
       const projectRooms: typeof existing = [];
       for (const projectId of grantProjectIds) {
-        projectRooms.push(await ensureProjectRoom(projectId, actor));
+        const projectRoom = await ensureProjectRoom(projectId, actor);
+        if (projectRoom) projectRooms.push(projectRoom);
       }
 
       const byId = new Map<string, (typeof existing)[number]>();
@@ -2694,8 +2713,20 @@ export type ProjectRoomBackfillStats = {
 };
 
 /** Ensure a grant-linked project room exists for every active project_company_grants row. */
-export async function backfillProjectRoomsFromGrants(db: Db): Promise<ProjectRoomBackfillStats> {
-  const svc = conferenceRoomService(db);
+export async function backfillProjectRoomsFromGrants(
+  db: Db,
+  opts: { isCrossCompanyProjectRoomsEnabled?: () => Promise<boolean> } = {},
+): Promise<ProjectRoomBackfillStats> {
+  const isEnabled =
+    opts.isCrossCompanyProjectRoomsEnabled
+    ?? (async () => {
+      const experimental = await instanceSettingsService(db).getExperimental();
+      return experimental.enableCrossCompanyProjectRooms === true;
+    });
+  if (!(await isEnabled())) {
+    return { projectsScanned: 0, roomsCreated: 0 };
+  }
+  const svc = conferenceRoomService(db, { isCrossCompanyProjectRoomsEnabled: isEnabled });
   const activeRows = await db
     .select({ projectId: projectCompanyGrants.projectId })
     .from(projectCompanyGrants)

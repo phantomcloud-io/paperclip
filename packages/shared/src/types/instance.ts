@@ -51,6 +51,7 @@ export interface InstanceExperimentalSettings {
   enablePipelines: boolean;
   enableConferenceRoomChat: boolean;
   enableConferenceRoomMultiplayer: boolean;
+  enableCrossCompanyProjectRooms: boolean;
   enableTaskWatchdogs: boolean;
   enableIssuePlanDecompositions: boolean;
   enableExperimentalFileViewer: boolean;
