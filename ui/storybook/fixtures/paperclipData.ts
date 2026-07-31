@@ -759,6 +759,8 @@ export function createIssue(overrides: Partial<Issue> = {}): Issue {
     createdAt: recent(90),
     updatedAt: recent(3),
     ...overrides,
+    createdByCompanyId: overrides.createdByCompanyId ?? "company-storybook",
+    executionCompanyId: overrides.executionCompanyId ?? "company-storybook",
     workMode: overrides.workMode ?? "standard",
   };
 }

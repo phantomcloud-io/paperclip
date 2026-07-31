@@ -203,6 +203,8 @@ function createIssue(overrides: Partial<Issue> = {}): Issue {
     lastActivityAt: null,
     isUnreadForMe: false,
     ...overrides,
+    createdByCompanyId: overrides.createdByCompanyId ?? "company-1",
+    executionCompanyId: overrides.executionCompanyId ?? "company-1",
     workMode: overrides.workMode ?? "standard",
   };
 }

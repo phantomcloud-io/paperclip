@@ -7,6 +7,8 @@ function makeIssue(id: string, parentId: string | null = null): Issue {
     id,
     identifier: id.toUpperCase(),
     companyId: "company-1",
+    createdByCompanyId: "company-1",
+    executionCompanyId: "company-1",
     projectId: null,
     projectWorkspaceId: null,
     goalId: null,

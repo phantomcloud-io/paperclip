@@ -180,6 +180,8 @@ function makeIssue(id: string, isUnreadForMe: boolean): Issue {
   return {
     id,
     companyId: "company-1",
+    createdByCompanyId: "company-1",
+    executionCompanyId: "company-1",
     projectId: null,
     projectWorkspaceId: null,
     goalId: null,

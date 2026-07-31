@@ -1,5 +1,8 @@
 import { definePlugin, runWorker, type PluginApiRequestInput, type PluginApiResponse, type PluginContext } from "@paperclipai/plugin-sdk";
 import {
+  getPaperclipHydrationGrantHmacKey,
+  HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+  PAPERCLIP_HYDRATION_GRANT_HMAC_ENV,
   verifyAndBuildHydrationGrant,
   type HydrationGrantRequest,
   type PresentedHydrationScope,
@@ -11,6 +14,12 @@ import {
   type NotificationCategoryKey,
 } from "./push-send.js";
 import { mintBrowserSessionViewer } from "./browser-viewer.js";
+
+type PhantomPluginConfig = {
+  phantomApiUrl?: string;
+  applicationClientId?: string;
+  applicationClientSecret?: string;
+};
 import {
   EXEMPT_BUDGETS,
   EXEMPT_GATE_TIER,
@@ -595,6 +604,30 @@ const plugin = definePlugin({
           allowedCapabilities: payload.allowedCapabilities ?? [],
         };
 
+        // SEC-DEC-707 freeze claims for Nest Phase 2 consume: applicationClientId
+        // from plugin config, runtime subject from request body, issuerMac via
+        // PAPERCLIP_HYDRATION_GRANT_HMAC_KEY. Fail closed rather than emit a
+        // bare grant Nest would reject.
+        const pluginConfig = (await ctx.config.get()) as PhantomPluginConfig | null;
+        const applicationClientId = pluginConfig?.applicationClientId?.trim() ?? "";
+        const hmacKey = getPaperclipHydrationGrantHmacKey();
+        const browserRuntimeId = stringField(body.browserRuntimeId);
+        const executionId = stringField(body.executionId);
+        if (!applicationClientId || !hmacKey) {
+          return {
+            status: 503,
+            body: {
+              error: `HydrationGrant issuer is not configured (plugin applicationClientId and ${PAPERCLIP_HYDRATION_GRANT_HMAC_ENV} are required)`,
+            },
+          };
+        }
+        if (!browserRuntimeId && !executionId) {
+          return {
+            status: 400,
+            body: { error: "browserRuntimeId or executionId is required for HydrationGrant freeze claims" },
+          };
+        }
+
         // Single call site chaining verify -> build: structurally impossible
         // to reach a constructed grant without the signature having verified
         // first (see hydration-grant.ts's doc comment on this function).
@@ -608,9 +641,20 @@ const plugin = definePlugin({
           presented,
           riskTier: payload.riskTier,
           policyVersion: HYDRATION_GRANT_POLICY_VERSION,
+          applicationClientId,
+          browserRuntimeId,
+          executionId,
+          allowedOperation: HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+          hmacKey,
         });
         if (!built.ok) {
-          return { status: built.reason === "invalid_signature" ? 401 : 400, body: { error: built.error } };
+          const status =
+            built.reason === "invalid_signature"
+              ? 401
+              : built.reason === "issuer_misconfigured"
+                ? 503
+                : 400;
+          return { status, body: { error: built.error } };
         }
 
         // The CAS in acceptRequestConfirmation (issue-thread-interactions.ts)

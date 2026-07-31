@@ -10,6 +10,10 @@
  * (it already does, normally), unlike a plugin *worker*, which only depends
  * on `@paperclipai/plugin-sdk` at runtime and mirrors small enums locally
  * for that reason alone.
+ *
+ * Freeze claims + `issuerMac` (SEC-DEC-707 / Nest Phase 2 consume): Nest
+ * verifies HMAC-SHA256 (`PAPERCLIP_HYDRATION_GRANT_HMAC_KEY`) over canonical
+ * claims. Device P-256 `signature` is NOT Nest issuer trust.
  */
 export interface HydrationGrant {
   grantId: string;
@@ -28,5 +32,18 @@ export interface HydrationGrant {
   maxActivations: number | null;
   policyVersion: number;
   nonce: string;
+  /** Device Face-ID signature over HydrationGrantRequest (not Nest issuer trust). */
   signature: string;
+  /** Application authority binding — required for Phantom consume. */
+  applicationClientId: string;
+  /** Runtime subject — at least one of browserRuntimeId / executionId required. */
+  browserRuntimeId?: string | null;
+  executionId?: string | null;
+  /** Allowed hydrate operation (first slice: hydrate_profile). */
+  allowedOperation: string;
+  /**
+   * Paperclip→Phantom issuer MAC over canonical claims (excludes issuerMac +
+   * device signature). HMAC-SHA256 with PAPERCLIP_HYDRATION_GRANT_HMAC_KEY.
+   */
+  issuerMac: string;
 }

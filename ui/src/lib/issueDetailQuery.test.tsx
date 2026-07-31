@@ -55,6 +55,8 @@ function makeIssue(overrides: Partial<Issue> = {}): Issue {
     createdAt: now,
     updatedAt: now,
     ...overrides,
+    createdByCompanyId: overrides.createdByCompanyId ?? "company-1",
+    executionCompanyId: overrides.executionCompanyId ?? "company-1",
     workMode: overrides.workMode ?? "standard",
   };
 }

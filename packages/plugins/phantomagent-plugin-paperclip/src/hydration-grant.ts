@@ -1,4 +1,4 @@
-import { randomUUID, verify as cryptoVerify } from "node:crypto";
+import { createHmac, randomUUID, verify as cryptoVerify } from "node:crypto";
 
 /**
  * Mirrors BrowserHydrationRiskTier in @paperclipai/shared/constants.ts. Not
@@ -9,12 +9,22 @@ import { randomUUID, verify as cryptoVerify } from "node:crypto";
 export type BrowserHydrationRiskTier = "low" | "medium" | "high";
 
 /**
+ * Env key shared with Nest (`api` hydration-grant.verify.ts). Must be
+ * identical on Paperclip emit and Phantom verify — fail closed when unset.
+ */
+export const PAPERCLIP_HYDRATION_GRANT_HMAC_ENV = "PAPERCLIP_HYDRATION_GRANT_HMAC_KEY";
+
+/** First-slice allowed operation — matches Nest HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE. */
+export const HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE = "hydrate_profile";
+
+/**
  * What the device actually signs -- everything it was shown on the
  * ApprovalsScreen grant-request UI (proxy-mobile M3) and approved via
  * Face ID. Server-assigned fields (grantId, issuedAt, notBefore, expiresAt,
- * policyVersion, maxActivations) are deliberately NOT part of what's signed:
- * the device can't know them in advance, and Paperclip (as issuer) is the
- * one trusted to assign them once the signature and scope are verified.
+ * policyVersion, maxActivations, freeze claims, issuerMac) are deliberately
+ * NOT part of what's signed: the device can't know them in advance, and
+ * Paperclip (as issuer) is the one trusted to assign them once the signature
+ * and scope are verified.
  */
 export interface HydrationGrantRequest {
   interactionId: string;
@@ -38,7 +48,7 @@ export interface HydrationGrantRequest {
  * device's original signature over its `HydrationGrantRequest`, preserved
  * through construction -- Phantom's "device chain" validation (not built
  * here, see P6) checks it directly rather than trusting Paperclip's
- * forwarding alone.
+ * forwarding alone. Nest issuer trust is `issuerMac` only (SEC-DEC-707).
  */
 export interface HydrationGrant {
   grantId: string;
@@ -58,6 +68,11 @@ export interface HydrationGrant {
   policyVersion: number;
   nonce: string;
   signature: string;
+  applicationClientId: string;
+  browserRuntimeId?: string | null;
+  executionId?: string | null;
+  allowedOperation: string;
+  issuerMac: string;
 }
 
 /** The scope the interaction actually presented for approval -- a request can request no more than this. */
@@ -85,6 +100,52 @@ export function canonicalizeHydrationGrantRequest(request: HydrationGrantRequest
     nonce: request.nonce,
     signedAt: request.signedAt,
   });
+}
+
+/**
+ * Fixed key order + sorted arrays — MUST match Nest
+ * `canonicalizeHydrationGrantForIssuerMac` byte-for-byte. Excludes issuerMac
+ * and device `signature`.
+ */
+export function canonicalizeHydrationGrantForIssuerMac(
+  claims: Omit<HydrationGrant, "issuerMac" | "signature">,
+): string {
+  return JSON.stringify({
+    allowedCapabilities: [...claims.allowedCapabilities].sort(),
+    allowedOperation: claims.allowedOperation,
+    allowedRuntimeRegion: claims.allowedRuntimeRegion,
+    applicationClientId: claims.applicationClientId,
+    browserRuntimeId: claims.browserRuntimeId ?? null,
+    companyId: claims.companyId,
+    deviceId: claims.deviceId,
+    executionId: claims.executionId ?? null,
+    expiresAt: claims.expiresAt,
+    grantId: claims.grantId,
+    issuedAt: claims.issuedAt,
+    issuer: claims.issuer,
+    maxActivations: claims.maxActivations,
+    nonce: claims.nonce,
+    notBefore: claims.notBefore,
+    policyVersion: claims.policyVersion,
+    profileId: claims.profileId,
+    projectId: claims.projectId,
+    siteBindingIds: [...claims.siteBindingIds].sort(),
+  });
+}
+
+export function getPaperclipHydrationGrantHmacKey(
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const key = env[PAPERCLIP_HYDRATION_GRANT_HMAC_ENV]?.trim() ?? "";
+  return key.length > 0 ? key : null;
+}
+
+export function computeIssuerMac(
+  claims: Omit<HydrationGrant, "issuerMac" | "signature">,
+  hmacKey: string,
+): string {
+  const canonical = canonicalizeHydrationGrantForIssuerMac(claims);
+  return createHmac("sha256", hmacKey).update(canonical, "utf8").digest("base64url");
 }
 
 /**
@@ -136,16 +197,24 @@ export type BuildHydrationGrantResult =
   | { ok: true; grant: HydrationGrant }
   | { ok: false; error: string };
 
+export type BuildHydrationGrantFreezeInput = {
+  applicationClientId: string;
+  browserRuntimeId?: string | null;
+  executionId?: string | null;
+  allowedOperation?: string;
+  hmacKey: string;
+};
+
 /**
  * Paperclip is the issuer: this assumes the caller has already verified the
  * signature (verifyDeviceSignature) and the device's revocation status --
  * neither is re-checked here, this function only enforces that the signed
  * request doesn't ask for more than the interaction actually presented, and
- * assigns the server-owned fields. Exported for direct unit testing of the
- * scope-checking logic in isolation (see hydration-grant.spec.ts) -- real
- * call sites (worker.ts) should use verifyAndBuildHydrationGrant below
- * instead of calling this directly, so signature verification can't
- * accidentally be skipped.
+ * assigns the server-owned fields (including SEC-DEC-707 freeze claims +
+ * issuerMac). Exported for direct unit testing of the scope-checking logic
+ * in isolation (see hydration-grant.spec.ts) -- real call sites (worker.ts)
+ * should use verifyAndBuildHydrationGrant below instead of calling this
+ * directly, so signature verification can't accidentally be skipped.
  */
 export function buildHydrationGrant(input: {
   request: HydrationGrantRequest;
@@ -157,8 +226,28 @@ export function buildHydrationGrant(input: {
   riskTier: BrowserHydrationRiskTier;
   policyVersion: number;
   now?: Date;
-}): BuildHydrationGrantResult {
+} & BuildHydrationGrantFreezeInput): BuildHydrationGrantResult {
   const { request, presented } = input;
+
+  const applicationClientId = input.applicationClientId.trim();
+  if (!applicationClientId) {
+    return { ok: false, error: "applicationClientId is required for HydrationGrant issuer MAC" };
+  }
+  const hmacKey = input.hmacKey.trim();
+  if (!hmacKey) {
+    return { ok: false, error: `${PAPERCLIP_HYDRATION_GRANT_HMAC_ENV} is required for HydrationGrant issuer MAC` };
+  }
+
+  const browserRuntimeId = input.browserRuntimeId?.trim() || null;
+  const executionId = input.executionId?.trim() || null;
+  if (!browserRuntimeId && !executionId) {
+    return { ok: false, error: "browserRuntimeId or executionId is required" };
+  }
+
+  const allowedOperation = (input.allowedOperation ?? HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE).trim();
+  if (!allowedOperation) {
+    return { ok: false, error: "allowedOperation is required" };
+  }
 
   if (request.profileId !== presented.profileId) {
     return { ok: false, error: "profileId does not match the interaction's presented scope" };
@@ -187,32 +276,56 @@ export function buildHydrationGrant(input: {
   const now = input.now ?? new Date();
   const policy = VALIDITY_BY_RISK_TIER[input.riskTier];
 
+  // Trim string claims before MAC so Nest parseHydrationGrantClaims (which
+  // trims then re-verifies) agrees on the same byte sequence.
+  const projectId =
+    input.projectId === null || input.projectId === undefined
+      ? null
+      : input.projectId.trim() || null;
+  const allowedRuntimeRegion =
+    request.allowedRuntimeRegion === null || request.allowedRuntimeRegion === undefined
+      ? null
+      : request.allowedRuntimeRegion.trim() || null;
+
+  const unsigned: Omit<HydrationGrant, "issuerMac" | "signature"> = {
+    grantId: randomUUID(),
+    issuer: "paperclip",
+    deviceId: input.deviceId.trim(),
+    profileId: presented.profileId.trim(),
+    siteBindingIds: request.siteBindingIds.map((id) => id.trim()).filter(Boolean),
+    companyId: input.companyId.trim(),
+    projectId,
+    allowedRuntimeRegion,
+    allowedCapabilities: request.allowedCapabilities.map((c) => c.trim()).filter(Boolean),
+    issuedAt: now.toISOString(),
+    notBefore: new Date(now.getTime() + policy.notBeforeOffsetMs).toISOString(),
+    expiresAt: new Date(now.getTime() + policy.expiresOffsetMs).toISOString(),
+    maxActivations: policy.maxActivations,
+    policyVersion: input.policyVersion,
+    nonce: request.nonce.trim(),
+    applicationClientId,
+    browserRuntimeId,
+    executionId,
+    allowedOperation,
+  };
+
   return {
     ok: true,
     grant: {
-      grantId: randomUUID(),
-      issuer: "paperclip",
-      deviceId: input.deviceId,
-      profileId: presented.profileId,
-      siteBindingIds: request.siteBindingIds,
-      companyId: input.companyId,
-      projectId: input.projectId,
-      allowedRuntimeRegion: request.allowedRuntimeRegion,
-      allowedCapabilities: request.allowedCapabilities,
-      issuedAt: now.toISOString(),
-      notBefore: new Date(now.getTime() + policy.notBeforeOffsetMs).toISOString(),
-      expiresAt: new Date(now.getTime() + policy.expiresOffsetMs).toISOString(),
-      maxActivations: policy.maxActivations,
-      policyVersion: input.policyVersion,
-      nonce: request.nonce,
+      ...unsigned,
       signature: input.signature,
+      issuerMac: computeIssuerMac(unsigned, hmacKey),
     },
   };
 }
 
 export type VerifyAndBuildHydrationGrantResult =
   | { ok: true; grant: HydrationGrant }
-  | { ok: false; reason: "invalid_signature" | "scope_exceeded"; error: string };
+  | {
+      ok: false;
+      reason: "invalid_signature" | "scope_exceeded" | "issuer_misconfigured";
+      error: string;
+    };
 
 /**
  * The one call site real integrations (worker.ts) should use. Chains
@@ -235,13 +348,21 @@ export function verifyAndBuildHydrationGrant(input: {
   riskTier: BrowserHydrationRiskTier;
   policyVersion: number;
   now?: Date;
-}): VerifyAndBuildHydrationGrantResult {
+} & BuildHydrationGrantFreezeInput): VerifyAndBuildHydrationGrantResult {
   if (!verifyDeviceSignature(input.request, input.signature, input.publicKeyPem)) {
     return { ok: false, reason: "invalid_signature", error: "Invalid signature" };
   }
   const built = buildHydrationGrant(input);
   if (!built.ok) {
-    return { ok: false, reason: "scope_exceeded", error: built.error };
+    const issuerMisconfigured =
+      built.error.includes("applicationClientId") ||
+      built.error.includes(PAPERCLIP_HYDRATION_GRANT_HMAC_ENV) ||
+      built.error.includes("issuer MAC");
+    return {
+      ok: false,
+      reason: issuerMisconfigured ? "issuer_misconfigured" : "scope_exceeded",
+      error: built.error,
+    };
   }
   return { ok: true, grant: built.grant };
 }

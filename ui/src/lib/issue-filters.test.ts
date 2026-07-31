@@ -48,6 +48,8 @@ function makeIssue(overrides: Partial<Issue> = {}): Issue {
     createdAt: new Date("2026-04-15T00:00:00.000Z"),
     updatedAt: new Date("2026-04-15T00:00:00.000Z"),
     ...overrides,
+    createdByCompanyId: overrides.createdByCompanyId ?? "company-1",
+    executionCompanyId: overrides.executionCompanyId ?? "company-1",
     workMode: overrides.workMode ?? "standard",
   };
 }

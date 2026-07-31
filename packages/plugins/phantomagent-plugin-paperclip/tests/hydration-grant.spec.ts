@@ -2,11 +2,16 @@ import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   buildHydrationGrant,
+  canonicalizeHydrationGrantForIssuerMac,
   canonicalizeHydrationGrantRequest,
+  computeIssuerMac,
+  HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
   verifyAndBuildHydrationGrant,
   verifyDeviceSignature,
   type HydrationGrantRequest,
 } from "../src/hydration-grant.js";
+
+const HMAC_KEY = "test-paperclip-hydration-grant-hmac-key";
 
 function generateDeviceKeypair() {
   return generateKeyPairSync("ec", {
@@ -34,6 +39,14 @@ function baseRequest(overrides: Partial<HydrationGrantRequest> = {}): HydrationG
     ...overrides,
   };
 }
+
+const freezeDefaults = {
+  applicationClientId: "app-client",
+  browserRuntimeId: "runtime-1",
+  executionId: null as string | null,
+  allowedOperation: HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+  hmacKey: HMAC_KEY,
+};
 
 describe("verifyDeviceSignature", () => {
   it("round-trips a real P-256 sign/verify", () => {
@@ -96,11 +109,12 @@ describe("buildHydrationGrant", () => {
       riskTier: "medium",
       policyVersion: 1,
       now: new Date("2026-07-23T00:00:00.000Z"),
+      ...freezeDefaults,
       ...overrides,
     });
   }
 
-  it("issues a grant scoped to exactly what was presented and signed", () => {
+  it("issues a grant scoped to exactly what was presented and signed, with freeze claims + issuerMac", () => {
     const result = build();
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -116,8 +130,66 @@ describe("buildHydrationGrant", () => {
       policyVersion: 1,
       nonce: "nonce-1",
       signature: "sig",
+      applicationClientId: "app-client",
+      browserRuntimeId: "runtime-1",
+      executionId: null,
+      allowedOperation: "hydrate_profile",
     });
     expect(result.grant.grantId).toBeTruthy();
+    expect(result.grant.issuerMac).toBeTruthy();
+    const { issuerMac: _m, signature: _s, ...unsigned } = result.grant;
+    void _m;
+    void _s;
+    expect(result.grant.issuerMac).toBe(computeIssuerMac(unsigned, HMAC_KEY));
+  });
+
+  it("rejects missing applicationClientId (ownership / freeze fail-closed)", () => {
+    const result = build({ applicationClientId: "   " });
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects missing hmac key", () => {
+    const result = build({ hmacKey: "" });
+    expect(result.ok).toBe(false);
+  });
+
+  it("rejects when neither browserRuntimeId nor executionId is provided", () => {
+    const result = build({ browserRuntimeId: null, executionId: null });
+    expect(result.ok).toBe(false);
+  });
+
+  it("allows executionId alone as the runtime subject", () => {
+    const result = build({ browserRuntimeId: null, executionId: "exec-1" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.grant.executionId).toBe("exec-1");
+    expect(result.grant.browserRuntimeId).toBeNull();
+  });
+
+  it("invalidates issuerMac when applicationClientId is tampered after issue (ownership negative)", () => {
+    const result = build();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { issuerMac, signature: _s, ...unsigned } = result.grant;
+    void _s;
+    const tampered = { ...unsigned, applicationClientId: "other-app" };
+    expect(computeIssuerMac(tampered, HMAC_KEY)).not.toBe(issuerMac);
+    expect(computeIssuerMac(unsigned, HMAC_KEY)).toBe(issuerMac);
+  });
+
+  it("canonicalize key order matches Nest Phase 2 contract (stable JSON keys)", () => {
+    const result = build();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { issuerMac: _m, signature: _s, ...unsigned } = result.grant;
+    void _m;
+    void _s;
+    const canonical = canonicalizeHydrationGrantForIssuerMac(unsigned);
+    expect(canonical).toContain('"allowedOperation":"hydrate_profile"');
+    expect(canonical).toContain('"applicationClientId":"app-client"');
+    // Key order: allowedCapabilities before allowedOperation (Nest contract).
+    expect(canonical.indexOf('"allowedCapabilities"')).toBeLessThan(canonical.indexOf('"allowedOperation"'));
+    expect(canonical.indexOf('"applicationClientId"')).toBeLessThan(canonical.indexOf('"browserRuntimeId"'));
   });
 
   it("rejects a profileId that doesn't match what was presented", () => {
@@ -200,9 +272,13 @@ describe("verifyAndBuildHydrationGrant", () => {
       presented,
       riskTier: "medium",
       policyVersion: 1,
+      ...freezeDefaults,
     });
 
     expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.grant.issuerMac).toBeTruthy();
+    expect(result.grant.applicationClientId).toBe("app-client");
   });
 
   it("reports invalid_signature (not scope_exceeded) for a bad signature, even when the request itself is in scope", () => {
@@ -221,6 +297,7 @@ describe("verifyAndBuildHydrationGrant", () => {
       presented,
       riskTier: "medium",
       policyVersion: 1,
+      ...freezeDefaults,
     });
 
     expect(result.ok).toBe(false);
@@ -245,6 +322,7 @@ describe("verifyAndBuildHydrationGrant", () => {
       presented,
       riskTier: "medium",
       policyVersion: 1,
+      ...freezeDefaults,
     });
 
     expect(result.ok).toBe(false);
@@ -266,9 +344,33 @@ describe("verifyAndBuildHydrationGrant", () => {
       presented,
       riskTier: "medium",
       policyVersion: 1,
+      ...freezeDefaults,
     });
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("scope_exceeded");
+  });
+
+  it("reports issuer_misconfigured when freeze HMAC key is empty", () => {
+    const { publicKey, privateKey } = generateDeviceKeypair();
+    const request = baseRequest();
+    const signature = signRequest(request, privateKey);
+
+    const result = verifyAndBuildHydrationGrant({
+      request,
+      signature,
+      publicKeyPem: publicKey,
+      deviceId: "device-1",
+      companyId: "company-1",
+      projectId: null,
+      presented,
+      riskTier: "medium",
+      policyVersion: 1,
+      ...freezeDefaults,
+      hmacKey: "",
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("issuer_misconfigured");
   });
 });
