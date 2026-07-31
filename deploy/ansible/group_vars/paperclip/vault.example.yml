@@ -24,3 +24,9 @@ vault_apple_private_key: |
   -----BEGIN PRIVATE KEY-----
   REPLACE_WITH_APPLE_PRIVATE_KEY_CONTENTS
   -----END PRIVATE KEY-----
+
+# Shared HydrationGrant issuerMac HMAC (Paperclip emit + Nest verify). Same value as
+# AWS SSM SecureString /phantom/shared/PAPERCLIP_HYDRATION_GRANT_HMAC_KEY and Nest
+# k8s secret phantom-paperclip-hydration-hmac. Leave empty / omit until Lane A is armed.
+# Generate: openssl rand -hex 32  (do NOT commit the real value)
+vault_paperclip_hydration_grant_hmac_key: ""

@@ -31,6 +31,10 @@ services:
       APPLE_APP_BUNDLE_IDENTIFIER: "${APPLE_APP_BUNDLE_IDENTIFIER:-}"
       PAPERCLIP_AUTH_DISABLE_SIGN_UP: "${PAPERCLIP_AUTH_DISABLE_SIGN_UP:-}"
       PAPERCLIP_MOBILE_TRUSTED_ORIGINS: "${PAPERCLIP_MOBILE_TRUSTED_ORIGINS:-}"
+      # Shared with Phantom Nest for HydrationGrant issuerMac (Lane A). Value lives in
+      # /opt/paperclip/paperclip.env (or ansible vault) — never commit the key.
+      # Unset → plugin fail-closed on grant emit. Optional empty so hosts without Lane A boot.
+      PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "${PAPERCLIP_HYDRATION_GRANT_HMAC_KEY:-}"
     volumes:
       - "${PAPERCLIP_DATA_DIR:-../data/docker-paperclip}:/paperclip"
     restart: unless-stopped
