@@ -1406,6 +1406,8 @@ export interface PluginIssuesClient {
   list(input: {
     companyId: string;
     projectId?: string;
+    /** When set, narrow grant-shared project visibility to this board user. */
+    viewerUserId?: string;
     assigneeAgentId?: string;
     originKind?: PluginIssueOriginKind;
     originKindPrefix?: string;
