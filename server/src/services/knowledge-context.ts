@@ -202,10 +202,39 @@ async function getDefaultSpace(
       LIMIT 1`,
     [companyId, DEFAULT_WIKI_ID, spaceSlug],
   );
-  if (!rows[0]) {
+  if (rows[0]) return rows[0];
+
+  // The "default" space row is never created by any other step in this
+  // service (unlike wiki_instances, see ensureWikiInstance above) -- lazily
+  // create it here the same way plugin-llm-wiki's own ensureDefaultSpace
+  // does, so getStatus/updateConfig/sync/retrieve never 404 on a company
+  // that's simply never had this space provisioned yet. Non-default named
+  // spaces (created via the plugin's own createSpace flow) stay strict --
+  // a missing named space really is a 404, not something to auto-create.
+  if (spaceSlug !== DEFAULT_SPACE_SLUG) {
     throw notFound(`Wiki space "${spaceSlug}" was not found for this company`);
   }
-  return rows[0];
+  const id = randomUUID();
+  await pluginDb.execute(
+    pluginId,
+    `INSERT INTO ${ns}.wiki_spaces
+       (id, company_id, wiki_id, slug, display_name, space_type, folder_mode, root_folder_key, path_prefix, access_scope, status, settings)
+     VALUES ($1, $2, $3, $4, $4, 'local_folder', 'managed_subfolder', $5, NULL, 'shared', 'active', '{}'::jsonb)
+     ON CONFLICT (company_id, wiki_id, slug) DO NOTHING`,
+    [id, companyId, DEFAULT_WIKI_ID, DEFAULT_SPACE_SLUG, WIKI_ROOT_FOLDER_KEY],
+  );
+  const ensured = await pluginDb.query<WikiSpaceRow>(
+    pluginId,
+    `SELECT id, slug
+       FROM ${ns}.wiki_spaces
+      WHERE company_id = $1 AND wiki_id = $2 AND slug = $3 AND status = 'active'
+      LIMIT 1`,
+    [companyId, DEFAULT_WIKI_ID, spaceSlug],
+  );
+  if (!ensured[0]) {
+    throw notFound(`Wiki space "${spaceSlug}" was not found for this company`);
+  }
+  return ensured[0];
 }
 
 async function getSyncState(
