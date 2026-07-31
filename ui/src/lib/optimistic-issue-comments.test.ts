@@ -439,6 +439,8 @@ describe("optimistic issue comments", () => {
       {
         id: "issue-1",
         companyId: "company-1",
+        createdByCompanyId: "company-1",
+        executionCompanyId: "company-1",
         projectId: null,
         projectWorkspaceId: null,
         goalId: null,
@@ -494,6 +496,8 @@ describe("optimistic issue comments", () => {
       {
         id: "issue-1",
         companyId: "company-1",
+        createdByCompanyId: "company-1",
+        executionCompanyId: "company-1",
         projectId: "project-1",
         projectWorkspaceId: "workspace-1",
         goalId: null,
@@ -685,6 +689,8 @@ describe("optimistic issue comments", () => {
       {
         id: "issue-1",
         companyId: "company-1",
+        createdByCompanyId: "company-1",
+        executionCompanyId: "company-1",
         projectId: null,
         projectWorkspaceId: null,
         goalId: null,
@@ -728,6 +734,8 @@ describe("optimistic issue comments", () => {
       {
         id: "issue-2",
         companyId: "company-1",
+        createdByCompanyId: "company-1",
+        executionCompanyId: "company-1",
         projectId: null,
         projectWorkspaceId: null,
         goalId: null,

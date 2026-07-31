@@ -200,6 +200,8 @@ function createIssue(overrides: Partial<Issue> = {}): Issue {
     lastActivityAt: new Date("2026-03-11T00:00:00.000Z"),
     isUnreadForMe: false,
     ...overrides,
+    createdByCompanyId: overrides.createdByCompanyId ?? "company-1",
+    executionCompanyId: overrides.executionCompanyId ?? "company-1",
     workMode: overrides.workMode ?? "standard",
   };
 }

@@ -227,6 +227,8 @@ function makeIntegratedIssue(): Issue {
   return {
     id: integratedIssueId,
     companyId: "co-1",
+    createdByCompanyId: "co-1",
+    executionCompanyId: "co-1",
     projectId: null,
     projectWorkspaceId: null,
     goalId: null,

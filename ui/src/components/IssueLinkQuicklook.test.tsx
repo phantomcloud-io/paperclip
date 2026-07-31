@@ -61,6 +61,8 @@ function createIssue(overrides: Partial<Issue> = {}): Issue {
     isUnreadForMe: false,
     workMode: "standard",
     ...overrides,
+    createdByCompanyId: overrides.createdByCompanyId ?? "company-1",
+    executionCompanyId: overrides.executionCompanyId ?? "company-1",
   };
 }
 

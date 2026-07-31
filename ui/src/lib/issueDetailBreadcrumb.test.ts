@@ -116,6 +116,8 @@ describe("issueDetailBreadcrumb", () => {
       createdAt: new Date(),
       updatedAt: new Date(),
       ...overrides,
+      createdByCompanyId: overrides.createdByCompanyId ?? "company-1",
+      executionCompanyId: overrides.executionCompanyId ?? "company-1",
       workMode: overrides.workMode ?? "standard",
     };
   }

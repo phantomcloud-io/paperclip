@@ -34,6 +34,8 @@ function createIssue(index: number, status: IssueStatus): Issue {
     id: `issue-${status}-${index}`,
     identifier: `PAP-${index}`,
     companyId: "company-1",
+    createdByCompanyId: "company-1",
+    executionCompanyId: "company-1",
     projectId: null,
     projectWorkspaceId: null,
     goalId: null,
