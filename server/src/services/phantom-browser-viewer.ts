@@ -28,6 +28,8 @@ export type PhantomViewerMintInput = {
    * google.com while siteLabel remains a product label. Not HydrationGrant.
    */
   startUrl?: string;
+  /** Optional Proxy device CSS metrics/UA forwarded to Nest → supervisor. */
+  viewport?: unknown;
 };
 
 export type PhantomViewerMintResult =
@@ -96,6 +98,9 @@ export async function attemptPhantomBrowserViewerMint(
     host: input.host,
     siteBindingIds: input.siteBindingIds,
     ...(input.startUrl?.trim() ? { startUrl: input.startUrl.trim() } : {}),
+    ...(input.viewport && typeof input.viewport === "object" && !Array.isArray(input.viewport)
+      ? { viewport: input.viewport }
+      : {}),
   };
 
   let response: Response;

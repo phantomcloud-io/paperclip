@@ -170,12 +170,17 @@ export function browserSessionRoutes(db: Db) {
       typeof body.publicBaseUrl === "string" ? body.publicBaseUrl.trim() : undefined;
     const startUrl =
       typeof body.startUrl === "string" ? body.startUrl.trim() : undefined;
+    const viewport =
+      body.viewport && typeof body.viewport === "object" && !Array.isArray(body.viewport)
+        ? body.viewport
+        : undefined;
 
     const result = await viewerSvc.mintViewer({
       sessionId,
       companyId,
       publicBaseUrl,
       startUrl,
+      viewport,
     });
     res.json(result);
   });

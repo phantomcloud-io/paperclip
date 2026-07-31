@@ -66,6 +66,8 @@ export function browserSessionViewerService(db: Db) {
     publicBaseUrl?: string;
     /** Optional https URL for Access Browser navigate (siteLabel stays separate). */
     startUrl?: string;
+    /** Optional Proxy device CSS metrics/UA for supervisor Emulation. */
+    viewport?: unknown;
   }): Promise<BrowserSessionViewerResponse> {
     let row: BrowserSessionDto;
     try {
@@ -120,6 +122,7 @@ export function browserSessionViewerService(db: Db) {
       siteBindingIds: row.siteBindingIds,
       // Prefer explicit startUrl; else Nest derives https://{host}/.
       startUrl: input.startUrl,
+      viewport: input.viewport,
     });
 
     if (!mint.ok) {
