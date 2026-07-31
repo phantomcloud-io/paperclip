@@ -5604,7 +5604,8 @@ registerCurrentRoute({
   summary: "Revoke all browser sessions for a profile in a company",
 });
 
-registry.register("post", {
+registerCurrentRoute({
+  method: "post",
   path: "/api/browser-sessions/nest-profile-revoke",
   tags: ["browser-sessions"],
   summary:

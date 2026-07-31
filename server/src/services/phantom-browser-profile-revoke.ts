@@ -47,6 +47,8 @@ type NestRevokeBody = {
   materialsCleared?: unknown;
   viewerGrantsInvalidated?: unknown;
   supervisorSessionStopped?: unknown;
+  /** Nest honesty flag: FULL vs PARTIAL revoke outcome. */
+  result?: unknown;
 };
 
 export async function attemptPhantomBrowserProfileRevoke(input: {
