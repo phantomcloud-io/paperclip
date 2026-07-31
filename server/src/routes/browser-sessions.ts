@@ -213,16 +213,25 @@ export function browserSessionRoutes(db: Db) {
 
   /**
    * Nest Lane D profile revoke (SEC-DEC-703 first slice) for Proxy Mobile.
-   * Reuses Access Browser Application JWT mint — never returns Nest hosts to clients.
-   * skipped when Phantom ApplicationClient is not configured; fail closed otherwise.
+   * Bind target like Access Browser viewer mint: sessionId → grant-store row →
+   * assertCompanyAccess(row.companyId) → Nest revoke row.profileId (never client profileId).
+   * Application JWT mint stays server-side; skipped when Phantom not configured; fail closed.
    */
   router.post("/browser-sessions/nest-profile-revoke", async (req, res) => {
     assertBoard(req);
     const body = req.body ?? {};
-    const companyId = typeof body.companyId === "string" ? body.companyId.trim() : "";
-    const profileId = typeof body.profileId === "string" ? body.profileId.trim() : "";
-    if (!companyId || !profileId) throw badRequest("companyId and profileId are required");
-    assertCompanyAccess(req, companyId);
+    const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    if (!sessionId) throw badRequest("sessionId is required");
+
+    const row = await svc.getOrThrow(sessionId);
+    assertCompanyAccess(req, row.companyId);
+    if (row.status === "revoked") {
+      res.status(404).json({ error: "Browser session not found" });
+      return;
+    }
+
+    const profileId = row.profileId;
+    const companyId = row.companyId;
 
     const result = await attemptPhantomBrowserProfileRevoke({ db, profileId });
     if (!result.ok && result.reason === "phantom_not_configured") {
@@ -246,6 +255,7 @@ export function browserSessionRoutes(db: Db) {
       entityType: "browser_session",
       entityId: result.profileId,
       details: {
+        sessionId: row.id,
         profileId: result.profileId,
         blobDeleted: result.blobDeleted ?? null,
         supervisorSessionStopped: result.supervisorSessionStopped,
@@ -254,6 +264,7 @@ export function browserSessionRoutes(db: Db) {
 
     res.json({
       status: "revoked",
+      sessionId: row.id,
       profileId: result.profileId,
       customerId: result.customerId,
       revoked: true as const,

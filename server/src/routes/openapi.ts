@@ -5608,7 +5608,7 @@ registry.register("post", {
   path: "/api/browser-sessions/nest-profile-revoke",
   tags: ["browser-sessions"],
   summary:
-    "Nest Lane D browser-profile revoke (Application JWT via plugin config); skipped when Phantom not configured",
+    "Nest Lane D profile revoke bound to sessionId (grant-store row.profileId); Application JWT server-side; skipped when Phantom not configured",
 });
 
 // ─── Project–company grants (shared projects) ────────────────────────────────
