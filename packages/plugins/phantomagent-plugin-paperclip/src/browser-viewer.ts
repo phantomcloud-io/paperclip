@@ -13,6 +13,8 @@ export type BrowserViewerMintBody = {
   host: string;
   siteBindingIds: string[];
   publicBaseUrl?: string;
+  /** Optional https start URL (siteLabel is separate). */
+  startUrl?: string;
 };
 
 export type BrowserViewerResponse = {
@@ -138,6 +140,7 @@ export async function mintBrowserSessionViewer(
         profileId,
         host,
         siteBindingIds,
+        ...(body.startUrl?.trim() ? { startUrl: body.startUrl.trim() } : {}),
       }),
     });
   } catch (err) {

@@ -77,29 +77,31 @@ describe("attemptPhantomBrowserViewerMint", () => {
 
   it("returns relay token when Phantom mint succeeds", async () => {
     configurePlugin();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url.endsWith("/v1/auth/application/token")) {
-          return new Response(JSON.stringify({ accessToken: "app-token" }), { status: 200 });
-        }
-        if (url.endsWith("/v1/applications/client-id/browser-sessions/viewer")) {
-          return new Response(
-            JSON.stringify({ relayToken: "relay-abc", expiresAt: "2026-08-01T00:00:00.000Z" }),
-            { status: 200 },
-          );
-        }
-        throw new Error(`unexpected fetch: ${url}`);
-      }),
-    );
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/v1/auth/application/token")) {
+        return new Response(JSON.stringify({ accessToken: "app-token" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/applications/client-id/browser-sessions/viewer")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        expect(body.startUrl).toBe("https://www.google.com/");
+        expect(body.host).toBe("drive.google.com");
+        return new Response(
+          JSON.stringify({ relayToken: "relay-abc", expiresAt: "2026-08-01T00:00:00.000Z" }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
 
     const result = await attemptPhantomBrowserViewerMint({
       db: {} as any,
       companyId: "co-1",
       sessionId: "sess-1",
-      profileId: "profile-1",
-      host: "legalzoom.com",
-      siteBindingIds: ["site-legalzoom"],
+      profileId: "default-v1",
+      host: "drive.google.com",
+      siteBindingIds: ["site-drive-google-com"],
+      startUrl: "https://www.google.com/",
     });
     expect(result).toEqual({
       ok: true,

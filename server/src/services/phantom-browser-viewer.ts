@@ -22,6 +22,12 @@ export type PhantomViewerMintInput = {
   profileId: string;
   host: string;
   siteBindingIds: string[];
+  /**
+   * Optional Access Browser start URL.
+   * WHY: host alone yields https://{host}/; explicit startUrl lets dogfood open
+   * google.com while siteLabel remains a product label. Not HydrationGrant.
+   */
+  startUrl?: string;
 };
 
 export type PhantomViewerMintResult =
@@ -89,6 +95,7 @@ export async function attemptPhantomBrowserViewerMint(
     profileId: input.profileId,
     host: input.host,
     siteBindingIds: input.siteBindingIds,
+    ...(input.startUrl?.trim() ? { startUrl: input.startUrl.trim() } : {}),
   };
 
   let response: Response;

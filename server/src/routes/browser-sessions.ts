@@ -168,8 +168,15 @@ export function browserSessionRoutes(db: Db) {
     const sessionId = req.params.sessionId as string;
     const publicBaseUrl =
       typeof body.publicBaseUrl === "string" ? body.publicBaseUrl.trim() : undefined;
+    const startUrl =
+      typeof body.startUrl === "string" ? body.startUrl.trim() : undefined;
 
-    const result = await viewerSvc.mintViewer({ sessionId, companyId, publicBaseUrl });
+    const result = await viewerSvc.mintViewer({
+      sessionId,
+      companyId,
+      publicBaseUrl,
+      startUrl,
+    });
     res.json(result);
   });
 

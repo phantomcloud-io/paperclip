@@ -885,6 +885,7 @@ const plugin = definePlugin({
           host,
           siteBindingIds,
           publicBaseUrl: stringField(body.publicBaseUrl) ?? undefined,
+          startUrl: stringField(body.startUrl) ?? undefined,
         });
         return { body: viewer };
       }
