@@ -8,6 +8,20 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 
+const attemptPhantomBrowserProfileRevoke = vi.hoisted(() =>
+  vi.fn(async () => ({
+    ok: true as const,
+    profileId: "profile-from-row",
+    customerId: 1,
+    revoked: true as const,
+    supervisorSessionStopped: false,
+  })),
+);
+
+vi.mock("../services/phantom-browser-profile-revoke.js", () => ({
+  attemptPhantomBrowserProfileRevoke,
+}));
+
 vi.setConfig({ testTimeout: 20_000 });
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
@@ -76,6 +90,7 @@ describeEmbeddedPostgres("browser session grant-store routes", () => {
   }, 20_000);
 
   afterEach(async () => {
+    attemptPhantomBrowserProfileRevoke.mockClear();
     await db.delete(browserSessions);
     await db.delete(companyMemberships);
     await db.delete(activityLog);
@@ -210,5 +225,90 @@ describeEmbeddedPostgres("browser session grant-store routes", () => {
 
     const list = await request(app).get(`/api/browser-sessions?companyId=${company.id}`);
     expect(list.body).toEqual([]);
+  });
+
+  it("nest-profile-revoke rejects client-supplied profileId without sessionId (Nest not called)", async () => {
+    const company = await seedCompany(db, "NestRevokeNeg");
+    const userId = `user-${randomUUID()}`;
+    await seedMembership(db, company.id, userId);
+    const app = await createApp(db, boardActor({ userId, companyIds: [company.id] }));
+
+    const res = await request(app).post("/api/browser-sessions/nest-profile-revoke").send({
+      companyId: company.id,
+      profileId: "arbitrary-attacker-profile",
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/sessionId/i);
+    expect(attemptPhantomBrowserProfileRevoke).not.toHaveBeenCalled();
+  });
+
+  it("nest-profile-revoke binds Nest target to grant-store row.profileId", async () => {
+    const company = await seedCompany(db, "NestRevokeOk");
+    const userId = `user-${randomUUID()}`;
+    await seedMembership(db, company.id, userId);
+    const app = await createApp(db, boardActor({ userId, companyIds: [company.id] }));
+
+    const createRes = await request(app).post("/api/browser-sessions").send({
+      companyId: company.id,
+      profileId: "profile-owned-by-session",
+      siteBindingIds: ["site-owned"],
+      siteLabel: "Owned",
+      host: "owned.example",
+    });
+    expect(createRes.status).toBe(201);
+    const sessionId = createRes.body.id as string;
+
+    attemptPhantomBrowserProfileRevoke.mockResolvedValueOnce({
+      ok: true as const,
+      profileId: "profile-owned-by-session",
+      customerId: 9,
+      revoked: true as const,
+      blobDeleted: true,
+      supervisorSessionStopped: false,
+    });
+
+    const res = await request(app).post("/api/browser-sessions/nest-profile-revoke").send({
+      sessionId,
+      // Client-supplied profileId must not become the Nest target.
+      profileId: "arbitrary-attacker-profile",
+      companyId: company.id,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("revoked");
+    expect(res.body.profileId).toBe("profile-owned-by-session");
+    expect(res.body.sessionId).toBe(sessionId);
+    expect(attemptPhantomBrowserProfileRevoke).toHaveBeenCalledTimes(1);
+    expect(attemptPhantomBrowserProfileRevoke).toHaveBeenCalledWith({
+      db,
+      profileId: "profile-owned-by-session",
+    });
+  });
+
+  it("nest-profile-revoke returns 403 for cross-company sessionId (Nest not called)", async () => {
+    const companyA = await seedCompany(db, "NestA");
+    const companyB = await seedCompany(db, "NestB");
+    const userA = `user-${randomUUID()}`;
+    const userB = `user-${randomUUID()}`;
+    await seedMembership(db, companyA.id, userA);
+    await seedMembership(db, companyB.id, userB);
+
+    const appA = await createApp(db, boardActor({ userId: userA, companyIds: [companyA.id] }));
+    const appB = await createApp(db, boardActor({ userId: userB, companyIds: [companyB.id] }));
+
+    const createRes = await request(appA).post("/api/browser-sessions").send({
+      companyId: companyA.id,
+      profileId: "profile-a-only",
+      siteBindingIds: ["site-a"],
+      siteLabel: "A",
+      host: "a.example",
+    });
+    expect(createRes.status).toBe(201);
+
+    const res = await request(appB).post("/api/browser-sessions/nest-profile-revoke").send({
+      sessionId: createRes.body.id,
+      profileId: "profile-a-only",
+    });
+    expect(res.status).toBe(403);
+    expect(attemptPhantomBrowserProfileRevoke).not.toHaveBeenCalled();
   });
 });

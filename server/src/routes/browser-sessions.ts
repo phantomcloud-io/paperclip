@@ -4,10 +4,11 @@
 
 import { Router, type Request } from "express";
 import type { Db } from "@paperclipai/db";
-import { badRequest } from "../errors.js";
+import { badRequest, HttpError } from "../errors.js";
 import { logActivity } from "../services/index.js";
 import { browserSessionService } from "../services/browser-sessions.js";
 import { browserSessionViewerService } from "../services/browser-session-viewer.js";
+import { attemptPhantomBrowserProfileRevoke } from "../services/phantom-browser-profile-revoke.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 
 export function browserSessionRoutes(db: Db) {
@@ -208,6 +209,72 @@ export function browserSessionRoutes(db: Db) {
     });
 
     res.json(result);
+  });
+
+  /**
+   * Nest Lane D profile revoke (SEC-DEC-703 first slice) for Proxy Mobile.
+   * Bind target like Access Browser viewer mint: sessionId → grant-store row →
+   * assertCompanyAccess(row.companyId) → Nest revoke row.profileId (never client profileId).
+   * Application JWT mint stays server-side; skipped when Phantom not configured; fail closed.
+   */
+  router.post("/browser-sessions/nest-profile-revoke", async (req, res) => {
+    assertBoard(req);
+    const body = req.body ?? {};
+    const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    if (!sessionId) throw badRequest("sessionId is required");
+
+    const row = await svc.getOrThrow(sessionId);
+    assertCompanyAccess(req, row.companyId);
+    if (row.status === "revoked") {
+      res.status(404).json({ error: "Browser session not found" });
+      return;
+    }
+
+    const profileId = row.profileId;
+    const companyId = row.companyId;
+
+    const result = await attemptPhantomBrowserProfileRevoke({ db, profileId });
+    if (!result.ok && result.reason === "phantom_not_configured") {
+      res.json({ status: "skipped", reason: "phantom_not_configured", profileId });
+      return;
+    }
+    if (!result.ok) {
+      throw new HttpError(
+        result.status && result.status >= 400 && result.status < 600 ? result.status : 502,
+        result.detail ?? "Control-plane profile revoke failed",
+      );
+    }
+
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      action: "browser_session.nest_profile_revoked",
+      entityType: "browser_session",
+      entityId: result.profileId,
+      details: {
+        sessionId: row.id,
+        profileId: result.profileId,
+        blobDeleted: result.blobDeleted ?? null,
+        supervisorSessionStopped: result.supervisorSessionStopped,
+      },
+    });
+
+    res.json({
+      status: "revoked",
+      sessionId: row.id,
+      profileId: result.profileId,
+      customerId: result.customerId,
+      revoked: true as const,
+      hadLatestIndex: result.hadLatestIndex,
+      blobDeleted: result.blobDeleted,
+      materialsCleared: result.materialsCleared,
+      viewerGrantsInvalidated: result.viewerGrantsInvalidated,
+      supervisorSessionStopped: result.supervisorSessionStopped,
+      ...(result.result ? { result: result.result } : {}),
+    });
   });
 
   return router;

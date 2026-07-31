@@ -684,6 +684,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "POST /api/browser-sessions/{sessionId}/revoke",
   "POST /api/browser-sessions/{sessionId}/viewer",
   "POST /api/browser-sessions/revoke-profile",
+  "POST /api/browser-sessions/nest-profile-revoke",
   "GET /api/projects/{projectId}/grants",
   "POST /api/projects/{projectId}/grants",
   "POST /api/project-company-grants/{grantId}/accept",
@@ -5601,6 +5602,13 @@ registerCurrentRoute({
   path: "/api/browser-sessions/revoke-profile",
   tags: ["browser-sessions"],
   summary: "Revoke all browser sessions for a profile in a company",
+});
+
+registry.register("post", {
+  path: "/api/browser-sessions/nest-profile-revoke",
+  tags: ["browser-sessions"],
+  summary:
+    "Nest Lane D profile revoke bound to sessionId (grant-store row.profileId); Application JWT server-side; skipped when Phantom not configured",
 });
 
 // ─── Project–company grants (shared projects) ────────────────────────────────
