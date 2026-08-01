@@ -274,7 +274,7 @@ export async function createApp(
     storageService: opts.storageService,
   }));
   api.use(companyIntegrationRoutes(db, { deploymentMode: opts.deploymentMode }));
-  api.use(companyKnowledgeRoutes(db));
+  api.use(companyKnowledgeRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(modelProviderRoutes(db));
   api.use(runtimeProviderRoutes(db));
   api.use(approvalRoutes(db, { pluginWorkerManager: workerManager }));

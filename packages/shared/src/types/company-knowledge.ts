@@ -48,6 +48,8 @@ export interface CompanyKnowledgeStorageConfig {
   github?: CompanyKnowledgeGitHubStorageConfig;
 }
 
+export type CompanyKnowledgeUpkeep = "active" | "paused";
+
 export interface CompanyKnowledgeStatus {
   companyId: string;
   wikiId: string;
@@ -73,6 +75,10 @@ export interface CompanyKnowledgeStatus {
     utilizationPercent: number;
   };
   readiness: CompanyKnowledgeReadiness;
+  /** Capability staffing for automatic knowledge upkeep (Wiki Maintainer + routines). */
+  staffing?: {
+    upkeep?: CompanyKnowledgeUpkeep;
+  };
 }
 
 export interface CompanyKnowledgeConfigInput {

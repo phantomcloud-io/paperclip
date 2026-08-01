@@ -5,10 +5,16 @@ import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { knowledgeContextService } from "../services/knowledge-context.js";
 import { logActivity } from "../services/activity-log.js";
 import { getActorInfo } from "./authz.js";
+import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 
-export function companyKnowledgeRoutes(db: Db) {
+export function companyKnowledgeRoutes(
+  db: Db,
+  options: { pluginWorkerManager?: PluginWorkerManager } = {},
+) {
   const router = Router({ mergeParams: true });
-  const service = knowledgeContextService(db);
+  const service = knowledgeContextService(db, {
+    pluginWorkerManager: options.pluginWorkerManager,
+  });
 
   router.get("/companies/:companyId/knowledge/status", async (req, res) => {
     assertBoard(req);
@@ -38,6 +44,7 @@ export function companyKnowledgeRoutes(db: Db) {
       details: {
         enabled: status.enabled,
         storageType: status.storageType,
+        staffingUpkeep: status.staffing?.upkeep ?? null,
       },
     });
     res.json(status);

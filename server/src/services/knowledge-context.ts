@@ -25,6 +25,11 @@ import {
 import { badRequest, notFound } from "../errors.js";
 import { companyIntegrationService } from "./company-integrations.js";
 import { ghFetch, gitHubApiBase } from "./github-fetch.js";
+import {
+  deriveEnhancedMemoryUpkeep,
+  staffEnhancedMemoryCapability,
+} from "./capability-staffing.js";
+import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import type {
   CompanyKnowledgeConfigInput,
   CompanyKnowledgeGitHubReadiness,
@@ -40,6 +45,10 @@ import type {
   CompanyKnowledgeSyncResult,
   CompanyKnowledgeWikiRootReadiness,
 } from "@paperclipai/shared";
+
+export interface KnowledgeContextServiceOptions {
+  pluginWorkerManager?: PluginWorkerManager;
+}
 
 export const LLM_WIKI_PLUGIN_KEY = "paperclipai.plugin-llm-wiki";
 export const LLM_WIKI_NAMESPACE = derivePluginDatabaseNamespace(LLM_WIKI_PLUGIN_KEY, "llm_wiki");
@@ -721,7 +730,9 @@ async function upsertSyncState(
   );
 }
 
-export function knowledgeContextService(db: Db) {
+export function knowledgeContextService(db: Db, options: KnowledgeContextServiceOptions = {}) {
+  const staffingOptions = { pluginWorkerManager: options.pluginWorkerManager };
+
   return {
     async getStatus(companyId: string): Promise<CompanyKnowledgeStatus> {
       const pluginId = await getLlmWikiPluginId(db);
@@ -742,6 +753,12 @@ export function knowledgeContextService(db: Db) {
         storageConfig,
         syncChunkCount: sync?.chunk_count ?? 0,
       });
+      const upkeep = await deriveEnhancedMemoryUpkeep(
+        db,
+        companyId,
+        Boolean(instance.enabled),
+        staffingOptions,
+      );
 
       return {
         companyId,
@@ -768,6 +785,7 @@ export function knowledgeContextService(db: Db) {
           utilizationPercent: quotaUtilization(sync?.chunk_count ?? 0),
         },
         readiness,
+        staffing: { upkeep },
       };
     },
 
@@ -840,6 +858,17 @@ export function knowledgeContextService(db: Db) {
           JSON.stringify(nextStorageConfig),
         ],
       );
+
+      // Capability staffing: staff Wiki Maintainer + upkeep routines when Enhanced Memory
+      // is connected with usable storage; pause (do not delete) on disconnect.
+      if (nextEnabled) {
+        await staffEnhancedMemoryCapability(db, companyId, {
+          enabled: true,
+          storageUsable: true,
+        }, staffingOptions);
+      } else {
+        await staffEnhancedMemoryCapability(db, companyId, { enabled: false }, staffingOptions);
+      }
 
       return this.getStatus(companyId);
     },

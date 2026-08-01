@@ -1075,6 +1075,7 @@ export type {
   CompanyKnowledgeStorageConfig,
   CompanyKnowledgeStorageType,
   CompanyKnowledgeSyncResult,
+  CompanyKnowledgeUpkeep,
   CompanyKnowledgeProbeInput,
   CompanyKnowledgeProbeResult,
   CompanyKnowledgeWikiRootReadiness,
