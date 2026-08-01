@@ -29,6 +29,7 @@ import {
   deriveEnhancedMemoryUpkeep,
   staffEnhancedMemoryCapability,
 } from "./capability-staffing.js";
+import { assertCanUseEnhancedMemory } from "./proxy-collaboration-gate.js";
 import type { PluginWorkerManager } from "./plugin-worker-manager.js";
 import type {
   CompanyKnowledgeConfigInput,
@@ -814,6 +815,10 @@ export function knowledgeContextService(db: Db, options: KnowledgeContextService
 
       if (nextStorageType === "local" && !isLocalTrustedDeployment()) {
         throw badRequest("Local wiki folders are dev-only. Use GitHub or S3 as your knowledge source.");
+      }
+
+      if (nextEnabled && !instance.enabled) {
+        await assertCanUseEnhancedMemory(db, companyId);
       }
 
       if (nextEnabled) {

@@ -91,7 +91,8 @@ describe("hasCollaborationCapability (Phase 4)", () => {
     expect(
       hasCollaborationCapability({ ...base, trialEndsAt: "2026-08-04T00:00:00.000Z" }, now),
     ).toBe(true);
-    expect(hasCollaborationCapability({ ...base, subscriptionTier: "basic" }, now)).toBe(true);
+    expect(hasCollaborationCapability({ ...base, subscriptionTier: "basic" }, now)).toBe(false);
+    expect(hasCollaborationCapability({ ...base, subscriptionTier: "pro" }, now)).toBe(true);
     expect(hasCollaborationCapability({ ...base, billingExempt: true }, now)).toBe(true);
     expect(
       hasCollaborationCapability({ ...base, trialEndsAt: "2026-07-20T00:00:00.000Z" }, now),

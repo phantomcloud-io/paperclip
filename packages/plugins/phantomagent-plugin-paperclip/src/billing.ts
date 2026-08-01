@@ -114,6 +114,17 @@ export function hasCollaborationCapability(
   return true;
 }
 
+/**
+ * Enhanced Memory (LLM wiki) — same tier matrix as collaboration on hosted billing:
+ * active trial preview, Pro, Power User, or billingExempt; not Basic or expired trial.
+ */
+export function hasEnhancedMemoryCapability(
+  state: Pick<CompanyBillingState, "subscriptionTier" | "stripeStatus" | "trialEndsAt" | "billingExempt"> | null,
+  now: Date = new Date(),
+): boolean {
+  return hasCollaborationCapability(state, now);
+}
+
 type StripeEnv = {
   secretKey: string;
   webhookSecret: string;
@@ -690,6 +701,11 @@ async function billingStatusBody(
     /** Phase 4 — create-share (invite) capability; accept stays ungated. */
     capabilities: {
       createSharedProject: hasCollaborationCapability(
+        exempt
+          ? { subscriptionTier: EXEMPT_GATE_TIER, stripeStatus: null, trialEndsAt: null, billingExempt: true }
+          : state ?? { subscriptionTier: "trial", stripeStatus: null, trialEndsAt: null, billingExempt: false },
+      ),
+      enhancedMemory: hasEnhancedMemoryCapability(
         exempt
           ? { subscriptionTier: EXEMPT_GATE_TIER, stripeStatus: null, trialEndsAt: null, billingExempt: true }
           : state ?? { subscriptionTier: "trial", stripeStatus: null, trialEndsAt: null, billingExempt: false },

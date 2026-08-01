@@ -26,6 +26,12 @@ export const COLLABORATION_REQUIRED_CODE = "collaboration_required";
 export const COLLABORATION_REQUIRED_MESSAGE =
   "Sharing projects requires a paid plan. Upgrade to invite others.";
 
+/** Stable code when Enhanced Memory (LLM wiki) is denied — matches Proxy mobile. */
+export const ENHANCED_MEMORY_REQUIRED_CODE = "enhanced_memory_required";
+
+export const ENHANCED_MEMORY_REQUIRED_MESSAGE =
+  "Enhanced Memory requires Pro or Power User. Upgrade to connect a knowledge wiki.";
+
 export type ProxyBillingGateInput = {
   subscriptionTier?: string | null;
   stripeStatus?: string | null;
@@ -51,6 +57,35 @@ export function hasCollaborationCapability(
 
   const tier = typeof input.subscriptionTier === "string" ? input.subscriptionTier : null;
   if (tier === "basic" || tier === "power") return true;
+
+  const onTrial = tier === "trial" || status === "trialing";
+  if (!onTrial) return false;
+
+  const endsAt = typeof input.trialEndsAt === "string" ? input.trialEndsAt : null;
+  if (endsAt) {
+    const endMs = Date.parse(endsAt);
+    if (Number.isFinite(endMs) && endMs <= now.getTime()) return false;
+  }
+  return true;
+}
+
+/**
+ * True when the company may enable Enhanced Memory (LLM wiki / company knowledge).
+ * Matches Proxy mobile `hasEntitlement(..., "enhanced_memory")`:
+ * billingExempt, active trial preview, Pro, or Power User — not Basic or expired trial.
+ */
+export function hasEnhancedMemoryCapability(
+  input: ProxyBillingGateInput | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!input) return true;
+  if (input.billingExempt === true) return true;
+
+  const status = typeof input.stripeStatus === "string" ? input.stripeStatus : null;
+  if (status && CANCELED_STATUSES.has(status)) return false;
+
+  const tier = typeof input.subscriptionTier === "string" ? input.subscriptionTier : null;
+  if (tier === "pro" || tier === "power") return true;
 
   const onTrial = tier === "trial" || status === "trialing";
   if (!onTrial) return false;
@@ -113,5 +148,14 @@ export async function assertCanCreateSharedProject(db: Db, ownerCompanyId: strin
   if (hasCollaborationCapability(state)) return;
   throw new HttpError(403, COLLABORATION_REQUIRED_MESSAGE, {
     code: COLLABORATION_REQUIRED_CODE,
+  });
+}
+
+/** Deny enabling Enhanced Memory when the company lacks Pro, Power, or active trial. */
+export async function assertCanUseEnhancedMemory(db: Db, companyId: string): Promise<void> {
+  const state = await readProxyBillingGateState(db, companyId);
+  if (hasEnhancedMemoryCapability(state)) return;
+  throw new HttpError(403, ENHANCED_MEMORY_REQUIRED_MESSAGE, {
+    code: ENHANCED_MEMORY_REQUIRED_CODE,
   });
 }
