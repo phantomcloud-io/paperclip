@@ -374,7 +374,7 @@ export class WorkspaceValidationFailure extends Error {
 }
 
 // Pre-dispatch gate outcome: required secret/env bindings are missing, so the
-// run must not be dispatched. Surfaced as a configuration-incomplete blocke
+// run must not be dispatched. Surfaced as a configuration-incomplete blocker
 // routed to a human owner instead of N opaque dispatched-then-failed runs.
 export class ConfigurationIncompleteFailure extends Error {
   code = CONFIGURATION_INCOMPLETE_FAILURE_CODE;
@@ -2284,7 +2284,7 @@ function summarizeRunFailureForIssueComment(
   const errorCode = readNonEmptyString(run.errorCode)?.trim() ?? null;
   const rawError = readNonEmptyString(run.error)?.trim() ?? null;
   const apiMessageMatch = rawError?.match(/"message"\s*:\s*"([^"]+)"/);
-  const firstLine = rawErro
+  const firstLine = rawError
     ?.split(/\r?\n/)
     .map((line) => line.trim())
     .find(Boolean) ?? null;
@@ -2389,7 +2389,7 @@ export function buildExplicitResumeSessionOverride(input: {
   const resumeRunSessionIdBefore = truncateDisplayId(input.resumeRunSessionIdBefore);
   const desiredDisplayId = requiresCanonicalSessionIds(input.adapterType)
     ? isCanonicalSessionIdForAdapter(input.adapterType, resumeRunSessionIdAfter)
-      ? resumeRunSessionIdAfte
+      ? resumeRunSessionIdAfter
       : isCanonicalSessionIdForAdapter(input.adapterType, resumeRunSessionIdBefore)
         ? resumeRunSessionIdBefore
         : null
@@ -2626,7 +2626,7 @@ function deriveTaskKey(
  * Extended task key derivation that falls back to a stable synthetic key
  * for timer/heartbeat wakes. The synthetic key keeps the
  * `agentTaskSessions` row addressable across heartbeats so the row can be
- * cleared and re-keyed deterministically; it does NOT mean the prio
+ * cleared and re-keyed deterministically; it does NOT mean the prior
  * session is resumed. Since PF-4 (#4838), `heartbeat_timer` wakes always
  * go through `shouldResetTaskSessionForWake` and start a fresh session —
  * see `describeSessionResetReason` for the paired log message.
@@ -2664,7 +2664,7 @@ export function shouldResetTaskSessionForWake(
     // carry meaningful continuation state, so reusing the prior task session
     // for repeated timer wakes accumulates low-value context and pushes the
     // session toward the 64k compaction threshold (observed in CEO run
-    // 292a5fd1, where timer wakes repeatedly bloated a long-lived manage
+    // 292a5fd1, where timer wakes repeatedly bloated a long-lived manager
     // session). Reset on every timer wake so each interval starts fresh.
     wakeReason === "heartbeat_timer"
   ) {
@@ -2949,7 +2949,7 @@ function createInheritedExecutionWorkspaceReuseFailure(input: {
 }) {
   const issueLabel = input.issueRef?.identifier ?? input.issueRef?.id ?? input.runId;
   const workspaceLabel = input.executionWorkspaceId ?? "unknown workspace";
-  const causeMessage = input.cause instanceof Erro
+  const causeMessage = input.cause instanceof Error
     ? input.cause.message
     : input.cause != null
       ? String(input.cause)
@@ -4702,7 +4702,7 @@ export function buildPaperclipTaskMarkdown(input: {
 }
 
 // A positive liveness check means some process currently owns the PID.
-// On Linux, PIDs can be recycled, so this is a best-effort signal rathe
+// On Linux, PIDs can be recycled, so this is a best-effort signal rather
 // than proof that the original child is still alive.
 function isProcessAlive(pid: number | null | undefined) {
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
@@ -7146,7 +7146,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               eq(issueRelations.type, "blocks"),
               sql`exists (
                 select 1
-                from issues blocke
+                from issues blocker
                 where blocker.id = ${issueRelations.issueId}
                   and blocker.company_id = ${issue.companyId}
                   and blocker.status not in ('done', 'cancelled')
@@ -11258,7 +11258,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       driver: selectedEnvironment.driver,
       provider:
         typeof selectedEnvironment.config?.provider === "string"
-          ? selectedEnvironment.config.provide
+          ? selectedEnvironment.config.provider
           : null,
     });
     if (!allowlistDecision.allowed) {
@@ -12339,7 +12339,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     taskId: dependent.id,
                     wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
                     // See addDependencyResolvedWakeup in routes/issues.ts: keep the
-                    // guard exemption visible on the persisted wake record fo
+                    // guard exemption visible on the persisted wake record for
                     // auditability.
                     forceExecute: true,
                     source: "workspace.finalize",
@@ -12769,7 +12769,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           and(eq(issues.companyId, run.companyId), eq(issues.executionRunId, run.id)),
         );
       // `checkoutRunId` clear is symmetric to #6008's per-issue self-heal,
-      // extended to all siblings: covers paths where the issue's assignee o
+      // extended to all siblings: covers paths where the issue's assignee or
       // status changed between checkout and termination, which
       // adoptStaleCheckoutRun's narrow WHERE clause cannot reach.
       await tx
@@ -13894,7 +13894,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // (the issue's status / target now belongs to someone else).
         //
         // Race guard: pin the cancel UPDATE to the exact non-running
-        // status we read above. A worker could transition the holde
+        // status we read above. A worker could transition the holder
         // from `queued` → `running` between the SELECT and this UPDATE;
         // the status predicate ensures we never clobber a freshly-
         // claimed running run. If zero rows matched, leave
