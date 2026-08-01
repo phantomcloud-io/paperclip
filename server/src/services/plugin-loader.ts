@@ -129,6 +129,9 @@ const STRIPE_BILLING_ENV_PASSTHROUGH = [
   "STRIPE_PRICE_BASIC",
   "STRIPE_PRICE_PRO",
   "STRIPE_PRICE_POWER",
+  /** Metered Linux execution $/min (Basic/Pro band vs Power band). */
+  "STRIPE_PRICE_EXEC_LINUX_BASIC_PRO",
+  "STRIPE_PRICE_EXEC_LINUX_POWER",
   /** Operator allowlist for Proxy dogfood unrestricted accounts (emails). */
   "PROXY_BILLING_EXEMPT_EMAILS",
   /** Optional stable subject ids (google:… / apple:…) once known. */

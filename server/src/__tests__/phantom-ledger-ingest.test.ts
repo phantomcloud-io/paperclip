@@ -100,7 +100,7 @@ describe("ingestPhantomLedgerFinanceEvents", () => {
       },
     );
 
-    expect(created).toBe(1);
+    expect(created).toEqual([{ id: "fin-1", quantity: 45, unit: "runtime_seconds" }]);
     expect(createEvent).toHaveBeenCalledWith("company-1", {
       agentId: "agent-1",
       heartbeatRunId: "run-1",
@@ -144,7 +144,7 @@ describe("ingestPhantomLedgerFinanceEvents", () => {
       },
     );
 
-    expect(created).toBe(0);
+    expect(created).toEqual([]);
     expect(createEvent).not.toHaveBeenCalled();
   });
 
@@ -174,7 +174,7 @@ describe("ingestPhantomLedgerFinanceEvents", () => {
       },
     );
 
-    expect(created).toBe(1);
+    expect(created).toEqual([{ id: "fin-2", quantity: null, unit: null }]);
     expect(createEvent).toHaveBeenCalledWith(
       "company-1",
       expect.objectContaining({

@@ -72,7 +72,7 @@ describe("plugin database SQL validation", () => {
     expect(() =>
       validatePluginMigrationStatement(
         `
-        UPDATE plugin_test.rows r
+        UPDATE plugin_test.rows 
         SET copied_from_id = s.id
         FROM plugin_test.source_rows s
         WHERE s.id = r.id
@@ -212,6 +212,8 @@ describe("buildPluginWorkerEnv", () => {
         STRIPE_WEBHOOK_SECRET: "whsec_abc",
         STRIPE_PRICE_BASIC: "price_basic",
         STRIPE_PRICE_POWER: "price_power",
+        STRIPE_PRICE_EXEC_LINUX_BASIC_PRO: "price_exec_bp",
+        STRIPE_PRICE_EXEC_LINUX_POWER: "price_exec_pw",
         PROXY_BILLING_EXEMPT_EMAILS: "ben@example.com",
         PROXY_BILLING_EXEMPT_SUBJECTS: "google:sub_1",
         OPENAI_API_KEY: "openai-token",
@@ -225,6 +227,8 @@ describe("buildPluginWorkerEnv", () => {
       STRIPE_WEBHOOK_SECRET: "whsec_abc",
       STRIPE_PRICE_BASIC: "price_basic",
       STRIPE_PRICE_POWER: "price_power",
+      STRIPE_PRICE_EXEC_LINUX_BASIC_PRO: "price_exec_bp",
+      STRIPE_PRICE_EXEC_LINUX_POWER: "price_exec_pw",
       PROXY_BILLING_EXEMPT_EMAILS: "ben@example.com",
       PROXY_BILLING_EXEMPT_SUBJECTS: "google:sub_1",
     });
