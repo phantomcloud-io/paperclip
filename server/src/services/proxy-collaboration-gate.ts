@@ -56,7 +56,7 @@ export function hasCollaborationCapability(
   if (status && CANCELED_STATUSES.has(status)) return false;
 
   const tier = typeof input.subscriptionTier === "string" ? input.subscriptionTier : null;
-  if (tier === "basic" || tier === "power") return true;
+  if (tier === "pro" || tier === "power") return true;
 
   const onTrial = tier === "trial" || status === "trialing";
   if (!onTrial) return false;

@@ -109,7 +109,7 @@ export function projectCompanyGrantRoutes(
     const projectId = req.params.projectId as string;
     const project = await svc.getProjectOrThrow(projectId);
     assertCompanyAccess(req, project.companyId);
-    // Phase 4: create-share requires Collaboration (trial/basic/power/exempt).
+    // Phase 4: create-share requires Collaboration (trial/pro/power/exempt).
     // Accept stays ungated — Personal may join invites.
     await assertCanCreateSharedProject(db, project.companyId);
 

@@ -23,8 +23,9 @@ describe("hasCollaborationCapability (Phase 4)", () => {
     ).toBe(true);
   });
 
-  it("allows basic and power", () => {
-    expect(hasCollaborationCapability({ subscriptionTier: "basic" }, now)).toBe(true);
+  it("allows pro and power; denies basic", () => {
+    expect(hasCollaborationCapability({ subscriptionTier: "basic" }, now)).toBe(false);
+    expect(hasCollaborationCapability({ subscriptionTier: "pro" }, now)).toBe(true);
     expect(hasCollaborationCapability({ subscriptionTier: "power" }, now)).toBe(true);
   });
 
