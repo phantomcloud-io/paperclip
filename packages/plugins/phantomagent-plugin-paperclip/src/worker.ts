@@ -9,6 +9,7 @@ import {
 } from "./hydration-grant.js";
 import {
   handleInteractionCreatedPush,
+  handleRoomMentionCreatedPush,
   NOTIFICATION_CATEGORY_KEYS,
   pushSendDepsFromContext,
   type NotificationCategoryKey,
@@ -344,6 +345,9 @@ const plugin = definePlugin({
     });
     ctx.events.on("issue.thread_interaction.created", async (event) => {
       await handleInteractionCreatedPush(event, pushDeps);
+    });
+    ctx.events.on("room.mention.created", async (event) => {
+      await handleRoomMentionCreatedPush(event, pushDeps);
     });
     ctx.logger.info("phantomagent.plugin-paperclip worker setup complete");
   },

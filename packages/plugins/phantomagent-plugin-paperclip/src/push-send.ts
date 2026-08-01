@@ -36,6 +36,23 @@ export interface NotificationPreferences {
   security_sensitive: boolean;
 }
 
+export type InteractionPendingPushData = {
+  type: "interaction_pending";
+  companyId: string;
+  interactionId: string;
+  issueId: string;
+  notificationCategory: NotificationCategoryKey;
+  /** Duplicated for clients that only read category from data when backgrounded. */
+  categoryId?: string;
+};
+
+export type RoomMentionPushData = {
+  type: "room_mention";
+  companyId: string;
+  roomId: string;
+  messageId: string;
+};
+
 export interface ExpoPushMessage {
   to: string;
   title: string;
@@ -49,15 +66,7 @@ export interface ExpoPushMessage {
   interruptionLevel?: "passive" | "active" | "time-sensitive" | "critical";
   sound?: "default";
   priority?: "high" | "normal" | "default";
-  data: {
-    type: "interaction_pending";
-    companyId: string;
-    interactionId: string;
-    issueId: string;
-    notificationCategory: NotificationCategoryKey;
-    /** Duplicated for clients that only read category from data when backgrounded. */
-    categoryId?: string;
-  };
+  data: InteractionPendingPushData | RoomMentionPushData;
 }
 
 export interface ExpoPushTicket {
@@ -188,24 +197,25 @@ export async function planPushMessages(
   for (const device of devices) {
     if (device.enabled === false || !device.expoPushToken) continue;
     if (await deps.isDeviceRevoked(companyId, device.deviceId)) continue;
+    const data: InteractionPendingPushData = {
+      type: "interaction_pending",
+      companyId,
+      interactionId,
+      issueId,
+      notificationCategory: category,
+    };
     const message: ExpoPushMessage = {
       to: device.expoPushToken,
       title: copy.title,
       body: copy.body,
       sound: "default",
       priority: category === "security_sensitive" ? "high" : "default",
-      data: {
-        type: "interaction_pending",
-        companyId,
-        interactionId,
-        issueId,
-        notificationCategory: category,
-      },
+      data,
     };
     // Shade actions (Approve / View) + TIME-SENSITIVE badge — access moments only.
     if (category === "security_sensitive") {
       message.categoryId = PROXY_SECURE_ACCESS_CATEGORY_ID;
-      message.data.categoryId = PROXY_SECURE_ACCESS_CATEGORY_ID;
+      data.categoryId = PROXY_SECURE_ACCESS_CATEGORY_ID;
       message.interruptionLevel = "time-sensitive";
     }
     messages.push(message);
@@ -304,6 +314,78 @@ export async function sendPlannedPush(
   }
 }
 
+/**
+ * Plan Expo messages for a room @mention. Mentions always notify when the
+ * mentioned user has an eligible device (no interaction-category gate).
+ */
+export async function planRoomMentionPushMessages(
+  event: PluginEvent,
+  deps: Pick<PushSendDeps, "readDevices" | "isDeviceRevoked" | "logWarn">,
+): Promise<{ userId: string; messages: ExpoPushMessage[]; deviceIds: string[] } | null> {
+  const companyId = event.companyId;
+  const payload = event.payload;
+  if (typeof payload !== "object" || payload === null) {
+    deps.logWarn("push-send: ignoring malformed room mention event", { companyId });
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const roomId = typeof record.roomId === "string" ? record.roomId : null;
+  const messageId =
+    typeof record.messageId === "string"
+      ? record.messageId
+      : typeof event.entityId === "string"
+        ? event.entityId
+        : null;
+  const mentionedUserId =
+    typeof record.mentionedUserId === "string" ? record.mentionedUserId : null;
+  if (!roomId || !messageId || !mentionedUserId) {
+    deps.logWarn("push-send: missing room mention fields", { companyId });
+    return null;
+  }
+
+  const roomTitle =
+    typeof record.roomTitle === "string" && record.roomTitle.trim()
+      ? record.roomTitle.trim()
+      : "a room";
+  const snippet =
+    typeof record.snippet === "string" && record.snippet.trim()
+      ? record.snippet.trim()
+      : "You were mentioned";
+
+  const devices = await deps.readDevices(companyId, mentionedUserId);
+  const messages: ExpoPushMessage[] = [];
+  const deviceIds: string[] = [];
+  for (const device of devices) {
+    if (device.enabled === false || !device.expoPushToken) continue;
+    if (await deps.isDeviceRevoked(companyId, device.deviceId)) continue;
+    messages.push({
+      to: device.expoPushToken,
+      title: `Mentioned in ${roomTitle}`,
+      body: snippet,
+      sound: "default",
+      priority: "high",
+      data: {
+        type: "room_mention",
+        companyId,
+        roomId,
+        messageId,
+      },
+    });
+    deviceIds.push(device.deviceId);
+  }
+
+  if (messages.length === 0) {
+    deps.logWarn("push-send: no eligible devices for room mention", {
+      companyId,
+      roomId,
+      mentionedUserId,
+      deviceCount: devices.length,
+    });
+    return null;
+  }
+  return { userId: mentionedUserId, messages, deviceIds };
+}
+
 /** Full handler used from plugin setup — catch-all so the event bus never sees a throw. */
 export async function handleInteractionCreatedPush(
   event: PluginEvent,
@@ -316,6 +398,23 @@ export async function handleInteractionCreatedPush(
     await sendPlannedPush(planned, event.companyId, deps);
   } catch (error) {
     deps.logWarn("push-send: unexpected handler failure", {
+      companyId: event.companyId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export async function handleRoomMentionCreatedPush(
+  event: PluginEvent,
+  deps: PushSendDeps,
+): Promise<void> {
+  try {
+    if (event.eventType !== "room.mention.created") return;
+    const planned = await planRoomMentionPushMessages(event, deps);
+    if (!planned) return;
+    await sendPlannedPush(planned, event.companyId, deps);
+  } catch (error) {
+    deps.logWarn("push-send: unexpected room mention handler failure", {
       companyId: event.companyId,
       error: error instanceof Error ? error.message : String(error),
     });

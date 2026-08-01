@@ -68,6 +68,10 @@ import {
   retrieveFacilitatorKnowledge,
 } from "../services/conference-room-knowledge-context.js";
 import { resolveFacilitatorMentionedSkillsMarkdown } from "../services/conference-room-facilitator-skills.js";
+import {
+  listAccessibleRoomsForActor,
+  processFacilitatorActOnBehalf,
+} from "../services/conference-room-facilitator-actions.js";
 import { logger } from "../middleware/logger.js";
 import { heartbeatService, type HeartbeatServiceOptions } from "../services/heartbeat.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -883,8 +887,29 @@ export function conferenceRoomRoutes(
       releaseStreamSlot();
       releaseRoomFloor();
       const forceStopped = options?.forceStopped === true || isConferenceRoomForceStopAbort(abortController.signal);
-      const strippedActions = stripFacilitatorActionSignals(fullResponse);
-      const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
+      const processed = await processFacilitatorActOnBehalf({
+        db,
+        service,
+        companyId: room.companyId,
+        sourceRoomId: roomId,
+        actor,
+        fullResponse,
+        actOnBehalfEnabled: actOnBehalfEnabled && !forceStopped,
+        accessibleRooms,
+        loadUserLabels: (messages) => loadRoomUserLabels(db, messages),
+        synthesize: {
+          provider: resolvedLlm.provider,
+          model: resolvedLlm.model,
+          apiKey: resolvedLlm.apiKey,
+          apiBaseUrl: resolvedLlm.apiBaseUrl,
+          bedrock: resolvedLlm.bedrock,
+          systemPrompt: facilitatorSystemPrompt,
+          messages: llmMessages,
+          signal: abortController.signal,
+        },
+        onSynthesisChunk: writeChunk,
+      });
+      const { cleanedBody, recommendation } = parseRoomRecommendation(processed.cleanedResponse);
       const filteredRecommendation = filterRecommendationForMode(recommendation, conversationMode);
       const cleanedResponse = cleanedBody;
       let assistantMessageId: string | null = null;
@@ -974,6 +999,12 @@ export function conferenceRoomRoutes(
       }
     }
 
+    const actOnBehalfEnabled =
+      room.projectId == null && !endingBrainstorm && !replyToAgentMessageId;
+    const accessibleRooms = actOnBehalfEnabled
+      ? await listAccessibleRoomsForActor(service, room.companyId, actor)
+      : [];
+
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
       companyStateMarkdown,
@@ -988,6 +1019,8 @@ export function conferenceRoomRoutes(
         respondingToAdvisorHandoff,
         completedIssueContext,
         instructionExcerpt,
+        actOnBehalfEnabled,
+        accessibleRooms,
       },
     );
     try {

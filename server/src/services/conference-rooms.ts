@@ -48,6 +48,8 @@ import {
   resolveConsultantRoomExpiresAt,
   readRoomBrainstormEvent,
   shouldAutoJoinDefaultConferenceRoomForMembershipRole,
+  buildProxyActOnBehalfMessageMetadata,
+  extractUserMentionIds,
   type RoomMessageAttachmentRecord,
   type RoomBrainstormEvent,
 } from "@paperclipai/shared";
@@ -125,6 +127,49 @@ function formatAttachmentOnlyMessageBody(attachments: RoomMessageAttachmentRecor
     return `📎 ${attachments[0]?.originalFilename ?? "Attachment"}`;
   }
   return `📎 ${attachments.length} attachments`;
+}
+
+/** Plain-text preview for push / activity — strips mention chip markup. */
+function roomMessageSnippet(body: string, maxLen = 160): string {
+  const plain = body
+    .replace(/\[@([^\]]+)\]\([^)]+\)/g, "@$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (plain.length <= maxLen) return plain;
+  return `${plain.slice(0, maxLen - 1)}…`;
+}
+
+/** Emit one plugin activity per @mentioned user (excludes the author). */
+async function emitRoomUserMentions(
+  db: Db,
+  input: {
+    room: { id: string; companyId: string; title: string };
+    message: { id: string; body: string; authorUserId?: string | null };
+    actor: ActorContext;
+  },
+): Promise<void> {
+  const mentioned = extractUserMentionIds(input.message.body);
+  if (mentioned.length === 0) return;
+  const authorUserId = input.message.authorUserId ?? null;
+  const snippet = roomMessageSnippet(input.message.body);
+  for (const mentionedUserId of mentioned) {
+    if (authorUserId && mentionedUserId === authorUserId) continue;
+    await logActivity(db, {
+      companyId: input.room.companyId,
+      actorType: input.actor.actorType,
+      actorId: input.actor.actorId,
+      action: "room.mention.created",
+      entityType: "room_message",
+      entityId: input.message.id,
+      details: {
+        roomId: input.room.id,
+        messageId: input.message.id,
+        mentionedUserId,
+        roomTitle: input.room.title,
+        snippet,
+      },
+    });
+  }
 }
 
 async function resolveRoomMessageAttachmentRecords(
@@ -1132,6 +1177,11 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       entityId: message.id,
       details: { roomId: room.id, authorType: "agent" },
     });
+    await emitRoomUserMentions(db, {
+      room,
+      message: { id: message.id, body: message.body, authorUserId: null },
+      actor,
+    });
     return message;
   }
 
@@ -1704,7 +1754,11 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       return rows.reverse();
     },
 
-    postMessage: async (roomId: string, data: CreateRoomMessage, actor: ActorContext) => {
+    postMessage: async (
+      roomId: string,
+      data: CreateRoomMessage & { metadata?: Record<string, unknown> | null },
+      actor: ActorContext,
+    ) => {
       if (!actor.userId && !actor.isLocalImplicit) {
         throw forbidden("Board user required");
       }
@@ -1720,6 +1774,12 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       if (!body) {
         throw unprocessable("Message body or attachments required");
       }
+      const metadata =
+        data.metadata != null
+          ? { ...data.metadata, ...(attachments.length > 0 ? { attachments } : {}) }
+          : attachments.length > 0
+            ? { attachments }
+            : null;
       const [message] = await db
         .insert(roomMessages)
         .values({
@@ -1728,7 +1788,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           authorType: "user",
           authorUserId,
           body,
-          metadata: attachments.length > 0 ? { attachments } : null,
+          metadata: metadata && Object.keys(metadata).length > 0 ? metadata : null,
         })
         .returning();
 
@@ -1746,6 +1806,69 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         entityType: "room_message",
         entityId: message.id,
         details: { roomId },
+      });
+      await emitRoomUserMentions(db, {
+        room,
+        message: { id: message.id, body: message.body, authorUserId },
+        actor,
+      });
+      return message;
+    },
+
+    /** User-authorized cross-room post from private Proxy (Slice E act-on-behalf). */
+    postMessageOnBehalf: async (
+      roomId: string,
+      data: { body: string },
+      actor: ActorContext,
+      onBehalf: { onBehalfOfUserId: string; sourceRoomId: string },
+    ) => {
+      if (!actor.userId || actor.userId !== onBehalf.onBehalfOfUserId) {
+        throw forbidden("Board user required");
+      }
+      if (roomId === onBehalf.sourceRoomId) {
+        throw unprocessable("Act-on-behalf posts must target a different room");
+      }
+      const room = await assertRoomAccess(roomId, actor);
+      const authorUserId = actor.userId;
+      const body = data.body.trim();
+      if (!body) {
+        throw unprocessable("Message body required");
+      }
+      const metadata = buildProxyActOnBehalfMessageMetadata({
+        onBehalfOfUserId: onBehalf.onBehalfOfUserId,
+        sourceRoomId: onBehalf.sourceRoomId,
+      });
+      const [message] = await db
+        .insert(roomMessages)
+        .values({
+          roomId,
+          companyId: room.companyId,
+          authorType: "user",
+          authorUserId,
+          body,
+          metadata,
+        })
+        .returning();
+
+      publishRoomLiveEvent({
+        roomId,
+        companyId: room.companyId,
+        type: "message.created",
+        payload: { message },
+      });
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room_message.created",
+        entityType: "room_message",
+        entityId: message.id,
+        details: { roomId, proxyActOnBehalf: true },
+      });
+      await emitRoomUserMentions(db, {
+        room,
+        message: { id: message.id, body: message.body, authorUserId },
+        actor,
       });
       return message;
     },

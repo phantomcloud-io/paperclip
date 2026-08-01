@@ -305,7 +305,7 @@ function resolveSubscriptionItems(env: StripeEnv, items: unknown[]): ResolvedSub
       continue;
     }
     const usageType =
-      isPlainRecord(price.recurring) ? stringField(price.recurring.usage_type) : null;
+      price && isPlainRecord(price.recurring) ? stringField(price.recurring.usage_type) : null;
     if (isMeteredExecPriceId(env, priceId) || usageType === "metered") {
       meteredItemId = itemId;
     }

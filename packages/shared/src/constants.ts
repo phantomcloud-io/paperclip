@@ -1601,6 +1601,7 @@ export const PLUGIN_EVENT_TYPES = [
   "issue.thread_interaction.created",
   "issue.thread_interaction.resolved",
   "issue.thread_interaction.expired",
+  "room.mention.created",
   "budget.incident.opened",
   "budget.incident.resolved",
   "cost_event.created",

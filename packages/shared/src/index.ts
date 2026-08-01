@@ -1328,6 +1328,24 @@ export {
 } from "./conference-room-speaker-gate.js";
 
 export {
+  buildActOnBehalfPromptSection,
+  buildProxyActOnBehalfMessageMetadata,
+  formatAccessibleRoomsForPrompt,
+  formatFacilitatorActionResultsForPrompt,
+  parseFacilitatorActions,
+  readProxyActOnBehalfMessageMetadata,
+  resolveRoomMessageSpeakerTriggerKind,
+  type FacilitatorAccessibleRoom,
+  type FacilitatorAction,
+  type FacilitatorActionExecutionResult,
+  type FacilitatorListAccessibleRoomsAction,
+  type FacilitatorPostRoomMessageAction,
+  type FacilitatorReadRoomMessagesAction,
+  type FacilitatorRoomMessageSummary,
+  type ProxyActOnBehalfMessageMetadata,
+} from "./conference-room-facilitator-actions.js";
+
+export {
   MAX_ROOM_MESSAGE_ATTACHMENTS,
   readRoomMessageAttachments,
   type RoomMessageAttachmentRecord,

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConversationMode, RoomPresenceParticipant } from "@paperclipai/shared";
-import { readRoomCompletionSummaryPrompt } from "@paperclipai/shared";
+import { buildActOnBehalfPromptSection, formatAccessibleRoomsForPrompt, readRoomCompletionSummaryPrompt, type FacilitatorAccessibleRoom } from "@paperclipai/shared";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
 
 export function formatRoomPresenceForPrompt(
@@ -96,6 +96,10 @@ export type FacilitatorPromptOptions = {
    * mechanical skill text alone rather than any generic persona.
    */
   instructionExcerpt?: string | null;
+  /** Private Proxy thread — enable cross-room read/post on the user's behalf. */
+  actOnBehalfEnabled?: boolean;
+  /** Compact room catalog injected when actOnBehalfEnabled. */
+  accessibleRooms?: ReadonlyArray<FacilitatorAccessibleRoom>;
 };
 
 function buildModePolicyLines(opts: FacilitatorPromptOptions): string[] {
@@ -263,6 +267,13 @@ export function buildFacilitatorSystemPrompt(
 
   if (opts.mentionedSkillsMarkdown?.trim()) {
     parts.push("", opts.mentionedSkillsMarkdown.trim());
+  }
+
+  if (opts.actOnBehalfEnabled) {
+    parts.push("", buildActOnBehalfPromptSection());
+    if (opts.accessibleRooms) {
+      parts.push("", formatAccessibleRoomsForPrompt(opts.accessibleRooms));
+    }
   }
 
   return parts.join("\n");
