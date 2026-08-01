@@ -3559,7 +3559,7 @@ registry.registerPath({
   tags: ["issues"],
   summary: "Request browser access (browser_takeover confirmation)",
   description:
-    "M2.0 task/run need-access hook. Creates a request_confirmation with actionType=browser_takeover and notifies via the existing interaction.created push path. Does not attach HydrationGrant or claim readyForRealSite.",
+    "M2.0 task/run need-access hook. Creates a request_confirmation with actionType=browser_takeover (persists siteLabel/host/profileId/siteBindingIds on the payload for Proxy Access Browser handoff) and notifies via the existing interaction.created push path. Does not attach HydrationGrant or claim readyForRealSite.",
   request: {
     params: z.object({ id: z.string() }),
     body: jsonBody(createBrowserTakeoverRequestSchema),

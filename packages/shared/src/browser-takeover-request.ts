@@ -35,6 +35,13 @@ import {
 export const createBrowserTakeoverRequestSchema = z.object({
   /** Operator-facing site label (Drive exemplar OK). Used in title/prompt defaults. */
   siteLabel: z.string().trim().min(1).max(80),
+  /**
+   * Hostname for Access Browser grant-store upsert / live navigate
+   * (e.g. `www.google.com`). Persisted on the interaction payload so Proxy
+   * can open Access Browser without inventing a host. Prefer an explicit
+   * host over deriving from siteLabel.
+   */
+  host: z.string().trim().min(1).max(255).optional(),
   profileId: z.string().trim().min(1).max(255),
   siteBindingIds: z.array(z.string().trim().min(1).max(255)).min(1).max(50),
   hydrationReason: z.enum(BROWSER_HYDRATION_REASONS),
@@ -86,6 +93,9 @@ export function buildBrowserTakeoverInteractionCreate(
       riskTier: input.riskTier,
       profileId: input.profileId,
       siteBindingIds: input.siteBindingIds,
+      // Persist handoff keys Proxy needs after Face ID → Access Browser.
+      siteLabel: site,
+      ...(input.host?.trim() ? { host: input.host.trim() } : {}),
       ...(input.allowedRuntimeRegion ? { allowedRuntimeRegion: input.allowedRuntimeRegion } : {}),
       ...(input.allowedCapabilities ? { allowedCapabilities: input.allowedCapabilities } : {}),
     },

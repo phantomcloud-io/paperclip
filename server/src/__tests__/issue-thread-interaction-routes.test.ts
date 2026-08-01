@@ -1060,6 +1060,7 @@ describe.sequential("issue thread interaction routes", () => {
           riskTier: "high",
           profileId: "profile-drive-demo",
           siteBindingIds: ["binding-drive"],
+          siteLabel: "Company Drive",
         }),
       }),
       {

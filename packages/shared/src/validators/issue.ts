@@ -758,6 +758,8 @@ export const requestConfirmationPayloadSchema = z.object({
   riskTier: z.enum(BROWSER_HYDRATION_RISK_TIERS).optional(),
   profileId: z.string().trim().min(1).max(255).optional(),
   siteBindingIds: z.array(z.string().trim().min(1).max(255)).min(1).max(50).optional(),
+  siteLabel: z.string().trim().min(1).max(80).optional(),
+  host: z.string().trim().min(1).max(255).optional(),
   allowedRuntimeRegion: z.string().trim().min(1).max(120).optional(),
   allowedCapabilities: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
 }).superRefine((value, ctx) => {
@@ -790,6 +792,7 @@ export const requestConfirmationPayloadSchema = z.object({
       path: ["siteBindingIds"],
     });
   }
+  // siteLabel/host optional for older create paths; POST /browser-access persists them.
 });
 
 export const requestCheckboxConfirmationOptionSchema = z.object({

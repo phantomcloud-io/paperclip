@@ -1032,6 +1032,16 @@ export interface RequestConfirmationPayload {
   riskTier?: BrowserHydrationRiskTier;
   profileId?: string;
   siteBindingIds?: string[];
+  /**
+   * Operator-facing site label from POST /browser-access. Persisted so Proxy
+   * Approvals → Access Browser can pass siteLabel without title heuristics.
+   */
+  siteLabel?: string;
+  /**
+   * Hostname for grant-store upsert / live navigate (e.g. www.google.com).
+   * Optional on older interactions; Proxy may derive a fallback from siteLabel.
+   */
+  host?: string;
   allowedRuntimeRegion?: string;
   allowedCapabilities?: string[];
 }

@@ -951,6 +951,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         riskTier: "high",
         profileId: "profile-drive-demo",
         siteBindingIds: ["binding-drive"],
+        siteLabel: "Company Drive",
       },
     });
   });

@@ -29,10 +29,12 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
         riskTier: "high",
         profileId: "profile-drive-demo",
         siteBindingIds: ["binding-drive"],
+        siteLabel: "Company Drive",
         acceptLabel: "Approve",
         rejectLabel: "Deny",
       },
     });
+    expect(interaction.payload.host).toBeUndefined();
     expect(interaction.payload.prompt).toContain("Company Drive");
     expect(
       deriveBrowserHydrationNotificationCategory(
@@ -40,6 +42,26 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
         interaction.payload.riskTier!,
       ),
     ).toBe("security_sensitive");
+  });
+
+  it("persists host on the interaction payload for Proxy Access Browser handoff", () => {
+    const interaction = buildBrowserTakeoverInteractionCreate(
+      createBrowserTakeoverRequestSchema.parse({
+        ...base,
+        siteLabel: "GoogleWeb",
+        host: "www.google.com",
+        siteBindingIds: ["google-web"],
+        profileId: "default-v1",
+      }),
+    );
+
+    expect(interaction.payload).toMatchObject({
+      actionType: "browser_takeover",
+      siteLabel: "GoogleWeb",
+      host: "www.google.com",
+      profileId: "default-v1",
+      siteBindingIds: ["google-web"],
+    });
   });
 
   it("honors explicit title, prompt, idempotencyKey, and capabilities", () => {
@@ -59,6 +81,7 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
     expect(interaction.idempotencyKey).toBe("run-1:browser-access:drive");
     expect(interaction.payload.allowedCapabilities).toEqual(["navigate", "fill_form"]);
     expect(interaction.payload.allowedRuntimeRegion).toBe("us-east-1");
+    expect(interaction.payload.siteLabel).toBe("Company Drive");
   });
 
   it("rejects missing profileId / siteBindingIds / hydration fields", () => {
