@@ -20,6 +20,10 @@ export {
   type UpsertBudgetPolicy,
   type ResolveBudgetIncident,
 } from "./budget.js";
+export {
+  hydrationGrantSchema,
+  type HydrationGrantInput,
+} from "./hydration-grant.js";
 
 export {
   createCompanySchema,

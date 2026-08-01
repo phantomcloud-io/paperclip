@@ -662,7 +662,13 @@ const plugin = definePlugin({
         // of this same interaction between the listPendingInteractions read
         // above and this call -- it throws on conflict, which propagates and
         // aborts this request before any grant is returned to the caller.
-        await ctx.issues.acceptInteraction(issueId, interactionId, {}, input.companyId, { actorUserId: userId });
+        // Lane E / P6: persist the issued grant on the interaction result so
+        // the continuation wake can attachHydrationGrantRunMetadata onto
+        // run-task context. ≠ readyForRealSite · ≠ Drive login complete.
+        await ctx.issues.acceptInteraction(issueId, interactionId, {}, input.companyId, {
+          actorUserId: userId,
+          hydrationGrant: built.grant,
+        });
 
         return { body: { grant: built.grant } };
       }

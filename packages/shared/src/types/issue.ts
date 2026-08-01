@@ -31,6 +31,7 @@ import type {
   IssueStatus,
 } from "../constants.js";
 import type { Goal } from "./goal.js";
+import type { HydrationGrant } from "./hydration-grant.js";
 import type { Project, ProjectWorkspace } from "./project.js";
 import type { ExecutionWorkspace, IssueExecutionWorkspaceSettings } from "./workspace-runtime.js";
 import type { IssueWorkProduct } from "./work-product.js";
@@ -1076,6 +1077,13 @@ export interface RequestConfirmationResult {
   reason?: string | null;
   commentId?: string | null;
   staleTarget?: RequestConfirmationTarget | null;
+  /**
+   * Lane E / P6: Face-ID-issued HydrationGrant persisted when
+   * respond-with-grant accepts a browser_takeover confirmation. Used to
+   * attach grant metadata on the continuation wake / run-task. Not present
+   * on plain accept routes. ≠ readyForRealSite · ≠ Drive login complete.
+   */
+  hydrationGrant?: HydrationGrant | null;
 }
 
 export interface RequestCheckboxConfirmationResult extends RequestConfirmationResult {

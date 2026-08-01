@@ -134,7 +134,11 @@ import {
   type RealizedExecutionWorkspace,
   sanitizeRuntimeServiceBaseEnv,
 } from "./workspace-runtime.js";
-import { attachObserveModeRunMetadata, isPhantomAgentAdapter } from "./phantom-run-metadata.js";
+import {
+  attachObserveModeRunMetadata,
+  isPhantomAgentAdapter,
+  resolveAndAttachHydrationGrantRunMetadata,
+} from "./phantom-run-metadata.js";
 import { issueService } from "./issues.js";
 import {
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
@@ -10229,6 +10233,21 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             err,
           },
           "failed to attach observe-mode run metadata",
+        );
+      }
+      // Lane E / P6: attach Face-ID HydrationGrant onto run-task context when
+      // this wake continues a browser_takeover respond-with-grant approval.
+      try {
+        await resolveAndAttachHydrationGrantRunMetadata(db, context);
+      } catch (err) {
+        logger.warn(
+          {
+            runId: run.id,
+            agentId: agent.id,
+            adapterType: agent.adapterType,
+            err,
+          },
+          "failed to attach hydration-grant run metadata",
         );
       }
     }

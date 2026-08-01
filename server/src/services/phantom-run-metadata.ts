@@ -1,7 +1,8 @@
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agentWakeupRequests, issueComments } from "@paperclipai/db";
+import { agentWakeupRequests, issueComments, issueThreadInteractions } from "@paperclipai/db";
 import type { CredentialRef, HydrationGrant } from "@paperclipai/shared";
+import { hydrationGrantSchema } from "@paperclipai/shared";
 import { companyIntegrationService } from "./company-integrations.js";
 import {
   PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY,
@@ -145,18 +146,12 @@ export async function attachObserveModeRunMetadata(
 }
 
 /**
- * Stub only, per docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md's P6: attaches
- * a HydrationGrant onto outbound run-task context IF the caller already has
- * one, using the same context-bag pattern as observe-mode metadata above.
+ * Attach a HydrationGrant onto outbound run-task context (same bag pattern as
+ * observe-mode metadata). Lane E / P6 first slice — wired from heartbeat via
+ * `resolveAndAttachHydrationGrantRunMetadata` after Face ID respond-with-grant.
  *
- * Deliberately NOT wired into any real call site (e.g. heartbeat.ts's
- * `attachObserveModeRunMetadata` call) in this slice -- doing that would
- * require resolving "is this specific run a continuation of an interaction
- * that just had a grant issued by P5," which needs real storage/retrieval
- * plumbing this slice doesn't build. It also needs confirming against
- * Phantom's actual run-task contract for this field, owned by the concurrent
- * `browser-runtime-deploy` session, not this one. Coordinate before wiring
- * a real caller.
+ * Explicit non-claims: ≠ readyForRealSite · ≠ Drive login product complete ·
+ * ≠ Nest consume/spend (that stays browser-session-viewer hydrate).
  */
 export function attachHydrationGrantRunMetadata(
   context: Record<string, unknown>,
@@ -167,6 +162,62 @@ export function attachHydrationGrantRunMetadata(
   } else {
     delete context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY];
   }
+}
+
+function parseHydrationGrant(value: unknown): HydrationGrant | null {
+  const parsed = hydrationGrantSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Resolve a grant for this wake (context bag → interaction result) and attach
+ * under PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY for the Phantom adapter.
+ */
+export async function resolveAndAttachHydrationGrantRunMetadata(
+  db: Db,
+  context: Record<string, unknown>,
+): Promise<HydrationGrant | null> {
+  const fromCanonical = parseHydrationGrant(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]);
+  if (fromCanonical) {
+    attachHydrationGrantRunMetadata(context, fromCanonical);
+    return fromCanonical;
+  }
+
+  const fromWake = parseHydrationGrant(context.hydrationGrant);
+  if (fromWake) {
+    attachHydrationGrantRunMetadata(context, fromWake);
+    return fromWake;
+  }
+
+  const interactionId = readNonEmptyString(context.interactionId);
+  if (!interactionId) {
+    attachHydrationGrantRunMetadata(context, null);
+    return null;
+  }
+
+  const row = await db
+    .select({
+      status: issueThreadInteractions.status,
+      result: issueThreadInteractions.result,
+    })
+    .from(issueThreadInteractions)
+    .where(eq(issueThreadInteractions.id, interactionId))
+    .then((rows) => rows[0] ?? null);
+
+  if (!row || row.status !== "accepted" || !row.result || typeof row.result !== "object") {
+    attachHydrationGrantRunMetadata(context, null);
+    return null;
+  }
+
+  const result = row.result as unknown as Record<string, unknown>;
+  if (result.outcome !== "accepted") {
+    attachHydrationGrantRunMetadata(context, null);
+    return null;
+  }
+
+  const fromResult = parseHydrationGrant(result.hydrationGrant);
+  attachHydrationGrantRunMetadata(context, fromResult);
+  return fromResult;
 }
 
 /** Defensive check used by tests — observe-mode payloads must never carry secrets. */

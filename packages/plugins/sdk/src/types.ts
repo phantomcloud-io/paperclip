@@ -1526,7 +1526,12 @@ export interface PluginIssuesClient {
     interactionId: string,
     input: AcceptIssueThreadInteraction,
     companyId: string,
-    options?: { actorUserId?: string | null; actorAgentId?: string | null },
+    options?: {
+      actorUserId?: string | null;
+      actorAgentId?: string | null;
+      /** Lane E / P6: Face-ID grant from respond-with-grant only (not REST accept). */
+      hydrationGrant?: import("@paperclipai/shared").HydrationGrant | null;
+    },
   ): Promise<IssueThreadInteraction>;
   /** Reject a pending interaction (suggest_tasks, request_confirmation, request_checkbox_confirmation). Requires `issue.interactions.resolve`. */
   rejectInteraction(

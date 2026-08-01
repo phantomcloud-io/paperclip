@@ -18,6 +18,7 @@ import {
   attachHydrationGrantRunMetadata,
   attachObserveModeRunMetadata,
   isPhantomAgentAdapter,
+  resolveAndAttachHydrationGrantRunMetadata,
   PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY,
   PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY,
   PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY,
@@ -97,6 +98,61 @@ describe("attachHydrationGrantRunMetadata", () => {
     expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(true);
 
     attachHydrationGrantRunMetadata(context, null);
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+  });
+});
+
+describe("resolveAndAttachHydrationGrantRunMetadata", () => {
+  function fakeGrant(overrides: Partial<HydrationGrant> = {}): HydrationGrant {
+    return {
+      grantId: randomUUID(),
+      issuer: "paperclip",
+      deviceId: "device-1",
+      profileId: "profile-1",
+      siteBindingIds: ["binding-a"],
+      companyId: randomUUID(),
+      projectId: null,
+      allowedRuntimeRegion: "us-east-1",
+      allowedCapabilities: ["navigate"],
+      issuedAt: "2026-07-23T00:00:00.000Z",
+      notBefore: "2026-07-23T00:00:00.000Z",
+      expiresAt: "2026-07-30T00:00:00.000Z",
+      maxActivations: null,
+      policyVersion: 1,
+      nonce: "nonce-1",
+      signature: "c2lnbmF0dXJl",
+      applicationClientId: "app-client",
+      browserRuntimeId: "runtime-1",
+      executionId: null,
+      allowedOperation: "hydrate_profile",
+      issuerMac: "test-issuer-mac",
+      ...overrides,
+    };
+  }
+
+  it("attaches a grant already present on the wake context bag", async () => {
+    const grant = fakeGrant();
+    const context: Record<string, unknown> = {
+      wakeReason: "browser_takeover_grant_issued",
+      hydrationGrant: grant,
+    };
+    // db unused when grant is on context — pass a minimal stub
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      { select: () => ({ from: () => ({ where: async () => [] }) }) } as never,
+      context,
+    );
+    expect(attached).toEqual(grant);
+    expect(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]).toEqual(grant);
+    assertNoSecretMaterialInObserveModePayload(context);
+  });
+
+  it("leaves grant absent when wake has no interaction or grant", async () => {
+    const context: Record<string, unknown> = { wakeReason: "timer" };
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      { select: () => ({ from: () => ({ where: async () => [] }) }) } as never,
+      context,
+    );
+    expect(attached).toBeNull();
     expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
   });
 });

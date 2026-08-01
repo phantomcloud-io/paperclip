@@ -1435,6 +1435,11 @@ export interface WorkerToHostMethods {
       input: AcceptIssueThreadInteraction;
       actorUserId?: string | null;
       actorAgentId?: string | null;
+      /**
+       * Lane E / P6: host-only grant from respond-with-grant (not REST accept).
+       * Structurally validated + persisted on browser_takeover interaction result.
+       */
+      hydrationGrant?: import("@paperclipai/shared").HydrationGrant | null;
     },
     result: IssueThreadInteraction,
   ];

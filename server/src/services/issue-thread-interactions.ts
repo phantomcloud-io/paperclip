@@ -19,6 +19,7 @@ import type {
   AskUserQuestionsInteraction,
   CancelIssueThreadInteraction,
   CreateIssueThreadInteraction,
+  HydrationGrant,
   IssueThreadInteraction,
   IssueThreadInteractionKind,
   IssueThreadInteractionNotificationCategory,
@@ -40,6 +41,7 @@ import {
   createIssueThreadInteractionSchema,
   deriveBrowserHydrationNotificationCategory,
   deriveDefaultIssueThreadInteractionNotificationCategory,
+  hydrationGrantSchema,
   rejectIssueThreadInteractionSchema,
   requestCheckboxConfirmationPayloadSchema,
   requestCheckboxConfirmationResultSchema,
@@ -823,6 +825,12 @@ export function issueThreadInteractionService(db: Db) {
     current: IssueThreadInteractionRow;
     input: AcceptIssueThreadInteraction;
     actor: InteractionActor;
+    /**
+     * Lane E / P6: optional grant from plugin host `respond-with-grant` only
+     * (not REST accept body). Persisted on browser_takeover results for the
+     * continuation wake to attach onto run-task metadata.
+     */
+    hydrationGrant?: HydrationGrant | null;
   }): Promise<{
     interaction: IssueThreadInteraction;
     continuationIssue: IssueWakeTarget | null;
@@ -844,6 +852,22 @@ export function issueThreadInteractionService(db: Db) {
           })
         : undefined;
 
+    let persistedHydrationGrant: HydrationGrant | undefined;
+    if (args.hydrationGrant) {
+      const payload = interaction.kind === "request_confirmation" ? interaction.payload : null;
+      if (!payload || payload.actionType !== "browser_takeover") {
+        throw unprocessable("hydrationGrant can only be attached to browser_takeover confirmations");
+      }
+      const parsed = hydrationGrantSchema.safeParse(args.hydrationGrant);
+      if (!parsed.success) {
+        throw unprocessable("hydrationGrant is structurally invalid");
+      }
+      if (parsed.data.companyId !== args.issue.companyId) {
+        throw unprocessable("hydrationGrant companyId does not match issue company");
+      }
+      persistedHydrationGrant = parsed.data;
+    }
+
     const now = new Date();
     const result = await db.transaction(async (tx) => {
       const [updated] = await tx
@@ -854,6 +878,7 @@ export function issueThreadInteractionService(db: Db) {
             version: 1,
             outcome: "accepted",
             ...(selectedOptionIds ? { selectedOptionIds } : {}),
+            ...(persistedHydrationGrant ? { hydrationGrant: persistedHydrationGrant } : {}),
           },
           resolvedByAgentId: args.actor.agentId ?? null,
           resolvedByUserId: args.actor.userId ?? null,
@@ -1148,6 +1173,7 @@ export function issueThreadInteractionService(db: Db) {
       interactionId: string,
       input: AcceptIssueThreadInteraction,
       actor: InteractionActor,
+      options?: { hydrationGrant?: HydrationGrant | null },
     ): Promise<ResolvedInteractionResult> => {
       const data = acceptIssueThreadInteractionSchema.parse(input);
       const current = await getPendingInteractionForResolution({ issue, interactionId });
@@ -1156,6 +1182,9 @@ export function issueThreadInteractionService(db: Db) {
           // Accepting suggest_tasks only creates follow-up issues; it does not
           // approve code state or move the source workspace forward, so the
           // workspace_finalize gate (PAPA-440) does not apply here.
+          if (options?.hydrationGrant) {
+            throw unprocessable("hydrationGrant can only be attached to browser_takeover confirmations");
+          }
           return issueThreadInteractionService(db).acceptSuggestedTasks(issue, interactionId, data, actor);
         case "request_confirmation": {
           await assertIssueWorkspaceFinalizedForAccept({ db, issue, sourceRunId: current.sourceRunId });
@@ -1164,6 +1193,7 @@ export function issueThreadInteractionService(db: Db) {
             current,
             input: data,
             actor,
+            hydrationGrant: options?.hydrationGrant,
           });
           return {
             interaction: accepted.interaction,
@@ -1173,6 +1203,9 @@ export function issueThreadInteractionService(db: Db) {
         }
         case "request_checkbox_confirmation": {
           await assertIssueWorkspaceFinalizedForAccept({ db, issue, sourceRunId: current.sourceRunId });
+          if (options?.hydrationGrant) {
+            throw unprocessable("hydrationGrant can only be attached to browser_takeover confirmations");
+          }
           const accepted = await acceptRequestConfirmation({
             issue,
             current,

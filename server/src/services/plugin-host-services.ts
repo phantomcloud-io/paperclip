@@ -2253,6 +2253,7 @@ export function buildHostServices(
           params.interactionId,
           params.input as AcceptIssueThreadInteraction,
           actor,
+          { hydrationGrant: params.hydrationGrant ?? null },
         );
         const continuationWakeIssue = continuationIssue ?? issue;
 

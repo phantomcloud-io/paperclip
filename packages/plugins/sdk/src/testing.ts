@@ -1867,6 +1867,19 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         interaction.resolvedByUserId = options?.actorUserId ?? null;
         interaction.resolvedAt = new Date();
         interaction.updatedAt = interaction.resolvedAt;
+        // Lane E / P6: mirror host persistence of respond-with-grant onto result.
+        if (options?.hydrationGrant) {
+          interaction.result = {
+            version: 1,
+            outcome: "accepted",
+            hydrationGrant: options.hydrationGrant,
+          };
+        } else {
+          interaction.result = {
+            version: 1,
+            outcome: "accepted",
+          };
+        }
         return interaction;
       },
       async rejectInteraction(issueId, interactionId, input, companyId, options) {

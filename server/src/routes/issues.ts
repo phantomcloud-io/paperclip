@@ -32,6 +32,7 @@ import {
   createIssueThreadInteractionSchema,
   createBrowserTakeoverRequestSchema,
   buildBrowserTakeoverInteractionCreate,
+  hydrationGrantSchema,
   createIssueWorkProductSchema,
   createIssueLabelSchema,
   createAcceptedPlanDecompositionSchema,
@@ -527,6 +528,14 @@ function readConfirmationResultForWake(result: unknown) {
     reason: readNonEmptyString(parsed.reason) ?? readNonEmptyString(parsed.rejectionReason),
     commentId: readNonEmptyString(parsed.commentId),
   };
+}
+
+/** Lane E / P6: extract a structurally valid HydrationGrant from an accept result. */
+function readHydrationGrantForWake(result: unknown) {
+  const parsed = readObject(result);
+  if (parsed.outcome !== "accepted") return null;
+  const grant = hydrationGrantSchema.safeParse(parsed.hydrationGrant);
+  return grant.success ? grant.data : null;
 }
 
 function hasIssueWorkspaceAuditChange(previous: Record<string, unknown>) {
@@ -1801,6 +1810,9 @@ export function queueResolvedInteractionContinuationWakeup(input: {
   const planTarget = readPlanConfirmationTargetForIssue(input.interaction.payload, input.issue.id);
   const interactionResult = readConfirmationResultForWake(input.interaction.result);
   const checkboxSelection = readCheckboxSelectionForWake(input.interaction);
+  // Lane E / P6: carry Face-ID grant from browser_takeover accept onto the
+  // continuation wake so heartbeat can attachHydrationGrantRunMetadata.
+  const hydrationGrantForWake = readHydrationGrantForWake(input.interaction.result);
   const planReviewInteraction =
     planTarget && input.interaction.kind === "request_confirmation"
       ? {
@@ -1839,7 +1851,8 @@ export function queueResolvedInteractionContinuationWakeup(input: {
       sourceRunId: input.interaction.sourceRunId ?? null,
       ...(planReviewInteraction ? { planReviewInteraction } : {}),
       ...(checkboxSelection ? { checkboxSelection } : {}),
-      wakeReason: "issue_commented",
+      ...(hydrationGrantForWake ? { hydrationGrant: hydrationGrantForWake } : {}),
+      wakeReason: hydrationGrantForWake ? "browser_takeover_grant_issued" : "issue_commented",
       source: input.source,
       ...(forceFreshSession ? { forceFreshSession: true } : {}),
       ...(workspaceRefreshReason ? { workspaceRefreshReason } : {}),

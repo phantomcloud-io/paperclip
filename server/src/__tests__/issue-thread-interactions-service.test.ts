@@ -956,6 +956,101 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     });
   });
 
+  it("persists hydrationGrant on browser_takeover accept (Lane E / P6)", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Fetch Drive file",
+      status: "in_progress",
+      priority: "medium",
+      assigneeUserId: "board-user-1",
+    });
+
+    const { buildBrowserTakeoverInteractionCreate } = await import("@paperclipai/shared");
+    const createInput = buildBrowserTakeoverInteractionCreate({
+      siteLabel: "Company Drive",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+      riskTier: "high",
+      idempotencyKey: `browser-access:${issueId}:drive-grant`,
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, createInput, {
+      agentId: null,
+      userId: null,
+    });
+
+    const grant = {
+      grantId: randomUUID(),
+      issuer: "paperclip" as const,
+      deviceId: "device-1",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      companyId,
+      projectId: null,
+      allowedRuntimeRegion: null,
+      allowedCapabilities: [] as string[],
+      issuedAt: "2026-07-23T00:00:00.000Z",
+      notBefore: "2026-07-23T00:00:00.000Z",
+      expiresAt: "2026-07-30T00:00:00.000Z",
+      maxActivations: null,
+      policyVersion: 1,
+      nonce: "nonce-lane-e",
+      signature: "c2lnbmF0dXJl",
+      applicationClientId: "app-client",
+      browserRuntimeId: "runtime-1",
+      executionId: null,
+      allowedOperation: "hydrate_profile",
+      issuerMac: "test-issuer-mac",
+    };
+
+    const accepted = await interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, created.id, {}, {
+      userId: "board-user-1",
+    }, { hydrationGrant: grant });
+
+    expect(accepted.interaction).toMatchObject({
+      status: "accepted",
+      result: {
+        version: 1,
+        outcome: "accepted",
+        hydrationGrant: {
+          grantId: grant.grantId,
+          issuer: "paperclip",
+          profileId: "profile-drive-demo",
+          issuerMac: "test-issuer-mac",
+        },
+      },
+    });
+  });
+
   it("accepts request_confirmation interactions without creating child issues", async () => {
     const companyId = randomUUID();
     const goalId = randomUUID();

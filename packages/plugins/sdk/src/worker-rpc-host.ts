@@ -902,7 +902,11 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           interactionId: string,
           input,
           companyId: string,
-          options?: { actorUserId?: string | null; actorAgentId?: string | null },
+          options?: {
+            actorUserId?: string | null;
+            actorAgentId?: string | null;
+            hydrationGrant?: import("@paperclipai/shared").HydrationGrant | null;
+          },
         ) {
           return callHost("issues.acceptInteraction", {
             issueId,
@@ -911,6 +915,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
             input,
             actorUserId: options?.actorUserId,
             actorAgentId: options?.actorAgentId,
+            hydrationGrant: options?.hydrationGrant,
           });
         },
 

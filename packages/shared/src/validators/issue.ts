@@ -32,6 +32,7 @@ import {
 } from "../constants.js";
 import { multilineTextSchema } from "./text.js";
 import { lowTrustReviewPresetPolicySchema, trustAuthorizationPolicySchema } from "./trust-policy.js";
+import { hydrationGrantSchema } from "./hydration-grant.js";
 
 export const issueBlockedInboxStateSchema = z.enum([
   "needs_attention",
@@ -901,6 +902,8 @@ export const requestConfirmationResultSchema = z.object({
   reason: z.string().trim().max(4000).nullable().optional(),
   commentId: z.string().uuid().nullable().optional(),
   staleTarget: requestConfirmationTargetSchema.nullable().optional(),
+  // Lane E persistence only — never part of REST accept body (see host param).
+  hydrationGrant: hydrationGrantSchema.nullable().optional(),
 });
 
 export const requestCheckboxConfirmationResultSchema = requestConfirmationResultSchema.extend({

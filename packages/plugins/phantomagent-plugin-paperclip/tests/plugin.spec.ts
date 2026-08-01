@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pluginManifestV1Schema, type Agent, type Issue, type Project } from "@paperclipai/shared";
 import { createTestHarness } from "@paperclipai/plugin-sdk/testing";
 import manifest from "../src/manifest.js";
@@ -1023,7 +1023,7 @@ describe("phantomagent.plugin-paperclip", () => {
         headers: {},
       });
 
-      return { companyId, issueId, interactionId: interaction.id, privateKey };
+      return { companyId, issueId, interactionId: interaction.id, privateKey, harness };
     }
 
     function grantRequest(interactionId: string, overrides: Partial<HydrationGrantRequest> = {}): HydrationGrantRequest {
@@ -1058,9 +1058,10 @@ describe("phantomagent.plugin-paperclip", () => {
     }
 
     it("accepts a validly signed grant, resolves the interaction, and returns the issued grant", async () => {
-      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const { companyId, issueId, interactionId, privateKey, harness } = await setupGrantScenario();
       const request = grantRequest(interactionId);
       const signature = signGrantRequest(request, privateKey);
+      const acceptSpy = vi.spyOn(harness.ctx.issues, "acceptInteraction");
 
       const response = await plugin.definition.onApiRequest?.({
         routeKey: "respond-with-grant",
@@ -1092,8 +1093,25 @@ describe("phantomagent.plugin-paperclip", () => {
           allowedOperation: "hydrate_profile",
         },
       });
-      const grant = (response?.body as { grant?: { issuerMac?: string } })?.grant;
+      const grant = (response?.body as { grant?: { issuerMac?: string; grantId?: string } })?.grant;
       expect(grant?.issuerMac).toBeTruthy();
+
+      // Lane E / P6: grant is passed into acceptInteraction for persistence on
+      // the interaction result (continuation wake → attachHydrationGrantRunMetadata).
+      expect(acceptSpy).toHaveBeenCalledWith(
+        issueId,
+        interactionId,
+        {},
+        companyId,
+        expect.objectContaining({
+          actorUserId: BOARD_USER_ID,
+          hydrationGrant: expect.objectContaining({
+            grantId: grant?.grantId,
+            issuer: "paperclip",
+            issuerMac: expect.any(String),
+          }),
+        }),
+      );
 
       const stillPending = await plugin.definition.onApiRequest?.({
         routeKey: "list-approvals",
