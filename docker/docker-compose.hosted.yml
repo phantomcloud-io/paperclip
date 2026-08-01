@@ -35,6 +35,14 @@ services:
       # /opt/paperclip/paperclip.env (or ansible vault) — never commit the key.
       # Unset → plugin fail-closed on grant emit. Optional empty so hosts without Lane A boot.
       PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "${PAPERCLIP_HYDRATION_GRANT_HMAC_KEY:-}"
+      # Proxy billing (Stripe TEST). Values live in /opt/paperclip/paperclip.env.
+      # Plugin worker receives these via server STRIPE_* allowlist (incl. STRIPE_PRICE_PRO).
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
+      STRIPE_PRICE_BASIC: "${STRIPE_PRICE_BASIC:-}"
+      STRIPE_PRICE_PRO: "${STRIPE_PRICE_PRO:-}"
+      STRIPE_PRICE_POWER: "${STRIPE_PRICE_POWER:-}"
+      PROXY_BILLING_EXEMPT_EMAILS: "${PROXY_BILLING_EXEMPT_EMAILS:-}"
     volumes:
       - "${PAPERCLIP_DATA_DIR:-../data/docker-paperclip}:/paperclip"
     restart: unless-stopped

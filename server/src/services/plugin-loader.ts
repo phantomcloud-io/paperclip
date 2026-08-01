@@ -127,6 +127,7 @@ const STRIPE_BILLING_ENV_PASSTHROUGH = [
   "STRIPE_SECRET_KEY",
   "STRIPE_WEBHOOK_SECRET",
   "STRIPE_PRICE_BASIC",
+  "STRIPE_PRICE_PRO",
   "STRIPE_PRICE_POWER",
   /** Operator allowlist for Proxy dogfood unrestricted accounts (emails). */
   "PROXY_BILLING_EXEMPT_EMAILS",

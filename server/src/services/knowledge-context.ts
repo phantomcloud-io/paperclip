@@ -584,7 +584,13 @@ async function describeGitHubRepoAccessFailure(input: {
   }
 
   if (input.status === 403) {
-    return `GitHub denied access to ${input.repoValue}. Confirm the repo is granted to your GitHub App installation.`;
+    return [
+      `GitHub denied access to ${input.repoValue} (403).`,
+      "The connected GitHub App installation token cannot read this repo right now.",
+      "In GitHub → Settings → Applications → Installed GitHub Apps, open the app tied to this workspace,",
+      "confirm the org that owns the repo is selected and Contents: Read is granted,",
+      "then in Proxy: Settings → GitHub → disconnect and reconnect so the workspace gets a fresh installation token.",
+    ].join(" ");
   }
   return parts.join(" ");
 }
@@ -1165,24 +1171,11 @@ export function knowledgeContextService(db: Db, options: KnowledgeContextService
         };
       }
 
-      if (
-        githubReadiness.repos.length > 0 &&
-        !githubReadiness.repos.includes(repoValue)
-      ) {
-        return {
-          ok: false,
-          connected: githubReadiness.integrationConnected,
-          repoAccessible: false,
-          branch,
-          commitSha: null,
-          requiredDirectories: requirements.requiredDirectories,
-          requiredFiles: requirements.requiredFiles,
-          missingDirectories: requirements.requiredDirectories,
-          missingFiles: requirements.requiredFiles,
-          markdownDocCount: null,
-          error: `${repoValue} is not in the connected GitHub repos list.`,
-        };
-      }
+      // Do NOT hard-block on the cached `config.repos` snapshot. That list is
+      // often incomplete (pagination / "all repos" installs) and causes false
+      // "not accessible" failures even when the App installation still has
+      // access. Always probe GitHub with the installation token instead.
+      // (Case-insensitive membership is still useful for readiness UI elsewhere.)
 
       if (!githubReadiness.integrationConnected) {
         return {

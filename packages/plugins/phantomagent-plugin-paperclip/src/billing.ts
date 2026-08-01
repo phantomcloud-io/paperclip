@@ -5,21 +5,22 @@
  * customer/subscription/tier/trial mapping; identity map subscriptionTier is
  * kept in sync so bootstrap idempotent reads stay accurate.
  *
- * V1 scope: monthly base fee only (Basic $5 / Power $10) plus a one-time
- * 7-day Stripe trial on first paid Checkout. Metered execution-minute rates
- * from the Proxy catalog are not Stripe prices yet.
+ * V1 scope: monthly base fee (Basic $5 / Pro $10 / Power User $15) plus a
+ * one-time 7-day Stripe trial on first paid Checkout. Metered execution-minute
+ * rates from the Proxy catalog are not Stripe prices yet.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginWebhookInput } from "@paperclipai/plugin-sdk";
 
-export type SubscriptionTier = "trial" | "basic" | "power";
+export type SubscriptionTier = "trial" | "basic" | "pro" | "power";
 
 export const TRIAL_PERIOD_DAYS = 7;
 
 export const TIER_BUDGETS: Record<SubscriptionTier, { companyBudgetMonthlyCents: number; aiMonthlyLimitUsd: number }> = {
   trial: { companyBudgetMonthlyCents: 500, aiMonthlyLimitUsd: 5 },
   basic: { companyBudgetMonthlyCents: 1000, aiMonthlyLimitUsd: 10 },
+  pro: { companyBudgetMonthlyCents: 2500, aiMonthlyLimitUsd: 25 },
   power: { companyBudgetMonthlyCents: 5000, aiMonthlyLimitUsd: 50 },
 };
 
@@ -103,7 +104,7 @@ export function hasCollaborationCapability(
   if (!state) return true;
   if (state.billingExempt) return true;
   if (state.stripeStatus && CANCELED_STRIPE_STATUSES.has(state.stripeStatus)) return false;
-  if (state.subscriptionTier === "basic" || state.subscriptionTier === "power") return true;
+  if (state.subscriptionTier === "pro" || state.subscriptionTier === "power") return true;
   const onTrial = state.subscriptionTier === "trial" || state.stripeStatus === "trialing";
   if (!onTrial) return false;
   if (state.trialEndsAt) {
@@ -117,6 +118,7 @@ type StripeEnv = {
   secretKey: string;
   webhookSecret: string;
   priceBasic: string;
+  pricePro: string | null;
   pricePower: string;
 };
 
@@ -141,7 +143,7 @@ function numberField(value: unknown): number | null {
 }
 
 export function parseSubscriptionTier(value: unknown): SubscriptionTier {
-  if (value === "basic" || value === "power" || value === "trial") return value;
+  if (value === "basic" || value === "pro" || value === "power" || value === "trial") return value;
   return "trial";
 }
 
@@ -202,6 +204,7 @@ function readStripeEnv(): StripeEnv | { error: string } {
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "";
   const priceBasic = process.env.STRIPE_PRICE_BASIC?.trim() ?? "";
+  const pricePro = process.env.STRIPE_PRICE_PRO?.trim() ?? "";
   const pricePower = process.env.STRIPE_PRICE_POWER?.trim() ?? "";
   if (!secretKey.startsWith("sk_test_")) {
     return { error: "STRIPE_SECRET_KEY must be a test-mode sk_test_… key" };
@@ -209,16 +212,28 @@ function readStripeEnv(): StripeEnv | { error: string } {
   if (!priceBasic || !pricePower) {
     return { error: "STRIPE_PRICE_BASIC and STRIPE_PRICE_POWER are required" };
   }
-  return { secretKey, webhookSecret, priceBasic, pricePower };
+  return {
+    secretKey,
+    webhookSecret,
+    priceBasic,
+    pricePro: pricePro || null,
+    pricePower,
+  };
 }
 
-function priceIdForTier(env: StripeEnv, tier: "basic" | "power"): string {
-  return tier === "basic" ? env.priceBasic : env.pricePower;
+function priceIdForTier(env: StripeEnv, tier: "basic" | "pro" | "power"): string | { error: string } {
+  if (tier === "basic") return env.priceBasic;
+  if (tier === "pro") {
+    if (!env.pricePro) return { error: "STRIPE_PRICE_PRO is required for the Pro plan" };
+    return env.pricePro;
+  }
+  return env.pricePower;
 }
 
 function tierForPriceId(env: StripeEnv, priceId: string | null | undefined): SubscriptionTier | null {
   if (!priceId) return null;
   if (priceId === env.priceBasic) return "basic";
+  if (env.pricePro && priceId === env.pricePro) return "pro";
   if (priceId === env.pricePower) return "power";
   return null;
 }
@@ -740,8 +755,8 @@ export async function handleBillingCheckout(
 
   const body = isPlainRecord(input.body) ? input.body : {};
   const tier = parseSubscriptionTier(body.tier);
-  if (tier !== "basic" && tier !== "power") {
-    return { status: 400, body: { error: "tier must be basic or power" } };
+  if (tier !== "basic" && tier !== "pro" && tier !== "power") {
+    return { status: 400, body: { error: "tier must be basic, pro, or power" } };
   }
   const successUrl = stringField(body.successUrl);
   const cancelUrl = stringField(body.cancelUrl);
@@ -751,6 +766,9 @@ export async function handleBillingCheckout(
 
   const state = existing;
   const priceId = priceIdForTier(env, tier);
+  if (typeof priceId === "object") {
+    return { status: 503, body: { error: priceId.error } };
+  }
   const grantTrial = shouldGrantStripeTrial(state);
   const fields: Record<string, string> = {
     mode: "subscription",
@@ -766,6 +784,28 @@ export async function handleBillingCheckout(
   };
   if (grantTrial) {
     fields["subscription_data[trial_period_days]"] = String(TRIAL_PERIOD_DAYS);
+  }
+  const promotionCode = stringField(body.promotionCode);
+  let attachedPromo = false;
+  if (promotionCode) {
+    try {
+      const listed = await stripeForm<{ data?: Array<{ id?: string; active?: boolean }> }>(
+        ctx.http.fetch,
+        env.secretKey,
+        "GET",
+        `/promotion_codes?code=${encodeURIComponent(promotionCode)}&active=true&limit=1`,
+      );
+      const promoId = listed.data?.[0]?.id;
+      if (promoId) {
+        fields["discounts[0][promotion_code]"] = promoId;
+        attachedPromo = true;
+      }
+    } catch {
+      // Fall through to Checkout's coupon field.
+    }
+  }
+  if (!attachedPromo) {
+    fields.allow_promotion_codes = "true";
   }
   if (state?.stripeCustomerId) {
     fields.customer = state.stripeCustomerId;
@@ -891,8 +931,10 @@ export async function handleBillingChangePlan(
   });
 }
 
-function paidTierFromMeta(metaTier: SubscriptionTier): "basic" | "power" {
-  return metaTier === "power" ? "power" : "basic";
+function paidTierFromMeta(metaTier: SubscriptionTier): "basic" | "pro" | "power" {
+  if (metaTier === "power") return "power";
+  if (metaTier === "pro") return "pro";
+  return "basic";
 }
 
 export async function handleStripeWebhook(
@@ -1001,9 +1043,13 @@ export async function handleStripeWebhook(
     const canceled =
       status === "canceled" || status === "unpaid" || status === "incomplete_expired";
     // trialing / active / past_due: keep the selected paid tier for product features
-    const paidTier =
-      tierFromPrice ?? (tierFromMeta === "trial" ? null : tierFromMeta) ?? "basic";
-    const tier: SubscriptionTier = canceled ? "trial" : paidTier === "power" ? "power" : "basic";
+    const paidTier: "basic" | "pro" | "power" =
+      tierFromPrice === "pro" || tierFromPrice === "power" || tierFromPrice === "basic"
+        ? tierFromPrice
+        : tierFromMeta === "pro" || tierFromMeta === "power" || tierFromMeta === "basic"
+          ? tierFromMeta
+          : "basic";
+    const tier: SubscriptionTier = canceled ? "trial" : paidTier;
 
     let resolvedCompanyId = companyId;
     if (!resolvedCompanyId && customerId) {
