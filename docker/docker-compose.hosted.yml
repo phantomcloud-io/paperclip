@@ -44,6 +44,8 @@ services:
       STRIPE_PRICE_POWER: "${STRIPE_PRICE_POWER:-}"
       STRIPE_PRICE_EXEC_LINUX_BASIC_PRO: "${STRIPE_PRICE_EXEC_LINUX_BASIC_PRO:-}"
       STRIPE_PRICE_EXEC_LINUX_POWER: "${STRIPE_PRICE_EXEC_LINUX_POWER:-}"
+      # Optional Subscription catalog override (mounted under /paperclip by default).
+      PAPERCLIP_BILLING_CATALOG_PATH: "${PAPERCLIP_BILLING_CATALOG_PATH:-/paperclip/billing-catalog.json}"
       PROXY_BILLING_EXEMPT_EMAILS: "${PROXY_BILLING_EXEMPT_EMAILS:-}"
     volumes:
       - "${PAPERCLIP_DATA_DIR:-../data/docker-paperclip}:/paperclip"

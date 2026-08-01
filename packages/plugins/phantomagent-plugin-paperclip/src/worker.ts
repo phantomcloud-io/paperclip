@@ -24,6 +24,7 @@ type PhantomPluginConfig = {
 import {
   EXEMPT_BUDGETS,
   EXEMPT_GATE_TIER,
+  handleBillingCatalog,
   handleBillingChangePlan,
   handleBillingCheckout,
   handleBillingPortal,
@@ -947,6 +948,11 @@ const plugin = definePlugin({
       case "billing-status": {
         requireBoardUser(input);
         return handleBillingStatus(ctx, input, updateIdentityMapTier);
+      }
+
+      case "billing-catalog": {
+        requireBoardUser(input);
+        return handleBillingCatalog(ctx, input);
       }
 
       case "billing-checkout": {
