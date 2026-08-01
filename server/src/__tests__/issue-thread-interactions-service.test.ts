@@ -892,6 +892,69 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(rows[0]?.idempotencyKey).toBe("run-1:questionnaire");
   });
 
+  it("creates browser_takeover request_confirmation with governed security_sensitive category (M2.0 task-side origin)", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Fetch Drive file",
+      status: "in_progress",
+      priority: "medium",
+      assigneeUserId: "board-user-1",
+    });
+
+    const { buildBrowserTakeoverInteractionCreate } = await import("@paperclipai/shared");
+    const createInput = buildBrowserTakeoverInteractionCreate({
+      siteLabel: "Company Drive",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+      riskTier: "high",
+      idempotencyKey: `browser-access:${issueId}:drive`,
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, createInput, {
+      agentId: null,
+      userId: null,
+    });
+
+    expect(created).toMatchObject({
+      kind: "request_confirmation",
+      status: "pending",
+      notificationCategory: "security_sensitive",
+      notificationUrgency: "time_sensitive",
+      title: "Company Drive sign-in approval",
+      payload: {
+        actionType: "browser_takeover",
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+      },
+    });
+  });
+
   it("accepts request_confirmation interactions without creating child issues", async () => {
     const companyId = randomUUID();
     const goalId = randomUUID();

@@ -996,4 +996,88 @@ describe.sequential("issue thread interaction routes", () => {
       },
     );
   });
+
+  it("creates browser_takeover via POST /browser-access from an agent run (M2.0 need-access hook)", async () => {
+    mockInteractionService.create.mockResolvedValue({
+      id: "interaction-browser-1",
+      companyId: "company-1",
+      issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      kind: "request_confirmation",
+      status: "pending",
+      continuationPolicy: "none",
+      notificationCategory: "security_sensitive",
+      notificationUrgency: "time_sensitive",
+      title: "Company Drive sign-in approval",
+      idempotencyKey: null,
+      sourceCommentId: null,
+      sourceRunId: "run-1",
+      payload: {
+        version: 1,
+        prompt: "Authorize a delegated browser session for Company Drive?",
+        actionType: "browser_takeover",
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+      },
+      result: null,
+      createdAt: "2026-04-20T12:00:00.000Z",
+      updatedAt: "2026-04-20T12:00:00.000Z",
+    });
+
+    const app = await createApp({
+      type: "agent",
+      agentId: CREATED_AGENT_ID,
+      companyId: "company-1",
+      runId: "run-1",
+    });
+
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/browser-access")
+      .send({
+        siteLabel: "Company Drive",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      id: "interaction-browser-1",
+      kind: "request_confirmation",
+      notificationCategory: "security_sensitive",
+      payload: { actionType: "browser_takeover" },
+    });
+    expect(mockInteractionService.create).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }),
+      expect.objectContaining({
+        kind: "request_confirmation",
+        sourceRunId: "run-1",
+        payload: expect.objectContaining({
+          actionType: "browser_takeover",
+          hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+          riskTier: "high",
+          profileId: "profile-drive-demo",
+          siteBindingIds: ["binding-drive"],
+        }),
+      }),
+      {
+        agentId: CREATED_AGENT_ID,
+        userId: null,
+      },
+    );
+    expect(mockLogActivity).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        action: "issue.thread_interaction_created",
+        details: expect.objectContaining({
+          interactionId: "interaction-browser-1",
+          actionType: "browser_takeover",
+          source: "browser_access",
+          siteLabel: "Company Drive",
+        }),
+      }),
+    );
+  });
 });

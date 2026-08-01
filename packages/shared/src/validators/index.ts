@@ -367,6 +367,12 @@ export {
 } from "./issue.js";
 
 export {
+  createBrowserTakeoverRequestSchema,
+  buildBrowserTakeoverInteractionCreate,
+  type CreateBrowserTakeoverRequest,
+} from "../browser-takeover-request.js";
+
+export {
   COMPANY_SEARCH_DEFAULT_LIMIT,
   COMPANY_SEARCH_MAX_LIMIT,
   COMPANY_SEARCH_MAX_OFFSET,

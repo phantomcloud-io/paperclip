@@ -113,6 +113,7 @@ import {
   releaseIssueTreeHoldSchema,
   // Issue interactions
   createIssueThreadInteractionSchema,
+  createBrowserTakeoverRequestSchema,
   createChildIssueSchema,
   acceptIssueThreadInteractionSchema,
   rejectIssueThreadInteractionSchema,
@@ -785,6 +786,7 @@ const CREATED_OPERATIONS = new Set([
   "POST /api/companies/{companyId}/issues",
   "POST /api/issues/{id}/children",
   "POST /api/issues/{id}/interactions",
+  "POST /api/issues/{id}/browser-access",
   "POST /api/issues/{id}/comments",
   "POST /api/companies/{companyId}/issues/{issueId}/attachments",
   "POST /api/companies/{companyId}/projects",
@@ -3548,6 +3550,20 @@ registry.registerPath({
     body: jsonBody(createIssueThreadInteractionSchema),
   },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/browser-access",
+  tags: ["issues"],
+  summary: "Request browser access (browser_takeover confirmation)",
+  description:
+    "M2.0 task/run need-access hook. Creates a request_confirmation with actionType=browser_takeover and notifies via the existing interaction.created push path. Does not attach HydrationGrant or claim readyForRealSite.",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: jsonBody(createBrowserTakeoverRequestSchema),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 404: r.notFound },
 });
 
 registry.registerPath({

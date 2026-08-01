@@ -30,6 +30,8 @@ import {
   companySearchQuerySchema,
   createIssueAttachmentMetadataSchema,
   createIssueThreadInteractionSchema,
+  createBrowserTakeoverRequestSchema,
+  buildBrowserTakeoverInteractionCreate,
   createIssueWorkProductSchema,
   createIssueLabelSchema,
   createAcceptedPlanDecompositionSchema,
@@ -8415,6 +8417,66 @@ export function issueRoutes(
         continuationPolicy: interaction.continuationPolicy,
         notificationCategory: interaction.notificationCategory,
         notificationUrgency: interaction.notificationUrgency,
+      },
+    });
+
+    res.status(201).json(interaction);
+  });
+
+  /**
+   * M2.0 task/run need-access hook.
+   * Creates a real browser_takeover request_confirmation (not drawer-only
+   * createTestSecurityPush). Notify + Approvals follow existing interaction
+   * activity → plugin event wiring. Does not attach HydrationGrant (Lane E).
+   */
+  router.post("/issues/:id/browser-access", validate(createBrowserTakeoverRequestSchema), async (req, res) => {
+    const id = req.params.id as string;
+    const issue = await svc.getById(id);
+    if (!issue) {
+      res.status(404).json({ error: "Issue not found" });
+      return;
+    }
+    assertCompanyAccess(req, issue.companyId);
+    if (req.actor.type === "agent") {
+      if (!(await assertAgentIssueMutationAllowed(req, res, issue))) return;
+      if (await assertLowTrustControlPlaneDenied(req, res, issue.companyId, issue)) return;
+    } else {
+      assertBoard(req);
+    }
+
+    const actor = getActorInfo(req);
+    const agentSourceRunId = req.actor.type === "agent" ? requireAgentRunId(req, res) : null;
+    if (req.actor.type === "agent" && !agentSourceRunId) return;
+
+    const createInput = buildBrowserTakeoverInteractionCreate({
+      ...req.body,
+      sourceRunId: req.actor.type === "agent" ? agentSourceRunId : req.body.sourceRunId ?? null,
+    });
+
+    const interaction = await issueThreadInteractionService(db).create(issue, createInput, {
+      agentId: actor.agentId,
+      userId: actor.actorType === "user" ? actor.actorId : null,
+    });
+
+    await logActivity(db, {
+      companyId: issue.companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      runId: actor.runId,
+      action: "issue.thread_interaction_created",
+      entityType: "issue",
+      entityId: issue.id,
+      details: {
+        interactionId: interaction.id,
+        interactionKind: interaction.kind,
+        interactionStatus: interaction.status,
+        continuationPolicy: interaction.continuationPolicy,
+        notificationCategory: interaction.notificationCategory,
+        notificationUrgency: interaction.notificationUrgency,
+        actionType: "browser_takeover",
+        source: "browser_access",
+        siteLabel: typeof req.body.siteLabel === "string" ? req.body.siteLabel : null,
       },
     });
 

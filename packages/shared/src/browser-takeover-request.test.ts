@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildBrowserTakeoverInteractionCreate,
+  createBrowserTakeoverRequestSchema,
+} from "./browser-takeover-request.js";
+import { deriveBrowserHydrationNotificationCategory } from "./constants.js";
+
+describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCreate", () => {
+  const base = {
+    siteLabel: "Company Drive",
+    profileId: "profile-drive-demo",
+    siteBindingIds: ["binding-drive"],
+    hydrationReason: "SENSITIVE_ACTION_APPROVAL" as const,
+    riskTier: "high" as const,
+  };
+
+  it("accepts a minimal need-access request and builds browser_takeover interaction", () => {
+    const parsed = createBrowserTakeoverRequestSchema.parse(base);
+    const interaction = buildBrowserTakeoverInteractionCreate(parsed);
+
+    expect(interaction).toMatchObject({
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      title: "Company Drive sign-in approval",
+      payload: {
+        version: 1,
+        actionType: "browser_takeover",
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+        acceptLabel: "Approve",
+        rejectLabel: "Deny",
+      },
+    });
+    expect(interaction.payload.prompt).toContain("Company Drive");
+    expect(
+      deriveBrowserHydrationNotificationCategory(
+        interaction.payload.hydrationReason!,
+        interaction.payload.riskTier!,
+      ),
+    ).toBe("security_sensitive");
+  });
+
+  it("honors explicit title, prompt, idempotencyKey, and capabilities", () => {
+    const interaction = buildBrowserTakeoverInteractionCreate(
+      createBrowserTakeoverRequestSchema.parse({
+        ...base,
+        title: "Drive access for VAN-1",
+        prompt: "Please sign into Drive in Access Browser.",
+        idempotencyKey: "run-1:browser-access:drive",
+        allowedCapabilities: ["navigate", "fill_form"],
+        allowedRuntimeRegion: "us-east-1",
+      }),
+    );
+
+    expect(interaction.title).toBe("Drive access for VAN-1");
+    expect(interaction.payload.prompt).toBe("Please sign into Drive in Access Browser.");
+    expect(interaction.idempotencyKey).toBe("run-1:browser-access:drive");
+    expect(interaction.payload.allowedCapabilities).toEqual(["navigate", "fill_form"]);
+    expect(interaction.payload.allowedRuntimeRegion).toBe("us-east-1");
+  });
+
+  it("rejects missing profileId / siteBindingIds / hydration fields", () => {
+    expect(() =>
+      createBrowserTakeoverRequestSchema.parse({
+        siteLabel: "Drive",
+      }),
+    ).toThrow();
+  });
+});
