@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => {
         ? `${packageName}@${trimmedVersion}`
         : `${packageName}@latest`;
     }),
+    pruneAdapterPluginDependencies: vi.fn(),
   };
 });
 
@@ -60,6 +61,7 @@ vi.mock("../services/adapter-plugin-store.js", () => ({
   getDisabledAdapterTypes: mocks.getDisabledAdapterTypes,
   setAdapterDisabled: mocks.setAdapterDisabled,
   buildAdapterNpmInstallSpec: mocks.buildAdapterNpmInstallSpec,
+  pruneAdapterPluginDependencies: mocks.pruneAdapterPluginDependencies,
 }));
 
 vi.mock("../adapters/plugin-loader.js", () => ({
@@ -85,6 +87,7 @@ function registerRouteMocks() {
     getDisabledAdapterTypes: mocks.getDisabledAdapterTypes,
     setAdapterDisabled: mocks.setAdapterDisabled,
     buildAdapterNpmInstallSpec: mocks.buildAdapterNpmInstallSpec,
+    pruneAdapterPluginDependencies: mocks.pruneAdapterPluginDependencies,
   }));
 
   vi.doMock("../adapters/plugin-loader.js", () => ({
@@ -329,6 +332,39 @@ describe.sequential("adapter management route authorization", () => {
 
       expect(res.status, `${routeName}: ${JSON.stringify(res.body)}`).toBe(expectedStatus);
     }
+  });
+
+  it("reinstall and install invoke npm with --save and @latest (lockfile must update)", async () => {
+    resetInstalledExternalAdapterState();
+    seedInstalledExternalAdapter();
+    const app = createApp(instanceAdmin);
+
+    const reinstall = await sendMutatingRequest(app, "reinstall");
+    expect(reinstall.status).toBe(200);
+
+    const reinstallNpm = mocks.execFile.mock.calls.find(
+      (call) => call[0] === "npm" && Array.isArray(call[1]) && call[1].includes("install"),
+    );
+    expect(reinstallNpm?.[1]).toEqual(
+      expect.arrayContaining(["install", "--save", `${EXTERNAL_PACKAGE_NAME}@latest`]),
+    );
+    expect(reinstallNpm?.[1]).not.toContain("--no-save");
+    expect(mocks.pruneAdapterPluginDependencies).toHaveBeenCalled();
+
+    mocks.execFile.mockClear();
+    mocks.pruneAdapterPluginDependencies.mockClear();
+    resetInstalledExternalAdapterState();
+    const installApp = createApp(instanceAdmin);
+    const install = await sendMutatingRequest(installApp, "install");
+    expect(install.status).toBe(201);
+
+    const installNpm = mocks.execFile.mock.calls.find(
+      (call) => call[0] === "npm" && Array.isArray(call[1]) && call[1].includes("install"),
+    );
+    expect(installNpm?.[1]).toEqual(
+      expect.arrayContaining(["install", "--save", `${EXTERNAL_PACKAGE_NAME}@latest`]),
+    );
+    expect(installNpm?.[1]).not.toContain("--no-save");
   });
 
   it.each(["viewer", "operator"] as const)(

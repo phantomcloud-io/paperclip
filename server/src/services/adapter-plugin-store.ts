@@ -141,6 +141,14 @@ export function buildAdapterNpmInstallSpec(packageName: string, version?: string
  * Keep adapter-plugins/package.json dependencies aligned with installed adapter
  * records only. Removes orphaned direct deps (such as transitive packages
  * installed manually) that can pin outdated nested versions.
+ *
+ * Always tracks installed adapters as `"latest"` (never preserves exact/range
+ * pins from a prior npm --save). WHY: a stale pin + bare `npm install`/`npm prune`
+ * reconciles node_modules back to package-lock and undoes `pkg@latest` upgrades
+ * when the lockfile was not updated (e.g. historical `--no-save` installs).
+ *
+ * Uses `npm prune` (not bare `npm install`) so we only drop extraneous packages
+ * and never re-resolve the tree from a stale lockfile.
  */
 export function pruneAdapterPluginDependencies(): void {
   const dir = ensureDirs();
@@ -154,7 +162,7 @@ export function pruneAdapterPluginDependencies(): void {
   const pkg = readManagedAdapterPluginsPackageJson();
   const nextDependencies: Record<string, string> = {};
   for (const packageName of installedPackageNames) {
-    nextDependencies[packageName] = pkg.dependencies?.[packageName] ?? "latest";
+    nextDependencies[packageName] = "latest";
   }
 
   writeManagedAdapterPluginsPackageJson({
@@ -163,10 +171,12 @@ export function pruneAdapterPluginDependencies(): void {
   });
 
   if (Object.keys(nextDependencies).length === 0) {
+    // Still prune when the managed package has no adapter deps left (after remove).
+    execFileSync("npm", ["prune"], { cwd: dir, stdio: "pipe", timeout: 120_000 });
     return;
   }
 
-  execFileSync("npm", ["install"], { cwd: dir, stdio: "pipe", timeout: 120_000 });
+  execFileSync("npm", ["prune"], { cwd: dir, stdio: "pipe", timeout: 120_000 });
 }
 
 function readStore(): AdapterPluginRecord[] {

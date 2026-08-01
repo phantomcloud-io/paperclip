@@ -283,7 +283,9 @@ export function adapterRoutes() {
 
         logger.info({ spec, pluginsDir }, "Installing adapter package via npm");
 
-        await execFileAsync("npm", ["install", "--no-save", spec], {
+        // --save updates package.json + package-lock. --no-save leaves the lock
+        // on the old version; prune/npm install then reverts node_modules.
+        await execFileAsync("npm", ["install", "--save", spec], {
           cwd: pluginsDir,
           timeout: 120_000,
         });
@@ -684,8 +686,11 @@ export function adapterRoutes() {
 
       logger.info({ type, packageName: record.packageName }, "Reinstalling adapter package via npm");
 
+      // Always @latest + --save so package-lock tracks the new tarball.
+      // Historical --no-save left the lock pinned; prune then reverted the upgrade
+      // while the API still returned reinstalled:true (badge stuck on old version).
       const spec = buildAdapterNpmInstallSpec(record.packageName);
-      await execFileAsync("npm", ["install", "--no-save", spec], {
+      await execFileAsync("npm", ["install", "--save", spec], {
         cwd: pluginsDir,
         timeout: 120_000,
       });
