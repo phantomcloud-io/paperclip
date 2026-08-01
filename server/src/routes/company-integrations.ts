@@ -9,8 +9,6 @@ import {
   githubManifestStartSchema,
   githubManualConfigureSchema,
   githubPatConfigureSchema,
-  googleDriveOAuthCallbackSchema,
-  googleDriveOAuthStartSchema,
   issueIntegrationCredentialTokenSchema,
   setAgentIntegrationGrantsSchema,
   updateCompanyIntegrationSchema,
@@ -573,116 +571,6 @@ export function companyIntegrationRoutes(
       res.json(result);
     },
   );
-
-  router.post(
-    "/companies/:companyId/integrations/google/oauth/start",
-    validate(googleDriveOAuthStartSchema),
-    async (req, res) => {
-      const companyId = req.params.companyId as string;
-      const actor = resolveActor(req, companyId);
-      const result = await svc.startGoogleDriveOAuth(
-        companyId,
-        req.body,
-        actor,
-        resolveRequestPublicBaseUrl(req),
-      );
-
-      await logActivity(db, {
-        companyId,
-        actorType: "user",
-        actorId: actor.actorId,
-        action: "company_integration.google_drive_oauth_started",
-        entityType: "company_integration",
-        entityId: result.integration.id,
-        details: {
-          provider: "google",
-          phase: "awaiting_oauth_callback",
-          driveAccess: req.body.driveAccess ?? "read",
-          hasRootFolderId: Boolean(req.body.rootFolderId),
-        },
-      });
-
-      res.status(201).json(result);
-    },
-  );
-
-  router.post(
-    "/companies/:companyId/integrations/google/oauth/callback",
-    validate(googleDriveOAuthCallbackSchema),
-    async (req, res) => {
-      const companyId = req.params.companyId as string;
-      const actor = resolveActor(req, companyId);
-      const result = await svc.completeGoogleDriveOAuthCallback(
-        companyId,
-        req.body,
-        actor,
-        resolveRequestPublicBaseUrl(req),
-      );
-
-      await logActivity(db, {
-        companyId,
-        actorType: "user",
-        actorId: actor.actorId,
-        action: "company_integration.google_drive_oauth_completed",
-        entityType: "company_integration",
-        entityId: result.integration.id,
-        details: {
-          provider: "google",
-          status: result.integration.status,
-          connectedEmail: (result.integration.config as { connectedEmail?: string }).connectedEmail ?? null,
-          driveAccess: (result.integration.config as { driveAccess?: string }).driveAccess ?? null,
-        },
-      });
-
-      res.json(result);
-    },
-  );
-
-  /** Browser redirect from Google OAuth consent screen. */
-  router.get("/companies/:companyId/integrations/google/oauth/callback", async (req, res) => {
-    const companyId = req.params.companyId as string;
-    const actor = resolveActor(req, companyId);
-    const code = String(req.query.code ?? "");
-    const state = String(req.query.state ?? "");
-    const parsed = googleDriveOAuthCallbackSchema.safeParse({ code, state });
-    if (!parsed.success) {
-      res.status(400).json({ error: "Invalid Google OAuth callback parameters" });
-      return;
-    }
-
-    if (req.query.error) {
-      const settingsPath = await integrationsSettingsPath(db, companyId);
-      res.redirect(
-        302,
-        `${settingsPath}?google=error&reason=${encodeURIComponent(String(req.query.error))}`,
-      );
-      return;
-    }
-
-    const result = await svc.completeGoogleDriveOAuthCallback(
-      companyId,
-      parsed.data,
-      actor,
-      resolveRequestPublicBaseUrl(req),
-    );
-
-    await logActivity(db, {
-      companyId,
-      actorType: "user",
-      actorId: actor.actorId,
-      action: "company_integration.google_drive_oauth_completed",
-      entityType: "company_integration",
-      entityId: result.integration.id,
-      details: {
-        provider: "google",
-        status: result.integration.status,
-        via: "oauth_redirect",
-      },
-    });
-
-    const settingsPath = await integrationsSettingsPath(db, companyId);
-    res.redirect(302, `${settingsPath}?google=connected`);
-  });
 
   router.get("/companies/:companyId/integrations/:integrationId", async (req, res) => {
     const companyId = req.params.companyId as string;

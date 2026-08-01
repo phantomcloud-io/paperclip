@@ -60,8 +60,6 @@ import {
   githubManifestStartSchema,
   githubPatConfigureSchema,
   githubConnectionTestSchema,
-  googleDriveOAuthStartSchema,
-  googleDriveOAuthCallbackSchema,
   connectModelProviderSchema,
   updateModelProviderSchema,
   connectRuntimeProviderSchema,
@@ -5513,15 +5511,12 @@ registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/costs/sp
 registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/costs/insights/summary", tags: ["costs"], summary: "Get cost insights summary" });
 registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/costs/insights/drivers", tags: ["costs"], summary: "Get cost insight drivers by dimension" });
 
-// ─── GitHub PAT / webhook and Google Drive OAuth integrations ────────────────
+// ─── GitHub PAT / webhook integrations ────────────────
 
 registerCurrentRoute({ method: "post", path: "/api/integrations/github/webhook", tags: ["company-integrations"], summary: "Receive GitHub webhook events", responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized } });
 registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/github/pat", tags: ["company-integrations"], summary: "Configure a GitHub personal access token connection", body: githubPatConfigureSchema });
 registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/github/test", tags: ["company-integrations"], summary: "Test a GitHub connection", body: githubConnectionTestSchema });
 registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/{integrationId}/github/sync-actions-permissions", tags: ["company-integrations"], summary: "Sync GitHub Actions workflow permissions for the integration" });
-registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/google/oauth/start", tags: ["company-integrations"], summary: "Start the Google Drive OAuth flow", body: googleDriveOAuthStartSchema });
-registerCurrentRoute({ method: "post", path: "/api/companies/{companyId}/integrations/google/oauth/callback", tags: ["company-integrations"], summary: "Complete the Google Drive OAuth flow", body: googleDriveOAuthCallbackSchema });
-registerCurrentRoute({ method: "get", path: "/api/companies/{companyId}/integrations/google/oauth/callback", tags: ["company-integrations"], summary: "Google Drive OAuth browser redirect callback" });
 
 // ─── Consultant invites ──────────────────────────────────────────────────────
 

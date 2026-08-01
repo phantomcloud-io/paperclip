@@ -32,32 +32,13 @@ import type {
   GitHubPatConfigureResult,
   GitHubConnectionTestResult,
   GitHubConnectionTestInput,
-  GoogleDriveIntegrationConfig,
-  GoogleDriveOAuthCallback,
-  GoogleDriveOAuthCallbackResult,
-  GoogleDriveOAuthStart,
-  GoogleDriveOAuthStartResult,
   IssueIntegrationCredentialToken,
   IssuedCredentialToken,
   SetAgentIntegrationGrants,
   UpdateCompanyIntegration,
 } from "@paperclipai/shared";
-import { GOOGLE_DRIVE_OAUTH_SCOPE_STRING, toCredentialRef } from "@paperclipai/shared";
+import { toCredentialRef } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unauthorized, unprocessable } from "../errors.js";
-import {
-  buildGoogleDriveAuthorizationUrl,
-  googleDriveOAuthRedirectUri,
-  resolveGoogleDriveOAuthClientConfig,
-} from "../auth/google-drive-oauth.js";
-import {
-  exchangeGoogleDriveAuthorizationCode,
-  fetchGoogleUserInfo,
-  googleOAuthSecretMaterialJson,
-  parseGoogleOAuthSecretMaterial,
-  parseGoogleOAuthSecretMaterialWithRefresh,
-  refreshGoogleDriveAccessToken,
-} from "./google-drive-auth.js";
-import type { GoogleDriveOAuthClientConfig } from "../auth/google-drive-oauth.js";
 import {
   createGitHubInstallationAccessToken,
   getGitHubAppDefaultPermissions,
@@ -74,10 +55,8 @@ import { secretService } from "./secrets.js";
 
 const OWNER_ADMIN_ROLES = new Set(["owner", "admin"]);
 const GITHUB_PROVIDER = "github";
-const GOOGLE_PROVIDER = "google";
 const DEFAULT_GITHUB_HOST = "github.com";
 const GITHUB_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["git", "api", "actions"]);
-const GOOGLE_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["drive_read", "drive_write"]);
 const LLM_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["llm"]);
 const AGENT_RUNTIME_TOKEN_PURPOSES = new Set<CredentialRefPurpose>(["agent_runtime"]);
 const PHANTOM_LLM_MODEL_PROVIDERS = new Set<string>(["anthropic", "openai"]);
@@ -200,16 +179,6 @@ function asGitHubConfig(row: typeof companyIntegrations.$inferSelect): GitHubInt
   return (row.config ?? {}) as GitHubIntegrationConfig;
 }
 
-function asGoogleConfig(row: typeof companyIntegrations.$inferSelect): GoogleDriveIntegrationConfig {
-  return (row.config ?? {}) as GoogleDriveIntegrationConfig;
-}
-
-function normalizeDriveAccess(
-  value: GoogleDriveIntegrationConfig["driveAccess"] | undefined,
-): NonNullable<GoogleDriveIntegrationConfig["driveAccess"]> {
-  return value === "write" ? "write" : "read";
-}
-
 function credentialRefsForIntegration(row: typeof companyIntegrations.$inferSelect): CredentialRef[] {
   if (row.provider === "aws") {
     return [
@@ -223,28 +192,9 @@ function credentialRefsForIntegration(row: typeof companyIntegrations.$inferSele
     ];
   }
 
-  if (row.provider === GOOGLE_PROVIDER) {
-    const refs: CredentialRef[] = [
-      toCredentialRef({
-        id: row.id,
-        provider: row.provider,
-        externalRef: row.externalRef,
-        purpose: "drive_read",
-        requestedAccess: "read",
-      }),
-    ];
-    if (normalizeDriveAccess(asGoogleConfig(row).driveAccess) === "write") {
-      refs.push(
-        toCredentialRef({
-          id: row.id,
-          provider: row.provider,
-          externalRef: row.externalRef,
-          purpose: "drive_write",
-          requestedAccess: "write",
-        }),
-      );
-    }
-    return refs;
+  // Legacy google Drive rows: do not emit Path B drive credential refs.
+  if (row.provider === "google") {
+    return [];
   }
 
   const githubConfig = asGitHubConfig(row);
@@ -276,9 +226,7 @@ function credentialRefsForIntegration(row: typeof companyIntegrations.$inferSele
   ];
 }
 
-function integrationConfigToJson(
-  config: GitHubIntegrationConfig | GoogleDriveIntegrationConfig,
-): Record<string, unknown> {
+function integrationConfigToJson(config: GitHubIntegrationConfig): Record<string, unknown> {
   return config as Record<string, unknown>;
 }
 
@@ -766,107 +714,6 @@ export function companyIntegrationService(
     );
   }
 
-  async function findLatestGoogleIntegration(companyId: string) {
-    return db
-      .select()
-      .from(companyIntegrations)
-      .where(
-        and(
-          eq(companyIntegrations.companyId, companyId),
-          eq(companyIntegrations.provider, GOOGLE_PROVIDER),
-        ),
-      )
-      .orderBy(desc(companyIntegrations.createdAt))
-      .then((rows) => rows[0] ?? null);
-  }
-
-  async function findGoogleIntegrationByOAuthState(companyId: string, state: string) {
-    const rows = await db
-      .select()
-      .from(companyIntegrations)
-      .where(
-        and(
-          eq(companyIntegrations.companyId, companyId),
-          eq(companyIntegrations.provider, GOOGLE_PROVIDER),
-        ),
-      )
-      .orderBy(desc(companyIntegrations.createdAt));
-    return (
-      rows.find((row) => {
-        const config = asGoogleConfig(row);
-        return config.oauthState === state;
-      }) ?? null
-    );
-  }
-
-  async function storeGoogleOAuthMaterial(
-    companyId: string,
-    integrationId: string,
-    material: import("./google-drive-auth.js").GoogleOAuthSecretMaterial,
-    actor: CompanyIntegrationActor,
-    existingSecretId: string | null,
-  ): Promise<string> {
-    const value = googleOAuthSecretMaterialJson(material);
-    const actorRef = { userId: actor.userId, agentId: null as string | null };
-
-    if (existingSecretId) {
-      await secrets.rotate(existingSecretId, { value }, actorRef);
-      return existingSecretId;
-    }
-
-    const created = await secrets.create(
-      companyId,
-      {
-        name: `google-drive-${integrationId}`,
-        key: `google_drive_${integrationId.replace(/-/g, "").slice(0, 24)}`,
-        provider: "local_encrypted",
-        value,
-        description: "Google Drive OAuth credentials for company integration (managed)",
-        managedMode: "paperclip_managed",
-      },
-      actorRef,
-    );
-    return created.id;
-  }
-
-  function resolveGoogleOAuthClientForStart(
-    input: GoogleDriveOAuthStart,
-  ): GoogleDriveOAuthClientConfig {
-    const clientId = input.clientId?.trim();
-    const clientSecret = input.clientSecret?.trim();
-    if (clientId && clientSecret) {
-      return { clientId, clientSecret };
-    }
-    const platform = resolveGoogleDriveOAuthClientConfig();
-    if (platform) return platform;
-    throw unprocessable(
-      "Enter your Google OAuth client ID and client secret, then connect Google Drive.",
-    );
-  }
-
-  async function loadGoogleOAuthClientFromIntegration(
-    companyId: string,
-    row: typeof companyIntegrations.$inferSelect,
-  ): Promise<GoogleDriveOAuthClientConfig> {
-    if (!row.secretId) {
-      throw unprocessable("Google Drive OAuth credentials are missing for this integration");
-    }
-    let materialRaw: string;
-    try {
-      materialRaw = await secrets.resolveSecretValue(companyId, row.secretId, "latest");
-    } catch {
-      throw unprocessable("Integration secret material is unavailable");
-    }
-    const material = parseGoogleOAuthSecretMaterial(materialRaw);
-    if (!material) {
-      throw unprocessable("Integration secret material is invalid");
-    }
-    return {
-      clientId: material.clientId,
-      clientSecret: material.clientSecret,
-    };
-  }
-
   async function storeGithubPatSecret(
     companyId: string,
     integrationId: string,
@@ -1070,6 +917,11 @@ export function companyIntegrationService(
       actor: CompanyIntegrationActor,
     ): Promise<CompanyIntegration> => {
       assertCanManage(actor);
+      if (input.provider === "google") {
+        throw unprocessable(
+          "Company Google Drive OAuth was removed; use Access Browser interactive login when available",
+        );
+      }
       if (input.secretId) {
         await assertSecretInCompany(companyId, input.secretId);
       }
@@ -1459,39 +1311,22 @@ export function companyIntegrationService(
         throw unprocessable("Integration is not ready for credential issue");
       }
 
-      if (row.provider !== GITHUB_PROVIDER && row.provider !== GOOGLE_PROVIDER) {
+      if (row.provider !== GITHUB_PROVIDER) {
         throw unprocessable(`Unsupported provider for token issue: ${row.provider}`);
       }
 
       const requestedAccess: CredentialRefAccessLevel = input.requestedAccess ?? "read";
 
-      if (row.provider === GITHUB_PROVIDER) {
-        if (!GITHUB_TOKEN_PURPOSES.has(input.purpose)) {
-          throw unprocessable(`Unsupported purpose for provider: ${input.purpose}`);
-        }
-        const contentsPermission = normalizeContentsPermission(asGitHubConfig(row).contentsPermission);
-        if (
-          input.purpose !== "actions" &&
-          requestedAccess === "write" &&
-          contentsPermission !== "write"
-        ) {
-          throw forbidden("Write access is not enabled for this integration");
-        }
-      } else {
-        if (!GOOGLE_TOKEN_PURPOSES.has(input.purpose)) {
-          throw unprocessable(`Unsupported purpose for provider: ${input.purpose}`);
-        }
-        if (input.purpose === "drive_write") {
-          if (requestedAccess !== "write") {
-            throw forbidden("drive_write purpose requires requestedAccess write");
-          }
-          if (normalizeDriveAccess(asGoogleConfig(row).driveAccess) !== "write") {
-            throw forbidden("Write access is not enabled for this integration");
-          }
-        }
-        if (input.purpose === "drive_read" && requestedAccess === "write") {
-          throw forbidden("drive_read purpose does not support write access");
-        }
+      if (!GITHUB_TOKEN_PURPOSES.has(input.purpose)) {
+        throw unprocessable(`Unsupported purpose for provider: ${input.purpose}`);
+      }
+      const contentsPermission = normalizeContentsPermission(asGitHubConfig(row).contentsPermission);
+      if (
+        input.purpose !== "actions" &&
+        requestedAccess === "write" &&
+        contentsPermission !== "write"
+      ) {
+        throw forbidden("Write access is not enabled for this integration");
       }
 
       // Company-wide share by default; honor explicit deny grants when present.
@@ -1516,92 +1351,57 @@ export function companyIntegrationService(
         throw unprocessable("Integration secret material is unavailable");
       }
 
-      if (row.provider === GITHUB_PROVIDER) {
-        const patMaterial = parseGitHubPatSecretMaterial(materialRaw);
-        if (patMaterial) {
-          const config = asGitHubConfig(row);
-          const contentsPermission = normalizeContentsPermission(config.contentsPermission);
-          if (requestedAccess === "write" && contentsPermission !== "write") {
-            throw forbidden("Write access is not enabled for this integration");
-          }
-          const expiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-          return {
-            token: patMaterial.token,
-            tokenType: "github_pat",
-            expiresAt: expiresAt.toISOString(),
-            scopes: { contents: requestedAccess },
-            provider: row.provider,
-            integrationId: row.id,
-            externalRef: row.externalRef ?? GITHUB_PAT_EXTERNAL_REF,
-          };
-        }
-
-        const material = parseGitHubAppSecretMaterial(materialRaw);
-        if (!material) {
-          throw unprocessable("Integration secret material is invalid");
-        }
-
+      const patMaterial = parseGitHubPatSecretMaterial(materialRaw);
+      if (patMaterial) {
         const config = asGitHubConfig(row);
-        if (!row.externalRef) {
-          throw unprocessable("Integration is not ready for credential issue");
-        }
-        const appContentsPermission = normalizeContentsPermission(config.contentsPermission);
-        if (requestedAccess === "write" && appContentsPermission !== "write") {
+        const contentsPermission = normalizeContentsPermission(config.contentsPermission);
+        if (requestedAccess === "write" && contentsPermission !== "write") {
           throw forbidden("Write access is not enabled for this integration");
         }
-        let issued;
-        try {
-          issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
-            githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
-            fetchFn,
-            permissions: githubConfiguredTokenPermissions(appContentsPermission),
-          });
-        } catch {
-          issued = null;
-        }
-        if (!issued) {
-          throw unprocessable("Failed to mint installation token");
-        }
-
+        const expiresAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
         return {
-          token: issued.token,
-          tokenType: "github_installation",
-          expiresAt: issued.expiresAt.toISOString(),
-          scopes: githubConfiguredTokenScopes(appContentsPermission),
+          token: patMaterial.token,
+          tokenType: "github_pat",
+          expiresAt: expiresAt.toISOString(),
+          scopes: { contents: requestedAccess },
           provider: row.provider,
           integrationId: row.id,
-          externalRef: row.externalRef,
+          externalRef: row.externalRef ?? GITHUB_PAT_EXTERNAL_REF,
         };
       }
 
-      const googleMaterial = parseGoogleOAuthSecretMaterialWithRefresh(materialRaw);
-      if (!googleMaterial) {
+      const material = parseGitHubAppSecretMaterial(materialRaw);
+      if (!material) {
         throw unprocessable("Integration secret material is invalid");
       }
 
-      let refreshed;
+      const config = asGitHubConfig(row);
+      if (!row.externalRef) {
+        throw unprocessable("Integration is not ready for credential issue");
+      }
+      const appContentsPermission = normalizeContentsPermission(config.contentsPermission);
+      if (requestedAccess === "write" && appContentsPermission !== "write") {
+        throw forbidden("Write access is not enabled for this integration");
+      }
+      let issued;
       try {
-        refreshed = await refreshGoogleDriveAccessToken({
-          refreshToken: googleMaterial.refreshToken,
-          client: {
-            clientId: googleMaterial.clientId,
-            clientSecret: googleMaterial.clientSecret,
-          },
+        issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
+          githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
           fetchFn,
+          permissions: githubConfiguredTokenPermissions(appContentsPermission),
         });
       } catch {
-        throw unprocessable("Failed to refresh Google access token");
+        issued = null;
+      }
+      if (!issued) {
+        throw unprocessable("Failed to mint installation token");
       }
 
-      const expiresAt = new Date(Date.now() + refreshed.expiresIn * 1000);
-      const driveAccess =
-        input.purpose === "drive_write" ? ("write" as const) : ("read" as const);
-
       return {
-        token: refreshed.accessToken,
-        tokenType: "google_oauth",
-        expiresAt: expiresAt.toISOString(),
-        scopes: { drive: driveAccess },
+        token: issued.token,
+        tokenType: "github_installation",
+        expiresAt: issued.expiresAt.toISOString(),
+        scopes: githubConfiguredTokenScopes(appContentsPermission),
         provider: row.provider,
         integrationId: row.id,
         externalRef: row.externalRef,
@@ -2051,203 +1851,6 @@ export function companyIntegrationService(
         .returning();
 
       const result: GitHubPatConfigureResult = {
-        integration: toPublicIntegration(updated),
-      };
-      assertNoSecretLeak(result);
-      return result;
-    },
-
-    /**
-     * Primary connect path for Google Drive: prepare OAuth redirect URL.
-     * Uses company-provided OAuth client credentials (stored encrypted) or, if
-     * omitted, the platform Paperclip Google OAuth app from server env.
-     */
-    startGoogleDriveOAuth: async (
-      companyId: string,
-      input: GoogleDriveOAuthStart,
-      actor: CompanyIntegrationActor,
-      publicBaseUrlOverride?: string,
-    ): Promise<GoogleDriveOAuthStartResult> => {
-      assertCanManage(actor);
-      const client = resolveGoogleOAuthClientForStart(input);
-      const publicBaseUrl = resolvePublicBaseUrl(options, publicBaseUrlOverride);
-      const driveAccess = normalizeDriveAccess(input.driveAccess);
-      const state = randomBytes(24).toString("base64url");
-
-      const existing = await findLatestGoogleIntegration(companyId);
-      if (existing?.status === "connected") {
-        throw conflict("Google Drive is already connected; disconnect before reconnecting");
-      }
-
-      const config: GoogleDriveIntegrationConfig = {
-        phase: "awaiting_oauth_callback",
-        oauthState: state,
-        oauthClientId: client.clientId,
-        driveAccess,
-        rootFolderId: input.rootFolderId?.trim() || undefined,
-        grantedScopes: GOOGLE_DRIVE_OAUTH_SCOPE_STRING.split(/\s+/).filter(Boolean),
-      };
-
-      let row: typeof companyIntegrations.$inferSelect;
-      if (existing) {
-        const [updated] = await db
-          .update(companyIntegrations)
-          .set({
-            status: "disconnected",
-            externalRef: null,
-            config: integrationConfigToJson(config),
-            updatedAt: new Date(),
-          })
-          .where(eq(companyIntegrations.id, existing.id))
-          .returning();
-        row = updated;
-      } else {
-        const [created] = await db
-          .insert(companyIntegrations)
-          .values({
-            companyId,
-            provider: GOOGLE_PROVIDER,
-            status: "disconnected",
-            externalRef: null,
-            secretId: null,
-            config: integrationConfigToJson(config),
-          })
-          .returning();
-        row = created;
-      }
-
-      const secretId = await storeGoogleOAuthMaterial(
-        companyId,
-        row.id,
-        {
-          type: "google_oauth",
-          clientId: client.clientId,
-          clientSecret: client.clientSecret,
-        },
-        actor,
-        row.secretId,
-      );
-
-      const [withSecret] = await db
-        .update(companyIntegrations)
-        .set({ secretId, updatedAt: new Date() })
-        .where(eq(companyIntegrations.id, row.id))
-        .returning();
-      row = withSecret;
-
-      const authorizationUrl = buildGoogleDriveAuthorizationUrl({
-        clientId: client.clientId,
-        redirectUri: googleDriveOAuthRedirectUri(publicBaseUrl, companyId),
-        state,
-      });
-
-      const result: GoogleDriveOAuthStartResult = {
-        integration: toPublicIntegration(row),
-        authorizationUrl,
-        state,
-      };
-      assertNoSecretLeak(result);
-      return result;
-    },
-
-    /** Complete Google Drive OAuth after browser redirect. */
-    completeGoogleDriveOAuthCallback: async (
-      companyId: string,
-      input: GoogleDriveOAuthCallback,
-      actor: CompanyIntegrationActor,
-      publicBaseUrlOverride?: string,
-    ): Promise<GoogleDriveOAuthCallbackResult> => {
-      assertCanManage(actor);
-
-      const row = await findGoogleIntegrationByOAuthState(companyId, input.state);
-      if (!row) {
-        throw notFound("Integration not found for OAuth state");
-      }
-      if (row.provider !== GOOGLE_PROVIDER) {
-        throw unprocessable("Integration is not a Google Drive integration");
-      }
-
-      const config = asGoogleConfig(row);
-      if (config.phase !== "awaiting_oauth_callback") {
-        throw conflict("Google Drive OAuth callback is not pending for this integration");
-      }
-      if (config.oauthState !== input.state) {
-        throw forbidden("Invalid OAuth state");
-      }
-
-      const client = await loadGoogleOAuthClientFromIntegration(companyId, row);
-      const publicBaseUrl = resolvePublicBaseUrl(options, publicBaseUrlOverride);
-      const redirectUri = googleDriveOAuthRedirectUri(publicBaseUrl, companyId);
-
-      let exchanged;
-      try {
-        exchanged = await exchangeGoogleDriveAuthorizationCode({
-          code: input.code,
-          redirectUri,
-          client,
-          fetchFn,
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "OAuth code exchange failed";
-        throw unprocessable(message);
-      }
-
-      if (!exchanged.refreshToken) {
-        throw unprocessable(
-          "Google did not return a refresh token; revoke prior access and reconnect with consent",
-        );
-      }
-
-      let userInfo;
-      try {
-        userInfo = await fetchGoogleUserInfo(exchanged.accessToken, fetchFn);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "Failed to load Google account profile";
-        throw unprocessable(message);
-      }
-
-      const secretId = await storeGoogleOAuthMaterial(
-        companyId,
-        row.id,
-        {
-          type: "google_oauth",
-          clientId: client.clientId,
-          clientSecret: client.clientSecret,
-          refreshToken: exchanged.refreshToken,
-        },
-        actor,
-        row.secretId,
-      );
-
-      const nextConfig: GoogleDriveIntegrationConfig = {
-        phase: "connected",
-        connectedEmail: userInfo.email,
-        googleSubject: userInfo.sub,
-        oauthClientId: client.clientId,
-        grantedScopes: exchanged.scope.split(/\s+/).filter(Boolean),
-        driveAccess: normalizeDriveAccess(config.driveAccess),
-        rootFolderId: config.rootFolderId,
-        oauthState: undefined,
-      };
-
-      const [updated] = await db
-        .update(companyIntegrations)
-        .set({
-          status: "connected",
-          externalRef: userInfo.sub,
-          secretId,
-          config: integrationConfigToJson(nextConfig),
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(companyIntegrations.id, row.id),
-            eq(companyIntegrations.companyId, companyId),
-          ),
-        )
-        .returning();
-
-      const result: GoogleDriveOAuthCallbackResult = {
         integration: toPublicIntegration(updated),
       };
       assertNoSecretLeak(result);

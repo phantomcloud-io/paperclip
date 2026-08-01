@@ -3,7 +3,6 @@ import type {
   CredentialRefKind,
   CredentialRefPurpose,
   GitHubContentsPermission,
-  GoogleDriveAccessLevel,
   IntegrationProvider,
   IntegrationStatus,
 } from "../constants.js";
@@ -67,7 +66,6 @@ export function defaultCredentialRefKind(
   provider: IntegrationProvider | string,
 ): CredentialRefKind | string {
   if (provider === "github") return "github_app_installation";
-  if (provider === "google") return "oauth_connection";
   if (provider === "aws") return "sts_assume_role";
   return "oauth_connection";
 }
@@ -77,7 +75,6 @@ export function defaultCredentialRefPurpose(
   provider: IntegrationProvider | string,
 ): CredentialRefPurpose | string {
   if (provider === "github") return "git";
-  if (provider === "google") return "drive_read";
   if (provider === "aws") return "aws_inventory_readonly";
   return "api";
 }
@@ -110,7 +107,6 @@ export interface IssuedCredentialToken {
   expiresAt: string;
   scopes: {
     contents?: CredentialRefAccessLevel;
-    drive?: CredentialRefAccessLevel;
     actions?: CredentialRefAccessLevel;
     pull_requests?: CredentialRefAccessLevel;
     issues?: CredentialRefAccessLevel;
@@ -196,30 +192,4 @@ export interface GitHubConnectionTestResult {
 export interface GitHubConnectionTestInput {
   token?: string;
   githubHost?: string;
-}
-
-/** Non-secret Google Drive metadata stored in company_integrations.config. */
-export interface GoogleDriveIntegrationConfig {
-  phase?: "awaiting_oauth_callback" | "connected";
-  oauthState?: string;
-  connectedEmail?: string;
-  googleSubject?: string;
-  grantedScopes?: string[];
-  /** OAuth client id used for this company's Drive connection (non-secret). */
-  oauthClientId?: string;
-  /** Access level chosen at connect time. */
-  driveAccess?: GoogleDriveAccessLevel;
-  /** Optional team folder for agent-created content. */
-  rootFolderId?: string;
-}
-
-export interface GoogleDriveOAuthStartResult {
-  integration: CompanyIntegration;
-  /** Browser redirect target for Google OAuth consent. */
-  authorizationUrl: string;
-  state: string;
-}
-
-export interface GoogleDriveOAuthCallbackResult {
-  integration: CompanyIntegration;
 }

@@ -1297,34 +1297,20 @@ export const PLUGIN_RESERVED_COMPANY_SETTINGS_ROUTE_SEGMENTS = [
   "instance",
 ] as const;
 
+/**
+ * Company integration providers.
+ * `google` remains for leftover `company_integrations` rows / disconnect only —
+ * Settings Company Drive OAuth connect was removed (Access Browser is the product path).
+ */
 export const INTEGRATION_PROVIDERS = ["github", "google", "aws"] as const;
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
 
 /** Human-readable integration names for UI (provider id stays machine-oriented). */
 export const INTEGRATION_DISPLAY_NAMES: Record<IntegrationProvider, string> = {
   github: "GitHub",
-  google: "Google Drive",
+  google: "Google (legacy)",
   aws: "AWS",
 };
-
-/** Per-file Drive scope (legacy v1 — superseded by {@link GOOGLE_DRIVE_SCOPE} for company connect). */
-export const GOOGLE_DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file";
-
-/** Full Google Drive scope — read/write shared drives and My Drive (company connect). */
-export const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive";
-
-/** OpenID scopes so the connect callback can load the connected account email. */
-export const GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES = ["openid", "email"] as const;
-
-/** Full OAuth scope string for company Google Drive connect. */
-export const GOOGLE_DRIVE_OAUTH_SCOPE_STRING = [
-  GOOGLE_DRIVE_SCOPE,
-  ...GOOGLE_DRIVE_OAUTH_IDENTITY_SCOPES,
-].join(" ");
-
-/** Company integration access level for Google Drive connect + token issue. */
-export const GOOGLE_DRIVE_ACCESS_LEVELS = ["read", "write"] as const;
-export type GoogleDriveAccessLevel = (typeof GOOGLE_DRIVE_ACCESS_LEVELS)[number];
 
 export const INTEGRATION_STATUSES = ["connected", "disconnected", "error"] as const;
 export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
@@ -1351,8 +1337,6 @@ export const CREDENTIAL_REF_PURPOSES = [
   "actions",
   "llm",
   "agent_runtime",
-  "drive_read",
-  "drive_write",
   "aws_inventory_readonly",
 ] as const;
 export type CredentialRefPurpose = (typeof CREDENTIAL_REF_PURPOSES)[number];

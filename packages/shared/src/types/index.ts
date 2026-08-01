@@ -653,9 +653,6 @@ export type {
   GitHubPatConfigureResult,
   GitHubConnectionTestResult,
   GitHubConnectionTestInput,
-  GoogleDriveIntegrationConfig,
-  GoogleDriveOAuthStartResult,
-  GoogleDriveOAuthCallbackResult,
   IssuedCredentialToken,
 } from "./company-integrations.js";
 export type {

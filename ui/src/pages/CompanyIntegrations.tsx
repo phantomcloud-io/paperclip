@@ -4,7 +4,6 @@ import { Plug } from "lucide-react";
 import { companyIntegrationsApi } from "@/api/companyIntegrations";
 import { ApiError } from "@/api/client";
 import { GitHubIntegrationCard } from "@/components/GitHubIntegrationCard";
-import { GoogleDriveIntegrationCard } from "@/components/GoogleDriveIntegrationCard";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useCompany } from "@/context/CompanyContext";
 import { useToast } from "@/context/ToastContext";
@@ -28,8 +27,6 @@ export function CompanyIntegrations() {
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const githubConnectedNotice = searchParams.get("github") === "connected";
-  const googleConnectedNotice = searchParams.get("google") === "connected";
-  const googleErrorNotice = searchParams.get("google") === "error";
 
   useEffect(() => {
     if (!githubConnectedNotice) return;
@@ -43,32 +40,6 @@ export function CompanyIntegrations() {
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
   }, [githubConnectedNotice, pushToast]);
 
-  useEffect(() => {
-    if (!googleConnectedNotice) return;
-    pushToast({
-      title: "Google Drive connected",
-      body: "Company Drive access is ready for granted agents.",
-      tone: "success",
-    });
-    const url = new URL(window.location.href);
-    url.searchParams.delete("google");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [googleConnectedNotice, pushToast]);
-
-  useEffect(() => {
-    if (!googleErrorNotice) return;
-    const reason = searchParams.get("reason");
-    pushToast({
-      title: "Google Drive connection failed",
-      body: reason ? `Google returned: ${reason}` : "OAuth was cancelled or denied.",
-      tone: "error",
-    });
-    const url = new URL(window.location.href);
-    url.searchParams.delete("google");
-    url.searchParams.delete("reason");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [googleErrorNotice, pushToast, searchParams]);
-
   const integrationsQuery = useQuery({
     queryKey: selectedCompanyId
       ? queryKeys.companyIntegrations.list(selectedCompanyId)
@@ -79,8 +50,6 @@ export function CompanyIntegrations() {
 
   const githubIntegration =
     integrationsQuery.data?.find((item) => item.provider === "github") ?? null;
-  const googleIntegration =
-    integrationsQuery.data?.find((item) => item.provider === "google") ?? null;
 
   async function invalidateIntegrations() {
     if (!selectedCompanyId) return;
@@ -125,12 +94,6 @@ export function CompanyIntegrations() {
         integration={githubIntegration}
         onChanged={invalidateIntegrations}
         openAfterConnect={githubConnectedNotice}
-      />
-
-      <GoogleDriveIntegrationCard
-        companyId={selectedCompanyId}
-        integration={googleIntegration}
-        onChanged={invalidateIntegrations}
       />
     </div>
   );

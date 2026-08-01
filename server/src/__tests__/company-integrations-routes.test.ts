@@ -22,8 +22,6 @@ const mockService = vi.hoisted(() => ({
   configureGitHubManual: vi.fn(),
   configureGitHubPat: vi.fn(),
   testGitHubConnection: vi.fn(),
-  startGoogleDriveOAuth: vi.fn(),
-  completeGoogleDriveOAuthCallback: vi.fn(),
   handleGitHubWebhook: vi.fn(),
 }));
 const mockLogActivity = vi.hoisted(() => vi.fn());
@@ -553,26 +551,6 @@ describe("company integration routes", () => {
       }),
     );
     expect(JSON.stringify(mockLogActivity.mock.calls.at(-1)?.[1])).not.toMatch(/ghs_/i);
-  });
-
-  it("starts Google Drive OAuth for admin", async () => {
-    mockService.startGoogleDriveOAuth.mockResolvedValue({
-      integration: { ...sampleIntegration, provider: "google", status: "disconnected" },
-      authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test",
-      state: "oauth-state",
-    });
-
-    const res = await request(createApp())
-      .post(`/api/companies/${companyId}/integrations/google/oauth/start`)
-      .send({
-        driveAccess: "read",
-        clientId: "client-id.apps.googleusercontent.com",
-        clientSecret: "client-secret",
-      });
-
-    expect(res.status).toBe(201);
-    expect(res.body.authorizationUrl).toContain("accounts.google.com");
-    expect(mockService.startGoogleDriveOAuth).toHaveBeenCalledOnce();
   });
 
   it("accepts signed GitHub App webhooks without board auth", async () => {

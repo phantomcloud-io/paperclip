@@ -10,16 +10,12 @@ describe("credentialRef helpers", () => {
     expect(defaultCredentialRefKind("github")).toBe("github_app_installation");
   });
 
-  it("maps google to oauth_connection kind", () => {
+  it("maps leftover google provider to oauth_connection kind (legacy rows only)", () => {
     expect(defaultCredentialRefKind("google")).toBe("oauth_connection");
   });
 
-  it("defaults google purpose to drive_read", () => {
-    expect(defaultCredentialRefPurpose("google")).toBe("drive_read");
-  });
-
-  it("maps aws to sts_assume_role kind", () => {
-    expect(defaultCredentialRefKind("aws")).toBe("sts_assume_role");
+  it("defaults leftover google purpose to api (Drive OAuth removed)", () => {
+    expect(defaultCredentialRefPurpose("google")).toBe("api");
   });
 
   it("maps aws to sts_assume_role kind", () => {

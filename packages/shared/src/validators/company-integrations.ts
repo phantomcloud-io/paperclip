@@ -4,7 +4,6 @@ import {
   CREDENTIAL_REF_KINDS,
   CREDENTIAL_REF_PURPOSES,
   GITHUB_CONTENTS_PERMISSIONS,
-  GOOGLE_DRIVE_ACCESS_LEVELS,
   INTEGRATION_PROVIDERS,
   INTEGRATION_STATUSES,
 } from "../constants.js";
@@ -219,31 +218,6 @@ export const githubManualConfigureSchema = z
   })
   .strict();
 
-/** Start Google Drive OAuth connect (company tool access, not SSO). */
-export const googleDriveOAuthStartSchema = z
-  .object({
-    driveAccess: z.enum(GOOGLE_DRIVE_ACCESS_LEVELS).optional().default("read"),
-    rootFolderId: z.string().trim().min(1).max(200).optional(),
-    /** Company's Google Cloud OAuth client (Web application). */
-    clientId: z.string().trim().min(1).max(500).optional(),
-    clientSecret: z.string().trim().min(1).max(500).optional(),
-  })
-  .strict()
-  .refine(
-    (value) =>
-      (!value.clientId && !value.clientSecret) ||
-      (Boolean(value.clientId) && Boolean(value.clientSecret)),
-    { message: "clientId and clientSecret must both be provided" },
-  );
-
-/** Exchange Google OAuth callback query parameters. */
-export const googleDriveOAuthCallbackSchema = z
-  .object({
-    code: z.string().trim().min(1).max(500),
-    state: z.string().trim().min(1).max(200),
-  })
-  .strict();
-
 export type CreateCompanyIntegration = z.infer<typeof createCompanyIntegrationSchema>;
 export type CreateAwsIntegration = z.infer<typeof createAwsIntegrationSchema>;
 export type UpdateCompanyIntegration = z.infer<typeof updateCompanyIntegrationSchema>;
@@ -253,8 +227,6 @@ export type GitHubManifestCallback = z.infer<typeof githubManifestCallbackSchema
 export type GitHubInstallComplete = z.infer<typeof githubInstallCompleteSchema>;
 export type GitHubManualConfigure = z.infer<typeof githubManualConfigureSchema>;
 export type GitHubPatConfigure = z.infer<typeof githubPatConfigureSchema>;
-export type GoogleDriveOAuthStart = z.infer<typeof googleDriveOAuthStartSchema>;
-export type GoogleDriveOAuthCallback = z.infer<typeof googleDriveOAuthCallbackSchema>;
 /** Input shape for token-issue (requestedAccess optional; defaults to read). */
 export type IssueIntegrationCredentialToken = z.input<typeof issueIntegrationCredentialTokenSchema>;
 
