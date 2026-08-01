@@ -6,8 +6,9 @@
  * kept in sync so bootstrap idempotent reads stay accurate.
  *
  * V1 scope: monthly base fee (Basic $5 / Pro $10 / Power User $15) plus a
- * one-time 7-day Stripe trial on first paid Checkout. Metered execution-minute
- * rates from the Proxy catalog are not Stripe prices yet.
+ * one-time 7-day Stripe trial on first paid Checkout, plus a metered Linux
+ * execution line item (Basic/Pro $0.008/min · Power $0.002/min). Usage records
+ * are posted by the Paperclip host after finance_events ingest.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -46,6 +47,11 @@ export type CompanyBillingState = {
   stripeCustomerId: string | null;
   stripeSubscriptionId: string | null;
   stripePriceId: string | null;
+  /**
+   * Stripe subscription item id for the metered Linux execution price.
+   * Used by the host to post usage_records after finance_events ingest.
+   */
+  stripeMeteredItemId: string | null;
   /** Latest Stripe subscription.status when known. */
   stripeStatus: StripeStatus | null;
   trialStartedAt: string | null;
@@ -131,6 +137,10 @@ type StripeEnv = {
   priceBasic: string;
   pricePro: string | null;
   pricePower: string;
+  /** Metered Linux $/min — Basic + Pro share this band. */
+  priceExecLinuxBasicPro: string | null;
+  /** Metered Linux $/min — Power band. */
+  priceExecLinuxPower: string | null;
 };
 
 type HttpFetch = PluginContext["http"]["fetch"];
@@ -217,6 +227,8 @@ function readStripeEnv(): StripeEnv | { error: string } {
   const priceBasic = process.env.STRIPE_PRICE_BASIC?.trim() ?? "";
   const pricePro = process.env.STRIPE_PRICE_PRO?.trim() ?? "";
   const pricePower = process.env.STRIPE_PRICE_POWER?.trim() ?? "";
+  const priceExecLinuxBasicPro = process.env.STRIPE_PRICE_EXEC_LINUX_BASIC_PRO?.trim() ?? "";
+  const priceExecLinuxPower = process.env.STRIPE_PRICE_EXEC_LINUX_POWER?.trim() ?? "";
   if (!secretKey.startsWith("sk_test_")) {
     return { error: "STRIPE_SECRET_KEY must be a test-mode sk_test_… key" };
   }
@@ -229,6 +241,8 @@ function readStripeEnv(): StripeEnv | { error: string } {
     priceBasic,
     pricePro: pricePro || null,
     pricePower,
+    priceExecLinuxBasicPro: priceExecLinuxBasicPro || null,
+    priceExecLinuxPower: priceExecLinuxPower || null,
   };
 }
 
@@ -241,6 +255,25 @@ function priceIdForTier(env: StripeEnv, tier: "basic" | "pro" | "power"): string
   return env.pricePower;
 }
 
+/** Metered Linux price for Checkout line_items[1] — Basic/Pro share one band. */
+function meteredPriceIdForTier(env: StripeEnv, tier: "basic" | "pro" | "power"): string | { error: string } {
+  if (tier === "power") {
+    if (!env.priceExecLinuxPower) {
+      return { error: "STRIPE_PRICE_EXEC_LINUX_POWER is required for Checkout" };
+    }
+    return env.priceExecLinuxPower;
+  }
+  if (!env.priceExecLinuxBasicPro) {
+    return { error: "STRIPE_PRICE_EXEC_LINUX_BASIC_PRO is required for Checkout" };
+  }
+  return env.priceExecLinuxBasicPro;
+}
+
+function isMeteredExecPriceId(env: StripeEnv, priceId: string | null | undefined): boolean {
+  if (!priceId) return false;
+  return priceId === env.priceExecLinuxBasicPro || priceId === env.priceExecLinuxPower;
+}
+
 function tierForPriceId(env: StripeEnv, priceId: string | null | undefined): SubscriptionTier | null {
   if (!priceId) return null;
   if (priceId === env.priceBasic) return "basic";
@@ -249,12 +282,44 @@ function tierForPriceId(env: StripeEnv, priceId: string | null | undefined): Sub
   return null;
 }
 
+type ResolvedSubscriptionItems = {
+  flatPriceId: string | null;
+  flatTier: SubscriptionTier | null;
+  meteredItemId: string | null;
+};
+
+function resolveSubscriptionItems(env: StripeEnv, items: unknown[]): ResolvedSubscriptionItems {
+  let flatPriceId: string | null = null;
+  let flatTier: SubscriptionTier | null = null;
+  let meteredItemId: string | null = null;
+  for (const raw of items) {
+    if (!isPlainRecord(raw)) continue;
+    const itemId = stringField(raw.id);
+    const price = isPlainRecord(raw.price) ? raw.price : null;
+    const priceId = price ? stringField(price.id) : null;
+    if (!priceId) continue;
+    const tier = tierForPriceId(env, priceId);
+    if (tier === "basic" || tier === "pro" || tier === "power") {
+      flatPriceId = priceId;
+      flatTier = tier;
+      continue;
+    }
+    const usageType =
+      isPlainRecord(price.recurring) ? stringField(price.recurring.usage_type) : null;
+    if (isMeteredExecPriceId(env, priceId) || usageType === "metered") {
+      meteredItemId = itemId;
+    }
+  }
+  return { flatPriceId, flatTier, meteredItemId };
+}
+
 async function stripeForm<T>(
   fetchImpl: HttpFetch,
   secretKey: string,
   method: "GET" | "POST",
   path: string,
   fields?: Record<string, string>,
+  opts?: { idempotencyKey?: string },
 ): Promise<T> {
   const body = fields ? new URLSearchParams(fields).toString() : undefined;
   const response = await fetchImpl(`https://api.stripe.com/v1${path}`, {
@@ -262,6 +327,7 @@ async function stripeForm<T>(
     headers: {
       Authorization: `Bearer ${secretKey}`,
       ...(body ? { "Content-Type": "application/x-www-form-urlencoded" } : {}),
+      ...(opts?.idempotencyKey ? { "Idempotency-Key": opts.idempotencyKey } : {}),
     },
     body,
   });
@@ -281,6 +347,7 @@ function parseBillingState(companyId: string, value: Record<string, unknown>): C
     stripeCustomerId: stringField(value.stripeCustomerId),
     stripeSubscriptionId: stringField(value.stripeSubscriptionId),
     stripePriceId: stringField(value.stripePriceId),
+    stripeMeteredItemId: stringField(value.stripeMeteredItemId),
     stripeStatus: stringField(value.stripeStatus),
     trialStartedAt: stringField(value.trialStartedAt),
     trialEndsAt: stringField(value.trialEndsAt),
@@ -331,6 +398,7 @@ export async function initializeTrialBillingState(
     stripeCustomerId: null,
     stripeSubscriptionId: null,
     stripePriceId: null,
+    stripeMeteredItemId: null,
     stripeStatus: null,
     trialStartedAt: now.toISOString(),
     trialEndsAt: addDaysIso(now, TRIAL_PERIOD_DAYS),
@@ -354,6 +422,7 @@ export async function initializeExemptBillingState(
     stripeCustomerId: null,
     stripeSubscriptionId: null,
     stripePriceId: null,
+    stripeMeteredItemId: null,
     stripeStatus: null,
     trialStartedAt: null,
     trialEndsAt: null,
@@ -551,6 +620,7 @@ export type ApplyTierStripe = {
   customerId?: string | null;
   subscriptionId?: string | null;
   priceId?: string | null;
+  meteredItemId?: string | null;
   status?: string | null;
   trialEnd?: number | null;
   trialStart?: number | null;
@@ -625,6 +695,10 @@ export async function applyTier(
     stripeSubscriptionId:
       stripe.subscriptionId !== undefined ? (stripe.subscriptionId ?? null) : (prev?.stripeSubscriptionId ?? null),
     stripePriceId: stripe.priceId !== undefined ? (stripe.priceId ?? null) : (prev?.stripePriceId ?? null),
+    stripeMeteredItemId:
+      stripe.meteredItemId !== undefined
+        ? (stripe.meteredItemId ?? null)
+        : (prev?.stripeMeteredItemId ?? null),
     stripeStatus,
     trialStartedAt,
     trialEndsAt,
@@ -785,6 +859,10 @@ export async function handleBillingCheckout(
   if (typeof priceId === "object") {
     return { status: 503, body: { error: priceId.error } };
   }
+  const meteredPriceId = meteredPriceIdForTier(env, tier);
+  if (typeof meteredPriceId === "object") {
+    return { status: 503, body: { error: meteredPriceId.error } };
+  }
   const grantTrial = shouldGrantStripeTrial(state);
   const fields: Record<string, string> = {
     mode: "subscription",
@@ -792,6 +870,8 @@ export async function handleBillingCheckout(
     cancel_url: cancelUrl,
     "line_items[0][price]": priceId,
     "line_items[0][quantity]": "1",
+    // Metered Linux execution — no quantity on Checkout; usage_records later.
+    "line_items[1][price]": meteredPriceId,
     client_reference_id: input.companyId,
     "metadata[companyId]": input.companyId,
     "metadata[proxyTier]": tier,
@@ -995,20 +1075,34 @@ export async function handleStripeWebhook(
     const paid = paidTierFromMeta(metaTier === "trial" ? "basic" : metaTier);
     const customerId = stringField(dataObject.customer);
     const subscriptionId = stringField(dataObject.subscription);
-    // Checkout may complete while subscription is still trialing — fetch status when possible.
+    // Checkout may complete while subscription is still trialing — fetch status + items.
     let stripeStatus: string | null = "active";
     let trialEnd: number | null = null;
     let trialStart: number | null = null;
+    let meteredItemId: string | null = null;
+    let priceIdFromSub: string | null = null;
     if (subscriptionId) {
       try {
         const sub = await stripeForm<{
           status?: string;
           trial_end?: number | null;
           trial_start?: number | null;
-        }>(ctx.http.fetch, env.secretKey, "GET", `/subscriptions/${subscriptionId}`);
+          items?: { data?: unknown[] };
+        }>(
+          ctx.http.fetch,
+          env.secretKey,
+          "GET",
+          `/subscriptions/${subscriptionId}?expand[]=items.data.price`,
+        );
         stripeStatus = stringField(sub.status) ?? "active";
         trialEnd = numberField(sub.trial_end);
         trialStart = numberField(sub.trial_start);
+        const resolved = resolveSubscriptionItems(
+          env,
+          Array.isArray(sub.items?.data) ? sub.items.data : [],
+        );
+        meteredItemId = resolved.meteredItemId;
+        priceIdFromSub = resolved.flatPriceId;
       } catch (err) {
         ctx.logger.warn("Could not fetch subscription after checkout", {
           subscriptionId,
@@ -1016,7 +1110,7 @@ export async function handleStripeWebhook(
         });
       }
     }
-    const priceId = priceIdForTier(env, paid);
+    const priceId = priceIdFromSub ?? priceIdForTier(env, paid);
     if (typeof priceId === "object") {
       ctx.logger.error("checkout.session.completed missing Stripe price", {
         companyId,
@@ -1033,6 +1127,7 @@ export async function handleStripeWebhook(
         customerId,
         subscriptionId,
         priceId,
+        meteredItemId,
         status: stripeStatus,
         trialEnd,
         trialStart,
@@ -1044,6 +1139,7 @@ export async function handleStripeWebhook(
       companyId,
       tier: paid,
       stripeStatus,
+      meteredItemId,
     });
     return;
   }
@@ -1058,10 +1154,10 @@ export async function handleStripeWebhook(
     const items = isPlainRecord(dataObject.items) && Array.isArray(dataObject.items.data)
       ? dataObject.items.data
       : [];
-    const firstItem = items.find((item) => isPlainRecord(item)) as Record<string, unknown> | undefined;
-    const price = firstItem && isPlainRecord(firstItem.price) ? firstItem.price : null;
-    const priceId = price ? stringField(price.id) : null;
-    const tierFromPrice = tierForPriceId(env, priceId);
+    const resolvedItems = resolveSubscriptionItems(env, items);
+    const priceId = resolvedItems.flatPriceId;
+    const meteredItemId = resolvedItems.meteredItemId;
+    const tierFromPrice = resolvedItems.flatTier;
     const tierFromMeta =
       isPlainRecord(dataObject.metadata) ? parseSubscriptionTier(dataObject.metadata.proxyTier) : null;
 
@@ -1093,6 +1189,7 @@ export async function handleStripeWebhook(
         customerId,
         subscriptionId: canceled ? null : subscriptionId,
         priceId: canceled ? null : priceId,
+        meteredItemId: canceled ? null : meteredItemId,
         status,
         trialEnd,
         trialStart,
@@ -1104,6 +1201,7 @@ export async function handleStripeWebhook(
       companyId: resolvedCompanyId,
       tier,
       status,
+      meteredItemId: canceled ? null : meteredItemId,
     });
     return;
   }
@@ -1126,6 +1224,7 @@ export async function handleStripeWebhook(
         customerId,
         subscriptionId: null,
         priceId: null,
+        meteredItemId: null,
         status: "canceled",
       },
       updateIdentityMap,

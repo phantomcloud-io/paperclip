@@ -107,6 +107,12 @@ export type IngestPhantomLedgerScope = {
   occurredAt: Date;
 };
 
+export type IngestedFinanceEvent = {
+  id: string;
+  quantity: number | null;
+  unit: string | null;
+};
+
 type FinanceServiceLike = {
   createEvent: (
     companyId: string,
@@ -129,6 +135,12 @@ type FinanceServiceLike = {
     },
   ) => Promise<unknown>;
 };
+
+function financeEventId(created: unknown): string | null {
+  if (created == null || typeof created !== "object" || Array.isArray(created)) return null;
+  const id = (created as { id?: unknown }).id;
+  return typeof id === "string" && id.trim().length > 0 ? id : null;
+}
 
 type CostServiceLike = {
   createEvent: (
@@ -155,8 +167,8 @@ type CostServiceLike = {
 export async function ingestPhantomLedgerFinanceEvents(
   finance: FinanceServiceLike,
   input: IngestPhantomLedgerScope & { financeEvents: PhantomFinanceEventDraft[] },
-): Promise<number> {
-  let created = 0;
+): Promise<IngestedFinanceEvent[]> {
+  const created: IngestedFinanceEvent[] = [];
 
   for (const draft of input.financeEvents) {
     const amountCents = Math.max(0, Math.round(draft.amountCents));
@@ -164,12 +176,13 @@ export async function ingestPhantomLedgerFinanceEvents(
       typeof draft.quantity === "number" && Number.isFinite(draft.quantity)
         ? Math.round(draft.quantity)
         : null;
+    const unit = draft.unit ?? null;
 
     if (amountCents <= 0 && quantity == null && !draft.estimated) {
       continue;
     }
 
-    await finance.createEvent(input.companyId, {
+    const row = await finance.createEvent(input.companyId, {
       agentId: input.agentId,
       heartbeatRunId: input.heartbeatRunId,
       issueId: input.issueId ?? null,
@@ -179,7 +192,7 @@ export async function ingestPhantomLedgerFinanceEvents(
       provider: draft.provider ?? null,
       executionAdapterType: input.executionAdapterType ?? null,
       quantity,
-      unit: draft.unit ?? null,
+      unit,
       amountCents,
       estimated: draft.estimated,
       description: draft.description ?? null,
@@ -188,7 +201,10 @@ export async function ingestPhantomLedgerFinanceEvents(
         ? { phantomExecutionId: input.phantomExecutionId }
         : null,
     });
-    created += 1;
+    const id = financeEventId(row);
+    if (id) {
+      created.push({ id, quantity, unit });
+    }
   }
 
   return created;

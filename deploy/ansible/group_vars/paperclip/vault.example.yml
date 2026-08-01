@@ -30,3 +30,15 @@ vault_apple_private_key: |
 # k8s secret phantom-paperclip-hydration-hmac. Leave empty / omit until Lane A is armed.
 # Generate: openssl rand -hex 32  (do NOT commit the real value)
 vault_paperclip_hydration_grant_hmac_key: ""
+
+# Proxy billing (Stripe TEST). Written into paperclip.env for docker-compose.hosted.yml.
+# Price IDs from scripts/setup-stripe-test-products.sh (proxy-mobile). Leave empty until armed.
+vault_stripe_secret_key: ""
+vault_stripe_webhook_secret: ""
+vault_stripe_price_basic: ""
+vault_stripe_price_pro: ""
+vault_stripe_price_power: ""
+vault_stripe_price_exec_linux_basic_pro: ""
+vault_stripe_price_exec_linux_power: ""
+# Optional Creator dogfood (comma-separated emails). Prefer Stripe promo over this.
+vault_proxy_billing_exempt_emails: ""
