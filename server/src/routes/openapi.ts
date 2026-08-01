@@ -677,6 +677,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "POST /api/board-claim/{token}/claim",
   "GET /api/cli-auth/me",
   "GET /api/browser-sessions",
+  "GET /api/browser-sessions/live",
   "GET /api/browser-sessions/viewer/{relayToken}/stream",
   "GET /api/browser-sessions/{sessionId}",
   "POST /api/browser-sessions",
@@ -5621,6 +5622,14 @@ registerCurrentRoute({
   tags: ["browser-sessions"],
   summary:
     "Nest Lane D profile revoke bound to sessionId (grant-store row.profileId); Application JWT server-side; skipped when Phantom not configured",
+});
+
+registerCurrentRoute({
+  method: "get",
+  path: "/api/browser-sessions/live",
+  tags: ["browser-sessions"],
+  summary:
+    "Nest LiveSessionSummary inventory (supervisor-backed); Application JWT server-side; skipped when Phantom not configured",
 });
 
 // ─── Project–company grants (shared projects) ────────────────────────────────

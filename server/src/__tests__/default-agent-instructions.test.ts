@@ -19,6 +19,8 @@ describe("loadDefaultAgentInstructionsBundle", () => {
     const bundle = await loadDefaultAgentInstructionsBundle("proxy");
 
     expect(Object.keys(bundle).sort()).toEqual(["AGENTS.md", "HEARTBEAT.md", "SOUL.md", "TOOLS.md"]);
-    expect(bundle["SOUL.md"]).toContain("You are Proxy, the founder's org designer and executive coordinator");
+    expect(bundle["SOUL.md"]).toContain("You are Proxy.");
+    expect(bundle["SOUL.md"]).toContain("## Prime Directive");
+    expect(bundle["SOUL.md"]).toContain("Access Browser");
   });
 });

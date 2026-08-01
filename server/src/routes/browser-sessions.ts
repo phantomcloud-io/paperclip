@@ -9,6 +9,7 @@ import { logActivity } from "../services/index.js";
 import { browserSessionService } from "../services/browser-sessions.js";
 import { browserSessionViewerService } from "../services/browser-session-viewer.js";
 import { attemptPhantomBrowserProfileRevoke } from "../services/phantom-browser-profile-revoke.js";
+import { attemptPhantomLiveSessionsList } from "../services/phantom-browser-live-sessions.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 
 export function browserSessionRoutes(db: Db) {
@@ -52,6 +53,52 @@ export function browserSessionRoutes(db: Db) {
     }
 
     res.json(await svc.listForCompany(companyId));
+  });
+
+  /**
+   * Nest LiveSessionSummary inventory (Option 2 Live Sessions).
+   * Application JWT mint stays server-side; Proxy never holds applicationClientSecret
+   * and never dials supervisor. Register before /:sessionId to avoid path shadowing.
+   */
+  router.get("/browser-sessions/live", async (req, res) => {
+    assertBoard(req);
+    const companyId =
+      typeof req.query.companyId === "string" ? req.query.companyId.trim() : "";
+    if (!companyId) throw badRequest("companyId is required");
+    assertCompanyAccess(req, companyId);
+
+    const profileId =
+      typeof req.query.profileId === "string" ? req.query.profileId.trim() : undefined;
+    const siteBindingId =
+      typeof req.query.siteBindingId === "string" ? req.query.siteBindingId.trim() : undefined;
+
+    const result = await attemptPhantomLiveSessionsList({
+      db,
+      profileId: profileId || undefined,
+      siteBindingId: siteBindingId || undefined,
+    });
+    if (!result.ok && result.reason === "phantom_not_configured") {
+      res.json({
+        status: "skipped",
+        reason: "phantom_not_configured",
+        sessions: [],
+        listedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    if (!result.ok) {
+      throw new HttpError(
+        result.status && result.status >= 400 && result.status < 600 ? result.status : 502,
+        result.detail ?? "Control-plane live sessions inventory failed",
+      );
+    }
+
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      status: "ok",
+      sessions: result.sessions,
+      listedAt: result.listedAt,
+    });
   });
 
   /**

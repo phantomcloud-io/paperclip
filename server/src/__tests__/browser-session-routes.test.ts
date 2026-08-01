@@ -18,8 +18,19 @@ const attemptPhantomBrowserProfileRevoke = vi.hoisted(() =>
   })),
 );
 
+const attemptPhantomLiveSessionsList = vi.hoisted(() =>
+  vi.fn(async () => ({
+    ok: false as const,
+    reason: "phantom_not_configured" as const,
+  })),
+);
+
 vi.mock("../services/phantom-browser-profile-revoke.js", () => ({
   attemptPhantomBrowserProfileRevoke,
+}));
+
+vi.mock("../services/phantom-browser-live-sessions.js", () => ({
+  attemptPhantomLiveSessionsList,
 }));
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -91,6 +102,11 @@ describeEmbeddedPostgres("browser session grant-store routes", () => {
 
   afterEach(async () => {
     attemptPhantomBrowserProfileRevoke.mockClear();
+    attemptPhantomLiveSessionsList.mockClear();
+    attemptPhantomLiveSessionsList.mockResolvedValue({
+      ok: false as const,
+      reason: "phantom_not_configured" as const,
+    });
     await db.delete(browserSessions);
     await db.delete(companyMemberships);
     await db.delete(activityLog);
@@ -310,5 +326,85 @@ describeEmbeddedPostgres("browser session grant-store routes", () => {
     });
     expect(res.status).toBe(403);
     expect(attemptPhantomBrowserProfileRevoke).not.toHaveBeenCalled();
+  });
+
+  it("live inventory skips when Phantom not configured (empty sessions)", async () => {
+    const company = await seedCompany(db, "LiveSkip");
+    const userId = `user-${randomUUID()}`;
+    await seedMembership(db, company.id, userId);
+    const app = await createApp(db, boardActor({ userId, companyIds: [company.id] }));
+
+    const res = await request(app).get(`/api/browser-sessions/live?companyId=${company.id}`);
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe("skipped");
+    expect(res.body.reason).toBe("phantom_not_configured");
+    expect(res.body.sessions).toEqual([]);
+    expect(typeof res.body.listedAt).toBe("string");
+    expect(attemptPhantomLiveSessionsList).toHaveBeenCalledTimes(1);
+  });
+
+  it("live inventory returns Nest sessions and blocks cross-company", async () => {
+    const companyA = await seedCompany(db, "LiveA");
+    const companyB = await seedCompany(db, "LiveB");
+    const userA = `user-${randomUUID()}`;
+    const userB = `user-${randomUUID()}`;
+    await seedMembership(db, companyA.id, userA);
+    await seedMembership(db, companyB.id, userB);
+
+    const appA = await createApp(db, boardActor({ userId: userA, companyIds: [companyA.id] }));
+    const appB = await createApp(db, boardActor({ userId: userB, companyIds: [companyB.id] }));
+
+    attemptPhantomLiveSessionsList.mockResolvedValueOnce({
+      ok: true as const,
+      listedAt: "2026-08-01T12:00:00.000Z",
+      sessions: [
+        {
+          logicalSessionId: "sess-1",
+          profileId: "default-v1",
+          status: "ACTIVE" as const,
+          startedAt: "2026-08-01T11:00:00.000Z",
+          lastActivityAt: "2026-08-01T11:30:00.000Z",
+          viewerConnected: true,
+          agentAttached: false,
+          runtimeId: "42",
+          source: "supervisor" as const,
+        },
+      ],
+    });
+
+    const ok = await request(appA).get(
+      `/api/browser-sessions/live?companyId=${companyA.id}&profileId=default-v1`,
+    );
+    expect(ok.status).toBe(200);
+    expect(ok.body.status).toBe("ok");
+    expect(ok.body.sessions).toHaveLength(1);
+    expect(ok.body.sessions[0].logicalSessionId).toBe("sess-1");
+    expect(ok.body.sessions[0].source).toBe("supervisor");
+    expect(attemptPhantomLiveSessionsList).toHaveBeenCalledWith({
+      db,
+      profileId: "default-v1",
+      siteBindingId: undefined,
+    });
+
+    const cross = await request(appB).get(`/api/browser-sessions/live?companyId=${companyA.id}`);
+    expect(cross.status).toBe(403);
+  });
+
+  it("live inventory fail-closed on Nest error (no silent local fallback)", async () => {
+    const company = await seedCompany(db, "LiveFail");
+    const userId = `user-${randomUUID()}`;
+    await seedMembership(db, company.id, userId);
+    const app = await createApp(db, boardActor({ userId, companyIds: [company.id] }));
+
+    attemptPhantomLiveSessionsList.mockResolvedValueOnce({
+      ok: false as const,
+      reason: "phantom_live_sessions_error" as const,
+      detail: "supervisor unreachable",
+      status: 503,
+    });
+
+    const res = await request(app).get(`/api/browser-sessions/live?companyId=${company.id}`);
+    expect(res.status).toBe(503);
+    expect(res.body.error).toMatch(/supervisor unreachable|live sessions/i);
   });
 });

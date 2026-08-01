@@ -723,7 +723,7 @@ describe.sequential("agent skill routes", () => {
       expect.objectContaining({
         "AGENTS.md": expect.stringContaining("You are Proxy."),
         "HEARTBEAT.md": expect.stringContaining("Proxy Heartbeat Checklist"),
-        "SOUL.md": expect.stringContaining("Proxy Persona"),
+        "SOUL.md": expect.stringContaining("You are Proxy."),
         "TOOLS.md": expect.stringContaining("# Tools"),
       }),
       { entryFile: "AGENTS.md", replaceExisting: false },

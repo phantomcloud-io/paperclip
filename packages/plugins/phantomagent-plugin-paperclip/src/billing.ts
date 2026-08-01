@@ -1000,6 +1000,15 @@ export async function handleStripeWebhook(
         });
       }
     }
+    const priceId = priceIdForTier(env, paid);
+    if (typeof priceId === "object") {
+      ctx.logger.error("checkout.session.completed missing Stripe price", {
+        companyId,
+        tier: paid,
+        err: priceId.error,
+      });
+      throw new Error(priceId.error);
+    }
     await applyTier(
       ctx,
       companyId,
@@ -1007,7 +1016,7 @@ export async function handleStripeWebhook(
       {
         customerId,
         subscriptionId,
-        priceId: priceIdForTier(env, paid),
+        priceId,
         status: stripeStatus,
         trialEnd,
         trialStart,
