@@ -2925,6 +2925,18 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/conference-rooms",
+  tags: ["conference-rooms"],
+  summary: "Create an additional private Proxy conversation (topic split)",
+  request: {
+    params: z.object({ companyId: z.string().uuid() }),
+    body: jsonBody(z.object({ title: z.string().trim().min(1).max(80).optional() }).strict()),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 422: r.unprocessable },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/conference-rooms/{roomId}",
   tags: ["conference-rooms"],

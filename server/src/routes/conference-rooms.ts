@@ -7,6 +7,7 @@ import { authUsers, decisions, proposals, rooms, agents, roomMessages, projectCo
 import {
   assignDecisionSchema,
   createAgentRoomMessageSchema,
+  createConferenceRoomSchema,
   createProposalSchema,
   createRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -328,6 +329,15 @@ export function conferenceRoomRoutes(
     const actor = resolveBoardActor(req, companyId);
     const result = await service.listRooms(companyId, actor);
     res.json(result);
+  });
+
+  router.post("/companies/:companyId/conference-rooms", async (req, res) => {
+    if (!(await assertMultiplayerEnabled(db, res))) return;
+    const companyId = req.params.companyId as string;
+    const actor = resolveBoardActor(req, companyId);
+    const body = createConferenceRoomSchema.parse(req.body ?? {});
+    const room = await service.createConferenceRoom(companyId, body, actor);
+    res.status(201).json(room);
   });
 
   router.get("/conference-rooms/:roomId", async (req, res) => {

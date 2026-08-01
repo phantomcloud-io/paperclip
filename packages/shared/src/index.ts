@@ -232,6 +232,7 @@ export {
   ROOM_PARTICIPANT_TYPES,
   ROOM_PARTICIPANT_ROLES,
   MAX_ROOM_ADVISOR_PARTICIPANTS,
+  MAX_PRIVATE_CONFERENCE_ROOMS,
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   MAX_CONFERENCE_ROOM_AGENT_REPLY_CHAIN_DEPTH,
   MAX_CONCURRENT_CONFERENCE_ROOM_STREAMS_GLOBAL,
@@ -1195,6 +1196,7 @@ export {
 } from "./execution-workspace-guards.js";
 
 export {
+  createConferenceRoomSchema,
   createRoomMessageSchema,
   createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -1205,6 +1207,7 @@ export {
   submitProposalApprovalSchema,
   recordDecisionSchema,
   assignDecisionSchema,
+  type CreateConferenceRoom,
   type CreateRoomMessage,
   type CreateAgentRoomMessage,
   type InviteRoomMember,

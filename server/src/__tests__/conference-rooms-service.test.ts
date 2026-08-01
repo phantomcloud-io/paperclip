@@ -342,6 +342,39 @@ describe("conferenceRoomService", () => {
     });
   });
 
+  it("createConferenceRoom adds a titled private thread after the default Proxy room", async () => {
+    const db = createMemoryDb();
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any);
+    const actor = {
+      actorType: "user" as const,
+      actorId: "owner-1",
+      userId: "owner-1",
+      membershipRole: "owner" as const,
+      isLocalImplicit: true,
+    };
+
+    await service.listRooms("company-1", actor);
+    const created = await service.createConferenceRoom(
+      "company-1",
+      { title: "Launch plan" },
+      actor,
+    );
+
+    expect(created.title).toBe("Launch plan");
+    expect(created.projectId ?? null).toBeNull();
+    const listed = await service.listRooms("company-1", actor);
+    expect(listed.some((r) => r.id === created.id)).toBe(true);
+    expect(listed.filter((r) => r.projectId == null).length).toBeGreaterThanOrEqual(2);
+  });
+
   it("auto-creates Proxy facilitator when company has no CEO agent", async () => {
     const db = createMemoryDb();
 

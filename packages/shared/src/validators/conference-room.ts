@@ -5,6 +5,13 @@ import {
 } from "../constants.js";
 import { V1_CONVERSATION_MODES } from "../conference-room-modes.js";
 
+/** Create an additional private Proxy conversation (not a project room). */
+export const createConferenceRoomSchema = z
+  .object({
+    title: z.string().trim().min(1).max(80).optional(),
+  })
+  .strict();
+
 export const createRoomMessageSchema = z
   .object({
     body: z.string().trim().max(20_000).optional().default(""),
@@ -109,6 +116,7 @@ export const facilitatorStreamRequestSchema = z
     },
   );
 
+export type CreateConferenceRoom = z.infer<typeof createConferenceRoomSchema>;
 export type CreateRoomMessage = z.infer<typeof createRoomMessageSchema>;
 export type CreateAgentRoomMessage = z.infer<typeof createAgentRoomMessageSchema>;
 export type InviteRoomMember = z.infer<typeof inviteRoomMemberSchema>;

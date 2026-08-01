@@ -36,6 +36,7 @@ import {
   BRAINSTORM_SESSION_EXTEND_MS,
   CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
   MAX_ROOM_ADVISOR_PARTICIPANTS,
+  MAX_PRIVATE_CONFERENCE_ROOMS,
   brainstormSessionEndedBody,
   brainstormSessionForceStoppedBody,
   brainstormSessionStartedBody,
@@ -2599,6 +2600,72 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       const room =
         existing[0] ?? (await thisCreateDefaultRoom(companyId, actor));
       await ensureCeoParticipant(room, actor);
+      return await getRoomOrThrow(room.id);
+    },
+
+    /**
+     * Create an additional private Proxy conversation (topic split).
+     * Ensures the day-0 default "Proxy" room exists first. Not for project rooms.
+     */
+    createConferenceRoom: async (
+      companyId: string,
+      input: { title?: string },
+      actor: ActorContext,
+    ) => {
+      let existing = await db
+        .select()
+        .from(rooms)
+        .where(
+          and(
+            eq(rooms.companyId, companyId),
+            eq(rooms.status, "active"),
+            isNull(rooms.projectId),
+          ),
+        )
+        .orderBy(asc(rooms.createdAt));
+
+      if (existing.length === 0) {
+        existing = [await thisCreateDefaultRoom(companyId, actor)];
+      }
+
+      if (existing.length >= MAX_PRIVATE_CONFERENCE_ROOMS) {
+        throw unprocessable(
+          `At most ${MAX_PRIVATE_CONFERENCE_ROOMS} private chats for now`,
+        );
+      }
+
+      const rawTitle = input.title?.trim() ?? "";
+      const title =
+        rawTitle.length > 0 && rawTitle.toLowerCase() !== "proxy"
+          ? rawTitle
+          : "Chat";
+
+      const [room] = await db
+        .insert(rooms)
+        .values({
+          companyId,
+          title,
+          kind: "conference",
+          status: "active",
+          createdByUserId: actor.userId,
+        })
+        .returning();
+
+      if (actor.userId) {
+        await ensureMember(room, actor.userId, "host", actor);
+      }
+      await ensureCeoParticipant(room, actor);
+
+      await logActivity(db, {
+        companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        action: "room.created",
+        entityType: "room",
+        entityId: room.id,
+        details: { title: room.title, default: false },
+      });
+
       return await getRoomOrThrow(room.id);
     },
 

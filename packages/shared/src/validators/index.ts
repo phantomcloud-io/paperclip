@@ -667,6 +667,7 @@ export {
 } from "./plugin.js";
 
 export {
+  createConferenceRoomSchema,
   createRoomMessageSchema,
   createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -677,6 +678,7 @@ export {
   submitProposalApprovalSchema,
   recordDecisionSchema,
   assignDecisionSchema,
+  type CreateConferenceRoom,
   type CreateRoomMessage,
   type CreateAgentRoomMessage,
   type InviteRoomMember,
