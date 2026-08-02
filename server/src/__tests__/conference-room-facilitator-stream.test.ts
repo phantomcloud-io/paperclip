@@ -62,6 +62,7 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("questions create ownership");
     expect(prompt).toContain("Let me track it down");
     expect(prompt).toContain("report OUTCOMES by default");
+    expect(prompt).toContain("Approval ends discussion about execution");
     expect(prompt).toContain("just let me know how you'd like to proceed");
     expect(prompt).toContain("here's the task I'll be creating");
     expect(prompt).toContain("False completion destroys trust");
@@ -176,7 +177,11 @@ describe("conference-room-facilitator-stream", () => {
 
   it("detects affirmative replies to CEO summarize offers", async () => {
     expect(isAffirmativeUserReply("yes")).toBe(true);
-    expect(isAffirmativeUserReply("Yes — please do")).toBe(false);
+    expect(isAffirmativeUserReply("Yes, do it.")).toBe(true);
+    expect(isAffirmativeUserReply("Yes, do it")).toBe(true);
+    expect(isAffirmativeUserReply("yes please")).toBe(true);
+    expect(isAffirmativeUserReply("Yes — please do")).toBe(true);
+    expect(isAffirmativeUserReply("maybe later")).toBe(false);
     expect(
       ceoOfferedToSummarizeCompletedWork(
         "Do you want me to pull the findings from PHA-1105 and surface them here?",
@@ -254,6 +259,37 @@ describe("conference-room-facilitator-stream", () => {
       ceoAgentId: "ceo-1",
     });
     expect(detection).toEqual({ messageId: "ceo-rec" });
+
+    expect(
+      detectPendingRecommendationAffirmation({
+        history: [
+          {
+            id: "ceo-rec",
+            authorType: "agent",
+            authorUserId: null,
+            authorAgentId: "ceo-1",
+            body: "I can look into the CI/CD worker pool decision.",
+            metadata: {
+              recommendation: {
+                title: "Find CI/CD worker pool decision",
+                description: "Locate the chosen vendor",
+                status: "pending",
+              },
+            },
+          },
+          {
+            id: "user-1",
+            authorType: "user",
+            authorUserId: "user-1",
+            authorAgentId: null,
+            body: "Yes, do it.",
+            metadata: null,
+          },
+        ],
+        userMessageBody: "Yes, do it.",
+        ceoAgentId: "ceo-1",
+      }),
+    ).toEqual({ messageId: "ceo-rec" });
   });
 
   it("does not invent a recommendation accept when none is pending", () => {

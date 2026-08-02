@@ -40,6 +40,7 @@ import {
   buildFacilitatorSystemPrompt,
   detectCompletedIssueSummaryAffirmation,
   detectPendingRecommendationAffirmation,
+  isAffirmativeUserReply,
   stripFacilitatorActionSignals,
   type RoomMessageForFacilitator,
 } from "../services/conference-room-facilitator-stream.js";
@@ -54,6 +55,10 @@ import { registerConferenceRoomStreamAbort } from "../services/conference-room-s
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
+import {
+  applyApprovalExecutionGates,
+  detectPriorTaskOfferWithoutPendingRec,
+} from "../services/conference-room-approval-gate.js";
 import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
@@ -947,11 +952,24 @@ export function conferenceRoomRoutes(
         assistantText: cleanedBody,
         recommendation,
       });
+      const userAffirmedWithoutPendingRec =
+        !recommendationJustAccepted &&
+        isAffirmativeUserReply(messageBody) &&
+        detectPriorTaskOfferWithoutPendingRec({
+          history: historyForAffirmation,
+          ceoAgentId,
+        });
+      const approvalGated = applyApprovalExecutionGates({
+        assistantText: investigationGated.assistantText,
+        recommendation: investigationGated.recommendation,
+        recommendationJustAccepted,
+        userAffirmedWithoutPendingRec,
+      });
       const filteredRecommendation = filterRecommendationForMode(
-        investigationGated.recommendation,
+        approvalGated.recommendation,
         conversationMode,
       );
-      const cleanedResponse = investigationGated.assistantText;
+      const cleanedResponse = approvalGated.assistantText;
       let assistantMessageId: string | null = null;
       if ((cleanedResponse || filteredRecommendation) && !forceStopped) {
         try {
@@ -965,6 +983,18 @@ export function conferenceRoomRoutes(
             actor,
           );
           assistantMessageId = assistantMessage.id;
+          // Founder already said yes to a prose-only offer; if this turn finally
+          // emitted a recommendation, Accept immediately — don't ask again.
+          if (userAffirmedWithoutPendingRec && filteredRecommendation && assistantMessageId) {
+            try {
+              await service.acceptRoomRecommendation(roomId, assistantMessageId, {}, actor);
+            } catch (error) {
+              logger.warn(
+                { err: error, roomId, messageId: assistantMessageId },
+                "conference room auto-accept after prose-offer affirmation failed",
+              );
+            }
+          }
         } catch {
           /* best effort */
         }

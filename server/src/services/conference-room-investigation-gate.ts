@@ -1,5 +1,6 @@
 import type { RoomRecommendationPayload } from "@paperclipai/shared";
 import { isExecutionRecommendation } from "@paperclipai/shared";
+import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
 
 /** Short ownership line when theater stripping leaves nothing useful. */
 export const INVESTIGATION_OWNERSHIP_FALLBACK =
@@ -33,14 +34,17 @@ const STRONG_INVESTIGATION_RES: RegExp[] = [
 const QUESTION_START_RE =
   /^(?:what|which|who|when|where|why|how|did|do|does|is|are|was|were|have|has|can|could|should)\b/i;
 
-const AFFIRMATIVE_REPLY_RE =
-  /^(yes|yeah|yep|yup|sure|please|ok|okay|do it|go ahead|agreed|sounds good|please do|y|affirmative)[.!?\s]*$/i;
-
 const THEATER_SENTENCE_RES: RegExp[] = [
   /\bcreate a task\b/i,
   /\bhere'?s the task i'?ll be creating\b/i,
   /\bhere'?s the task i'?m creating\b/i,
   /\bthe task i'?ll be creating\b/i,
+  /\bhere'?s the task summary\b/i,
+  /\btask summary\s*:/i,
+  /\bwould you like me to create a task\b/i,
+  /\bwant me to create a task\b/i,
+  /\bshall i create a task\b/i,
+  /\bshould i create a task\b/i,
   /\bclarify with the team\b/i,
   /\bthis information may need to be referenced\b/i,
   /\bjust let me know how you'?d like to proceed\b/i,
@@ -90,7 +94,7 @@ function isWeakInvestigationReply(text: string): boolean {
 export function isInvestigationIntent(humanText: string): boolean {
   const text = humanText.trim();
   if (!text || text.length > 600) return false;
-  if (AFFIRMATIVE_REPLY_RE.test(text)) return false;
+  if (isAffirmativeUserReply(text)) return false;
 
   if (PRODUCE_REQUEST_RE.test(text)) return false;
   if (PRODUCE_VERB_RE.test(text) && !/\?/.test(text)) return false;

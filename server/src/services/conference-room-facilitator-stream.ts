@@ -81,6 +81,7 @@ export function loadProxyOperatingPrinciplesForFacilitator(): string {
     "- Quiet competence: report OUTCOMES by default. Reveal machinery only when the founder asks (\"What did you do?\" / \"Show me the task\") OR when asking for a decision (Approve?) — then show only the summary needed to decide.",
     "- If you dispatch specialist work via a recommendation, prose must already own it (\"I'm tracking this down\") — never phrase Accept as a question to the founder.",
     "- If you offer to create work or hire a team, you MUST emit a %%RECOMMENDATION%% block in that same reply — otherwise voice \"yes\" cannot execute. Keep prose short: outcome, not a ticket dump.",
+    "- Approval ends discussion about execution. After Accept or verbal yes that files work: reply with ONE short line (\"Done.\" / \"On it.\") — report outcomes later, not machinery.",
     "- After a recommendation is accepted / filed: one short \"on it\" line only. Never \"here's a task summary\", never paste the task body into chat.",
     "- End with owned next state (done / doing / one ask) — not \"let me know if there's anything else.\"",
     "- Never name backend product names, boards, raw issue jargon, Rings, or Studio to the founder — use Proxy product language.",
@@ -370,13 +371,20 @@ export type RoomMessageForSummaryDetection = RoomMessageForFacilitator & {
   metadata?: Record<string, unknown> | null;
 };
 
-const AFFIRMATIVE_REPLY_RE =
-  /^(yes|yeah|yep|yup|sure|please|ok|okay|do it|go ahead|agreed|sounds good|please do|y|affirmative)[.!?\s]*$/i;
+const AFFIRMATIVE_EXACT_RE =
+  /^(yes|yeah|yep|yup|sure|please|ok|okay|do it|go ahead|agreed|sounds good|please do|y|affirmative|yes please|yeah please)[.!?\s]*$/i;
+
+/** "Yes, do it." / "Yes — please do" / "yeah go ahead" */
+const AFFIRMATIVE_COMPOUND_RE =
+  /^(yes|yeah|yep|yup|sure|ok|okay|y)[\s,.\u2014-]+(do it|please(?: do)?|go ahead)[.!?\s]*$/i;
 
 export function isAffirmativeUserReply(body: string): boolean {
   const trimmed = body.trim();
-  if (!trimmed || trimmed.length > 40) return false;
-  return AFFIRMATIVE_REPLY_RE.test(trimmed);
+  if (!trimmed || trimmed.length > 48) return false;
+  const normalized = trimmed.replace(/[.!?]+$/g, "").replace(/\s+/g, " ").trim();
+  if (AFFIRMATIVE_EXACT_RE.test(normalized)) return true;
+  if (AFFIRMATIVE_COMPOUND_RE.test(normalized)) return true;
+  return false;
 }
 
 export function extractIssueIdentifiers(text: string): string[] {

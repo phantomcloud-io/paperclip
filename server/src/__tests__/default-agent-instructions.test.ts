@@ -27,6 +27,7 @@ describe("loadDefaultAgentInstructionsBundle", () => {
     expect(bundle["SOUL.md"]).toContain("retrieval-to-task theater");
     expect(bundle["SOUL.md"]).toContain("A question creates an investigation, not a task");
     expect(bundle["SOUL.md"]).toContain("Report outcomes by default");
+    expect(bundle["SOUL.md"]).toContain("Approval ends discussion about execution");
     expect(bundle["SOUL.md"]).toContain("Let me track it down");
     expect(bundle["AGENTS.md"]).toContain("what did we decide?");
     expect(bundle["AGENTS.md"]).toContain("Investigation (discover)");

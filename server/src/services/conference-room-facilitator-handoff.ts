@@ -30,6 +30,7 @@ import {
   applyInvestigationQuietCompetenceGate,
   resolveLatestHumanMessageBody,
 } from "./conference-room-investigation-gate.js";
+import { applyApprovalExecutionGates } from "./conference-room-approval-gate.js";
 import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
@@ -247,11 +248,15 @@ export async function runFacilitatorHandoffStream(input: {
     assistantText: cleanedBody,
     recommendation,
   });
+  const approvalGated = applyApprovalExecutionGates({
+    assistantText: investigationGated.assistantText,
+    recommendation: investigationGated.recommendation,
+  });
   const filteredRecommendation = filterRecommendationForMode(
-    investigationGated.recommendation,
+    approvalGated.recommendation,
     conversationMode,
   );
-  const cleanedResponse = investigationGated.assistantText;
+  const cleanedResponse = approvalGated.assistantText;
 
   let assistantMessageId: string | null = null;
   if ((cleanedResponse || filteredRecommendation) && !forceStopped) {

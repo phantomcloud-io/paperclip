@@ -47,6 +47,14 @@ describe("conference-room-investigation-gate", () => {
       expect(stripTaskTheaterProse("")).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
     });
 
+    it("strips permission-asking task offers", () => {
+      expect(
+        stripTaskTheaterProse(
+          "Would you like me to create a task to follow up? Let me track it down and notify you.",
+        ),
+      ).toBe("Let me track it down and notify you.");
+    });
+
     it("strips how-to-proceed closers and keeps the honest miss", () => {
       expect(
         stripTaskTheaterProse(
