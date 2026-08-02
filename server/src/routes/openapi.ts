@@ -679,6 +679,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "GET /api/browser-sessions",
   "GET /api/browser-sessions/live",
   "GET /api/browser-sessions/viewer/{relayToken}/stream",
+  "GET /api/browser-sessions/viewer/{relayToken}/cast",
   "GET /api/browser-sessions/{sessionId}",
   "POST /api/browser-sessions",
   "POST /api/browser-sessions/{sessionId}/revoke",
@@ -5596,6 +5597,12 @@ registerCurrentRoute({
   path: "/api/browser-sessions/viewer/{relayToken}/stream",
   tags: ["browser-sessions"],
   summary: "Probe or upgrade to the Access Browser viewer byte-relay stream",
+});
+registerCurrentRoute({
+  method: "get",
+  path: "/api/browser-sessions/viewer/{relayToken}/cast",
+  tags: ["browser-sessions"],
+  summary: "Probe or upgrade to the Access Browser Steel cast hop (D2)",
 });
 registerCurrentRoute({
   method: "get",

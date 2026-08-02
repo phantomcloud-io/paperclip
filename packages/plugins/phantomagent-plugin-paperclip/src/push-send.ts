@@ -23,6 +23,13 @@ export type NotificationCategoryKey = (typeof NOTIFICATION_CATEGORY_KEYS)[number
 /** Must match proxy-mobile `PROXY_SECURE_ACCESS_CATEGORY` (no `:` / `-`). */
 export const PROXY_SECURE_ACCESS_CATEGORY_ID = "proxySecureAccess";
 
+/**
+ * Must match proxy-mobile `PROXY_SECURE_CHANNEL_ID`. Android 8+ heads-up
+ * requires a HIGH-importance channel; without this, Expo lands on Default
+ * (shade / Notification Center only).
+ */
+export const PROXY_SECURE_CHANNEL_ID = "proxy_secure_access";
+
 export interface DevicePushTarget {
   deviceId: string;
   expoPushToken: string;
@@ -62,10 +69,19 @@ export interface ExpoPushMessage {
   /**
    * iOS interruption level (Expo Push API uses kebab-case).
    * `time-sensitive` shows the system TIME-SENSITIVE badge above the title.
+   * Requires the Time Sensitive Notifications entitlement on the app binary.
    */
   interruptionLevel?: "passive" | "active" | "time-sensitive" | "critical";
   sound?: "default";
   priority?: "high" | "normal" | "default";
+  /** Android notification channel (must exist on device — Proxy creates HIGH). */
+  channelId?: string;
+  /**
+   * iOS: allow a Notification Service Extension to mutate content before
+   * display. Harmless without an NSE; set for security_sensitive in case one
+   * is added later for category / interruption repair.
+   */
+  mutableContent?: boolean;
   data: InteractionPendingPushData | RoomMentionPushData;
 }
 
@@ -212,11 +228,13 @@ export async function planPushMessages(
       priority: category === "security_sensitive" ? "high" : "default",
       data,
     };
-    // Shade actions (Approve / View) + TIME-SENSITIVE badge — access moments only.
+    // Shade actions (Approve / View) + TIME-SENSITIVE / Android heads-up — access only.
     if (category === "security_sensitive") {
       message.categoryId = PROXY_SECURE_ACCESS_CATEGORY_ID;
       data.categoryId = PROXY_SECURE_ACCESS_CATEGORY_ID;
       message.interruptionLevel = "time-sensitive";
+      message.channelId = PROXY_SECURE_CHANNEL_ID;
+      message.mutableContent = true;
     }
     messages.push(message);
     deviceIds.push(device.deviceId);

@@ -1520,8 +1520,12 @@ describe("phantomagent.plugin-paperclip", () => {
           to: "ExponentPushToken[live]",
           title: "Access Requested",
           body: "We need LegalZoom access to complete this task.",
+          sound: "default",
+          priority: "high",
           categoryId: "proxySecureAccess",
           interruptionLevel: "time-sensitive",
+          channelId: "proxy_secure_access",
+          mutableContent: true,
           data: {
             type: "interaction_pending",
             companyId,
