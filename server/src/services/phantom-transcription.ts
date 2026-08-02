@@ -30,6 +30,12 @@ export type PhantomTranscribeInput = {
   mimeType: string;
   filename: string;
   model?: string;
+  /**
+   * Whisper language hint (ISO-639-1). Default `en` for Proxy conversation MVP —
+   * auto-detect on silence/noise often hallucinates (commonly Japanese).
+   * Pass `null` to omit and let Whisper auto-detect.
+   */
+  language?: string | null;
 };
 
 async function resolveCompanyNameFromDb(db: Db, companyId: string): Promise<string | undefined> {
@@ -80,6 +86,12 @@ export async function transcribeViaPhantom(input: PhantomTranscribeInput): Promi
     form.append("platformFundingReason", input.platformFundingReason);
   }
   form.append("model", input.model?.trim() || "whisper-1");
+  // Pin English unless caller opts into auto-detect (language: null).
+  const language =
+    input.language === null ? null : (input.language?.trim() || "en");
+  if (language) {
+    form.append("language", language);
+  }
 
   const upstream = await fetch(`${baseUrl}/v1/transcription`, {
     method: "POST",

@@ -71,6 +71,7 @@ describe("transcribeViaPhantom", () => {
     expect(body.get("tenantId")).toBe("672d8f2e-818f-4dc6-be40-5a1a0972891c");
     expect(body.get("platformFundingReason")).toBe("creator");
     expect(body.get("speechFunding")).toBe("platform");
+    expect(body.get("language")).toBe("en");
   });
 
   it("always sends speechFunding=platform without requiring platformFundingReason", async () => {
