@@ -28,9 +28,10 @@ import { companyStateService } from "./company-state.js";
 import { parseRoomRecommendation } from "./conference-room-recommendations.js";
 import {
   applyInvestigationQuietCompetenceGate,
-  resolveLatestHumanMessageBody,
+  resolveLatestHumanMessage,
 } from "./conference-room-investigation-gate.js";
 import { applyApprovalExecutionGates } from "./conference-room-approval-gate.js";
+import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
 import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
@@ -244,7 +245,7 @@ export async function runFacilitatorHandoffStream(input: {
   const strippedActions = stripFacilitatorActionSignals(fullResponse);
   const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
   const investigationGated = applyInvestigationQuietCompetenceGate({
-    humanText: resolveLatestHumanMessageBody(history),
+    humanText: resolveLatestHumanMessage(history)?.body ?? "",
     assistantText: cleanedBody,
     recommendation,
   });
@@ -256,17 +257,34 @@ export async function runFacilitatorHandoffStream(input: {
     approvalGated.recommendation,
     conversationMode,
   );
-  const cleanedResponse = approvalGated.assistantText;
+  const latestHumanMessage = resolveLatestHumanMessage(history);
+  const ownedWorkGated = latestHumanMessage
+    ? await applyOwnedWorkInvestigationEnqueue(input.db, {
+        companyId: room.companyId,
+        roomId: input.roomId,
+        triggerMessageId: latestHumanMessage.id,
+        userId: input.actor.userId,
+        humanText: latestHumanMessage.body,
+        knowledgeChunkCount: knowledgeResult?.chunks.length ?? 0,
+        assistantText: approvalGated.assistantText,
+        recommendation: filteredRecommendation,
+      })
+    : {
+        assistantText: approvalGated.assistantText,
+        recommendation: filteredRecommendation,
+      };
+  const cleanedResponse = ownedWorkGated.assistantText;
+  const postRecommendation = ownedWorkGated.recommendation;
 
   let assistantMessageId: string | null = null;
-  if ((cleanedResponse || filteredRecommendation) && !forceStopped) {
+  if ((cleanedResponse || postRecommendation) && !forceStopped) {
     try {
       const assistantMessage = await input.service.postFacilitatorReply(
         input.roomId,
         {
-          body: cleanedResponse || filteredRecommendation?.title || "",
+          body: cleanedResponse || postRecommendation?.title || "",
           inReplyToRoomMessageId: input.replyToAgentMessageId,
-          recommendation: filteredRecommendation,
+          recommendation: postRecommendation,
         },
         input.actor,
       );

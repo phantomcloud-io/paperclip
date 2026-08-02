@@ -2072,6 +2072,28 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       return message;
     },
 
+    /** System-owned facilitator reply (owned-work investigation follow-ups, etc.). */
+    postSystemFacilitatorReply: async (
+      roomId: string,
+      data: {
+        body: string;
+        inReplyToRoomMessageId?: string;
+      },
+    ) => {
+      const room = await getRoomOrThrow(roomId);
+      const ceo = await findCeoAgent(room.companyId);
+      await ensureCeoParticipant(room, SYSTEM_ROOM_ACTOR);
+      return persistAgentRoomMessage(
+        room,
+        ceo.id,
+        {
+          body: data.body,
+          inReplyToRoomMessageId: data.inReplyToRoomMessageId,
+        },
+        SYSTEM_ROOM_ACTOR,
+      );
+    },
+
     inviteAdvisor: async (roomId: string, data: InviteRoomAdvisor, actor: ActorContext) => {
       if (!isOwnerOrAdmin(actor)) {
         throw forbidden("Only Owner/Admin can invite room advisors");

@@ -233,6 +233,16 @@ vi.mock("../services/index.js", () => ({
   })),
 }));
 
+vi.mock("../services/conference-rooms.js", () => ({
+  conferenceRoomService: vi.fn(() => ({
+    postSystemFacilitatorReply: vi.fn(async () => ({ id: "owned-work-msg" })),
+  })),
+}));
+
+vi.mock("../services/owned-work-investigation.js", () => ({
+  processOwnedWorkTick: vi.fn(async () => undefined),
+}));
+
 vi.mock("../storage/index.js", () => ({
   createStorageServiceFromConfig: vi.fn(() => ({ id: "storage-service" })),
 }));

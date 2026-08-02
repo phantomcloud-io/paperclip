@@ -51,6 +51,8 @@ import {
   routineService,
   roomRecommendationReminderService,
 } from "./services/index.js";
+import { conferenceRoomService } from "./services/conference-rooms.js";
+import { processOwnedWorkTick } from "./services/owned-work-investigation.js";
 import {
   parseAdapterRegistryEnv,
   reconcileAdapterAvailability,
@@ -1025,6 +1027,21 @@ export async function startServer(): Promise<StartedServer> {
   setInterval(() => {
     void roomRecommendationReminderService(db).tick().catch((err) => {
       logger.warn({ err }, "recommendation reminder tick failed");
+    });
+  }, 15_000);
+
+  const conferenceRoomsForOwnedWork = conferenceRoomService(db);
+  setInterval(() => {
+    void processOwnedWorkTick(db, {
+      postRoomMessage: async ({ roomId, body, replyToMessageId }) => {
+        const message = await conferenceRoomsForOwnedWork.postSystemFacilitatorReply(roomId, {
+          body,
+          inReplyToRoomMessageId: replyToMessageId,
+        });
+        return { id: message.id };
+      },
+    }).catch((err) => {
+      logger.warn({ err }, "owned-work investigation tick failed");
     });
   }, 15_000);
   

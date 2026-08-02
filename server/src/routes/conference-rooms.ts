@@ -64,6 +64,7 @@ import { registerConferenceRoomStreamAbort } from "../services/conference-room-s
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
+import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
   applyApprovalExecutionGates,
   detectPriorTaskOfferWithoutPendingRec,
@@ -983,23 +984,35 @@ export function conferenceRoomRoutes(
         approvalGated.recommendation,
         conversationMode,
       );
-      const cleanedResponse = approvalGated.assistantText;
+      const knowledgeChunkCount = knowledgeResult?.chunks.length ?? 0;
+      const ownedWorkGated = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: room.companyId,
+        roomId,
+        triggerMessageId: userMessage.id,
+        userId: actor.userId,
+        humanText: messageBody,
+        knowledgeChunkCount,
+        assistantText: approvalGated.assistantText,
+        recommendation: filteredRecommendation,
+      });
+      const cleanedResponse = ownedWorkGated.assistantText;
+      const postRecommendation = ownedWorkGated.recommendation;
       let assistantMessageId: string | null = null;
-      if ((cleanedResponse || filteredRecommendation) && !forceStopped) {
+      if ((cleanedResponse || postRecommendation) && !forceStopped) {
         try {
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
             {
-              body: cleanedResponse || filteredRecommendation?.title || "",
+              body: cleanedResponse || postRecommendation?.title || "",
               inReplyToRoomMessageId: userMessage.id,
-              recommendation: filteredRecommendation,
+              recommendation: postRecommendation,
             },
             actor,
           );
           assistantMessageId = assistantMessage.id;
           // Founder already said yes to a prose-only offer; if this turn finally
           // emitted a recommendation, Accept immediately — don't ask again.
-          if (userAffirmedWithoutPendingRec && filteredRecommendation && assistantMessageId) {
+          if (userAffirmedWithoutPendingRec && postRecommendation && assistantMessageId) {
             try {
               await service.acceptRoomRecommendation(roomId, assistantMessageId, {}, actor);
             } catch (error) {

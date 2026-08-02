@@ -83,8 +83,9 @@ export type WorkReadyPushData = {
   companyId: string;
   roomId: string;
   messageId: string;
-  issueId: string;
   userId: string;
+  issueId?: string;
+  ownedWorkJobId?: string;
 };
 
 export type WorkNeedsYouPushData = {
@@ -604,9 +605,15 @@ export async function planWorkReadyPushMessages(
         ? event.entityId
         : null;
   const issueId = typeof record.issueId === "string" ? record.issueId : null;
+  const ownedWorkJobId =
+    typeof record.ownedWorkJobId === "string" ? record.ownedWorkJobId : null;
   const userId = typeof record.userId === "string" ? record.userId : null;
-  if (!roomId || !messageId || !issueId || !userId) {
+  if (!roomId || !messageId || !userId) {
     deps.logWarn("push-send: missing work.ready fields", { companyId });
+    return null;
+  }
+  if (!issueId && !ownedWorkJobId) {
+    deps.logWarn("push-send: work.ready requires issueId or ownedWorkJobId", { companyId });
     return null;
   }
 
@@ -615,25 +622,32 @@ export async function planWorkReadyPushMessages(
     return null;
   }
 
+  const answerSnippet = titleSnippet(record.answerSnippet, 120);
+  const body = answerSnippet ?? "Open Proxy for the answer.";
+
   const { messages, deviceIds, deviceCount } = await collectEligibleDeviceMessages(
     companyId,
     userId,
     deps,
-    (expoPushToken) => ({
-      to: expoPushToken,
-      title: "Ready for you",
-      body: "Open Proxy for the answer.",
-      sound: "default",
-      priority: "high",
-      data: {
+    (expoPushToken) => {
+      const data: WorkReadyPushData = {
         type: "work_ready",
         companyId,
         roomId,
         messageId,
-        issueId,
         userId,
-      },
-    }),
+        ...(issueId ? { issueId } : {}),
+        ...(ownedWorkJobId ? { ownedWorkJobId } : {}),
+      };
+      return {
+        to: expoPushToken,
+        title: "Ready for you",
+        body,
+        sound: "default",
+        priority: "high",
+        data,
+      };
+    },
   );
 
   if (messages.length === 0) {
@@ -641,6 +655,7 @@ export async function planWorkReadyPushMessages(
       companyId,
       roomId,
       issueId,
+      ownedWorkJobId,
       userId,
       deviceCount,
     });

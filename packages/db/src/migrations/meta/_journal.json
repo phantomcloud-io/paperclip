@@ -1051,6 +1051,13 @@
       "when": 1785000000000,
       "tag": "0151_rooms_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 152,
+      "version": "7",
+      "when": 1785100000000,
+      "tag": "0152_owned_work_jobs",
+      "breakpoints": true
     }
   ]
 }

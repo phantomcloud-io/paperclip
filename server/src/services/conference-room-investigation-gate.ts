@@ -1,10 +1,10 @@
 import type { RoomRecommendationPayload } from "@paperclipai/shared";
 import { isExecutionRecommendation } from "@paperclipai/shared";
 import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
+import { INVESTIGATION_ENQUEUE_SYNC_STRING } from "./owned-work-investigation.js";
 
 /** Short ownership line when theater stripping leaves nothing useful. */
-export const INVESTIGATION_OWNERSHIP_FALLBACK =
-  "I don't have a recorded answer for that yet. Let me track it down — I'll notify you when I have a definitive answer.";
+export const INVESTIGATION_OWNERSHIP_FALLBACK = INVESTIGATION_ENQUEUE_SYNC_STRING;
 
 const PRODUCE_VERB_RE =
   /\b(?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch|code|scaffold|design|refactor)\b/i;
@@ -169,7 +169,7 @@ export function applyInvestigationQuietCompetenceGate(input: {
   return { assistantText, recommendation };
 }
 
-/** Latest human room message — used when the stream trigger is an advisor handoff. */
+/** Latest human room message body — used when the stream trigger is an advisor handoff. */
 export function resolveLatestHumanMessageBody(
   messages: ReadonlyArray<{ authorType: string; body: string }>,
 ): string {
@@ -181,4 +181,18 @@ export function resolveLatestHumanMessageBody(
     }
   }
   return "";
+}
+
+/** Latest human room message with id — for owned-work enqueue on advisor handoff. */
+export function resolveLatestHumanMessage(
+  messages: ReadonlyArray<{ id?: string; authorType: string; body: string }>,
+): { id: string; body: string } | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.authorType === "user" && message.id) {
+      const body = message.body.trim();
+      if (body) return { id: message.id, body };
+    }
+  }
+  return null;
 }
