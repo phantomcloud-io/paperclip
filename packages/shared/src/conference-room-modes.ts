@@ -57,7 +57,7 @@ export function isExecutionRecommendation(
   recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
 ): boolean {
   const kind = recommendation?.kind;
-  return !kind || kind === "task";
+  return !kind || kind === "task" || kind === "staff_team";
 }
 
 export function isCaptureRecommendation(
@@ -83,6 +83,7 @@ export function recommendationKindLabel(
 ): string {
   if (kind === "knowledge_update") return "Knowledge update";
   if (kind === "brainstorm_summary") return "Brainstorm summary";
+  if (kind === "staff_team") return "Team proposal";
   return "Recommendation";
 }
 

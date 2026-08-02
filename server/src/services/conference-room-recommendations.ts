@@ -4,7 +4,9 @@ export {
   readRoomCompletionSummaryPrompt,
   splitStreamingFacilitatorContent,
   stripFacilitatorActionSignals,
+  isStaffTeamRecommendation,
   type RoomCompletionSummaryPrompt,
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
+  type RoomTeamMemberProposal,
 } from "@paperclipai/shared";

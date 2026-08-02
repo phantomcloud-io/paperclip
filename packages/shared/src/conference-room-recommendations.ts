@@ -1,6 +1,25 @@
-export type RoomRecommendationKind = "task" | "knowledge_update" | "brainstorm_summary";
+export type RoomRecommendationKind =
+  | "task"
+  | "knowledge_update"
+  | "brainstorm_summary"
+  /** Founder Accept hires every member — not one-off task dispatch. */
+  | "staff_team";
 
 export type RoomKnowledgeEntryType = "decision_log" | "concept" | "runbook" | "other";
+
+/** One seat in a staff_team recommendation. */
+export type RoomTeamMemberProposal = {
+  /** Display name for the new agent (required). */
+  name: string;
+  /**
+   * Host role enum when known (engineer, pm, designer, …).
+   * Free-form titles go in `title` / `capabilities`.
+   */
+  role?: string;
+  title?: string;
+  /** Short charter — what this seat owns. */
+  capabilities?: string;
+};
 
 export type RoomRecommendationPayload = {
   title: string;
@@ -22,6 +41,8 @@ export type RoomRecommendationPayload = {
   parentIssueIdentifier?: string;
   /** Wake/re-assign an existing issue instead of creating a new task on Accept. */
   existingIssueIdentifier?: string;
+  /** staff_team: seats to hire on Accept (2–12). */
+  members?: RoomTeamMemberProposal[];
 };
 
 export function isKnowledgeUpdateRecommendation(
@@ -42,8 +63,47 @@ export type RoomRecommendationRecord = RoomRecommendationPayload & {
   status: "pending" | "accepted" | "dismissed";
   issueId?: string;
   issueIdentifier?: string;
+  /** staff_team Accept — created or reused agent ids. */
+  agentIds?: string[];
   decidedAt?: string;
 };
+
+export function isStaffTeamRecommendation(
+  recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
+): boolean {
+  return recommendation?.kind === "staff_team";
+}
+
+function parseTeamMembers(raw: unknown): RoomTeamMemberProposal[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const members: RoomTeamMemberProposal[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const row = entry as Record<string, unknown>;
+    const name = typeof row.name === "string" ? row.name.trim() : "";
+    if (!name) continue;
+    members.push({
+      name,
+      role: typeof row.role === "string" ? row.role.trim() || undefined : undefined,
+      title: typeof row.title === "string" ? row.title.trim() || undefined : undefined,
+      capabilities:
+        typeof row.capabilities === "string" ? row.capabilities.trim() || undefined : undefined,
+    });
+  }
+  return members.length > 0 ? members : undefined;
+}
+
+function parseRecommendationKind(raw: unknown): RoomRecommendationKind | undefined {
+  if (
+    raw === "knowledge_update" ||
+    raw === "brainstorm_summary" ||
+    raw === "task" ||
+    raw === "staff_team"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
 
 export type RoomCompletionSummaryPrompt = {
   issueId: string;
@@ -127,12 +187,7 @@ export function parseRoomRecommendation(response: string): {
       typeof parsed.existingIssueIdentifier === "string"
         ? parsed.existingIssueIdentifier.trim()
         : undefined;
-    const kind =
-      parsed.kind === "knowledge_update" ||
-      parsed.kind === "brainstorm_summary" ||
-      parsed.kind === "task"
-        ? parsed.kind
-        : undefined;
+    const kind = parseRecommendationKind(parsed.kind);
     const wikiPath = typeof parsed.wikiPath === "string" ? parsed.wikiPath.trim() : undefined;
     const entryType =
       parsed.entryType === "decision_log" ||
@@ -143,6 +198,7 @@ export function parseRoomRecommendation(response: string): {
         : undefined;
     const sourceExcerpt =
       typeof parsed.sourceExcerpt === "string" ? parsed.sourceExcerpt.trim() : undefined;
+    const members = parseTeamMembers(parsed.members);
 
     return {
       cleanedBody,
@@ -160,6 +216,7 @@ export function parseRoomRecommendation(response: string): {
         repoUrl: repoUrl || undefined,
         parentIssueIdentifier: parentIssueIdentifier || undefined,
         existingIssueIdentifier: existingIssueIdentifier || undefined,
+        members,
       },
     };
   } catch {
@@ -210,12 +267,7 @@ export function readRoomRecommendation(
   if (!title) return null;
   const status =
     row.status === "accepted" || row.status === "dismissed" ? row.status : "pending";
-  const kind =
-    row.kind === "knowledge_update" ||
-    row.kind === "brainstorm_summary" ||
-    row.kind === "task"
-      ? row.kind
-      : undefined;
+  const kind = parseRecommendationKind(row.kind);
   const entryType =
     row.entryType === "decision_log" ||
     row.entryType === "concept" ||
@@ -223,6 +275,10 @@ export function readRoomRecommendation(
     row.entryType === "other"
       ? row.entryType
       : undefined;
+  const members = parseTeamMembers(row.members);
+  const agentIds = Array.isArray(row.agentIds)
+    ? row.agentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+    : undefined;
 
   return {
     title,
@@ -241,9 +297,11 @@ export function readRoomRecommendation(
       typeof row.parentIssueIdentifier === "string" ? row.parentIssueIdentifier : undefined,
     existingIssueIdentifier:
       typeof row.existingIssueIdentifier === "string" ? row.existingIssueIdentifier : undefined,
+    members,
     status,
     issueId: typeof row.issueId === "string" ? row.issueId : undefined,
     issueIdentifier: typeof row.issueIdentifier === "string" ? row.issueIdentifier : undefined,
+    agentIds: agentIds && agentIds.length > 0 ? agentIds : undefined,
     decidedAt: typeof row.decidedAt === "string" ? row.decidedAt : undefined,
   };
 }

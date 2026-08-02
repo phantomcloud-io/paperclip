@@ -64,6 +64,7 @@ import { issueService } from "./issues.js";
 import {
   readRoomRecommendation,
   readRoomCompletionSummaryPrompt,
+  isStaffTeamRecommendation,
   type RoomCompletionSummaryPrompt,
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
@@ -78,6 +79,10 @@ import { projectService } from "./projects.js";
 import { publishRoomLiveEvent } from "./room-live-events.js";
 import { abortConferenceRoomStreams } from "./conference-room-stream-abort.js";
 import { roomRecommendationReminderService } from "./room-recommendation-reminders.js";
+import {
+  formatTeamStaffingReceiptBody,
+  staffTeamFromRecommendation,
+} from "./team-staffing-from-recommendation.js";
 
 type ConferenceRoomWakeup = (
   agentId: string,
@@ -2539,10 +2544,116 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           alreadyDecided: true as const,
           status,
           issueId: recommendation.issueId ?? null,
+          agentIds: recommendation.agentIds ?? null,
         };
       }
 
       await roomRecommendationReminderService(db).cancelForMessage(messageId);
+
+      if (isStaffTeamRecommendation(recommendation)) {
+        const title = data.title?.trim() || recommendation.title;
+        const description = data.description?.trim() || recommendation.description || title;
+        const facilitator = await ensureFacilitatorAgent(room.companyId);
+        const staffed = await staffTeamFromRecommendation(db, {
+          companyId: room.companyId,
+          recommendation: { ...recommendation, title, description },
+          actorUserId: actor.userId ?? null,
+          facilitator,
+        });
+
+        const updatedRecommendation: RoomRecommendationRecord = {
+          ...recommendation,
+          title,
+          description,
+          kind: "staff_team",
+          status: "accepted",
+          agentIds: staffed.agentIds,
+          decidedAt: new Date().toISOString(),
+        };
+
+        const [updatedMessage] = await db
+          .update(roomMessages)
+          .set({
+            metadata: {
+              ...(message.metadata as Record<string, unknown> | null),
+              recommendation: updatedRecommendation,
+            },
+          })
+          .where(eq(roomMessages.id, message.id))
+          .returning();
+
+        publishRoomLiveEvent({
+          roomId: room.id,
+          companyId: room.companyId,
+          type: "message.created",
+          payload: { message: updatedMessage },
+        });
+
+        await logActivity(db, {
+          companyId: room.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          action: "room_recommendation.accepted",
+          entityType: "room_message",
+          entityId: message.id,
+          details: {
+            kind: "staff_team",
+            agentIds: staffed.agentIds,
+            memberCount: staffed.members.length,
+          },
+        });
+
+        let receiptMessage: typeof updatedMessage | null = null;
+        try {
+          const receiptBody = formatTeamStaffingReceiptBody({
+            title,
+            members: staffed.members,
+          });
+          receiptMessage = await persistAgentRoomMessage(
+            room,
+            facilitator.id,
+            {
+              body: receiptBody,
+              inReplyToRoomMessageId: message.id,
+              extraMetadata: {
+                workReceipt: {
+                  title,
+                  description,
+                  kind: "staff_team",
+                  agentIds: staffed.agentIds,
+                  memberNames: staffed.members.map((m) => m.name),
+                },
+                workReceiptSource: "staff_team_accept",
+              },
+            },
+            {
+              actorType: "system",
+              actorId: "system",
+              userId: null,
+              agentId: null,
+              membershipRole: null,
+              isLocalImplicit: false,
+            },
+          );
+        } catch (error) {
+          console.warn(
+            "[conference-rooms] failed to post team staffing receipt",
+            message.id,
+            error,
+          );
+        }
+
+        return {
+          message: updatedMessage,
+          issue: null,
+          recommendation: updatedRecommendation,
+          receiptMessage,
+          alreadyDecided: false as const,
+          status: "ok" as const,
+          issueId: null,
+          agentIds: staffed.agentIds,
+        };
+      }
 
       const title = data.title?.trim() || recommendation.title;
       const description = data.description?.trim() || recommendation.description || title;
@@ -2735,6 +2846,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         alreadyDecided: false as const,
         status: "ok" as const,
         issueId: issue.id,
+        agentIds: null,
       };
     },
 

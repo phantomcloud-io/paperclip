@@ -78,6 +78,34 @@ describe("conference-room-recommendations", () => {
     });
   });
 
+  it("parses staff_team recommendations with members", () => {
+    const raw = [
+      "Let's bring on a small pod.",
+      "",
+      "%%RECOMMENDATION%%",
+      JSON.stringify({
+        kind: "staff_team",
+        title: "Launch eng pod",
+        description: "Ship the mobile slice",
+        members: [
+          { name: "Repository Engineer", role: "engineer", capabilities: "Owns PRs" },
+          { name: "Product Partner", role: "pm", title: "Product Partner" },
+        ],
+      }),
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    const { cleanedBody, recommendation } = parseRoomRecommendation(raw);
+    expect(cleanedBody).toBe("Let's bring on a small pod.");
+    expect(recommendation).toMatchObject({
+      kind: "staff_team",
+      title: "Launch eng pod",
+      members: [
+        { name: "Repository Engineer", role: "engineer", capabilities: "Owns PRs" },
+        { name: "Product Partner", role: "pm", title: "Product Partner" },
+      ],
+    });
+  });
+
   it("shows a parsed recommendation preview once the block closes during stream", () => {
     const complete = [
       "Here is my recommendation.",

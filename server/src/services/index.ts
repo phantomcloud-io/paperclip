@@ -172,6 +172,12 @@ export { logActivity, type LogActivityInput } from "./activity-log.js";
 export { notifyHireApproved, type NotifyHireApprovedInput } from "./hire-hook.js";
 export { roomRecommendationReminderService } from "./room-recommendation-reminders.js";
 export { notifyWorkNeedsYou, type WorkNeedsYouIssue } from "./room-work-needs-you.js";
+export {
+  staffTeamFromRecommendation,
+  formatTeamStaffingReceiptBody,
+  type StaffTeamFromRecommendationResult,
+  type StaffedTeamMember,
+} from "./team-staffing-from-recommendation.js";
 export { publishLiveEvent, subscribeCompanyLiveEvents } from "./live-events.js";
 export {
   reconcileCodexLocalManagedHomesOnStartup,

@@ -1229,6 +1229,7 @@ export {
 export {
   isKnowledgeUpdateRecommendation,
   isBrainstormSummaryRecommendation,
+  isStaffTeamRecommendation,
   parseRoomRecommendation,
   readRoomRecommendation,
   readRoomCompletionSummaryPrompt,
@@ -1239,6 +1240,7 @@ export {
   type RoomRecommendationKind,
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
+  type RoomTeamMemberProposal,
   type RoomCompletionSummaryPrompt,
 } from "./conference-room-recommendations.js";
 
