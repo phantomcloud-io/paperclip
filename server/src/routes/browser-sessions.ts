@@ -9,6 +9,7 @@ import { logActivity } from "../services/index.js";
 import { browserSessionService } from "../services/browser-sessions.js";
 import { browserSessionViewerService } from "../services/browser-session-viewer.js";
 import { attemptPhantomBrowserProfileRevoke } from "../services/phantom-browser-profile-revoke.js";
+import { attemptPhantomBrowserProfilePark } from "../services/phantom-browser-profile-park.js";
 import { attemptPhantomLiveSessionsList } from "../services/phantom-browser-live-sessions.js";
 import { assertBoard, assertCompanyAccess, getActorInfo } from "./authz.js";
 
@@ -269,6 +270,76 @@ export function browserSessionRoutes(db: Db) {
     });
 
     res.json(result);
+  });
+
+  /**
+   * Nest park-after-login for Access Browser Continue.
+   * Bind like nest-profile-revoke: sessionId → grant-store row →
+   * assertCompanyAccess(row.companyId) → Nest park row.profileId (never client profileId).
+   * Application JWT mint stays server-side; skipped when Phantom not configured; fail closed.
+   * ≠ revoke · ≠ readyForRealSite.
+   */
+  router.post("/browser-sessions/nest-profile-park", async (req, res) => {
+    assertBoard(req);
+    const body = req.body ?? {};
+    const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+    if (!sessionId) throw badRequest("sessionId is required");
+
+    const row = await svc.getOrThrow(sessionId);
+    assertCompanyAccess(req, row.companyId);
+    if (row.status === "revoked") {
+      res.status(404).json({ error: "Browser session not found" });
+      return;
+    }
+
+    const profileId = row.profileId;
+    const companyId = row.companyId;
+
+    const result = await attemptPhantomBrowserProfilePark({ db, profileId });
+    if (!result.ok && result.reason === "phantom_not_configured") {
+      res.json({ status: "skipped", reason: "phantom_not_configured", profileId });
+      return;
+    }
+    if (!result.ok) {
+      throw new HttpError(
+        result.status && result.status >= 400 && result.status < 600 ? result.status : 502,
+        result.detail ?? "Control-plane profile park failed",
+      );
+    }
+
+    const actor = getActorInfo(req);
+    await logActivity(db, {
+      companyId,
+      actorType: actor.actorType,
+      actorId: actor.actorId,
+      agentId: actor.agentId,
+      action: "browser_session.nest_profile_parked",
+      entityType: "browser_session",
+      entityId: result.profileId,
+      details: {
+        sessionId: row.id,
+        profileId: result.profileId,
+        parked: result.parked,
+        persistenceMode: result.persistenceMode ?? null,
+        generationId: result.generationId ?? null,
+        supervisorSessionStopped: result.supervisorSessionStopped,
+      },
+    });
+
+    res.json({
+      status: "parked",
+      sessionId: row.id,
+      profileId: result.profileId,
+      customerId: result.customerId,
+      parked: result.parked,
+      supervisorSessionStopped: result.supervisorSessionStopped,
+      supervisorStopNotNeeded: result.supervisorStopNotNeeded,
+      ...(result.persistenceMode ? { persistenceMode: result.persistenceMode } : {}),
+      ...(result.generationId ? { generationId: result.generationId } : {}),
+      ...(result.blobStorageTargetId != null
+        ? { blobStorageTargetId: result.blobStorageTargetId }
+        : {}),
+    });
   });
 
   /**

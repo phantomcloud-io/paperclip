@@ -685,6 +685,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "POST /api/browser-sessions/{sessionId}/revoke",
   "POST /api/browser-sessions/{sessionId}/viewer",
   "POST /api/browser-sessions/revoke-profile",
+  "POST /api/browser-sessions/nest-profile-park",
   "POST /api/browser-sessions/nest-profile-revoke",
   "GET /api/projects/{projectId}/grants",
   "POST /api/projects/{projectId}/grants",
@@ -5633,6 +5634,14 @@ registerCurrentRoute({
   path: "/api/browser-sessions/revoke-profile",
   tags: ["browser-sessions"],
   summary: "Revoke all browser sessions for a profile in a company",
+});
+
+registerCurrentRoute({
+  method: "post",
+  path: "/api/browser-sessions/nest-profile-park",
+  tags: ["browser-sessions"],
+  summary:
+    "Nest park-after-login bound to sessionId (grant-store row.profileId); Application JWT server-side; Continue → supervisor park → envelope PUT",
 });
 
 registerCurrentRoute({
