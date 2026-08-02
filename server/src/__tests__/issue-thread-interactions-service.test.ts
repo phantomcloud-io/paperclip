@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
+  agentRuntimeState,
   agents,
   companies,
   createDb,
@@ -58,6 +59,8 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     await db.delete(projectWorkspaces);
     await db.delete(projects);
     await db.delete(goals);
+    // FK: agent_runtime_state_agent_id_agents_id_fk
+    await db.delete(agentRuntimeState);
     await db.delete(agents);
     await db.delete(instanceSettings);
     await db.delete(companies);
@@ -1379,6 +1382,375 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       assigneeAgentId: agentId,
       assigneeUserId: null,
     });
+  });
+
+  function sampleHydrationGrant(companyId: string) {
+    return {
+      grantId: randomUUID(),
+      issuer: "paperclip" as const,
+      deviceId: "device-1",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      companyId,
+      projectId: null,
+      allowedRuntimeRegion: null,
+      allowedCapabilities: [] as string[],
+      issuedAt: "2026-07-23T00:00:00.000Z",
+      notBefore: "2026-07-23T00:00:00.000Z",
+      expiresAt: "2026-07-30T00:00:00.000Z",
+      maxActivations: null,
+      policyVersion: 1,
+      nonce: "nonce-lane-e",
+      signature: "c2lnbmF0dXJl",
+      applicationClientId: "app-client",
+      browserRuntimeId: "runtime-1",
+      executionId: null,
+      allowedOperation: "hydrate_profile",
+      issuerMac: "test-issuer-mac",
+    };
+  }
+
+  async function seedBrowserTakeoverIssue(args?: {
+    assigneeUserId?: string;
+    continuationAgentId?: string;
+    createdByAgentId?: string | null;
+  }) {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const continuationAgentId = args?.continuationAgentId ?? randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: continuationAgentId,
+      companyId,
+      name: "Continuation Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Fetch Drive file",
+      status: "in_progress",
+      priority: "medium",
+      assigneeUserId: args?.assigneeUserId ?? "board-user-1",
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_confirmation",
+      continuationPolicy: "wake_assignee",
+      payload: {
+        version: 1,
+        prompt: "Authorize browser session?",
+        actionType: "browser_takeover",
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+        siteLabel: "Company Drive",
+        ...(args?.continuationAgentId ? { continuationAgentId: args.continuationAgentId } : {}),
+      },
+    }, {
+      agentId: args?.createdByAgentId ?? null,
+      userId: null,
+    });
+
+    return {
+      companyId,
+      goalId,
+      issueId,
+      continuationAgentId,
+      created,
+    };
+  }
+
+  it("reassigns browser_takeover to continuationAgentId when grant accept has human assignee and no creator", async () => {
+    const { companyId, goalId, issueId, continuationAgentId, created } = await seedBrowserTakeoverIssue({
+      continuationAgentId: randomUUID(),
+    });
+
+    const accepted = await interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, created.id, {}, {
+      userId: "board-user-1",
+    }, { hydrationGrant: sampleHydrationGrant(companyId) });
+
+    expect(accepted.continuationIssue).toEqual({
+      id: issueId,
+      assigneeAgentId: continuationAgentId,
+      assigneeUserId: null,
+      status: "todo",
+    });
+
+    const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      assigneeAgentId: continuationAgentId,
+      assigneeUserId: null,
+    });
+  });
+
+  it("does not reassign browser_takeover on board accept without hydrationGrant even when continuationAgentId is set", async () => {
+    const { companyId, goalId, issueId, continuationAgentId, created } = await seedBrowserTakeoverIssue({
+      continuationAgentId: randomUUID(),
+    });
+
+    const accepted = await interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, created.id, {}, {
+      userId: "board-user-1",
+    });
+
+    expect(accepted.continuationIssue).toBeNull();
+
+    const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      assigneeAgentId: null,
+      assigneeUserId: "board-user-1",
+    });
+    expect(updatedIssue?.assigneeAgentId).not.toBe(continuationAgentId);
+  });
+
+  it("does not reassign browser_takeover when continuationAgentId is invalid or foreign-company", async () => {
+    const companyId = randomUUID();
+    const otherCompanyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const foreignAgentId = randomUUID();
+
+    await db.insert(companies).values([
+      {
+        id: companyId,
+        name: "Paperclip",
+        issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+        requireBoardApprovalForNewAgents: false,
+      },
+      {
+        id: otherCompanyId,
+        name: "Other Co",
+        issuePrefix: `O${otherCompanyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+        requireBoardApprovalForNewAgents: false,
+      },
+    ]);
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: foreignAgentId,
+      companyId: otherCompanyId,
+      name: "Foreign Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Fetch Drive file",
+      status: "in_progress",
+      priority: "medium",
+      assigneeUserId: "board-user-1",
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_confirmation",
+      payload: {
+        version: 1,
+        prompt: "Authorize browser session?",
+        actionType: "browser_takeover",
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+        continuationAgentId: foreignAgentId,
+      },
+    }, {
+      agentId: null,
+      userId: null,
+    });
+
+    const acceptedForeign = await interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, created.id, {}, {
+      userId: "board-user-1",
+    }, { hydrationGrant: sampleHydrationGrant(companyId) });
+    expect(acceptedForeign.continuationIssue).toBeNull();
+
+    await db.delete(issueThreadInteractions);
+
+    const createdInvalid = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_confirmation",
+      payload: {
+        version: 1,
+        prompt: "Authorize browser session?",
+        actionType: "browser_takeover",
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+        continuationAgentId: randomUUID(),
+      },
+    }, {
+      agentId: null,
+      userId: null,
+    });
+
+    const acceptedInvalid = await interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, createdInvalid.id, {}, {
+      userId: "board-user-1",
+    }, { hydrationGrant: sampleHydrationGrant(companyId) });
+    expect(acceptedInvalid.continuationIssue).toBeNull();
+
+    const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      assigneeAgentId: null,
+      assigneeUserId: "board-user-1",
+    });
+  });
+
+  it("prefers createdByAgentId over continuationAgentId on accept without grant", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const creatorAgentId = randomUUID();
+    const continuationAgentId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values([
+      {
+        id: creatorAgentId,
+        companyId,
+        name: "Creator Agent",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      },
+      {
+        id: continuationAgentId,
+        companyId,
+        name: "Continuation Agent",
+        role: "engineer",
+        status: "active",
+        adapterType: "codex_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      },
+    ]);
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Fetch Drive file",
+      status: "in_progress",
+      priority: "medium",
+      assigneeUserId: "board-user-1",
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_confirmation",
+      payload: {
+        version: 1,
+        prompt: "Authorize browser session?",
+        actionType: "browser_takeover",
+        hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+        riskTier: "high",
+        profileId: "profile-drive-demo",
+        siteBindingIds: ["binding-drive"],
+        continuationAgentId,
+      },
+    }, {
+      agentId: creatorAgentId,
+      userId: null,
+    });
+
+    const accepted = await interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, created.id, {}, {
+      userId: "board-user-1",
+    });
+
+    expect(accepted.continuationIssue).toEqual({
+      id: issueId,
+      assigneeAgentId: creatorAgentId,
+      assigneeUserId: null,
+      status: "todo",
+    });
+
+    const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
+    expect(updatedIssue?.assigneeAgentId).toBe(creatorAgentId);
+    expect(updatedIssue?.assigneeAgentId).not.toBe(continuationAgentId);
   });
 
   it("expires request confirmations by default when a user comments after creation", async () => {

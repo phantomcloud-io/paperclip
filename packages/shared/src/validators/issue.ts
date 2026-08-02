@@ -767,6 +767,8 @@ export const requestConfirmationPayloadSchema = z.object({
   host: z.string().trim().min(1).max(255).optional(),
   allowedRuntimeRegion: z.string().trim().min(1).max(120).optional(),
   allowedCapabilities: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+  /** Agent to wake on grant-gated browser_takeover accept when createdByAgentId is absent. */
+  continuationAgentId: z.string().uuid().optional(),
 }).superRefine((value, ctx) => {
   if (value.actionType !== "browser_takeover") return;
   if (!value.hydrationReason) {

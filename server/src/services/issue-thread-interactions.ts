@@ -219,18 +219,54 @@ function isTerminalIssueStatus(status: string) {
   return status === "done" || status === "cancelled";
 }
 
-function shouldReturnAcceptedConfirmationToCreatorAgent(args: {
-  issue: IssueResolutionContext;
-  current: IssueThreadInteractionRow;
-  actor: InteractionActor;
-}) {
-  if (!isRequestConfirmationLikeKind(args.current.kind)) return false;
-  if (!args.current.createdByAgentId) return false;
-  if (!args.actor.userId) return false;
-  if (!args.issue.assigneeUserId) return false;
-  if (args.issue.assigneeAgentId) return false;
-  if (isTerminalIssueStatus(args.issue.status)) return false;
-  return true;
+async function validateCompanyScopedContinuationAgent(
+  db: Pick<Db, "select">,
+  agentId: string | null | undefined,
+  companyId: string,
+): Promise<string | null> {
+  if (!agentId) return null;
+  const row = await db
+    .select({
+      id: agents.id,
+      companyId: agents.companyId,
+    })
+    .from(agents)
+    .where(eq(agents.id, agentId))
+    .then((rows) => rows[0] ?? null);
+  if (!row || row.companyId !== companyId) return null;
+  return row.id;
+}
+
+async function resolveAcceptedInteractionContinuationAgent(
+  db: Pick<Db, "select">,
+  args: {
+    issue: IssueResolutionContext;
+    current: IssueThreadInteractionRow;
+    actor: InteractionActor;
+    hydrationGrant: HydrationGrant | null | undefined;
+  },
+): Promise<string | null> {
+  if (!isRequestConfirmationLikeKind(args.current.kind)) return null;
+  if (!args.actor.userId) return null;
+  if (!args.issue.assigneeUserId) return null;
+  if (args.issue.assigneeAgentId) return null;
+  if (isTerminalIssueStatus(args.issue.status)) return null;
+
+  if (args.current.createdByAgentId) {
+    return args.current.createdByAgentId;
+  }
+
+  if (args.current.kind !== "request_confirmation") return null;
+  const payload = requestConfirmationPayloadSchema.safeParse(args.current.payload);
+  if (!payload.success) return null;
+  if (payload.data.actionType !== "browser_takeover") return null;
+  if (!args.hydrationGrant) return null;
+
+  return validateCompanyScopedContinuationAgent(
+    db,
+    payload.data.continuationAgentId,
+    args.issue.companyId,
+  );
 }
 
 function shouldSupersedeInteractionOnUserComment(interaction: UserCommentSupersedableInteraction) {
@@ -912,15 +948,17 @@ export function issueThreadInteractionService(db: Db) {
       }
 
       let continuationIssue: IssueWakeTarget | null = null;
-      if (shouldReturnAcceptedConfirmationToCreatorAgent({
+      const continuationAgentId = await resolveAcceptedInteractionContinuationAgent(tx, {
         issue: issueContext,
         current: args.current,
         actor: args.actor,
-      })) {
+        hydrationGrant: persistedHydrationGrant ?? null,
+      });
+      if (continuationAgentId) {
         const returnStatus = issueContext.status === "blocked" ? "blocked" : "todo";
         const returnedIssue = await issueService(db).update(args.issue.id, {
           status: returnStatus,
-          assigneeAgentId: args.current.createdByAgentId,
+          assigneeAgentId: continuationAgentId,
           assigneeUserId: null,
           actorAgentId: args.actor.agentId ?? null,
           actorUserId: args.actor.userId ?? null,

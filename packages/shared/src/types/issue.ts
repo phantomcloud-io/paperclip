@@ -1045,6 +1045,11 @@ export interface RequestConfirmationPayload {
   host?: string;
   allowedRuntimeRegion?: string;
   allowedCapabilities?: string[];
+  /**
+   * Agent to wake on grant-gated browser_takeover accept when createdByAgentId
+   * is absent. Ignored unless accept carries a HydrationGrant.
+   */
+  continuationAgentId?: string;
 }
 
 export interface RequestCheckboxConfirmationOption {
