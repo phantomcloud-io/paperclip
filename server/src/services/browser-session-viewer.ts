@@ -16,6 +16,8 @@ export type BrowserSessionViewerStatus = "ready" | "unavailable" | "session_inac
 
 export type BrowserSessionViewerResponse = {
   streamUrl: string | null;
+  /** Same relayToken as streamUrl; Steel cast hop (D2). Do not open with stream at once. */
+  castUrl?: string | null;
   status: BrowserSessionViewerStatus;
   expiresAt?: string;
   reason?: string;
@@ -38,6 +40,10 @@ function resolvePublicBaseUrl(override?: string): string | null {
 
 function paperclipStreamUrl(publicBaseUrl: string, relayToken: string): string {
   return `${publicBaseUrl.replace(/\/+$/, "")}/api/browser-sessions/viewer/${encodeURIComponent(relayToken)}/stream`;
+}
+
+function paperclipCastUrl(publicBaseUrl: string, relayToken: string): string {
+  return `${publicBaseUrl.replace(/\/+$/, "")}/api/browser-sessions/viewer/${encodeURIComponent(relayToken)}/cast`;
 }
 
 function reasonFromPhantom(
@@ -144,6 +150,7 @@ export function browserSessionViewerService(db: Db) {
 
     return {
       streamUrl: paperclipStreamUrl(publicBaseUrl, mint.relayToken),
+      castUrl: paperclipCastUrl(publicBaseUrl, mint.relayToken),
       status: "ready",
       expiresAt: mint.expiresAt,
     };
@@ -154,11 +161,14 @@ export function browserSessionViewerService(db: Db) {
    * When Phantom is configured → 426 (dial WebSocket). Otherwise → 503.
    * Never returns Phantom hosts; WS upgrade is handled in realtime/.
    */
-  async function viewerStreamHttpProbe(relayToken: string): Promise<{
+  async function viewerStreamHttpProbe(
+    relayToken: string,
+    kind: "stream" | "cast" = "stream",
+  ): Promise<{
     status: number;
     body: Record<string, unknown>;
   }> {
-    const target = await resolvePhantomViewerStreamTarget({ db, relayToken });
+    const target = await resolvePhantomViewerStreamTarget({ db, relayToken, kind });
     const prefix = (relayToken?.trim() ?? "").slice(0, 8) || undefined;
     if (!target.ok) {
       return {
@@ -175,7 +185,9 @@ export function browserSessionViewerService(db: Db) {
       body: {
         error: "upgrade_required",
         message:
-          "Access Browser viewer stream requires a WebSocket upgrade on this path",
+          kind === "cast"
+            ? "Access Browser cast viewer requires a WebSocket upgrade on this path"
+            : "Access Browser viewer stream requires a WebSocket upgrade on this path",
         ...(prefix ? { relayToken: prefix } : {}),
       },
     };

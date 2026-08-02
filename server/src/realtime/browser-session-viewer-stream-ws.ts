@@ -28,7 +28,7 @@ import { verifyProxyPluginJwt } from "../proxy-auth-jwt.js";
 import { boardAuthService } from "../services/board-auth.js";
 import {
   dialPhantomViewerStream,
-  parsePaperclipViewerStreamPath,
+  parsePaperclipViewerUpgradePath,
   pipeViewerSockets,
   resolvePhantomViewerStreamTarget,
   type PhantomViewerWs,
@@ -242,14 +242,17 @@ export function setupBrowserSessionViewerStreamWebSocketServer(
     if (!req.url) return;
 
     const url = new URL(req.url, "http://localhost");
-    const parsed = parsePaperclipViewerStreamPath(url.pathname);
+    const parsed = parsePaperclipViewerUpgradePath(url.pathname);
     if (!parsed) return;
 
     // Claim before live-events can destroy non-matching sockets.
     reqWithContext.paperclipWebSocketHandled = true;
 
     const onRawSocketError = (err: Error) => {
-      logger.warn({ err, path: url.pathname }, "viewer stream websocket upgrade socket error");
+      logger.warn(
+        { err, path: url.pathname, kind: parsed.kind },
+        "viewer stream websocket upgrade socket error",
+      );
     };
     const cleanupRawSocketListeners = () => {
       socket.off("error", onRawSocketError);
@@ -268,7 +271,11 @@ export function setupBrowserSessionViewerStreamWebSocketServer(
         return;
       }
 
-      const target = await resolveTarget({ db, relayToken: parsed.relayToken });
+      const target = await resolveTarget({
+        db,
+        relayToken: parsed.relayToken,
+        kind: parsed.kind,
+      });
       if (!target.ok) {
         const statusLine =
           target.status === 400 ? "400 Bad Request" : "503 Service Unavailable";
@@ -284,6 +291,7 @@ export function setupBrowserSessionViewerStreamWebSocketServer(
           {
             err: err instanceof Error ? err.message : String(err),
             relayPrefix: parsed.relayToken.slice(0, 8),
+            kind: parsed.kind,
           },
           "failed to dial Phantom viewer stream",
         );
