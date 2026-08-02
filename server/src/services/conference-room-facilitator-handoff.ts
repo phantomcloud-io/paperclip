@@ -26,6 +26,10 @@ import {
 } from "./conference-room-knowledge-context.js";
 import { companyStateService } from "./company-state.js";
 import { parseRoomRecommendation } from "./conference-room-recommendations.js";
+import {
+  collectWorkReceiptsFromMessages,
+  formatWorkReceiptsForPrompt,
+} from "./conference-room-work-receipts.js";
 import { tryAcquireConferenceRoomStreamSlot } from "./conference-room-stream-limits.js";
 import { registerConferenceRoomStreamAbort } from "./conference-room-stream-abort.js";
 import { agentInstructionsService } from "./agent-instructions.js";
@@ -193,6 +197,14 @@ export async function runFacilitatorHandoffStream(input: {
           modeObjective,
           respondingToAdvisorHandoff: true,
           instructionExcerpt,
+          recentWorkReceiptsMarkdown:
+            formatWorkReceiptsForPrompt(
+              collectWorkReceiptsFromMessages(
+                history.map((message) => ({
+                  metadata: message.metadata as Record<string, unknown> | null,
+                })),
+              ),
+            ) || undefined,
         },
       ),
       messages: llmMessages,

@@ -22,5 +22,10 @@ describe("loadDefaultAgentInstructionsBundle", () => {
     expect(bundle["SOUL.md"]).toContain("You are Proxy.");
     expect(bundle["SOUL.md"]).toContain("## Prime Directive");
     expect(bundle["SOUL.md"]).toContain("Access Browser");
+    expect(bundle["SOUL.md"]).toContain("## Operating contracts");
+    expect(bundle["SOUL.md"]).toContain("false completion destroys it");
+    expect(bundle["SOUL.md"]).toContain("retrieval → task theater");
+    expect(bundle["AGENTS.md"]).toContain("what did we decide?");
+    expect(bundle["AGENTS.md"]).toContain("Founder escalation");
   });
 });

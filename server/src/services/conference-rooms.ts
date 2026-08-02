@@ -55,6 +55,11 @@ import {
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
+import { agentInstructionsService } from "./agent-instructions.js";
+import {
+  loadDefaultAgentInstructionsBundle,
+  resolveDefaultAgentInstructionsBundleRole,
+} from "./default-agent-instructions.js";
 import { issueService } from "./issues.js";
 import {
   readRoomRecommendation,
@@ -63,6 +68,10 @@ import {
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
 } from "./conference-room-recommendations.js";
+import {
+  formatWorkReceiptRoomBody,
+  type WorkReceipt,
+} from "./conference-room-work-receipts.js";
 import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
 import { instanceSettingsService } from "./instance-settings.js";
 import { projectService } from "./projects.js";
@@ -684,6 +693,63 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
    * Also repairs day-0 agents that were seeded as `process` with no command
    * (unrunnable; heartbeats fail with "Process adapter missing command").
    */
+  /**
+   * Day-0 ensure historically created Proxy with empty adapterConfig and no
+   * instruction files — live chat then ran with no SOUL excerpt. Materialize
+   * the proxy bundle when SOUL.md is missing (never wipe a customized bundle).
+   */
+  async function ensureFacilitatorInstructionBundle(agent: typeof agents.$inferSelect) {
+    const instructions = agentInstructionsService();
+    try {
+      await instructions.readFile(agent, "SOUL.md");
+      return agent;
+    } catch {
+      // Missing or unreadable — seed day-0 proxy persona.
+    }
+
+    try {
+      const files = await loadDefaultAgentInstructionsBundle(
+        resolveDefaultAgentInstructionsBundleRole(agent.role),
+      );
+      const materialized = await instructions.materializeManagedBundle(agent, files, {
+        entryFile: "AGENTS.md",
+        replaceExisting: false,
+        clearLegacyPromptTemplate: true,
+      });
+      const [updated] = await db
+        .update(agents)
+        .set({
+          adapterConfig: materialized.adapterConfig,
+          updatedAt: new Date(),
+        })
+        .where(eq(agents.id, agent.id))
+        .returning();
+      await logActivity(db, {
+        companyId: agent.companyId,
+        actorType: "system",
+        actorId: "system",
+        action: "agent.updated",
+        entityType: "agent",
+        entityId: agent.id,
+        details: {
+          name: agent.name,
+          role: agent.role,
+          source: "conference_room.ensure_facilitator_instructions",
+          reason: "missing_soul_md",
+        },
+      });
+      return updated ?? { ...agent, adapterConfig: materialized.adapterConfig };
+    } catch (error) {
+      // Chat still works via always-on operating-contracts prompt; don't fail ensure.
+      console.warn(
+        "[conference-rooms] failed to materialize Proxy instruction bundle",
+        agent.id,
+        error,
+      );
+      return agent;
+    }
+  }
+
   async function ensureFacilitatorAgent(companyId: string) {
     const existing = await db
       .select()
@@ -693,7 +759,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .limit(1)
       .then((rows) => rows[0] ?? null);
     if (existing) {
-      return repairUnrunnableFacilitatorAdapter(existing);
+      const repaired = await repairUnrunnableFacilitatorAdapter(existing);
+      return ensureFacilitatorInstructionBundle(repaired);
     }
 
     const [created] = await db
@@ -727,7 +794,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         source: "conference_room.ensure_facilitator",
       },
     });
-    return created;
+    return ensureFacilitatorInstructionBundle(created);
   }
 
   async function repairUnrunnableFacilitatorAdapter(agent: typeof agents.$inferSelect) {
@@ -2527,7 +2594,52 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         details: { issueId: issue.id, assigneeAgentId },
       });
 
-      return { message: updatedMessage, issue, recommendation: updatedRecommendation };
+      // Shipping contract Gate D: Accept must leave a receipt the founder (and
+      // the next facilitator turn) can use — never "I created it" with no body.
+      let receiptMessage: typeof updatedMessage | null = null;
+      try {
+        const facilitator = await ensureFacilitatorAgent(room.companyId);
+        const receipt: WorkReceipt = {
+          title,
+          description,
+          issueId: issue.id,
+          issueIdentifier: issue.identifier ?? updatedRecommendation.issueIdentifier ?? null,
+          kind: updatedRecommendation.kind ?? null,
+        };
+        receiptMessage = await persistAgentRoomMessage(
+          room,
+          facilitator.id,
+          {
+            body: formatWorkReceiptRoomBody(receipt),
+            inReplyToRoomMessageId: message.id,
+            extraMetadata: {
+              workReceipt: receipt,
+              workReceiptSource: "recommendation_accept",
+            },
+          },
+          {
+            actorType: "system",
+            actorId: "system",
+            userId: null,
+            agentId: null,
+            membershipRole: null,
+            isLocalImplicit: false,
+          },
+        );
+      } catch (error) {
+        console.warn(
+          "[conference-rooms] failed to post work receipt after recommendation accept",
+          message.id,
+          error,
+        );
+      }
+
+      return {
+        message: updatedMessage,
+        issue,
+        recommendation: updatedRecommendation,
+        receiptMessage,
+      };
     },
 
     dismissRoomRecommendation: async (roomId: string, messageId: string, actor: ActorContext) => {

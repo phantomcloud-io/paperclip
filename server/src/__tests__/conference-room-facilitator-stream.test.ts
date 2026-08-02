@@ -52,6 +52,36 @@ describe("conference-room-facilitator-stream", () => {
     );
   });
 
+  it("always injects Proxy operating principles (even without SOUL excerpt)", () => {
+    const prompt = buildFacilitatorSystemPrompt("Proxy");
+    expect(prompt).toContain("Operating contracts (authoritative");
+    expect(prompt).toContain("retrieval → task theater");
+    expect(prompt).toContain("False completion destroys trust");
+    expect(prompt).toContain("Delegate before you escalate");
+    expect(prompt).not.toContain("Paperclip");
+  });
+
+  it("keeps operating principles when a SOUL excerpt is present", () => {
+    const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
+      instructionExcerpt: "# Proxy\n\nYou are Proxy.\n",
+    });
+    expect(prompt).toContain("You are Proxy.");
+    expect(prompt).toContain("Operating contracts (authoritative");
+    expect(prompt.indexOf("You are Proxy.")).toBeLessThan(
+      prompt.indexOf("Operating contracts (authoritative"),
+    );
+  });
+
+  it("injects recent work receipts into the system prompt", () => {
+    const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
+      recentWorkReceiptsMarkdown:
+        "Recent work receipts (authoritative — you created or accepted this work; summarize from here, never say you lack details):\n\nReceipt 1:\n- title: Hire\n- reference: PHA-1",
+    });
+    expect(prompt).toContain("Recent work receipts");
+    expect(prompt).toContain("PHA-1");
+    expect(prompt).toContain("never say you lack details");
+  });
+
   it("injects company state markdown into the system prompt", () => {
     const prompt = buildFacilitatorSystemPrompt("Conference Room", "### Integrations\n- github: connected");
     expect(prompt).toContain("Live company state (authoritative snapshot");

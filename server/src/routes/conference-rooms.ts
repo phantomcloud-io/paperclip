@@ -52,6 +52,10 @@ import { tryAcquireConferenceRoomFloor } from "../services/conference-room-floor
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
+import {
+  collectWorkReceiptsFromMessages,
+  formatWorkReceiptsForPrompt,
+} from "../services/conference-room-work-receipts.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import {
   streamViaPhantom,
@@ -1000,10 +1004,21 @@ export function conferenceRoomRoutes(
     }
 
     const actOnBehalfEnabled =
-      room.projectId == null && !endingBrainstorm && !replyToAgentMessageId;
+      room.projectId == null &&
+      seatedAdvisors.length === 0 &&
+      !endingBrainstorm &&
+      !replyToAgentMessageId;
     const accessibleRooms = actOnBehalfEnabled
       ? await listAccessibleRoomsForActor(service, room.companyId, actor)
       : [];
+
+    const recentWorkReceiptsMarkdown = formatWorkReceiptsForPrompt(
+      collectWorkReceiptsFromMessages(
+        history.map((message) => ({
+          metadata: message.metadata as Record<string, unknown> | null,
+        })),
+      ),
+    );
 
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
@@ -1018,6 +1033,7 @@ export function conferenceRoomRoutes(
         facilitatingSeatedAdvisors,
         respondingToAdvisorHandoff,
         completedIssueContext,
+        recentWorkReceiptsMarkdown: recentWorkReceiptsMarkdown || undefined,
         instructionExcerpt,
         actOnBehalfEnabled,
         accessibleRooms,

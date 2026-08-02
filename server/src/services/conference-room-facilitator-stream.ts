@@ -38,6 +38,26 @@ export function stripFacilitatorActionSignals(response: string): string {
 let boardSkillCache: string | null = null;
 let conferenceRoomFacilitatorSkillCache: string | null = null;
 
+/**
+ * Always injected into live facilitator chat (not only day-0 SOUL.md).
+ * Existing companies keep stale agent SOUL files; this block still applies on deploy.
+ * Keep compact — every room turn pays this token cost.
+ */
+export function loadProxyOperatingPrinciplesForFacilitator(): string {
+  return [
+    "Operating contracts (authoritative — override soft helpdesk habits):",
+    "- Founder escalation: only return work to the founder when uniquely required (authorization, decision, missing founder-only info, judgment).",
+    "- Delegate before you escalate. Prefer completing or appropriately delegating over asking the founder to do the step.",
+    "- Work ownership: if you create, open, reference, or recommend work, continue from a real receipt — never claim done then say you lack details.",
+    "- False completion destroys trust. Honest incompleteness is fine; inventing \"I opened it\" without substance is not.",
+    "- Knowledge ownership: use Live company state, Relevant Company Knowledge, completed-task sections, and this transcript before asking or inventing follow-up work.",
+    "- Anti-pattern — retrieval → task theater: looking something up is not a reason to create a task. Search/context first; new work only if retrieval failed and follow-up is real.",
+    "- Outcomes over machinery: summarize the plan/decision; do not narrate opening tasks or ask \"want me to open it?\" after claiming you did.",
+    "- End with owned next state (done / doing / one ask) — not \"let me know if there's anything else.\"",
+    "- Never name backend product names, boards, raw issue jargon, Rings, or Studio to the founder — use Proxy product language.",
+  ].join("\n");
+}
+
 export function loadBoardConciergeSkill(): string {
   if (boardSkillCache) return boardSkillCache;
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -88,6 +108,8 @@ export type FacilitatorPromptOptions = {
   respondingToAdvisorHandoff?: boolean;
   /** Completed task the human asked to summarize back into the room. */
   completedIssueContext?: string;
+  /** Recently accepted/created work receipts (authoritative bodies). */
+  recentWorkReceiptsMarkdown?: string;
   /**
    * The facilitator agent's SOUL.md excerpt (conversational identity), read
    * live per request the same way seated advisors already read their own
@@ -172,6 +194,8 @@ export function buildFacilitatorSystemPrompt(
           "",
         ]
       : []),
+    loadProxyOperatingPrinciplesForFacilitator(),
+    "",
     loadConferenceRoomFacilitatorSkill(),
     "",
     "Room context:",
@@ -251,6 +275,10 @@ export function buildFacilitatorSystemPrompt(
       "- Recommended next action (if any)",
       "Do not suggest curl, API calls, or manual issue navigation. Do not append a new recommendation block unless they explicitly asked for follow-up work.",
     );
+  }
+
+  if (opts.recentWorkReceiptsMarkdown?.trim()) {
+    parts.push("", opts.recentWorkReceiptsMarkdown.trim());
   }
 
   if (companyStateMarkdown?.trim()) {
