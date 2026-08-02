@@ -54,6 +54,34 @@ export function formatKnowledgeContextForPrompt(
   return lines.join("\n");
 }
 
+/**
+ * When Enhanced Memory is on but FTS returned no chunks — tell the model a search ran
+ * and it still owns investigation (prevents helpdesk "create a task?" closers).
+ */
+export function formatKnowledgeMissForPrompt(query: string): string {
+  const trimmed = query.trim().slice(0, MAX_QUERY_CHARS);
+  return [
+    "Company Knowledge search (Enhanced Memory is connected):",
+    `- Query: ${trimmed || "(empty)"}`,
+    "- No indexed excerpts matched this turn.",
+    "- Do not invent wiki facts. Do not ask the founder to create a task or tell you how to proceed.",
+    "- Own it: say you will track it down and notify when you have a definitive answer; then continue retrieval via docs, recent work, or the responsible specialist.",
+  ].join("\n");
+}
+
+/** Hits → excerpts; enabled miss → ownership hint; disabled/error → omit. */
+export function formatFacilitatorKnowledgeMarkdown(
+  result: CompanyKnowledgeRetrieveResult | null,
+  query: string,
+): string | undefined {
+  if (!result) return undefined;
+  if (result.chunks.length > 0) {
+    return formatKnowledgeContextForPrompt(result);
+  }
+  if (!query.trim()) return undefined;
+  return formatKnowledgeMissForPrompt(query);
+}
+
 async function retrieveOnce(
   db: Db,
   companyId: string,

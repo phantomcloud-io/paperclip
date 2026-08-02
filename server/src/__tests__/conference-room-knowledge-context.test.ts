@@ -11,7 +11,9 @@ vi.mock("../services/knowledge-context.js", () => ({
 
 import {
   buildFacilitatorKnowledgeQuery,
+  formatFacilitatorKnowledgeMarkdown,
   formatKnowledgeContextForPrompt,
+  formatKnowledgeMissForPrompt,
   hashKnowledgeQuery,
   retrieveFacilitatorKnowledge,
   truncateKnowledgeExcerpt,
@@ -105,5 +107,32 @@ describe("conference-room-knowledge-context", () => {
     const result = await retrieveFacilitatorKnowledge({} as never, "company-1", "   ");
     expect(result).toBeNull();
     expect(tryRetrieve).not.toHaveBeenCalled();
+  });
+
+  it("formats a miss hint when knowledge is enabled but no chunks matched", () => {
+    const miss = formatKnowledgeMissForPrompt("CI/CD worker pool");
+    expect(miss).toContain("No indexed excerpts matched");
+    expect(miss).toContain("track it down");
+    expect(miss).toContain("Do not ask the founder to create a task");
+
+    expect(formatFacilitatorKnowledgeMarkdown(null, "anything")).toBeUndefined();
+    expect(formatFacilitatorKnowledgeMarkdown(makeResult([], "CI/CD"), "CI/CD")).toContain(
+      "No indexed excerpts matched",
+    );
+    expect(
+      formatFacilitatorKnowledgeMarkdown(
+        makeResult([
+          {
+            chunkId: "c1",
+            path: "wiki/x.md",
+            title: "X",
+            text: "Hello",
+            score: 1,
+            sourceType: "markdown",
+          },
+        ]),
+        "hello",
+      ),
+    ).toContain("Relevant Company Knowledge");
   });
 });

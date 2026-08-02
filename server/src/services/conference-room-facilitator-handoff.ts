@@ -21,7 +21,7 @@ import {
 import { streamBoardChatLlm, type StreamBoardChatLlmInput } from "./board-chat-llm-stream.js";
 import {
   buildFacilitatorKnowledgeQuery,
-  formatKnowledgeContextForPrompt,
+  formatFacilitatorKnowledgeMarkdown,
   retrieveFacilitatorKnowledge,
 } from "./conference-room-knowledge-context.js";
 import { companyStateService } from "./company-state.js";
@@ -136,9 +136,10 @@ export async function runFacilitatorHandoffStream(input: {
     companyStateService(input.db).snapshotMarkdown(room.companyId),
     retrieveFacilitatorKnowledge(input.db, room.companyId, knowledgeQuery),
   ]);
-  const knowledgeMarkdown = knowledgeResult?.chunks.length
-    ? formatKnowledgeContextForPrompt(knowledgeResult)
-    : undefined;
+  const knowledgeMarkdown = formatFacilitatorKnowledgeMarkdown(
+    knowledgeResult,
+    knowledgeQuery,
+  );
 
   const ceoAgentRow = await input.db
     .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })

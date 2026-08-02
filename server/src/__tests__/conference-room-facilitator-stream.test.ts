@@ -57,10 +57,13 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("Operating contracts (authoritative");
     expect(prompt).toContain("retrieval-to-task theater");
     expect(prompt).toContain("Retrieval precedes delegation");
-    expect(prompt).toContain("I'll track it down and get back to you");
-    expect(prompt).toContain("create a task to clarify");
+    expect(prompt).toContain("questions create ownership");
+    expect(prompt).toContain("Let me track it down for you");
+    expect(prompt).toContain("just let me know how you'd like to proceed");
+    expect(prompt).toContain("if you'd like, I can create a task");
     expect(prompt).toContain("False completion destroys trust");
     expect(prompt).toContain("Delegate before you escalate");
+    expect(prompt).toContain("Ask permission ONLY for");
     expect(prompt).not.toContain("Paperclip");
   });
 

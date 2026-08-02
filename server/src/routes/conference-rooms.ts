@@ -67,7 +67,7 @@ import {
 } from "../services/stream-via-phantom.js";
 import {
   buildFacilitatorKnowledgeQuery,
-  formatKnowledgeContextForPrompt,
+  formatFacilitatorKnowledgeMarkdown,
   hashKnowledgeQuery,
   retrieveFacilitatorKnowledge,
 } from "../services/conference-room-knowledge-context.js";
@@ -771,9 +771,10 @@ export function conferenceRoomRoutes(
         "conference room CEO knowledge retrieval",
       );
     }
-    const knowledgeMarkdown = knowledgeResult?.chunks.length
-      ? formatKnowledgeContextForPrompt(knowledgeResult)
-      : undefined;
+    const knowledgeMarkdown = formatFacilitatorKnowledgeMarkdown(
+      knowledgeResult,
+      knowledgeQuery,
+    );
 
     let effectiveSummarizeIssueId = summarizeCompletedIssueId;
     let effectiveCompletionSummaryMessageId = completionSummaryMessageId;
