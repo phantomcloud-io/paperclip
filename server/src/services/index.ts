@@ -170,6 +170,8 @@ export { workspaceFileResourceService } from "./workspace-file-resources.js";
 export { workProductService } from "./work-products.js";
 export { logActivity, type LogActivityInput } from "./activity-log.js";
 export { notifyHireApproved, type NotifyHireApprovedInput } from "./hire-hook.js";
+export { roomRecommendationReminderService } from "./room-recommendation-reminders.js";
+export { notifyWorkNeedsYou, type WorkNeedsYouIssue } from "./room-work-needs-you.js";
 export { publishLiveEvent, subscribeCompanyLiveEvents } from "./live-events.js";
 export {
   reconcileCodexLocalManagedHomesOnStartup,

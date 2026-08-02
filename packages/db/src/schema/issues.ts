@@ -43,6 +43,11 @@ export const issues = pgTable(
     title: text("title").notNull(),
     description: text("description"),
     status: text("status").notNull().default("backlog"),
+    /**
+     * When status is blocked: why. Only `founder_input` triggers Proxy work_needs_you push.
+     * Values: founder_input | external_dependency | agent_dependency | system_error
+     */
+    blockedReasonType: text("blocked_reason_type"),
     workMode: text("work_mode").notNull().default("standard"),
     priority: text("priority").notNull().default("medium"),
     assigneeAgentId: uuid("assignee_agent_id").references(() => agents.id),

@@ -515,6 +515,7 @@ describe("phantomagent.plugin-paperclip", () => {
     expect(defaults?.body).toEqual({
       info_needed: true,
       proposed_work: true,
+      work_ready: true,
       action_confirmation: true,
       security_sensitive: true,
     });
@@ -533,6 +534,7 @@ describe("phantomagent.plugin-paperclip", () => {
     expect(updated?.body).toEqual({
       info_needed: true,
       proposed_work: false,
+      work_ready: true,
       action_confirmation: true,
       security_sensitive: true,
     });

@@ -116,6 +116,7 @@ import {
   workProductService,
 } from "../services/index.js";
 import { runIssueTerminalHooks } from "../services/lifecycle-hooks/issue-terminal-hooks.js";
+import { notifyWorkNeedsYou } from "../services/room-work-needs-you.js";
 import { buildPlanReviewContext } from "../services/plan-review-context.js";
 import {
   TASK_WATCHDOG_ORIGIN_KIND,
@@ -8002,6 +8003,38 @@ export function issueRoutes(
             mutation: "blocker_done",
           });
         }
+        // Conference-room work-ready (and other terminal hooks) must run on real done.
+        runIssueTerminalHooks({
+          db,
+          issue: {
+            id: issue.id,
+            companyId: issue.companyId,
+            identifier: issue.identifier ?? null,
+            title: issue.title,
+            originKind: issue.originKind ?? null,
+            originId: issue.originId ?? null,
+            assigneeAgentId: issue.assigneeAgentId ?? null,
+          },
+        });
+      }
+
+      const becameBlocked =
+        existing.status !== "blocked" && issue.status === "blocked";
+      const founderInputNewlySet =
+        (existing as { blockedReasonType?: string | null }).blockedReasonType !== "founder_input"
+        && (issue as { blockedReasonType?: string | null }).blockedReasonType === "founder_input";
+      if (becameBlocked || (issue.status === "blocked" && founderInputNewlySet)) {
+        void notifyWorkNeedsYou(db, {
+          id: issue.id,
+          companyId: issue.companyId,
+          title: issue.title,
+          blockedReasonType: (issue as { blockedReasonType?: string | null }).blockedReasonType ?? null,
+          createdByUserId: issue.createdByUserId ?? null,
+          responsibleUserId: issue.responsibleUserId ?? null,
+          assigneeUserId: issue.assigneeUserId ?? null,
+          originKind: issue.originKind ?? null,
+          originId: issue.originId ?? null,
+        });
       }
 
       const restoredBlockedReadyDependency =
@@ -8029,18 +8062,6 @@ export function issueRoutes(
             mutation: "blocked_dependency_restored",
           });
         }
-        runIssueTerminalHooks({
-          db,
-          issue: {
-            id: issue.id,
-            companyId: issue.companyId,
-            identifier: issue.identifier ?? null,
-            title: issue.title,
-            originKind: issue.originKind ?? null,
-            originId: issue.originId ?? null,
-            assigneeAgentId: issue.assigneeAgentId ?? null,
-          },
-        });
       }
 
       const becameTerminal =

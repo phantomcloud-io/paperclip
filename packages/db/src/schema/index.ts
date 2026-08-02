@@ -15,6 +15,7 @@ export {
   roomParticipants,
   roomMembers,
   roomMessages,
+  roomRecommendationReminders,
   proposals,
   proposalApprovals,
   decisions,

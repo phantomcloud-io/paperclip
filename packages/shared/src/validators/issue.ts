@@ -408,6 +408,10 @@ const createIssueBaseSchema = z.object({
     agentId: z.string().uuid(),
     instructions: multilineTextSchema.optional().nullable(),
   }).strict().optional().nullable(),
+  blockedReasonType: z
+    .enum(["founder_input", "external_dependency", "agent_dependency", "system_error"])
+    .optional()
+    .nullable(),
 });
 
 export const createIssueInputSchema = createIssueBaseSchema.extend({

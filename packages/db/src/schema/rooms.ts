@@ -111,6 +111,35 @@ export const roomMessages = pgTable(
   }),
 );
 
+/** Unanswered recommendation → delayed approval push (claim before send). */
+export const roomRecommendationReminders = pgTable(
+  "room_recommendation_reminders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => companies.id, { onDelete: "cascade" }),
+    roomId: uuid("room_id")
+      .notNull()
+      .references(() => rooms.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => roomMessages.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    title: text("title").notNull(),
+    remindAt: timestamp("remind_at", { withTimezone: true }).notNull(),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    messageUq: uniqueIndex("room_recommendation_reminders_message_id_uq").on(table.messageId),
+    companyIdx: index("room_recommendation_reminders_company_idx").on(table.companyId),
+    dueIdx: index("room_recommendation_reminders_due_idx").on(table.remindAt),
+  }),
+);
+
 export const proposals = pgTable(
   "proposals",
   {

@@ -11,6 +11,7 @@ export const EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send";
 export const NOTIFICATION_CATEGORY_KEYS = [
   "info_needed",
   "proposed_work",
+  "work_ready",
   "action_confirmation",
   "security_sensitive",
 ] as const;
@@ -22,6 +23,12 @@ export type NotificationCategoryKey = (typeof NOTIFICATION_CATEGORY_KEYS)[number
  */
 /** Must match proxy-mobile `PROXY_SECURE_ACCESS_CATEGORY` (no `:` / `-`). */
 export const PROXY_SECURE_ACCESS_CATEGORY_ID = "proxySecureAccess";
+
+/**
+ * Must match proxy-mobile `PROXY_PROPOSED_WORK_CATEGORY`. Expo attaches
+ * Approve / View action buttons for recommendation_pending.
+ */
+export const PROXY_PROPOSED_WORK_CATEGORY_ID = "proxyProposedWork";
 
 /**
  * Must match proxy-mobile `PROXY_SECURE_CHANNEL_ID`. Android 8+ heads-up
@@ -39,6 +46,7 @@ export interface DevicePushTarget {
 export interface NotificationPreferences {
   info_needed: boolean;
   proposed_work: boolean;
+  work_ready: boolean;
   action_confirmation: boolean;
   security_sensitive: boolean;
 }
@@ -60,11 +68,45 @@ export type RoomMentionPushData = {
   messageId: string;
 };
 
+export type RecommendationPendingPushData = {
+  type: "recommendation_pending";
+  companyId: string;
+  roomId: string;
+  messageId: string;
+  userId: string;
+  /** Duplicated for clients that only read category from data when backgrounded. */
+  categoryId?: string;
+};
+
+export type WorkReadyPushData = {
+  type: "work_ready";
+  companyId: string;
+  roomId: string;
+  messageId: string;
+  issueId: string;
+  userId: string;
+};
+
+export type WorkNeedsYouPushData = {
+  type: "work_needs_you";
+  companyId: string;
+  issueId: string;
+  userId: string;
+  roomId?: string;
+};
+
+export type ExpoPushData =
+  | InteractionPendingPushData
+  | RoomMentionPushData
+  | RecommendationPendingPushData
+  | WorkReadyPushData
+  | WorkNeedsYouPushData;
+
 export interface ExpoPushMessage {
   to: string;
   title: string;
   body: string;
-  /** Expo / APNs category — action buttons. Only set for security_sensitive. */
+  /** Expo / APNs category — action buttons (security_sensitive / recommendation_pending). */
   categoryId?: string;
   /**
    * iOS interruption level (Expo Push API uses kebab-case).
@@ -82,7 +124,7 @@ export interface ExpoPushMessage {
    * is added later for category / interruption repair.
    */
   mutableContent?: boolean;
-  data: InteractionPendingPushData | RoomMentionPushData;
+  data: ExpoPushData;
 }
 
 export interface ExpoPushTicket {
@@ -433,6 +475,296 @@ export async function handleRoomMentionCreatedPush(
     await sendPlannedPush(planned, event.companyId, deps);
   } catch (error) {
     deps.logWarn("push-send: unexpected room mention handler failure", {
+      companyId: event.companyId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function titleSnippet(value: unknown, maxLen = 80): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1)}…` : trimmed;
+}
+
+async function collectEligibleDeviceMessages(
+  companyId: string,
+  userId: string,
+  deps: Pick<PushSendDeps, "readDevices" | "isDeviceRevoked">,
+  buildMessage: (expoPushToken: string) => ExpoPushMessage,
+): Promise<{ messages: ExpoPushMessage[]; deviceIds: string[]; deviceCount: number }> {
+  const devices = await deps.readDevices(companyId, userId);
+  const messages: ExpoPushMessage[] = [];
+  const deviceIds: string[] = [];
+  for (const device of devices) {
+    if (device.enabled === false || !device.expoPushToken) continue;
+    if (await deps.isDeviceRevoked(companyId, device.deviceId)) continue;
+    messages.push(buildMessage(device.expoPushToken));
+    deviceIds.push(device.deviceId);
+  }
+  return { messages, deviceIds, deviceCount: devices.length };
+}
+
+/**
+ * Plan Expo messages for a conference-room recommendation reminder.
+ * Gated by `proposed_work` preference. Approve/View shade via categoryId.
+ */
+export async function planRecommendationPendingPushMessages(
+  event: PluginEvent,
+  deps: Pick<PushSendDeps, "readDevices" | "readPreferences" | "isDeviceRevoked" | "logWarn">,
+): Promise<{ userId: string; messages: ExpoPushMessage[]; deviceIds: string[] } | null> {
+  const companyId = event.companyId;
+  const payload = event.payload;
+  if (typeof payload !== "object" || payload === null) {
+    deps.logWarn("push-send: ignoring malformed recommendation reminder event", { companyId });
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const roomId = typeof record.roomId === "string" ? record.roomId : null;
+  const messageId =
+    typeof record.messageId === "string"
+      ? record.messageId
+      : typeof event.entityId === "string"
+        ? event.entityId
+        : null;
+  const userId = typeof record.userId === "string" ? record.userId : null;
+  if (!roomId || !messageId || !userId) {
+    deps.logWarn("push-send: missing recommendation reminder fields", { companyId });
+    return null;
+  }
+
+  const preferences = await deps.readPreferences(companyId, userId);
+  if (!preferences.proposed_work) {
+    return null;
+  }
+
+  const snippet = titleSnippet(record.title);
+  const body = snippet
+    ? `Proxy is ready to start: ${snippet}`
+    : "Proxy is ready to start.";
+
+  const { messages, deviceIds, deviceCount } = await collectEligibleDeviceMessages(
+    companyId,
+    userId,
+    deps,
+    (expoPushToken) => {
+      const data: RecommendationPendingPushData = {
+        type: "recommendation_pending",
+        companyId,
+        roomId,
+        messageId,
+        userId,
+        categoryId: PROXY_PROPOSED_WORK_CATEGORY_ID,
+      };
+      return {
+        to: expoPushToken,
+        title: "Approval needed",
+        body,
+        sound: "default",
+        priority: "high",
+        categoryId: PROXY_PROPOSED_WORK_CATEGORY_ID,
+        data,
+      };
+    },
+  );
+
+  if (messages.length === 0) {
+    deps.logWarn("push-send: no eligible devices for recommendation reminder", {
+      companyId,
+      roomId,
+      userId,
+      deviceCount,
+    });
+    return null;
+  }
+  return { userId, messages, deviceIds };
+}
+
+/**
+ * Plan Expo messages when approved conference-room work is ready.
+ * Gated by `work_ready` preference.
+ */
+export async function planWorkReadyPushMessages(
+  event: PluginEvent,
+  deps: Pick<PushSendDeps, "readDevices" | "readPreferences" | "isDeviceRevoked" | "logWarn">,
+): Promise<{ userId: string; messages: ExpoPushMessage[]; deviceIds: string[] } | null> {
+  const companyId = event.companyId;
+  const payload = event.payload;
+  if (typeof payload !== "object" || payload === null) {
+    deps.logWarn("push-send: ignoring malformed work.ready event", { companyId });
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const roomId = typeof record.roomId === "string" ? record.roomId : null;
+  const messageId =
+    typeof record.messageId === "string"
+      ? record.messageId
+      : typeof event.entityId === "string"
+        ? event.entityId
+        : null;
+  const issueId = typeof record.issueId === "string" ? record.issueId : null;
+  const userId = typeof record.userId === "string" ? record.userId : null;
+  if (!roomId || !messageId || !issueId || !userId) {
+    deps.logWarn("push-send: missing work.ready fields", { companyId });
+    return null;
+  }
+
+  const preferences = await deps.readPreferences(companyId, userId);
+  if (!preferences.work_ready) {
+    return null;
+  }
+
+  const { messages, deviceIds, deviceCount } = await collectEligibleDeviceMessages(
+    companyId,
+    userId,
+    deps,
+    (expoPushToken) => ({
+      to: expoPushToken,
+      title: "Ready for you",
+      body: "Open Proxy for the answer.",
+      sound: "default",
+      priority: "high",
+      data: {
+        type: "work_ready",
+        companyId,
+        roomId,
+        messageId,
+        issueId,
+        userId,
+      },
+    }),
+  );
+
+  if (messages.length === 0) {
+    deps.logWarn("push-send: no eligible devices for work.ready", {
+      companyId,
+      roomId,
+      issueId,
+      userId,
+      deviceCount,
+    });
+    return null;
+  }
+  return { userId, messages, deviceIds };
+}
+
+/**
+ * Plan Expo messages when conference-room work needs the founder.
+ * Gated by `info_needed` preference.
+ */
+export async function planWorkNeedsYouPushMessages(
+  event: PluginEvent,
+  deps: Pick<PushSendDeps, "readDevices" | "readPreferences" | "isDeviceRevoked" | "logWarn">,
+): Promise<{ userId: string; messages: ExpoPushMessage[]; deviceIds: string[] } | null> {
+  const companyId = event.companyId;
+  const payload = event.payload;
+  if (typeof payload !== "object" || payload === null) {
+    deps.logWarn("push-send: ignoring malformed work.needs_you event", { companyId });
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const issueId =
+    typeof record.issueId === "string"
+      ? record.issueId
+      : typeof event.entityId === "string"
+        ? event.entityId
+        : null;
+  const userId = typeof record.userId === "string" ? record.userId : null;
+  if (!issueId || !userId) {
+    deps.logWarn("push-send: missing work.needs_you fields", { companyId });
+    return null;
+  }
+
+  const preferences = await deps.readPreferences(companyId, userId);
+  if (!preferences.info_needed) {
+    return null;
+  }
+
+  const roomId = typeof record.roomId === "string" ? record.roomId : null;
+  const snippet = titleSnippet(record.title);
+  const body = snippet ?? "Open Proxy to unblock this work.";
+
+  const { messages, deviceIds, deviceCount } = await collectEligibleDeviceMessages(
+    companyId,
+    userId,
+    deps,
+    (expoPushToken) => {
+      const data: WorkNeedsYouPushData = {
+        type: "work_needs_you",
+        companyId,
+        issueId,
+        userId,
+        ...(roomId ? { roomId } : {}),
+      };
+      return {
+        to: expoPushToken,
+        title: "Proxy needs you",
+        body,
+        sound: "default",
+        priority: "high",
+        data,
+      };
+    },
+  );
+
+  if (messages.length === 0) {
+    deps.logWarn("push-send: no eligible devices for work.needs_you", {
+      companyId,
+      issueId,
+      userId,
+      deviceCount,
+    });
+    return null;
+  }
+  return { userId, messages, deviceIds };
+}
+
+export async function handleRecommendationReminderPush(
+  event: PluginEvent,
+  deps: PushSendDeps,
+): Promise<void> {
+  try {
+    if (event.eventType !== "conference_room.recommendation.reminder") return;
+    const planned = await planRecommendationPendingPushMessages(event, deps);
+    if (!planned) return;
+    await sendPlannedPush(planned, event.companyId, deps);
+  } catch (error) {
+    deps.logWarn("push-send: unexpected recommendation reminder handler failure", {
+      companyId: event.companyId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export async function handleWorkReadyPush(
+  event: PluginEvent,
+  deps: PushSendDeps,
+): Promise<void> {
+  try {
+    if (event.eventType !== "conference_room.work.ready") return;
+    const planned = await planWorkReadyPushMessages(event, deps);
+    if (!planned) return;
+    await sendPlannedPush(planned, event.companyId, deps);
+  } catch (error) {
+    deps.logWarn("push-send: unexpected work.ready handler failure", {
+      companyId: event.companyId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+export async function handleWorkNeedsYouPush(
+  event: PluginEvent,
+  deps: PushSendDeps,
+): Promise<void> {
+  try {
+    if (event.eventType !== "conference_room.work.needs_you") return;
+    const planned = await planWorkNeedsYouPushMessages(event, deps);
+    if (!planned) return;
+    await sendPlannedPush(planned, event.companyId, deps);
+  } catch (error) {
+    deps.logWarn("push-send: unexpected work.needs_you handler failure", {
       companyId: event.companyId,
       error: error instanceof Error ? error.message : String(error),
     });

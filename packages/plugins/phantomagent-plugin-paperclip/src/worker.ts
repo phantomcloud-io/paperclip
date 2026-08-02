@@ -9,7 +9,10 @@ import {
 } from "./hydration-grant.js";
 import {
   handleInteractionCreatedPush,
+  handleRecommendationReminderPush,
   handleRoomMentionCreatedPush,
+  handleWorkNeedsYouPush,
+  handleWorkReadyPush,
   NOTIFICATION_CATEGORY_KEYS,
   pushSendDepsFromContext,
   type NotificationCategoryKey,
@@ -150,6 +153,7 @@ type NotificationPreferences = Record<NotificationCategoryKey, boolean>;
 const DEFAULT_PREFERENCES: NotificationPreferences = {
   info_needed: true,
   proposed_work: true,
+  work_ready: true,
   action_confirmation: true,
   security_sensitive: true,
 };
@@ -348,6 +352,15 @@ const plugin = definePlugin({
     });
     ctx.events.on("room.mention.created", async (event) => {
       await handleRoomMentionCreatedPush(event, pushDeps);
+    });
+    ctx.events.on("conference_room.recommendation.reminder", async (event) => {
+      await handleRecommendationReminderPush(event, pushDeps);
+    });
+    ctx.events.on("conference_room.work.ready", async (event) => {
+      await handleWorkReadyPush(event, pushDeps);
+    });
+    ctx.events.on("conference_room.work.needs_you", async (event) => {
+      await handleWorkNeedsYouPush(event, pushDeps);
     });
     ctx.logger.info("phantomagent.plugin-paperclip worker setup complete");
   },

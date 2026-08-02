@@ -77,6 +77,7 @@ import { instanceSettingsService } from "./instance-settings.js";
 import { projectService } from "./projects.js";
 import { publishRoomLiveEvent } from "./room-live-events.js";
 import { abortConferenceRoomStreams } from "./conference-room-stream-abort.js";
+import { roomRecommendationReminderService } from "./room-recommendation-reminders.js";
 
 type ConferenceRoomWakeup = (
   agentId: string,
@@ -1344,11 +1345,11 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       .from(roomMessages)
       .where(eq(roomMessages.roomId, sourceMessage.roomId))
       .orderBy(desc(roomMessages.createdAt))
-      .limit(60);
+      .limit(80);
     for (const message of recentMessages) {
-      const existing = readRoomCompletionSummaryPrompt(
-        message.metadata as Record<string, unknown> | null,
-      );
+      const meta = message.metadata as Record<string, unknown> | null;
+      if (meta?.workReadyIssueId === input.id) return null;
+      const existing = readRoomCompletionSummaryPrompt(meta);
       if (existing?.issueId === input.id) return null;
     }
 
@@ -1366,26 +1367,84 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       if (agent?.name?.trim()) assigneeName = agent.name.trim();
     }
 
+    const context =
+      (await buildCompletedIssueContextMarkdown(input.companyId, input.id))?.trim() ?? "";
     const identifier = input.identifier ?? input.id.slice(0, 8);
-    const body = `${assigneeName} just finished **${identifier}** (*${input.title}*). Want a summary posted here?`;
+    const findings =
+      context.length > 0
+        ? context.slice(0, 3500)
+        : `_No detailed findings were attached to ${identifier}. I marked it complete — ask me if you want a deeper follow-up._`;
+    const body = [
+      `${assigneeName} finished **${identifier}** (*${input.title}*). Here's what I have:`,
+      "",
+      findings,
+    ].join("\n");
 
-    return persistAgentRoomMessage(
+    const resultMessage = await persistAgentRoomMessage(
       room,
       ceo.id,
       {
         body,
         extraMetadata: {
-          completionSummaryPrompt: {
-            issueId: input.id,
-            issueIdentifier: input.identifier ?? undefined,
-            sourceRecommendationMessageId: input.originId,
-            assigneeAgentName: assigneeName,
-            status: "pending",
-          } satisfies RoomCompletionSummaryPrompt,
+          workReadyIssueId: input.id,
+          workReadyIssueIdentifier: input.identifier ?? undefined,
+          sourceRecommendationMessageId: input.originId,
+          assigneeAgentName: assigneeName,
         },
       },
       SYSTEM_ROOM_ACTOR,
     );
+
+    const sourceRec = readRoomRecommendation(
+      sourceMessage.metadata as Record<string, unknown> | null,
+    );
+    const replyToId = (sourceMessage.metadata as Record<string, unknown> | null)
+      ?.inReplyToRoomMessageId;
+    let userId = "";
+    if (typeof replyToId === "string" && replyToId.trim()) {
+      userId =
+        (await db
+          .select({ authorUserId: roomMessages.authorUserId })
+          .from(roomMessages)
+          .where(eq(roomMessages.id, replyToId))
+          .then((rows) => rows[0]?.authorUserId?.trim() ?? "")) || "";
+    }
+    if (!userId) {
+      userId = room.createdByUserId?.trim() ?? "";
+    }
+    if (!userId) {
+      userId =
+        (await db
+          .select({ authorUserId: roomMessages.authorUserId })
+          .from(roomMessages)
+          .where(and(eq(roomMessages.roomId, room.id), eq(roomMessages.authorType, "user")))
+          .orderBy(desc(roomMessages.createdAt))
+          .limit(1)
+          .then((rows) => rows[0]?.authorUserId?.trim() ?? "")) || "";
+    }
+
+    if (userId && resultMessage?.id) {
+      await logActivity(db, {
+        companyId: room.companyId,
+        actorType: "system",
+        actorId: "proxy-work-ready",
+        action: "conference_room.work.ready",
+        entityType: "room_message",
+        entityId: resultMessage.id,
+        details: {
+          roomId: room.id,
+          messageId: resultMessage.id,
+          issueId: input.id,
+          userId,
+          title: input.title,
+          issueIdentifier: input.identifier,
+          assigneeAgentName: assigneeName,
+          recommendationTitle: sourceRec?.title ?? null,
+        },
+      });
+    }
+
+    return resultMessage;
   }
 
   async function postBrainstormSessionEvent(
@@ -1962,7 +2021,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
               },
             }
           : null;
-      return persistAgentRoomMessage(
+      const message = await persistAgentRoomMessage(
         room,
         ceo.id,
         {
@@ -1979,6 +2038,24 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           isLocalImplicit: actor.isLocalImplicit,
         },
       );
+      if (data.recommendation != null) {
+        const replyTo = await db
+          .select({ authorUserId: roomMessages.authorUserId })
+          .from(roomMessages)
+          .where(eq(roomMessages.id, data.inReplyToRoomMessageId))
+          .then((rows) => rows[0] ?? null);
+        const userId = replyTo?.authorUserId?.trim() || actor.userId?.trim() || "";
+        if (userId) {
+          await roomRecommendationReminderService(db).schedule({
+            companyId: room.companyId,
+            roomId: room.id,
+            messageId: message.id,
+            userId,
+            title: data.recommendation.title,
+          });
+        }
+      }
+      return message;
     },
 
     inviteAdvisor: async (roomId: string, data: InviteRoomAdvisor, actor: ActorContext) => {
@@ -2445,11 +2522,27 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         throw unprocessable("Message has no pending recommendation");
       }
       if (recommendation.status !== "pending") {
-        throw conflict("Recommendation already decided", {
-          status: recommendation.status,
+        // Idempotent Accept — calm current-state for voice/push races.
+        const status =
+          recommendation.status === "accepted"
+            ? ("already_accepted" as const)
+            : recommendation.status === "dismissed"
+              ? ("already_dismissed" as const)
+              : ("not_pending" as const);
+        return {
+          message,
+          issue: recommendation.issueId
+            ? await issues.getById(recommendation.issueId)
+            : null,
+          recommendation,
+          receiptMessage: null,
+          alreadyDecided: true as const,
+          status,
           issueId: recommendation.issueId ?? null,
-        });
+        };
       }
+
+      await roomRecommendationReminderService(db).cancelForMessage(messageId);
 
       const title = data.title?.trim() || recommendation.title;
       const description = data.description?.trim() || recommendation.description || title;
@@ -2639,6 +2732,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         issue,
         recommendation: updatedRecommendation,
         receiptMessage,
+        alreadyDecided: false as const,
+        status: "ok" as const,
+        issueId: issue.id,
       };
     },
 
@@ -2661,8 +2757,22 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         throw unprocessable("Message has no pending recommendation");
       }
       if (recommendation.status !== "pending") {
-        throw conflict("Recommendation already decided", { status: recommendation.status });
+        const status =
+          recommendation.status === "accepted"
+            ? ("already_accepted" as const)
+            : recommendation.status === "dismissed"
+              ? ("already_dismissed" as const)
+              : ("not_pending" as const);
+        return {
+          message,
+          recommendation,
+          alreadyDecided: true as const,
+          status,
+          issueId: recommendation.issueId ?? null,
+        };
       }
+
+      await roomRecommendationReminderService(db).cancelForMessage(messageId);
 
       const updatedRecommendation: RoomRecommendationRecord = {
         ...recommendation,
@@ -2698,7 +2808,13 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         details: {},
       });
 
-      return { message: updatedMessage, recommendation: updatedRecommendation };
+      return {
+        message: updatedMessage,
+        recommendation: updatedRecommendation,
+        alreadyDecided: false as const,
+        status: "ok" as const,
+        issueId: updatedRecommendation.issueId ?? null,
+      };
     },
 
     buildCompletedIssueContextMarkdown,

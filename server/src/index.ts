@@ -49,6 +49,7 @@ import {
   reconcilePersistedRuntimeServicesOnStartup,
   resolveHeartbeatSchedulingSuppression,
   routineService,
+  roomRecommendationReminderService,
 } from "./services/index.js";
 import {
   parseAdapterRegistryEnv,
@@ -1020,6 +1021,12 @@ export async function startServer(): Promise<StartedServer> {
       }
     }, config.heartbeatSchedulerIntervalMs);
   }
+
+  setInterval(() => {
+    void roomRecommendationReminderService(db).tick().catch((err) => {
+      logger.warn({ err }, "recommendation reminder tick failed");
+    });
+  }, 15_000);
   
   if (config.databaseBackupEnabled) {
     const backupIntervalMs = config.databaseBackupIntervalMinutes * 60 * 1000;

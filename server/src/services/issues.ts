@@ -2499,6 +2499,7 @@ const issueListSelect = {
     END
   `,
   status: issues.status,
+  blockedReasonType: issues.blockedReasonType,
   workMode: issues.workMode,
   priority: issues.priority,
   assigneeAgentId: issues.assigneeAgentId,
