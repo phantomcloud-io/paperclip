@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import {
+  INVESTIGATION_OWNERSHIP_FALLBACK,
+  applyInvestigationQuietCompetenceGate,
+  isInvestigationIntent,
+  resolveLatestHumanMessageBody,
+  stripTaskTheaterProse,
+} from "../services/conference-room-investigation-gate.js";
+
+describe("conference-room-investigation-gate", () => {
+  describe("isInvestigationIntent", () => {
+    it("classifies recall and status questions as investigation", () => {
+      expect(isInvestigationIntent("What did we decide about the vendor?")).toBe(true);
+      expect(isInvestigationIntent("Which vendor did we pick for hosting?")).toBe(true);
+      expect(isInvestigationIntent("What's the status of the migration?")).toBe(true);
+      expect(isInvestigationIntent("Did legal approve the terms?")).toBe(true);
+      expect(isInvestigationIntent("Where is the runbook for deploys?")).toBe(true);
+      expect(isInvestigationIntent("Do we have a policy on refunds?")).toBe(true);
+    });
+
+    it("does not classify produce requests as investigation", () => {
+      expect(isInvestigationIntent("Build the login page this week")).toBe(false);
+      expect(isInvestigationIntent("Please create a task to refactor billing")).toBe(false);
+      expect(isInvestigationIntent("Can you hire a designer for the marketing site")).toBe(false);
+      expect(isInvestigationIntent("Write the API spec for checkout")).toBe(false);
+    });
+
+    it("ignores short affirmatives", () => {
+      expect(isInvestigationIntent("yes")).toBe(false);
+      expect(isInvestigationIntent("go ahead")).toBe(false);
+    });
+  });
+
+  describe("stripTaskTheaterProse", () => {
+    it("removes task-theater sentences", () => {
+      expect(
+        stripTaskTheaterProse(
+          "I'll create a task to follow up on that. Let me track it down and get back to you.",
+        ),
+      ).toBe("Let me track it down and get back to you.");
+    });
+
+    it("replaces empty or weak replies with ownership fallback", () => {
+      expect(stripTaskTheaterProse("I'll create a task to clarify with the team.")).toBe(
+        INVESTIGATION_OWNERSHIP_FALLBACK,
+      );
+      expect(stripTaskTheaterProse("")).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
+    });
+
+    it("strips how-to-proceed closers and keeps the honest miss", () => {
+      expect(
+        stripTaskTheaterProse(
+          "I couldn't find a recorded decision. Just let me know how you'd like to proceed.",
+        ),
+      ).toBe("I couldn't find a recorded decision.");
+    });
+  });
+
+  describe("applyInvestigationQuietCompetenceGate", () => {
+    it("drops task recommendations for investigation questions", () => {
+      const result = applyInvestigationQuietCompetenceGate({
+        humanText: "What did we decide about the vendor?",
+        assistantText:
+          "I'll create a task to follow up. Here's the task I'll be creating for vendor research.",
+        recommendation: {
+          title: "Follow up on vendor decision",
+          description: "Investigate past discussions",
+          assigneeAgentName: "Repository Engineer",
+        },
+      });
+
+      expect(result.recommendation).toBeNull();
+      expect(result.assistantText).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
+    });
+
+    it("passes through produce requests unchanged", () => {
+      const recommendation = {
+        title: "Build checkout flow",
+        description: "Implement Stripe checkout",
+        assigneeAgentName: "Repository Engineer",
+      };
+      const result = applyInvestigationQuietCompetenceGate({
+        humanText: "Please build the checkout flow this sprint",
+        assistantText: "I'll route this to engineering.",
+        recommendation,
+      });
+
+      expect(result.recommendation).toEqual(recommendation);
+      expect(result.assistantText).toBe("I'll route this to engineering.");
+    });
+
+    it("drops staff_team and knowledge_update on investigation turns", () => {
+      expect(
+        applyInvestigationQuietCompetenceGate({
+          humanText: "What's the status of the API migration?",
+          assistantText: "Still in progress.",
+          recommendation: {
+            kind: "staff_team",
+            title: "Staff platform pod",
+            members: [{ name: "Platform Engineer" }],
+          },
+        }).recommendation,
+      ).toBeNull();
+
+      expect(
+        applyInvestigationQuietCompetenceGate({
+          humanText: "Do we have a runbook for deploys?",
+          assistantText: "Not in wiki yet.",
+          recommendation: {
+            kind: "knowledge_update",
+            title: "Capture deploy runbook",
+            assigneeAgentName: "Wiki Maintainer",
+          },
+        }).recommendation,
+      ).toBeNull();
+    });
+  });
+
+  describe("resolveLatestHumanMessageBody", () => {
+    it("returns the most recent human message", () => {
+      expect(
+        resolveLatestHumanMessageBody([
+          { authorType: "user", body: "Earlier question" },
+          { authorType: "agent", body: "Proxy reply" },
+          { authorType: "user", body: "What did we decide?" },
+        ]),
+      ).toBe("What did we decide?");
+    });
+  });
+});

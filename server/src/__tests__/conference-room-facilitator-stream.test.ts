@@ -57,11 +57,13 @@ describe("conference-room-facilitator-stream", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy");
     expect(prompt).toContain("Operating contracts (authoritative");
     expect(prompt).toContain("retrieval-to-task theater");
+    expect(prompt).toContain("A question creates an investigation, NOT a task");
     expect(prompt).toContain("Retrieval precedes delegation");
     expect(prompt).toContain("questions create ownership");
-    expect(prompt).toContain("Let me track it down for you");
+    expect(prompt).toContain("Let me track it down");
+    expect(prompt).toContain("report OUTCOMES by default");
     expect(prompt).toContain("just let me know how you'd like to proceed");
-    expect(prompt).toContain("if you'd like, I can create a task");
+    expect(prompt).toContain("here's the task I'll be creating");
     expect(prompt).toContain("False completion destroys trust");
     expect(prompt).toContain("Delegate before you escalate");
     expect(prompt).toContain("Ask permission ONLY for");

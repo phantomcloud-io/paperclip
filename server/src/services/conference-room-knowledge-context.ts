@@ -64,8 +64,9 @@ export function formatKnowledgeMissForPrompt(query: string): string {
     "Company Knowledge search (Enhanced Memory is connected):",
     `- Query: ${trimmed || "(empty)"}`,
     "- No indexed excerpts matched this turn.",
-    "- Do not invent wiki facts. Do not ask the founder to create a task or tell you how to proceed.",
-    "- Own it: say you will track it down and notify when you have a definitive answer; then continue retrieval via docs, recent work, or the responsible specialist.",
+    "- This is an investigation, not project work. Do not invent wiki facts.",
+    "- Do NOT create a task, emit a create-task recommendation, say \"here's the task I'll be creating\", speculate where the answer may be, or ask the founder how to proceed / to clarify with the team.",
+    "- Own it: say you will track it down (docs, previous decisions, related work, then specialist if needed) and notify when you have a definitive answer. Report the outcome later — not the machinery.",
   ].join("\n");
 }
 

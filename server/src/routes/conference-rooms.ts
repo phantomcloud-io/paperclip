@@ -53,6 +53,7 @@ import { tryAcquireConferenceRoomFloor } from "../services/conference-room-floor
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
+import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
 import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
@@ -941,8 +942,16 @@ export function conferenceRoomRoutes(
         onSynthesisChunk: writeChunk,
       });
       const { cleanedBody, recommendation } = parseRoomRecommendation(processed.cleanedResponse);
-      const filteredRecommendation = filterRecommendationForMode(recommendation, conversationMode);
-      const cleanedResponse = cleanedBody;
+      const investigationGated = applyInvestigationQuietCompetenceGate({
+        humanText: messageBody,
+        assistantText: cleanedBody,
+        recommendation,
+      });
+      const filteredRecommendation = filterRecommendationForMode(
+        investigationGated.recommendation,
+        conversationMode,
+      );
+      const cleanedResponse = investigationGated.assistantText;
       let assistantMessageId: string | null = null;
       if ((cleanedResponse || filteredRecommendation) && !forceStopped) {
         try {

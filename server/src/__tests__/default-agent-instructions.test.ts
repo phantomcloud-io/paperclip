@@ -25,8 +25,11 @@ describe("loadDefaultAgentInstructionsBundle", () => {
     expect(bundle["SOUL.md"]).toContain("## Operating contracts");
     expect(bundle["SOUL.md"]).toContain("false completion destroys it");
     expect(bundle["SOUL.md"]).toContain("retrieval-to-task theater");
+    expect(bundle["SOUL.md"]).toContain("A question creates an investigation, not a task");
+    expect(bundle["SOUL.md"]).toContain("Report outcomes by default");
     expect(bundle["SOUL.md"]).toContain("Let me track it down");
     expect(bundle["AGENTS.md"]).toContain("what did we decide?");
+    expect(bundle["AGENTS.md"]).toContain("Investigation (discover)");
     expect(bundle["AGENTS.md"]).toContain("Founder escalation");
   });
 });

@@ -27,6 +27,10 @@ import {
 import { companyStateService } from "./company-state.js";
 import { parseRoomRecommendation } from "./conference-room-recommendations.js";
 import {
+  applyInvestigationQuietCompetenceGate,
+  resolveLatestHumanMessageBody,
+} from "./conference-room-investigation-gate.js";
+import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
 } from "./conference-room-work-receipts.js";
@@ -238,8 +242,16 @@ export async function runFacilitatorHandoffStream(input: {
   const forceStopped = isConferenceRoomForceStopAbort(abortController.signal);
   const strippedActions = stripFacilitatorActionSignals(fullResponse);
   const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
-  const filteredRecommendation = filterRecommendationForMode(recommendation, conversationMode);
-  const cleanedResponse = cleanedBody;
+  const investigationGated = applyInvestigationQuietCompetenceGate({
+    humanText: resolveLatestHumanMessageBody(history),
+    assistantText: cleanedBody,
+    recommendation,
+  });
+  const filteredRecommendation = filterRecommendationForMode(
+    investigationGated.recommendation,
+    conversationMode,
+  );
+  const cleanedResponse = investigationGated.assistantText;
 
   let assistantMessageId: string | null = null;
   if ((cleanedResponse || filteredRecommendation) && !forceStopped) {

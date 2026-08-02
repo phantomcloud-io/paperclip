@@ -1,0 +1,175 @@
+import type { RoomRecommendationPayload } from "@paperclipai/shared";
+import { isExecutionRecommendation } from "@paperclipai/shared";
+
+/** Short ownership line when theater stripping leaves nothing useful. */
+export const INVESTIGATION_OWNERSHIP_FALLBACK =
+  "I don't have a recorded answer for that yet. Let me track it down — I'll notify you when I have a definitive answer.";
+
+const PRODUCE_VERB_RE =
+  /\b(?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch|code|scaffold|design|refactor)\b/i;
+
+const PRODUCE_REQUEST_RE =
+  /\b(?:please|can you|could you|i need you to|go ahead and|want you to)\s+(?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch)\b/i;
+
+const STRONG_INVESTIGATION_RES: RegExp[] = [
+  /\bwhat did we decide\b/i,
+  /\bwhich vendor\b/i,
+  /\bwhat(?:'s| is) the status\b/i,
+  /\bstatus of\b/i,
+  /\bdid .{0,48} approve\b/i,
+  /\bwhere is\b/i,
+  /\bdo we have\b/i,
+  /\bhave we decided\b/i,
+  /\bwhat(?:'s| was) our\b/i,
+  /\bwhen did we\b/i,
+  /\bwho (?:owns|approved|decided|is handling)\b/i,
+  /\bany update on\b/i,
+  /\bwhat happened with\b/i,
+  /\bwhat was the (?:decision|outcome|verdict)\b/i,
+  /\bare we (?:still )?using\b/i,
+  /\bdid we (?:pick|choose|select|go with)\b/i,
+];
+
+const QUESTION_START_RE =
+  /^(?:what|which|who|when|where|why|how|did|do|does|is|are|was|were|have|has|can|could|should)\b/i;
+
+const AFFIRMATIVE_REPLY_RE =
+  /^(yes|yeah|yep|yup|sure|please|ok|okay|do it|go ahead|agreed|sounds good|please do|y|affirmative)[.!?\s]*$/i;
+
+const THEATER_SENTENCE_RES: RegExp[] = [
+  /\bcreate a task\b/i,
+  /\bhere'?s the task i'?ll be creating\b/i,
+  /\bhere'?s the task i'?m creating\b/i,
+  /\bthe task i'?ll be creating\b/i,
+  /\bclarify with the team\b/i,
+  /\bthis information may need to be referenced\b/i,
+  /\bjust let me know how you'?d like to proceed\b/i,
+  /\blet me know how (?:you'?d like to )?proceed\b/i,
+  /\bfollow[- ]up task\b/i,
+  /\bcreate a task to (?:follow up|clarify|investigate|track)\b/i,
+  /\bi'?ll create a task\b/i,
+  /\bif you want i can\b/i,
+];
+
+const VAGUE_UPDATE_WITH_TASK_THEATER_RE =
+  /\bi'?ll keep you updated\b[\s\S]{0,80}\btask\b/i;
+
+function isTheaterSentence(sentence: string): boolean {
+  const trimmed = sentence.trim();
+  if (!trimmed) return true;
+  if (THEATER_SENTENCE_RES.some((re) => re.test(trimmed))) return true;
+  if (VAGUE_UPDATE_WITH_TASK_THEATER_RE.test(trimmed)) return true;
+  return false;
+}
+
+function isWeakInvestigationReply(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.length < 12) return true;
+  // Keep honest ownership / miss lines even when short.
+  if (
+    /\b(?:track it down|definitive answer|could(?:n't| not) find|recorded (?:answer|decision)|get back to you|notify you when)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  if (
+    /^(?:i(?:'ll| will)|let me)\s+(?:investigate|look|check|search|track)\b/i.test(trimmed) &&
+    trimmed.length < 40
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Heuristic: founder is asking to DISCOVER (recall/status), not PRODUCE work.
+ * Conservative — produce verbs and explicit work requests win.
+ */
+export function isInvestigationIntent(humanText: string): boolean {
+  const text = humanText.trim();
+  if (!text || text.length > 600) return false;
+  if (AFFIRMATIVE_REPLY_RE.test(text)) return false;
+
+  if (PRODUCE_REQUEST_RE.test(text)) return false;
+  if (PRODUCE_VERB_RE.test(text) && !/\?/.test(text)) return false;
+
+  if (STRONG_INVESTIGATION_RES.some((re) => re.test(text))) return true;
+
+  if (/\?/.test(text) && QUESTION_START_RE.test(text)) {
+    if (PRODUCE_VERB_RE.test(text)) {
+      return /\b(?:decide|decision|status|approve|vendor|timeline|deadline|policy|budget|chosen|selected)\b/i.test(
+        text,
+      );
+    }
+    return true;
+  }
+
+  if (QUESTION_START_RE.test(text) && !PRODUCE_VERB_RE.test(text)) return true;
+
+  return false;
+}
+
+/** Remove task-theater sentences from facilitator prose on investigation turns. */
+export function stripTaskTheaterProse(assistantText: string): string {
+  const text = assistantText.trim();
+  if (!text) return INVESTIGATION_OWNERSHIP_FALLBACK;
+
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const kept = sentences.filter((sentence) => !isTheaterSentence(sentence));
+  const result = kept.join(" ").trim();
+
+  if (isWeakInvestigationReply(result)) {
+    return INVESTIGATION_OWNERSHIP_FALLBACK;
+  }
+
+  return result;
+}
+
+function shouldDropRecommendationForInvestigation(
+  recommendation: RoomRecommendationPayload | null,
+): boolean {
+  if (!recommendation) return false;
+  const kind = recommendation.kind;
+  if (isExecutionRecommendation(recommendation)) return true;
+  if (kind === "knowledge_update" || kind === "brainstorm_summary") return true;
+  return false;
+}
+
+export function applyInvestigationQuietCompetenceGate(input: {
+  humanText: string;
+  assistantText: string;
+  recommendation: RoomRecommendationPayload | null;
+}): {
+  assistantText: string;
+  recommendation: RoomRecommendationPayload | null;
+} {
+  if (!isInvestigationIntent(input.humanText)) {
+    return {
+      assistantText: input.assistantText,
+      recommendation: input.recommendation,
+    };
+  }
+
+  const assistantText = stripTaskTheaterProse(input.assistantText);
+  const recommendation = shouldDropRecommendationForInvestigation(input.recommendation)
+    ? null
+    : input.recommendation;
+
+  return { assistantText, recommendation };
+}
+
+/** Latest human room message — used when the stream trigger is an advisor handoff. */
+export function resolveLatestHumanMessageBody(
+  messages: ReadonlyArray<{ authorType: string; body: string }>,
+): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.authorType === "user") {
+      const body = message.body.trim();
+      if (body) return body;
+    }
+  }
+  return "";
+}

@@ -113,7 +113,8 @@ describe("conference-room-knowledge-context", () => {
     const miss = formatKnowledgeMissForPrompt("CI/CD worker pool");
     expect(miss).toContain("No indexed excerpts matched");
     expect(miss).toContain("track it down");
-    expect(miss).toContain("Do not ask the founder to create a task");
+    expect(miss).toContain("investigation, not project work");
+    expect(miss).toContain("Do NOT create a task");
 
     expect(formatFacilitatorKnowledgeMarkdown(null, "anything")).toBeUndefined();
     expect(formatFacilitatorKnowledgeMarkdown(makeResult([], "CI/CD"), "CI/CD")).toContain(
