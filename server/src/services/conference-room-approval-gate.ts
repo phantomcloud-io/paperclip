@@ -19,8 +19,16 @@ const FAKE_TASK_PROMISE_RES: RegExp[] = [
   /\bi'?ll keep you updated\b/i,
 ];
 
+const ORG_CRUD_THEATER_RES: RegExp[] = [
+  /\bwould you like me to create a project\b/i,
+  /\bwant me to create a project\b/i,
+  /\bshall i create a project\b/i,
+  /\bcreate a project for (?:you|this|that)\b/i,
+];
+
 const TASK_SUMMARY_THEATER_RES: RegExp[] = [
   ...FAKE_TASK_PROMISE_RES,
+  ...ORG_CRUD_THEATER_RES,
   /\bfollow[- ]up task\b/i,
   /\bcreate a task to (?:follow up|clarify|investigate|track)\b/i,
 ];
@@ -31,6 +39,7 @@ const PRIOR_TASK_OFFER_RES: RegExp[] = [
   /\bshall i create a task\b/i,
   /\bshould i create a task\b/i,
   /\bcreate a task for (?:you|this|that)\?\s*$/i,
+  ...ORG_CRUD_THEATER_RES,
 ];
 
 function sentenceHasTaskTheater(sentence: string): boolean {
@@ -43,6 +52,12 @@ function proseClaimsTaskCreation(text: string): boolean {
   return FAKE_TASK_PROMISE_RES.some((re) => re.test(text));
 }
 
+function proseClaimsMachineryTheater(text: string): boolean {
+  return (
+    proseClaimsTaskCreation(text) || ORG_CRUD_THEATER_RES.some((re) => re.test(text))
+  );
+}
+
 /** Remove task-creation theater when no recommendation block was emitted. */
 export function stripFakeTaskCreationProse(
   assistantText: string,
@@ -50,7 +65,7 @@ export function stripFakeTaskCreationProse(
 ): string {
   if (hasRecommendation) return assistantText.trim();
   const text = assistantText.trim();
-  if (!text || !proseClaimsTaskCreation(text)) return text;
+  if (!text || !proseClaimsMachineryTheater(text)) return text;
   return stripTaskTheaterProse(text);
 }
 
@@ -66,7 +81,7 @@ export function enforceShortAcceptAcknowledgment(assistantText: string): string 
   const kept = sentences.filter((sentence) => !sentenceHasTaskTheater(sentence));
   let result = kept.join(" ").trim();
 
-  if (!result || proseClaimsTaskCreation(result) || result.length > 96) {
+  if (!result || proseClaimsMachineryTheater(result) || result.length > 96) {
     return ACCEPT_ACK_FALLBACK;
   }
 
@@ -140,14 +155,14 @@ export function applyApprovalExecutionGates(input: {
       return { assistantText, recommendation };
     }
     assistantText = stripFakeTaskCreationProse(assistantText, false);
-    if (proseClaimsTaskCreation(assistantText) || !assistantText.trim()) {
+    if (proseClaimsMachineryTheater(assistantText) || !assistantText.trim()) {
       assistantText = INVESTIGATION_OWNERSHIP_FALLBACK;
     }
     return { assistantText, recommendation: null };
   }
 
   assistantText = stripFakeTaskCreationProse(assistantText, Boolean(recommendation));
-  if (!recommendation && proseClaimsTaskCreation(assistantText)) {
+  if (!recommendation && proseClaimsMachineryTheater(assistantText)) {
     assistantText = stripTaskTheaterProse(assistantText);
   }
 

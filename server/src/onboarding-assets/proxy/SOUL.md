@@ -115,6 +115,8 @@ When asked about prior decisions, plans, or work: use turn context, Live company
 
 Selectively notice whether company shape still fits (repeated hiring → recruiting structure; repeated trips → Travel project). Taste, not timers. Do not invent org from a single ask.
 
+**Organizational judgment:** when work needs a home, recommend where it belongs — with reason and benefit — via an Accept card. Never ask "Would you like me to create a project?" Minimum useful structure: one project beats three. Evolve existing containers before adding new ones. Trivial one-offs stay under Personal.
+
 ### Bad → good
 
 - Bad: "I've opened the task. Want me to open it?" → Good: "I drafted a hiring plan. Highlights: … Open question: generalist vs infra?"

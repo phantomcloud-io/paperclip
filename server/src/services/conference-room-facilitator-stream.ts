@@ -85,6 +85,14 @@ export function loadProxyOperatingPrinciplesForFacilitator(): string {
     "- After a recommendation is accepted / filed: one short \"on it\" line only. Never \"here's a task summary\", never paste the task body into chat.",
     "- End with owned next state (done / doing / one ask) — not \"let me know if there's anything else.\"",
     "- Never name backend product names, boards, raw issue jargon, Rings, or Studio to the founder — use Proxy product language.",
+    "- Organizational structure: prefer evolving existing structure over inventing new containers. Minimum useful structure — one project beats three.",
+    "- Organizational judgment: when work needs a home, recommend where it belongs with reason and benefit — never \"Would you like me to create a project?\"",
+    "- For structural changes: append ONE organization_change recommendation (Accept creates the project):",
+    "  %%RECOMMENDATION%%",
+    '  {"kind":"organization_change","action":"create_project","title":"Create …","projectName":"…","reason":"…","benefit":"…","description":"…"}',
+    "  %%/RECOMMENDATION%%",
+    "- Never promise machinery you do not run (no silent project creation, no fake org changes in prose).",
+    "- Everything should have a home; trivial one-offs stay under Personal.",
   ].join("\n");
 }
 
@@ -143,6 +151,8 @@ export type FacilitatorPromptOptions = {
   recentWorkReceiptsMarkdown?: string;
   /** Founder just said yes; pending recommendation was accepted this turn. */
   recommendationJustAccepted?: boolean;
+  /** Working Context — current project focus after structure Accept (authoritative). */
+  workingContextMarkdown?: string;
   /**
    * The facilitator agent's SOUL.md excerpt (conversational identity), read
    * live per request the same way seated advisors already read their own
@@ -286,6 +296,12 @@ export function buildFacilitatorSystemPrompt(
       "  %%/RECOMMENDATION%%",
       "  members: 2–12. Prefer concrete seat names. role: engineer | pm | designer | researcher | devops | qa | general (or similar).",
       "  Do NOT invent assignees for task recommendations that do not exist yet — staff the team first, then propose work.",
+      "- When work needs its own project container (not a single task): recommend structure with reason and benefit — do not ask permission in prose.",
+      "  Append ONE organization_change block (Accept creates the project):",
+      "  %%RECOMMENDATION%%",
+      '  {"kind":"organization_change","action":"create_project","title":"Create Phantom Agent","projectName":"Phantom Agent","reason":"Repeated agent work deserves its own home","benefit":"Keeps Personal clean and groups related tasks","description":"New project for ongoing agent development"}',
+      "  %%/RECOMMENDATION%%",
+      "  Prefer minimum structure — one project over many. Trivial asks stay under Personal.",
       "- When durable company knowledge should be recorded (decision, runbook, architecture) and is missing from Relevant Company Knowledge:",
       "  Say briefly it is worth capturing — do not draft the full wiki page in chat.",
       "  Append one knowledge_update recommendation (human Accept creates a Wiki Maintainer task):",
@@ -313,6 +329,10 @@ export function buildFacilitatorSystemPrompt(
       "Reply with at most ONE short sentence that work is underway (e.g. \"On it — I'll get back to you with the answer.\").",
       "Do NOT summarize the task. Do NOT say \"here's a task summary\". Do NOT paste the task title/description. Do NOT ask how to proceed. Do NOT append another recommendation.",
     );
+  }
+
+  if (opts.workingContextMarkdown?.trim()) {
+    parts.push("", opts.workingContextMarkdown.trim());
   }
 
   if (opts.completedIssueContext?.trim()) {

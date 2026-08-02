@@ -29,6 +29,7 @@ export const rooms = pgTable(
     modeStartedAt: timestamp("mode_started_at", { withTimezone: true }),
     modeExpiresAt: timestamp("mode_expires_at", { withTimezone: true }),
     createdByUserId: text("created_by_user_id"),
+    metadata: jsonb("metadata").$type<Record<string, unknown> | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

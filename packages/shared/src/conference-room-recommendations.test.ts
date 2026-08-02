@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  isOrganizationChangeRecommendation,
   parseRoomRecommendation,
   readRoomRecommendation,
   splitStreamingFacilitatorContent,
@@ -142,5 +143,82 @@ describe("conference-room-recommendations", () => {
       entryType: "decision_log",
       sourceExcerpt: "We chose Path B for hosted.",
     });
+  });
+
+  it("parses organization_change recommendations with required action and projectName", () => {
+    const raw = [
+      "We should spin up a dedicated project.",
+      "",
+      "%%RECOMMENDATION%%",
+      JSON.stringify({
+        kind: "organization_change",
+        title: "Create Mobile project",
+        action: "create_project",
+        projectName: "Conference Room Mobile",
+        reason: "Isolate mobile workstreams",
+        benefit: "Clearer ownership and shipping cadence",
+      }),
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    const { cleanedBody, recommendation } = parseRoomRecommendation(raw);
+    expect(cleanedBody).toBe("We should spin up a dedicated project.");
+    expect(recommendation).toMatchObject({
+      kind: "organization_change",
+      title: "Create Mobile project",
+      action: "create_project",
+      projectName: "Conference Room Mobile",
+      reason: "Isolate mobile workstreams",
+      benefit: "Clearer ownership and shipping cadence",
+    });
+    expect(isOrganizationChangeRecommendation(recommendation)).toBe(true);
+  });
+
+  it("rejects organization_change without create_project action or projectName", () => {
+    const missingAction = [
+      "%%RECOMMENDATION%%",
+      '{"kind":"organization_change","title":"Create Mobile","projectName":"Mobile"}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    expect(parseRoomRecommendation(missingAction).recommendation).toBeNull();
+
+    const invalidAction = [
+      "%%RECOMMENDATION%%",
+      '{"kind":"organization_change","title":"Create Mobile","action":"rename","projectName":"Mobile"}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    expect(parseRoomRecommendation(invalidAction).recommendation).toBeNull();
+
+    const missingProject = [
+      "%%RECOMMENDATION%%",
+      '{"kind":"organization_change","title":"Create Mobile","action":"create_project"}',
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    expect(parseRoomRecommendation(missingProject).recommendation).toBeNull();
+  });
+
+  it("reads organization_change fields from message metadata round-trip", () => {
+    const rec = readRoomRecommendation({
+      recommendation: {
+        kind: "organization_change",
+        title: "Create Mobile project",
+        action: "create_project",
+        projectName: "Conference Room Mobile",
+        reason: "Isolate mobile workstreams",
+        benefit: "Clearer ownership",
+        projectId: "proj_123",
+        status: "pending",
+      },
+    });
+    expect(rec).toMatchObject({
+      kind: "organization_change",
+      title: "Create Mobile project",
+      action: "create_project",
+      projectName: "Conference Room Mobile",
+      reason: "Isolate mobile workstreams",
+      benefit: "Clearer ownership",
+      projectId: "proj_123",
+      status: "pending",
+    });
+    expect(isOrganizationChangeRecommendation(rec)).toBe(true);
   });
 });

@@ -65,6 +65,7 @@ import {
   readRoomRecommendation,
   readRoomCompletionSummaryPrompt,
   isStaffTeamRecommendation,
+  isOrganizationChangeRecommendation,
   type RoomCompletionSummaryPrompt,
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,
@@ -83,6 +84,14 @@ import {
   formatTeamStaffingReceiptBody,
   staffTeamFromRecommendation,
 } from "./team-staffing-from-recommendation.js";
+import {
+  createProjectFromOrganizationRecommendation,
+  formatOrganizationChangeReceiptBody,
+} from "./organization-change-from-recommendation.js";
+import {
+  resolveProjectIdFromWorkingContext,
+  writeWorkingContext,
+} from "./conference-room-working-context.js";
 
 type ConferenceRoomWakeup = (
   agentId: string,
@@ -2544,6 +2553,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           alreadyDecided: true as const,
           status,
           issueId: recommendation.issueId ?? null,
+          projectId: recommendation.projectId ?? null,
           agentIds: recommendation.agentIds ?? null,
         };
       }
@@ -2651,7 +2661,130 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           alreadyDecided: false as const,
           status: "ok" as const,
           issueId: null,
+          projectId: null,
           agentIds: staffed.agentIds,
+        };
+      }
+
+      if (isOrganizationChangeRecommendation(recommendation)) {
+        const title = data.title?.trim() || recommendation.title;
+        const description = data.description?.trim() || recommendation.description || title;
+        const projectResult = await createProjectFromOrganizationRecommendation(db, {
+          companyId: room.companyId,
+          recommendation: { ...recommendation, title, description },
+          roomId: room.id,
+          sourceMessageId: message.id,
+          actorUserId: actor.userId ?? null,
+        });
+
+        const updatedRecommendation: RoomRecommendationRecord = {
+          ...recommendation,
+          title,
+          description,
+          kind: "organization_change",
+          status: "accepted",
+          projectId: projectResult.projectId,
+          decidedAt: new Date().toISOString(),
+        };
+
+        const [updatedMessage] = await db
+          .update(roomMessages)
+          .set({
+            metadata: {
+              ...(message.metadata as Record<string, unknown> | null),
+              recommendation: updatedRecommendation,
+            },
+          })
+          .where(eq(roomMessages.id, message.id))
+          .returning();
+
+        await db
+          .update(rooms)
+          .set({
+            metadata: writeWorkingContext(
+              room.metadata as Record<string, unknown> | null,
+              {
+                projectId: projectResult.projectId,
+                setAt: new Date().toISOString(),
+                sourceMessageId: message.id,
+              },
+            ),
+            updatedAt: new Date(),
+          })
+          .where(eq(rooms.id, room.id));
+
+        publishRoomLiveEvent({
+          roomId: room.id,
+          companyId: room.companyId,
+          type: "message.created",
+          payload: { message: updatedMessage },
+        });
+
+        await logActivity(db, {
+          companyId: room.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          action: "room_recommendation.accepted",
+          entityType: "room_message",
+          entityId: message.id,
+          details: {
+            kind: "organization_change",
+            projectId: projectResult.projectId,
+            projectName: projectResult.projectName,
+            created: projectResult.created,
+          },
+        });
+
+        let receiptMessage: typeof updatedMessage | null = null;
+        try {
+          const facilitator = await ensureFacilitatorAgent(room.companyId);
+          const receiptBody = formatOrganizationChangeReceiptBody({
+            projectName: projectResult.projectName,
+          });
+          receiptMessage = await persistAgentRoomMessage(
+            room,
+            facilitator.id,
+            {
+              body: receiptBody,
+              inReplyToRoomMessageId: message.id,
+              extraMetadata: {
+                workReceipt: {
+                  title,
+                  description,
+                  kind: "organization_change",
+                  projectId: projectResult.projectId,
+                  projectName: projectResult.projectName,
+                },
+                workReceiptSource: "organization_change_accept",
+              },
+            },
+            {
+              actorType: "system",
+              actorId: "system",
+              userId: null,
+              agentId: null,
+              membershipRole: null,
+              isLocalImplicit: false,
+            },
+          );
+        } catch (error) {
+          console.warn(
+            "[conference-rooms] failed to post organization change receipt",
+            message.id,
+            error,
+          );
+        }
+
+        return {
+          message: updatedMessage,
+          issue: null,
+          recommendation: updatedRecommendation,
+          receiptMessage,
+          alreadyDecided: false as const,
+          status: "ok" as const,
+          issueId: null,
+          projectId: projectResult.projectId,
+          agentIds: null,
         };
       }
 
@@ -2670,7 +2803,12 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         effectiveRecommendation,
         data.assigneeAgentId,
       );
-      const projectId = await resolveRecommendationProjectId(room.companyId, recommendation);
+      const projectId =
+        (await resolveRecommendationProjectId(room.companyId, recommendation)) ??
+        resolveProjectIdFromWorkingContext(
+          recommendation,
+          room.metadata as Record<string, unknown> | null,
+        );
       const parentId = await resolveRecommendationParentIssueId(
         room.companyId,
         recommendation.parentIssueIdentifier,
@@ -2846,6 +2984,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         alreadyDecided: false as const,
         status: "ok" as const,
         issueId: issue.id,
+        projectId: projectId ?? null,
         agentIds: null,
       };
     },

@@ -55,6 +55,17 @@ describe("conference-room-investigation-gate", () => {
       ).toBe("Let me track it down and notify you.");
     });
 
+    it("strips permission-asking project offers", () => {
+      expect(
+        stripTaskTheaterProse(
+          "Would you like me to create a project for this? Let me track it down and notify you.",
+        ),
+      ).toBe("Let me track it down and notify you.");
+      expect(
+        stripTaskTheaterProse("Want me to create a project for you? I couldn't find a recorded decision."),
+      ).toBe("I couldn't find a recorded decision.");
+    });
+
     it("strips how-to-proceed closers and keeps the honest miss", () => {
       expect(
         stripTaskTheaterProse(
@@ -97,7 +108,7 @@ describe("conference-room-investigation-gate", () => {
       expect(result.assistantText).toBe("I'll route this to engineering.");
     });
 
-    it("drops staff_team and knowledge_update on investigation turns", () => {
+    it("drops staff_team, organization_change, and knowledge_update on investigation turns", () => {
       expect(
         applyInvestigationQuietCompetenceGate({
           humanText: "What's the status of the API migration?",
@@ -106,6 +117,21 @@ describe("conference-room-investigation-gate", () => {
             kind: "staff_team",
             title: "Staff platform pod",
             members: [{ name: "Platform Engineer" }],
+          },
+        }).recommendation,
+      ).toBeNull();
+
+      expect(
+        applyInvestigationQuietCompetenceGate({
+          humanText: "Where is the agent roadmap?",
+          assistantText: "Not in wiki yet.",
+          recommendation: {
+            kind: "organization_change",
+            action: "create_project",
+            title: "Create Phantom Agent",
+            projectName: "Phantom Agent",
+            reason: "Repeated agent work",
+            benefit: "Keeps Personal clean",
           },
         }).recommendation,
       ).toBeNull();

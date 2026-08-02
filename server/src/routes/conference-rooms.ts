@@ -3,7 +3,16 @@ import { Router } from "express";
 import multer from "multer";
 import { eq, inArray, and } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { authUsers, decisions, proposals, rooms, agents, roomMessages, projectCompanyGrants } from "@paperclipai/db";
+import {
+  authUsers,
+  decisions,
+  proposals,
+  rooms,
+  agents,
+  roomMessages,
+  projectCompanyGrants,
+  projects as projectsTable,
+} from "@paperclipai/db";
 import {
   assignDecisionSchema,
   createAgentRoomMessageSchema,
@@ -63,6 +72,11 @@ import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
 } from "../services/conference-room-work-receipts.js";
+import {
+  formatWorkingContextForPrompt,
+  isWorkingContextFresh,
+  readWorkingContext,
+} from "../services/conference-room-working-context.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import {
   streamViaPhantom,
@@ -1086,6 +1100,20 @@ export function conferenceRoomRoutes(
       ),
     );
 
+    let workingContextMarkdown: string | undefined;
+    const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
+    if (isWorkingContextFresh(workingContext) && workingContext?.projectId) {
+      const focusedProject = await db
+        .select({ name: projectsTable.name })
+        .from(projectsTable)
+        .where(eq(projectsTable.id, workingContext.projectId))
+        .then((rows) => rows[0] ?? null);
+      workingContextMarkdown = formatWorkingContextForPrompt({
+        projectId: workingContext.projectId,
+        projectName: focusedProject?.name ?? null,
+      });
+    }
+
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
       companyStateMarkdown,
@@ -1100,6 +1128,7 @@ export function conferenceRoomRoutes(
         respondingToAdvisorHandoff,
         completedIssueContext,
         recentWorkReceiptsMarkdown: recentWorkReceiptsMarkdown || undefined,
+        workingContextMarkdown,
         recommendationJustAccepted,
         instructionExcerpt,
         actOnBehalfEnabled,

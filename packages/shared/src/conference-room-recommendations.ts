@@ -3,7 +3,12 @@ export type RoomRecommendationKind =
   | "knowledge_update"
   | "brainstorm_summary"
   /** Founder Accept hires every member — not one-off task dispatch. */
-  | "staff_team";
+  | "staff_team"
+  /** Structural workspace change — create/rename/archive projects (Accept handler later). */
+  | "organization_change";
+
+/** organization_change action — union ready for rename | archive. */
+export type OrganizationChangeAction = "create_project";
 
 export type RoomKnowledgeEntryType = "decision_log" | "concept" | "runbook" | "other";
 
@@ -35,6 +40,12 @@ export type RoomRecommendationPayload = {
   sourceExcerpt?: string;
   /** Create or reuse a company project on Accept. */
   projectName?: string;
+  /** organization_change: what to do (create_project today; rename/archive later). */
+  action?: OrganizationChangeAction;
+  /** organization_change: why this structural change is suggested. */
+  reason?: string;
+  /** organization_change: expected upside if the founder accepts. */
+  benefit?: string;
   /** Git remote for new project primary workspace (optional). */
   repoUrl?: string;
   /** Parent issue identifier, e.g. PHA-1015. */
@@ -63,6 +74,8 @@ export type RoomRecommendationRecord = RoomRecommendationPayload & {
   status: "pending" | "accepted" | "dismissed";
   issueId?: string;
   issueIdentifier?: string;
+  /** organization_change Accept — created or target project id. */
+  projectId?: string;
   /** staff_team Accept — created or reused agent ids. */
   agentIds?: string[];
   decidedAt?: string;
@@ -72,6 +85,12 @@ export function isStaffTeamRecommendation(
   recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
 ): boolean {
   return recommendation?.kind === "staff_team";
+}
+
+export function isOrganizationChangeRecommendation(
+  recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
+): boolean {
+  return recommendation?.kind === "organization_change";
 }
 
 function parseTeamMembers(raw: unknown): RoomTeamMemberProposal[] | undefined {
@@ -98,10 +117,16 @@ function parseRecommendationKind(raw: unknown): RoomRecommendationKind | undefin
     raw === "knowledge_update" ||
     raw === "brainstorm_summary" ||
     raw === "task" ||
-    raw === "staff_team"
+    raw === "staff_team" ||
+    raw === "organization_change"
   ) {
     return raw;
   }
+  return undefined;
+}
+
+function parseOrganizationChangeAction(raw: unknown): OrganizationChangeAction | undefined {
+  if (raw === "create_project") return raw;
   return undefined;
 }
 
@@ -199,6 +224,15 @@ export function parseRoomRecommendation(response: string): {
     const sourceExcerpt =
       typeof parsed.sourceExcerpt === "string" ? parsed.sourceExcerpt.trim() : undefined;
     const members = parseTeamMembers(parsed.members);
+    const action = parseOrganizationChangeAction(parsed.action);
+    const reason = typeof parsed.reason === "string" ? parsed.reason.trim() : undefined;
+    const benefit = typeof parsed.benefit === "string" ? parsed.benefit.trim() : undefined;
+
+    if (kind === "organization_change") {
+      if (action !== "create_project" || !projectName) {
+        return { cleanedBody, recommendation: null };
+      }
+    }
 
     return {
       cleanedBody,
@@ -213,6 +247,9 @@ export function parseRoomRecommendation(response: string): {
         entryType,
         sourceExcerpt: sourceExcerpt || undefined,
         projectName: projectName || undefined,
+        action: kind === "organization_change" ? action : undefined,
+        reason: reason || undefined,
+        benefit: benefit || undefined,
         repoUrl: repoUrl || undefined,
         parentIssueIdentifier: parentIssueIdentifier || undefined,
         existingIssueIdentifier: existingIssueIdentifier || undefined,
@@ -292,6 +329,9 @@ export function readRoomRecommendation(
     entryType,
     sourceExcerpt: typeof row.sourceExcerpt === "string" ? row.sourceExcerpt : undefined,
     projectName: typeof row.projectName === "string" ? row.projectName : undefined,
+    action: parseOrganizationChangeAction(row.action),
+    reason: typeof row.reason === "string" ? row.reason : undefined,
+    benefit: typeof row.benefit === "string" ? row.benefit : undefined,
     repoUrl: typeof row.repoUrl === "string" ? row.repoUrl : undefined,
     parentIssueIdentifier:
       typeof row.parentIssueIdentifier === "string" ? row.parentIssueIdentifier : undefined,
@@ -301,6 +341,7 @@ export function readRoomRecommendation(
     status,
     issueId: typeof row.issueId === "string" ? row.issueId : undefined,
     issueIdentifier: typeof row.issueIdentifier === "string" ? row.issueIdentifier : undefined,
+    projectId: typeof row.projectId === "string" ? row.projectId : undefined,
     agentIds: agentIds && agentIds.length > 0 ? agentIds : undefined,
     decidedAt: typeof row.decidedAt === "string" ? row.decidedAt : undefined,
   };

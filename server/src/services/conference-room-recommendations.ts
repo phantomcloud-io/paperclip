@@ -5,6 +5,7 @@ export {
   splitStreamingFacilitatorContent,
   stripFacilitatorActionSignals,
   isStaffTeamRecommendation,
+  isOrganizationChangeRecommendation,
   type RoomCompletionSummaryPrompt,
   type RoomRecommendationPayload,
   type RoomRecommendationRecord,

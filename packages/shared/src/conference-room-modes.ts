@@ -53,10 +53,17 @@ export function conversationModeIcon(mode: ConversationMode | string): string {
   }
 }
 
+export function isStructuralRecommendation(
+  recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
+): boolean {
+  return recommendation?.kind === "organization_change";
+}
+
 export function isExecutionRecommendation(
   recommendation: Pick<RoomRecommendationPayload, "kind"> | null | undefined,
 ): boolean {
   const kind = recommendation?.kind;
+  if (kind === "organization_change") return false;
   return !kind || kind === "task" || kind === "staff_team";
 }
 
@@ -72,7 +79,11 @@ export function filterRecommendationForMode(
   mode: ConversationMode | string,
 ): RoomRecommendationPayload | null {
   if (!recommendation) return null;
-  if (mode === "brainstorm" && isExecutionRecommendation(recommendation)) {
+  if (
+    mode === "brainstorm" &&
+    isExecutionRecommendation(recommendation) &&
+    !isStructuralRecommendation(recommendation)
+  ) {
     return null;
   }
   return recommendation;
@@ -84,6 +95,7 @@ export function recommendationKindLabel(
   if (kind === "knowledge_update") return "Knowledge update";
   if (kind === "brainstorm_summary") return "Brainstorm summary";
   if (kind === "staff_team") return "Team proposal";
+  if (kind === "organization_change") return "";
   return "Recommendation";
 }
 

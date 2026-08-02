@@ -47,6 +47,15 @@ describe("conference-room-approval-gate", () => {
       const prose = "I'll route this to engineering with a recommendation below.";
       expect(stripFakeTaskCreationProse(prose, true)).toBe(prose);
     });
+
+    it("strips permission-asking project offers when no recommendation block exists", () => {
+      expect(
+        stripFakeTaskCreationProse(
+          "Would you like me to create a project for this? Let me track it down and notify you.",
+          false,
+        ),
+      ).toBe("Let me track it down and notify you.");
+    });
   });
 
   describe("detectPriorTaskOfferWithoutPendingRec", () => {
@@ -60,6 +69,30 @@ describe("conference-room-approval-gate", () => {
               authorType: "agent",
               authorAgentId: "ceo-1",
               body: "Would you like me to create a task to track this down?",
+              metadata: null,
+            },
+            {
+              id: "user-1",
+              authorType: "user",
+              authorAgentId: null,
+              body: "Yes, do it.",
+              metadata: null,
+            },
+          ],
+        }),
+      ).toBe(true);
+    });
+
+    it("detects a prior project-creation permission ask without a pending recommendation", () => {
+      expect(
+        detectPriorTaskOfferWithoutPendingRec({
+          ceoAgentId: "ceo-1",
+          history: [
+            {
+              id: "ceo-1",
+              authorType: "agent",
+              authorAgentId: "ceo-1",
+              body: "Want me to create a project for this work?",
               metadata: null,
             },
             {

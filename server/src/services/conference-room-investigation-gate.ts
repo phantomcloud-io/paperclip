@@ -45,6 +45,10 @@ const THEATER_SENTENCE_RES: RegExp[] = [
   /\bwant me to create a task\b/i,
   /\bshall i create a task\b/i,
   /\bshould i create a task\b/i,
+  /\bwould you like me to create a project\b/i,
+  /\bwant me to create a project\b/i,
+  /\bshall i create a project\b/i,
+  /\bcreate a project for (?:you|this|that)\b/i,
   /\bclarify with the team\b/i,
   /\bthis information may need to be referenced\b/i,
   /\bjust let me know how you'?d like to proceed\b/i,
@@ -137,6 +141,7 @@ function shouldDropRecommendationForInvestigation(
   if (!recommendation) return false;
   const kind = recommendation.kind;
   if (isExecutionRecommendation(recommendation)) return true;
+  if (kind === "organization_change") return true;
   if (kind === "knowledge_update" || kind === "brainstorm_summary") return true;
   return false;
 }
