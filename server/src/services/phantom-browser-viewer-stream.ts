@@ -1,9 +1,9 @@
 /**
  * Paperclip → Phantom Nest Access Browser viewer stream seam.
  *
- * Nest contract (api#279): GET /v1/browser-sessions/viewer/:relayToken/stream
- * Auth on Nest: opaque relayToken only (capability). Application JWT is used
- * for mint/bind — not required on the stream dial.
+ * Nest contract (api#279 / D2): GET /v1/browser-sessions/viewer/:relayToken/stream
+ * (JPEG) or …/cast (Steel cast byte-relay). Auth on Nest: opaque relayToken only.
+ * Application JWT is used for mint/bind — not required on the stream/cast dial.
  *
  * Paperclip never returns Phantom hosts to clients; streamUrl stays
  * Paperclip-origin and this module dials Nest server-side.
@@ -36,19 +36,36 @@ export interface PhantomViewerWs {
   on(event: "close", listener: () => void): void;
   on(event: "error", listener: (err: Error) => void): void;
   off(event: "open", listener: () => void): void;
+  off(event: "message", listener: (data: unknown, isBinary: boolean) => void): void;
   off(event: "error", listener: (err: Error) => void): void;
 }
 
-/** Paperclip-origin path for Access Browser viewer byte-relay. */
+/** Early Nest→Paperclip frames buffered between WS open and pipeViewerSockets. */
+export type EarlyViewerMessage = { data: unknown; isBinary: boolean };
+
+type UpstreamWithEarlyBuffer = PhantomViewerWs & {
+  __viewerEarlyMessages?: EarlyViewerMessage[];
+  __viewerEarlyHandler?: (data: unknown, isBinary: boolean) => void;
+};
+
+/** Paperclip-origin path for Access Browser JPEG viewer byte-relay. */
 export const PAPERCLIP_VIEWER_STREAM_PATH_RE =
   /^\/api\/browser-sessions\/viewer\/([^/?#]+)\/stream\/?$/;
 
-export function parsePaperclipViewerStreamPath(
+/** Paperclip-origin path for Access Browser Steel cast byte-relay (D2). */
+export const PAPERCLIP_VIEWER_CAST_PATH_RE =
+  /^\/api\/browser-sessions\/viewer\/([^/?#]+)\/cast\/?$/;
+
+export type PaperclipViewerUpgradeKind = "stream" | "cast";
+
+export function parsePaperclipViewerUpgradePath(
   urlPath: string | undefined,
-): { relayToken: string } | null {
+): { relayToken: string; kind: PaperclipViewerUpgradeKind } | null {
   if (!urlPath) return null;
   const pathOnly = urlPath.split("?")[0] ?? "";
-  const match = PAPERCLIP_VIEWER_STREAM_PATH_RE.exec(pathOnly);
+  const streamMatch = PAPERCLIP_VIEWER_STREAM_PATH_RE.exec(pathOnly);
+  const castMatch = PAPERCLIP_VIEWER_CAST_PATH_RE.exec(pathOnly);
+  const match = streamMatch ?? castMatch;
   if (!match) return null;
   let relayToken = "";
   try {
@@ -56,7 +73,17 @@ export function parsePaperclipViewerStreamPath(
   } catch {
     return null;
   }
-  return relayToken ? { relayToken } : null;
+  if (!relayToken) return null;
+  return { relayToken, kind: streamMatch ? "stream" : "cast" };
+}
+
+/** @deprecated Prefer parsePaperclipViewerUpgradePath — stream-only matcher. */
+export function parsePaperclipViewerStreamPath(
+  urlPath: string | undefined,
+): { relayToken: string } | null {
+  const parsed = parsePaperclipViewerUpgradePath(urlPath);
+  if (!parsed || parsed.kind !== "stream") return null;
+  return { relayToken: parsed.relayToken };
 }
 
 export function httpBaseToWsUrl(httpBase: string): string {
@@ -81,6 +108,14 @@ export function buildPhantomViewerStreamWsUrl(
   return `${wsBase}/v1/browser-sessions/viewer/${encodeURIComponent(relayToken)}/stream`;
 }
 
+export function buildPhantomViewerCastWsUrl(
+  phantomApiUrl: string,
+  relayToken: string,
+): string {
+  const wsBase = httpBaseToWsUrl(phantomApiUrl.replace(/\/+$/, ""));
+  return `${wsBase}/v1/browser-sessions/viewer/${encodeURIComponent(relayToken)}/cast`;
+}
+
 export type ResolvePhantomViewerStreamTargetResult =
   | { ok: true; wsUrl: string }
   | {
@@ -94,6 +129,8 @@ export type ResolvePhantomViewerStreamTargetResult =
 export async function resolvePhantomViewerStreamTarget(input: {
   db: Db;
   relayToken: string;
+  /** JPEG stream (default) or Steel cast relay. */
+  kind?: PaperclipViewerUpgradeKind;
   /** Test seam — skip plugin registry. */
   config?: PhantomPluginConfig | null;
 }): Promise<ResolvePhantomViewerStreamTargetResult> {
@@ -119,19 +156,40 @@ export async function resolvePhantomViewerStreamTarget(input: {
     };
   }
 
+  const base = phantomApiBaseUrl(config);
+  const kind = input.kind ?? "stream";
   return {
     ok: true,
-    wsUrl: buildPhantomViewerStreamWsUrl(phantomApiBaseUrl(config), token),
+    wsUrl:
+      kind === "cast"
+        ? buildPhantomViewerCastWsUrl(base, token)
+        : buildPhantomViewerStreamWsUrl(base, token),
   };
 }
 
+/**
+ * Dial Nest viewer stream and buffer inbound frames from the first byte.
+ * WHY: Nest may forward hello before Paperclip attaches pipeViewerSockets —
+ * lost hello → Proxy stuck on Connecting….
+ */
 export async function dialPhantomViewerStream(
   wsUrl: string,
   opts?: { headers?: Record<string, string>; WebSocketImpl?: typeof WebSocket },
 ): Promise<PhantomViewerWs> {
   const WS = opts?.WebSocketImpl ?? WebSocket;
   return new Promise((resolve, reject) => {
-    const upstream = new WS(wsUrl, opts?.headers ? { headers: opts.headers } : undefined);
+    const upstream = new WS(
+      wsUrl,
+      opts?.headers ? { headers: opts.headers } : undefined,
+    ) as UpstreamWithEarlyBuffer;
+    const early: EarlyViewerMessage[] = [];
+    upstream.__viewerEarlyMessages = early;
+    const onEarlyMessage = (data: unknown, isBinary: boolean) => {
+      early.push({ data, isBinary });
+    };
+    upstream.__viewerEarlyHandler = onEarlyMessage;
+    upstream.on("message", onEarlyMessage);
+
     const onOpen = () => {
       cleanup();
       resolve(upstream);
@@ -147,6 +205,35 @@ export async function dialPhantomViewerStream(
     upstream.on("open", onOpen);
     upstream.on("error", onError);
   });
+}
+
+/**
+ * Flush dial-time early buffer onto client, then attach the live forwarder.
+ * Removes the early collector first so frames are never double-sent.
+ */
+export function bridgeUpstreamViewerMessages(
+  client: PhantomViewerWs,
+  upstream: PhantomViewerWs,
+): number {
+  const u = upstream as UpstreamWithEarlyBuffer;
+  if (u.__viewerEarlyHandler) {
+    upstream.off("message", u.__viewerEarlyHandler);
+    u.__viewerEarlyHandler = undefined;
+  }
+  const early = u.__viewerEarlyMessages ?? [];
+  u.__viewerEarlyMessages = [];
+  let n = 0;
+  for (const msg of early) {
+    if (client.readyState !== WebSocket.OPEN) break;
+    client.send(msg.data, { binary: msg.isBinary });
+    n += 1;
+  }
+  upstream.on("message", (data, isBinary) => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(data, { binary: isBinary });
+    }
+  });
+  return n;
 }
 
 /** Bidirectional passthrough of Nest protocol v1 text/binary frames. */
@@ -177,11 +264,7 @@ export function pipeViewerSockets(
       upstream.send(data, { binary: isBinary });
     }
   });
-  upstream.on("message", (data, isBinary) => {
-    if (client.readyState === WebSocket.OPEN) {
-      client.send(data, { binary: isBinary });
-    }
-  });
+  bridgeUpstreamViewerMessages(client, upstream);
 
   client.on("close", finish);
   upstream.on("close", finish);

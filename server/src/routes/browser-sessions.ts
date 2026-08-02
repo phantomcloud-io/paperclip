@@ -108,7 +108,20 @@ export function browserSessionRoutes(db: Db) {
   router.get("/browser-sessions/viewer/:relayToken/stream", async (req, res) => {
     assertBoard(req);
     const relayToken = req.params.relayToken as string;
-    const { status, body } = await viewerSvc.viewerStreamHttpProbe(relayToken);
+    const { status, body } = await viewerSvc.viewerStreamHttpProbe(relayToken, "stream");
+    if (status === 426) {
+      res.setHeader("Connection", "Upgrade");
+      res.setHeader("Upgrade", "websocket");
+      res.setHeader("Cache-Control", "no-store");
+    }
+    res.status(status).json(body);
+  });
+
+  /** Steel cast hop (D2) — same custody as stream; mutual exclusion at supervisor. */
+  router.get("/browser-sessions/viewer/:relayToken/cast", async (req, res) => {
+    assertBoard(req);
+    const relayToken = req.params.relayToken as string;
+    const { status, body } = await viewerSvc.viewerStreamHttpProbe(relayToken, "cast");
     if (status === 426) {
       res.setHeader("Connection", "Upgrade");
       res.setHeader("Upgrade", "websocket");
