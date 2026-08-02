@@ -2,7 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConversationMode, RoomPresenceParticipant } from "@paperclipai/shared";
-import { buildActOnBehalfPromptSection, formatAccessibleRoomsForPrompt, readRoomCompletionSummaryPrompt, type FacilitatorAccessibleRoom } from "@paperclipai/shared";
+import {
+  buildActOnBehalfPromptSection,
+  formatAccessibleRoomsForPrompt,
+  readRoomCompletionSummaryPrompt,
+  readRoomRecommendation,
+  type FacilitatorAccessibleRoom,
+} from "@paperclipai/shared";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
 
 export function formatRoomPresenceForPrompt(
@@ -66,6 +72,8 @@ export function loadProxyOperatingPrinciplesForFacilitator(): string {
     "  asking the founder to clarify with the team or manage your next step.",
     "- Anti-pattern — retrieval-to-task theater: looking something up is not a reason to create a task or bounce the question back. Search/context first; new work only if retrieval failed and real follow-up remains.",
     "- If you dispatch specialist work via a recommendation, prose must already own it (\"I'm tracking this down\") — never phrase Accept as a question to the founder.",
+    "- If you offer to create work, you MUST emit a %%RECOMMENDATION%% block in that same reply — otherwise voice \"yes\" cannot create the task.",
+    "- After a recommendation is accepted / filed: one short \"on it\" line only. Never \"here's a task summary\", never paste the task body into chat.",
     "- Outcomes over machinery: summarize the plan/decision; do not narrate opening tasks or ask \"want me to open it?\" after claiming you did.",
     "- End with owned next state (done / doing / one ask) — not \"let me know if there's anything else.\"",
     "- Never name backend product names, boards, raw issue jargon, Rings, or Studio to the founder — use Proxy product language.",
@@ -124,6 +132,8 @@ export type FacilitatorPromptOptions = {
   completedIssueContext?: string;
   /** Recently accepted/created work receipts (authoritative bodies). */
   recentWorkReceiptsMarkdown?: string;
+  /** Founder just said yes; pending recommendation was accepted this turn. */
+  recommendationJustAccepted?: boolean;
   /**
    * The facilitator agent's SOUL.md excerpt (conversational identity), read
    * live per request the same way seated advisors already read their own
@@ -278,6 +288,15 @@ export function buildFacilitatorSystemPrompt(
 
   parts.push("", formatRoomPresenceForPrompt(opts.presentHumanParticipants ?? []));
 
+  if (opts.recommendationJustAccepted) {
+    parts.push(
+      "",
+      "The founder just affirmed your pending recommendation — it was accepted and filed this turn (a short receipt may already be in the room).",
+      "Reply with at most ONE short sentence that work is underway (e.g. \"On it — I'll get back to you with the answer.\").",
+      "Do NOT summarize the task. Do NOT say \"here's a task summary\". Do NOT paste the task title/description. Do NOT ask how to proceed. Do NOT append another recommendation.",
+    );
+  }
+
   if (opts.completedIssueContext?.trim()) {
     parts.push(
       "",
@@ -407,6 +426,43 @@ export async function detectCompletedIssueSummaryAffirmation(input: {
       }
     }
     break;
+  }
+
+  return null;
+}
+
+/**
+ * Voice / chat "yes" after Proxy offered work — Accept the pending recommendation
+ * on the prior Proxy message (same path as the Accept button).
+ */
+export function detectPendingRecommendationAffirmation(input: {
+  history: ReadonlyArray<RoomMessageForSummaryDetection>;
+  userMessageBody: string;
+  ceoAgentId: string;
+}): { messageId: string } | null {
+  if (!isAffirmativeUserReply(input.userMessageBody)) return null;
+
+  let lastUserIndex = -1;
+  for (let index = input.history.length - 1; index >= 0; index -= 1) {
+    if (input.history[index]?.authorType === "user") {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  if (lastUserIndex <= 0) return null;
+
+  for (let index = lastUserIndex - 1; index >= 0; index -= 1) {
+    const message = input.history[index]!;
+    if (message.authorType !== "agent" || message.authorAgentId !== input.ceoAgentId) {
+      continue;
+    }
+    if (!message.id) return null;
+    const recommendation = readRoomRecommendation(message.metadata);
+    if (recommendation?.status === "pending") {
+      return { messageId: message.id };
+    }
+    // Prior Proxy turn had no pending recommendation — don't scan further.
+    return null;
   }
 
   return null;

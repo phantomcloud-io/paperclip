@@ -39,6 +39,7 @@ import {
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
   detectCompletedIssueSummaryAffirmation,
+  detectPendingRecommendationAffirmation,
   stripFacilitatorActionSignals,
   type RoomMessageForFacilitator,
 } from "../services/conference-room-facilitator-stream.js";
@@ -778,16 +779,41 @@ export function conferenceRoomRoutes(
 
     let effectiveSummarizeIssueId = summarizeCompletedIssueId;
     let effectiveCompletionSummaryMessageId = completionSummaryMessageId;
-    if (!effectiveSummarizeIssueId && !retryUserMessageId && !endingBrainstorm) {
+    let recommendationJustAccepted = false;
+    const historyForAffirmation = history.map((message) => ({
+      id: message.id,
+      authorType: message.authorType,
+      authorUserId: message.authorUserId,
+      authorAgentId: message.authorAgentId,
+      body: message.body,
+      metadata: message.metadata as Record<string, unknown> | null,
+    }));
+    if (!retryUserMessageId && !endingBrainstorm) {
+      const pendingRec = detectPendingRecommendationAffirmation({
+        history: historyForAffirmation,
+        userMessageBody: messageBody,
+        ceoAgentId,
+      });
+      if (pendingRec) {
+        try {
+          await service.acceptRoomRecommendation(roomId, pendingRec.messageId, {}, actor);
+          recommendationJustAccepted = true;
+        } catch (error) {
+          logger.warn(
+            { err: error, roomId, messageId: pendingRec.messageId },
+            "conference room verbal recommendation accept failed",
+          );
+        }
+      }
+    }
+    if (
+      !recommendationJustAccepted &&
+      !effectiveSummarizeIssueId &&
+      !retryUserMessageId &&
+      !endingBrainstorm
+    ) {
       const detection = await detectCompletedIssueSummaryAffirmation({
-        history: history.map((message) => ({
-          id: message.id,
-          authorType: message.authorType,
-          authorUserId: message.authorUserId,
-          authorAgentId: message.authorAgentId,
-          body: message.body,
-          metadata: message.metadata as Record<string, unknown> | null,
-        })),
+        history: historyForAffirmation,
         userMessageBody: messageBody,
         ceoAgentId,
         resolveIssueByIdentifier: async (identifier) => {
@@ -1035,6 +1061,7 @@ export function conferenceRoomRoutes(
         respondingToAdvisorHandoff,
         completedIssueContext,
         recentWorkReceiptsMarkdown: recentWorkReceiptsMarkdown || undefined,
+        recommendationJustAccepted,
         instructionExcerpt,
         actOnBehalfEnabled,
         accessibleRooms,

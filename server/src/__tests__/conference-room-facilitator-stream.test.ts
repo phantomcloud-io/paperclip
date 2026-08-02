@@ -4,6 +4,7 @@ import {
   buildFacilitatorSystemPrompt,
   ceoOfferedToSummarizeCompletedWork,
   detectCompletedIssueSummaryAffirmation,
+  detectPendingRecommendationAffirmation,
   formatRoomPresenceForPrompt,
   isAffirmativeUserReply,
 } from "../services/conference-room-facilitator-stream.js";
@@ -219,5 +220,73 @@ describe("conference-room-facilitator-stream", () => {
     });
     expect(prompt).toContain("Never tell humans to run curl");
     expect(prompt).toContain("The human affirmed your offer");
+  });
+
+  it("detects verbal yes against a pending recommendation", () => {
+    const detection = detectPendingRecommendationAffirmation({
+      history: [
+        {
+          id: "ceo-rec",
+          authorType: "agent",
+          authorUserId: null,
+          authorAgentId: "ceo-1",
+          body: "I can look into the CI/CD worker pool decision.",
+          metadata: {
+            recommendation: {
+              title: "Find CI/CD worker pool decision",
+              description: "Locate the chosen vendor",
+              status: "pending",
+            },
+          },
+        },
+        {
+          id: "user-1",
+          authorType: "user",
+          authorUserId: "user-1",
+          authorAgentId: null,
+          body: "yes",
+          metadata: null,
+        },
+      ],
+      userMessageBody: "yes",
+      ceoAgentId: "ceo-1",
+    });
+    expect(detection).toEqual({ messageId: "ceo-rec" });
+  });
+
+  it("does not invent a recommendation accept when none is pending", () => {
+    expect(
+      detectPendingRecommendationAffirmation({
+        history: [
+          {
+            id: "ceo-1",
+            authorType: "agent",
+            authorUserId: null,
+            authorAgentId: "ceo-1",
+            body: "Want me to create a task?",
+            metadata: null,
+          },
+          {
+            id: "user-1",
+            authorType: "user",
+            authorUserId: "user-1",
+            authorAgentId: null,
+            body: "yes",
+            metadata: null,
+          },
+        ],
+        userMessageBody: "yes",
+        ceoAgentId: "ceo-1",
+      }),
+    ).toBeNull();
+  });
+
+  it("instructs a short on-it reply after verbal recommendation accept", () => {
+    const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
+      recommendationJustAccepted: true,
+    });
+    expect(prompt).toContain("it was accepted and filed this turn");
+    expect(prompt).toContain("Do NOT summarize the task");
+    expect(prompt).toContain("here's a task summary");
   });
 });

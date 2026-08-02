@@ -16,8 +16,9 @@ describe("conference-room-work-receipts", () => {
     });
     expect(body).toContain("Hire Your First Engineer");
     expect(body).toContain("PHA-42");
-    expect(body).toContain("Define role");
+    expect(body).not.toContain("Define role");
     expect(body.toLowerCase()).not.toContain("paperclip");
+    expect(body.toLowerCase()).not.toContain("task summary");
   });
 
   it("builds prompt receipts that forbid false incompleteness", () => {

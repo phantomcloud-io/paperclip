@@ -14,19 +14,10 @@ export type WorkReceipt = {
 
 export function formatWorkReceiptRoomBody(receipt: WorkReceipt): string {
   const ref = receipt.issueIdentifier?.trim() || null;
-  const desc = receipt.description.trim();
-  const shortDesc =
-    desc.length > 900 ? `${desc.slice(0, 900).trimEnd()}…` : desc;
-  const lines = [
-    ref
-      ? `Done. I filed **${receipt.title}** (${ref}).`
-      : `Done. I filed **${receipt.title}**.`,
-  ];
-  if (shortDesc && shortDesc !== receipt.title) {
-    lines.push("", shortDesc);
-  }
-  lines.push("", "Ask me anything about this — I have the details.");
-  return lines.join("\n");
+  // Keep founder-facing receipts short — no task-body dump / "task summary".
+  return ref
+    ? `Done. I filed **${receipt.title}** (${ref}). I'll take it from here.`
+    : `Done. I filed **${receipt.title}**. I'll take it from here.`;
 }
 
 export function formatWorkReceiptsForPrompt(receipts: ReadonlyArray<WorkReceipt>): string {
