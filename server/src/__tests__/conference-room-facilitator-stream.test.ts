@@ -55,7 +55,10 @@ describe("conference-room-facilitator-stream", () => {
   it("always injects Proxy operating principles (even without SOUL excerpt)", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy");
     expect(prompt).toContain("Operating contracts (authoritative");
-    expect(prompt).toContain("retrieval → task theater");
+    expect(prompt).toContain("retrieval-to-task theater");
+    expect(prompt).toContain("Retrieval precedes delegation");
+    expect(prompt).toContain("I'll track it down and get back to you");
+    expect(prompt).toContain("create a task to clarify");
     expect(prompt).toContain("False completion destroys trust");
     expect(prompt).toContain("Delegate before you escalate");
     expect(prompt).not.toContain("Paperclip");

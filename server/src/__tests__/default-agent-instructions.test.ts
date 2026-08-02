@@ -24,7 +24,8 @@ describe("loadDefaultAgentInstructionsBundle", () => {
     expect(bundle["SOUL.md"]).toContain("Access Browser");
     expect(bundle["SOUL.md"]).toContain("## Operating contracts");
     expect(bundle["SOUL.md"]).toContain("false completion destroys it");
-    expect(bundle["SOUL.md"]).toContain("retrieval → task theater");
+    expect(bundle["SOUL.md"]).toContain("retrieval-to-task theater");
+    expect(bundle["SOUL.md"]).toContain("I'll track it down and get back to you");
     expect(bundle["AGENTS.md"]).toContain("what did we decide?");
     expect(bundle["AGENTS.md"]).toContain("Founder escalation");
   });
