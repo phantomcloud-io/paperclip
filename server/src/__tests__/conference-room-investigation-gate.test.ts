@@ -29,6 +29,14 @@ describe("conference-room-investigation-gate", () => {
       expect(isInvestigationIntent("yes")).toBe(false);
       expect(isInvestigationIntent("go ahead")).toBe(false);
     });
+
+    it("classifies conversational lead-in recall questions as investigation (LEGACY EXIT)", () => {
+      expect(
+        isInvestigationIntent(
+          "Hey, um, do you know the decision or the option we chose when we were talking about the circle or the CICD agent and the worker pool for Phantom Agent?",
+        ),
+      ).toBe(true);
+    });
   });
 
   describe("stripTaskTheaterProse", () => {
@@ -106,6 +114,23 @@ describe("conference-room-investigation-gate", () => {
 
       expect(result.recommendation).toEqual(recommendation);
       expect(result.assistantText).toBe("I'll route this to engineering.");
+    });
+
+    it("forces investigation gate when responsibility classified knowledge_retrieval", () => {
+      const result = applyInvestigationQuietCompetenceGate({
+        humanText: "Please build the checkout flow this sprint",
+        assistantText:
+          "I'll create a task to follow up. Here's the task I'll be creating for vendor research.",
+        recommendation: {
+          title: "Follow up on vendor decision",
+          description: "Investigate past discussions",
+          assigneeAgentName: "Repository Engineer",
+        },
+        forceInvestigation: true,
+      });
+
+      expect(result.recommendation).toBeNull();
+      expect(result.assistantText).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
     });
 
     it("drops staff_team, organization_change, and knowledge_update on investigation turns", () => {

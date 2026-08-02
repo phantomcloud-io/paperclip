@@ -10,6 +10,7 @@ import {
   isConferenceRoomForceStopAbort,
   type ConferenceRoomStreamFollowUp,
   type SeatedRoomAdvisor,
+  parseRoomResponsibility,
 } from "@paperclipai/shared";
 import type { conferenceRoomService } from "./conference-rooms.js";
 import {
@@ -30,8 +31,13 @@ import {
   applyInvestigationQuietCompetenceGate,
   resolveLatestHumanMessage,
 } from "./conference-room-investigation-gate.js";
+import { resolveTreatAsInvestigation } from "./conference-room-responsibility-policy.js";
 import { applyApprovalExecutionGates } from "./conference-room-approval-gate.js";
 import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
+import {
+  isWorkingContextFresh,
+  readWorkingContext,
+} from "./conference-room-working-context.js";
 import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
@@ -40,6 +46,7 @@ import { tryAcquireConferenceRoomStreamSlot } from "./conference-room-stream-lim
 import { registerConferenceRoomStreamAbort } from "./conference-room-stream-abort.js";
 import { agentInstructionsService } from "./agent-instructions.js";
 import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js";
+import { loadFacilitatorProjectPromptBlocks } from "./project-memory.js";
 import { logger } from "../middleware/logger.js";
 
 type ConferenceRoomService = ReturnType<typeof conferenceRoomService>;
@@ -188,6 +195,11 @@ export async function runFacilitatorHandoffStream(input: {
   let fullResponse = "";
   input.onStart();
 
+  const projectPromptBlocks = await loadFacilitatorProjectPromptBlocks(
+    input.db,
+    room.metadata as Record<string, unknown> | null,
+  );
+
   try {
     await streamBoardChatLlm({
       provider: input.resolvedLlm.provider,
@@ -212,6 +224,8 @@ export async function runFacilitatorHandoffStream(input: {
                 })),
               ),
             ) || undefined,
+          workingContextMarkdown: projectPromptBlocks.workingContextMarkdown,
+          projectMemoryMarkdown: projectPromptBlocks.projectMemoryMarkdown,
         },
       ),
       messages: llmMessages,
@@ -243,11 +257,21 @@ export async function runFacilitatorHandoffStream(input: {
 
   const forceStopped = isConferenceRoomForceStopAbort(abortController.signal);
   const strippedActions = stripFacilitatorActionSignals(fullResponse);
-  const { cleanedBody, recommendation } = parseRoomRecommendation(strippedActions);
+  const { cleanedBody: afterResponsibility, responsibility } =
+    parseRoomResponsibility(strippedActions);
+  const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
+  const latestHumanMessage = resolveLatestHumanMessage(history);
+  const investigationResolution = resolveTreatAsInvestigation({
+    responsibility,
+    humanText: latestHumanMessage?.body ?? "",
+  });
   const investigationGated = applyInvestigationQuietCompetenceGate({
-    humanText: resolveLatestHumanMessage(history)?.body ?? "",
+    humanText: latestHumanMessage?.body ?? "",
     assistantText: cleanedBody,
     recommendation,
+    forceInvestigation:
+      investigationResolution.treatAsInvestigation &&
+      investigationResolution.source === "responsibility",
   });
   const approvalGated = applyApprovalExecutionGates({
     assistantText: investigationGated.assistantText,
@@ -257,7 +281,9 @@ export async function runFacilitatorHandoffStream(input: {
     approvalGated.recommendation,
     conversationMode,
   );
-  const latestHumanMessage = resolveLatestHumanMessage(history);
+  const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
+  const ownedWorkProjectId =
+    isWorkingContextFresh(workingContext) ? workingContext?.projectId : undefined;
   const ownedWorkGated = latestHumanMessage
     ? await applyOwnedWorkInvestigationEnqueue(input.db, {
         companyId: room.companyId,
@@ -268,6 +294,8 @@ export async function runFacilitatorHandoffStream(input: {
         knowledgeChunkCount: knowledgeResult?.chunks.length ?? 0,
         assistantText: approvalGated.assistantText,
         recommendation: filteredRecommendation,
+        projectId: ownedWorkProjectId,
+        treatAsInvestigation: investigationResolution.treatAsInvestigation,
       })
     : {
         assistantText: approvalGated.assistantText,

@@ -153,6 +153,8 @@ export type FacilitatorPromptOptions = {
   recommendationJustAccepted?: boolean;
   /** Working Context — current project focus after structure Accept (authoritative). */
   workingContextMarkdown?: string;
+  /** Structured project memory for the focused project (authoritative). */
+  projectMemoryMarkdown?: string;
   /**
    * The facilitator agent's SOUL.md excerpt (conversational identity), read
    * live per request the same way seated advisors already read their own
@@ -335,6 +337,10 @@ export function buildFacilitatorSystemPrompt(
     parts.push("", opts.workingContextMarkdown.trim());
   }
 
+  if (opts.projectMemoryMarkdown?.trim()) {
+    parts.push("", opts.projectMemoryMarkdown.trim());
+  }
+
   if (opts.completedIssueContext?.trim()) {
     parts.push(
       "",
@@ -375,6 +381,20 @@ export function buildFacilitatorSystemPrompt(
       parts.push("", formatAccessibleRoomsForPrompt(opts.accessibleRooms));
     }
   }
+
+  parts.push(
+    "",
+    "Structured responsibility (required on every reply — stripped before humans see it):",
+    "Append exactly one responsibility block after your visible reply (and after any recommendation block):",
+    "%%RESPONSIBILITY%%",
+    '{"kind":"knowledge_retrieval"|"produce_work"|"organization_judgment"|"capability_gap"|"general","owner":"proxy","needsApproval":false,"backgroundAllowed":true}',
+    "%%/RESPONSIBILITY%%",
+    "- knowledge_retrieval: recall, decide, status, \"do you know\", \"what did we choose\" — backgroundAllowed true, needsApproval false — NEVER emit a create-task recommendation.",
+    "- produce_work: build, hire, write, ship — executable output requests.",
+    "- organization_judgment: new project home — pair with organization_change recommendation when appropriate.",
+    "- capability_gap: missing connector or integration the founder needs.",
+    "- general: everything else.",
+  );
 
   return parts.join("\n");
 }

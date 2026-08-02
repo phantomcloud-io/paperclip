@@ -35,6 +35,7 @@ import {
   isConferenceRoomForceStopAbort,
   advisorMentionsAfterFacilitatorFirst,
   resolveAgentReplyFollowUp,
+  parseRoomResponsibility,
   MAX_CONCURRENT_ADVISOR_STREAMS_PER_ROOM,
   type RoomPresenceParticipant,
   type DeploymentMode,
@@ -64,7 +65,12 @@ import { registerConferenceRoomStreamAbort } from "../services/conference-room-s
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
+import { resolveTreatAsInvestigation } from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
+import {
+  isWorkingContextFresh,
+  readWorkingContext,
+} from "../services/conference-room-working-context.js";
 import {
   applyApprovalExecutionGates,
   detectPriorTaskOfferWithoutPendingRec,
@@ -73,11 +79,7 @@ import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
 } from "../services/conference-room-work-receipts.js";
-import {
-  formatWorkingContextForPrompt,
-  isWorkingContextFresh,
-  readWorkingContext,
-} from "../services/conference-room-working-context.js";
+import { loadFacilitatorProjectPromptBlocks } from "../services/project-memory.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import {
   streamViaPhantom,
@@ -961,11 +963,21 @@ export function conferenceRoomRoutes(
         },
         onSynthesisChunk: writeChunk,
       });
-      const { cleanedBody, recommendation } = parseRoomRecommendation(processed.cleanedResponse);
+      const { cleanedBody: afterResponsibility, responsibility } = parseRoomResponsibility(
+        processed.cleanedResponse,
+      );
+      const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
+      const investigationResolution = resolveTreatAsInvestigation({
+        responsibility,
+        humanText: messageBody,
+      });
       const investigationGated = applyInvestigationQuietCompetenceGate({
         humanText: messageBody,
         assistantText: cleanedBody,
         recommendation,
+        forceInvestigation:
+          investigationResolution.treatAsInvestigation &&
+          investigationResolution.source === "responsibility",
       });
       const userAffirmedWithoutPendingRec =
         !recommendationJustAccepted &&
@@ -985,6 +997,9 @@ export function conferenceRoomRoutes(
         conversationMode,
       );
       const knowledgeChunkCount = knowledgeResult?.chunks.length ?? 0;
+      const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
+      const ownedWorkProjectId =
+        isWorkingContextFresh(workingContext) ? workingContext?.projectId : undefined;
       const ownedWorkGated = await applyOwnedWorkInvestigationEnqueue(db, {
         companyId: room.companyId,
         roomId,
@@ -994,6 +1009,8 @@ export function conferenceRoomRoutes(
         knowledgeChunkCount,
         assistantText: approvalGated.assistantText,
         recommendation: filteredRecommendation,
+        projectId: ownedWorkProjectId,
+        treatAsInvestigation: investigationResolution.treatAsInvestigation,
       });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
@@ -1114,18 +1131,13 @@ export function conferenceRoomRoutes(
     );
 
     let workingContextMarkdown: string | undefined;
-    const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
-    if (isWorkingContextFresh(workingContext) && workingContext?.projectId) {
-      const focusedProject = await db
-        .select({ name: projectsTable.name })
-        .from(projectsTable)
-        .where(eq(projectsTable.id, workingContext.projectId))
-        .then((rows) => rows[0] ?? null);
-      workingContextMarkdown = formatWorkingContextForPrompt({
-        projectId: workingContext.projectId,
-        projectName: focusedProject?.name ?? null,
-      });
-    }
+    let projectMemoryMarkdown: string | undefined;
+    const projectPromptBlocks = await loadFacilitatorProjectPromptBlocks(
+      db,
+      room.metadata as Record<string, unknown> | null,
+    );
+    workingContextMarkdown = projectPromptBlocks.workingContextMarkdown;
+    projectMemoryMarkdown = projectPromptBlocks.projectMemoryMarkdown;
 
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
@@ -1142,6 +1154,7 @@ export function conferenceRoomRoutes(
         completedIssueContext,
         recentWorkReceiptsMarkdown: recentWorkReceiptsMarkdown || undefined,
         workingContextMarkdown,
+        projectMemoryMarkdown,
         recommendationJustAccepted,
         instructionExcerpt,
         actOnBehalfEnabled,

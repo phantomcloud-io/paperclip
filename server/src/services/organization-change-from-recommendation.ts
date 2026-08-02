@@ -9,6 +9,7 @@ import type { RoomRecommendationPayload } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { projectService } from "./projects.js";
+import { buildInitialProjectMemory } from "./project-memory.js";
 
 export type CreateProjectFromOrganizationRecommendationResult = {
   projectId: string;
@@ -74,11 +75,22 @@ export async function createProjectFromOrganizationRecommendation(
     description: input.recommendation.description,
     sourceMessageId: input.sourceMessageId,
   });
+  const purpose =
+    [input.recommendation.reason?.trim(), input.recommendation.benefit?.trim()]
+      .filter(Boolean)
+      .join(" — ") ||
+    input.recommendation.description?.trim() ||
+    null;
+  const memory = buildInitialProjectMemory({
+    purpose,
+    sourceMessageId: input.sourceMessageId,
+  });
 
   const created = await projectsSvc.create(input.companyId, {
     name: projectName,
     description,
     status: "active",
+    memory,
   });
 
   await logActivity(db, {

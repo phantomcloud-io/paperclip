@@ -53,6 +53,16 @@ describe("conference-room-facilitator-stream", () => {
     );
   });
 
+  it("requires a structured responsibility block on every reply", () => {
+    const prompt = buildFacilitatorSystemPrompt("Proxy");
+    expect(prompt).toContain("%%RESPONSIBILITY%%");
+    expect(prompt).toContain("knowledge_retrieval");
+    expect(prompt).toContain("produce_work");
+    expect(prompt).toContain("organization_judgment");
+    expect(prompt).toContain("capability_gap");
+    expect(prompt).toContain("NEVER emit a create-task recommendation");
+  });
+
   it("always injects Proxy operating principles (even without SOUL excerpt)", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy");
     expect(prompt).toContain("Operating contracts (authoritative");

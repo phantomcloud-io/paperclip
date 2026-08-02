@@ -52,6 +52,37 @@ describe("conference-room-recommendations", () => {
     });
   });
 
+  it("hides an incomplete responsibility block while streaming", () => {
+    const partial = [
+      "I'll track that down.",
+      "",
+      "%%RESPONSIBILITY%%",
+      '{"kind":"knowledge_retrieval","owner":"proxy"',
+    ].join("\n");
+
+    expect(splitStreamingFacilitatorContent(partial)).toEqual({
+      displayBody: "I'll track that down.",
+      streamingRecommendation: null,
+      recommendationLoading: false,
+    });
+  });
+
+  it("strips a complete responsibility block while streaming", () => {
+    const complete = [
+      "Checking our records.",
+      "",
+      "%%RESPONSIBILITY%%",
+      '{"kind":"knowledge_retrieval","owner":"proxy","needsApproval":false,"backgroundAllowed":true}',
+      "%%/RESPONSIBILITY%%",
+    ].join("\n");
+
+    expect(splitStreamingFacilitatorContent(complete)).toEqual({
+      displayBody: "Checking our records.",
+      streamingRecommendation: null,
+      recommendationLoading: false,
+    });
+  });
+
   it("parses existingIssueIdentifier for wake-existing recommendations", () => {
     const raw = [
       "%%RECOMMENDATION%%",

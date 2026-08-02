@@ -1,5 +1,6 @@
 import { pgTable, uuid, text, timestamp, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { companies } from "./companies.js";
+import { projects } from "./projects.js";
 import { rooms, roomMessages } from "./rooms.js";
 
 /** Durable async investigation follow-up for conference-room knowledge misses. */
@@ -13,6 +14,7 @@ export const ownedWorkJobs = pgTable(
     roomId: uuid("room_id")
       .notNull()
       .references(() => rooms.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
     subtype: text("subtype").notNull().default("investigation"),
     status: text("status").notNull().default("pending"),
     triggerMessageId: uuid("trigger_message_id")

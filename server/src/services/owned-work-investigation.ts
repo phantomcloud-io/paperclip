@@ -10,9 +10,14 @@ import type { CompanyKnowledgeChunk, RoomRecommendationPayload } from "@papercli
 import { isInvestigationIntent } from "./conference-room-investigation-gate.js";
 import {
   hashKnowledgeQuery,
-  retrieveFacilitatorKnowledge,
   truncateKnowledgeExcerpt,
 } from "./conference-room-knowledge-context.js";
+import {
+  retrieveInvestigationEvidence,
+  truncateRoomMessageExcerpt,
+  type InvestigationEvidence,
+} from "./investigation-retrieval.js";
+import { formatProjectMemoryForFounder } from "./project-memory.js";
 import { logActivity } from "./activity-log.js";
 import { logger } from "../middleware/logger.js";
 
@@ -20,11 +25,12 @@ export const INVESTIGATION_ENQUEUE_SYNC_STRING =
   "I don't have a definitive answer yet. I'll look into it and get back to you once I do.";
 
 export const INVESTIGATION_ANSWER_MISS_BODY =
-  "I looked through our documentation and couldn't find a recorded answer for that yet.";
+  "I looked through our documentation, related work, and prior conversation and couldn't find a recorded answer for that yet.";
 
 const DEFAULT_OWNED_WORK_RETRIEVAL_LIMIT = 15;
 const DEFAULT_CLAIM_LIMIT = 20;
 const DEFAULT_ANSWER_SNIPPET_CHARS = 120;
+const DEFAULT_WIKI_EXCERPT_CHARS = 220;
 
 export function normalizeInvestigationComparableText(text: string): string {
   return text.trim().replace(/\s+/g, " ").toLowerCase();
@@ -41,8 +47,13 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
   knowledgeChunkCount: number;
   assistantText: string;
   hasRecommendation: boolean;
+  /** When true, skip legacy isInvestigationIntent — responsibility block already classified the turn. */
+  treatAsInvestigation?: boolean;
 }): boolean {
-  if (!isInvestigationIntent(input.humanText)) return false;
+  const isInvestigation =
+    input.treatAsInvestigation === true ||
+    (input.treatAsInvestigation !== false && isInvestigationIntent(input.humanText));
+  if (!isInvestigation) return false;
   if (input.hasRecommendation) return false;
   if (input.knowledgeChunkCount === 0) return true;
   return assistantMatchesOwnershipEnqueueSignal(input.assistantText);
@@ -57,12 +68,12 @@ export function buildInvestigationAnswerSnippet(
   return `${normalized.slice(0, maxChars - 1)}…`;
 }
 
-export function buildInvestigationAnswerFromChunks(
+function formatDocumentationSection(
   chunks: ReadonlyArray<CompanyKnowledgeChunk>,
   opts: { maxChunks?: number; maxExcerptChars?: number } = {},
-): { answerBody: string; answerSnippet: string } {
+): string {
   const maxChunks = opts.maxChunks ?? 5;
-  const maxExcerptChars = opts.maxExcerptChars ?? 220;
+  const maxExcerptChars = opts.maxExcerptChars ?? DEFAULT_WIKI_EXCERPT_CHARS;
   const top = chunks.slice(0, maxChunks);
   const lines = ["Here's what I found in our documentation:"];
 
@@ -72,23 +83,98 @@ export function buildInvestigationAnswerFromChunks(
     lines.push(`- **${heading}** (\`${chunk.path}\`): ${excerpt}`);
   }
 
-  const answerBody = lines.join("\n");
+  return lines.join("\n");
+}
+
+export function buildInvestigationAnswerFromChunks(
+  chunks: ReadonlyArray<CompanyKnowledgeChunk>,
+  opts: { maxChunks?: number; maxExcerptChars?: number } = {},
+): { answerBody: string; answerSnippet: string } {
+  const answerBody = formatDocumentationSection(chunks, opts);
   return {
     answerBody,
     answerSnippet: buildInvestigationAnswerSnippet(answerBody),
   };
 }
 
-export function synthesizeOwnedWorkInvestigationAnswer(
-  chunks: ReadonlyArray<CompanyKnowledgeChunk>,
+function buildRelatedWorkSection(relatedWork: InvestigationEvidence["relatedWork"]): string | null {
+  if (relatedWork.length === 0) return null;
+  const lines = ["Related work:"];
+  for (const item of relatedWork) {
+    lines.push(`- **${item.identifier}** ${item.title}: ${item.snippet}`);
+  }
+  return lines.join("\n");
+}
+
+function buildPriorConversationSection(
+  roomMessages: InvestigationEvidence["roomMessages"],
+): string | null {
+  if (roomMessages.length === 0) return null;
+  const lines = ["From our earlier conversation:"];
+  for (const message of roomMessages) {
+    lines.push(`- ${truncateRoomMessageExcerpt(message.body)}`);
+  }
+  return lines.join("\n");
+}
+
+function buildProjectMemorySection(evidence: InvestigationEvidence): string | null {
+  if (!evidence.projectMemory) return null;
+  return formatProjectMemoryForFounder(evidence.projectMemory, evidence.projectName ?? undefined);
+}
+
+function pickInvestigationSnippetSource(sections: string[]): string {
+  for (const section of sections) {
+    const lines = section.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (lines.length <= 1) continue;
+    const firstItem = lines.slice(1).find((line) => line.replace(/^[-*]\s*/, "").trim().length > 0);
+    if (firstItem) {
+      return firstItem.replace(/^[-*]\s*/, "").replace(/\*\*/g, "").trim();
+    }
+  }
+  return sections[0]?.replace(/\*\*/g, "").trim() ?? INVESTIGATION_ANSWER_MISS_BODY;
+}
+
+export function buildInvestigationAnswerFromEvidence(
+  evidence: InvestigationEvidence,
 ): { answerBody: string; answerSnippet: string } {
-  if (chunks.length === 0) {
+  const sections: string[] = [];
+
+  if (evidence.wikiChunks.length > 0) {
+    sections.push(formatDocumentationSection(evidence.wikiChunks));
+  }
+
+  const relatedWorkSection = buildRelatedWorkSection(evidence.relatedWork);
+  if (relatedWorkSection) sections.push(relatedWorkSection);
+
+  const priorConversationSection = buildPriorConversationSection(evidence.roomMessages);
+  if (priorConversationSection) sections.push(priorConversationSection);
+
+  const projectMemorySection = buildProjectMemorySection(evidence);
+  if (projectMemorySection) sections.push(projectMemorySection);
+
+  if (sections.length === 0) {
     return {
       answerBody: INVESTIGATION_ANSWER_MISS_BODY,
       answerSnippet: buildInvestigationAnswerSnippet(INVESTIGATION_ANSWER_MISS_BODY),
     };
   }
-  return buildInvestigationAnswerFromChunks(chunks);
+
+  const answerBody = sections.join("\n\n");
+  const snippetSource = pickInvestigationSnippetSource(sections);
+  return {
+    answerBody,
+    answerSnippet: buildInvestigationAnswerSnippet(snippetSource),
+  };
+}
+
+export function synthesizeOwnedWorkInvestigationAnswer(
+  chunks: ReadonlyArray<CompanyKnowledgeChunk>,
+): { answerBody: string; answerSnippet: string } {
+  return buildInvestigationAnswerFromEvidence({
+    wikiChunks: chunks,
+    relatedWork: [],
+    roomMessages: [],
+  });
 }
 
 export type OwnedWorkJobProcessResult = {
@@ -113,6 +199,8 @@ export async function applyOwnedWorkInvestigationEnqueue(
     knowledgeChunkCount: number;
     assistantText: string;
     recommendation: RoomRecommendationPayload | null;
+    projectId?: string | null;
+    treatAsInvestigation?: boolean;
   },
 ): Promise<{
   assistantText: string;
@@ -123,6 +211,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
     knowledgeChunkCount: input.knowledgeChunkCount,
     assistantText: input.assistantText,
     hasRecommendation: input.recommendation != null,
+    treatAsInvestigation: input.treatAsInvestigation,
   });
 
   if (!shouldEnqueue) {
@@ -139,6 +228,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
       triggerMessageId: input.triggerMessageId,
       query: input.humanText,
       userId: input.userId,
+      projectId: input.projectId,
     });
   } catch (err) {
     logger.warn(
@@ -161,6 +251,7 @@ export async function enqueueOwnedWorkInvestigation(
     triggerMessageId: string;
     query: string;
     userId?: string | null;
+    projectId?: string | null;
     subtype?: string;
   },
 ): Promise<string | null> {
@@ -176,6 +267,7 @@ export async function enqueueOwnedWorkInvestigation(
       query,
       queryHash: hashKnowledgeQuery(query),
       userId: input.userId?.trim() || null,
+      projectId: input.projectId?.trim() || null,
       subtype: input.subtype?.trim() || "investigation",
       status: "pending",
     })
@@ -235,11 +327,14 @@ export async function claimAndProcessPendingOwnedWork(
     const job = claimedRows[0]!;
 
     try {
-      const knowledge = await retrieveFacilitatorKnowledge(db, job.companyId, job.query, {
-        limit: retrievalLimit,
+      const evidence = await retrieveInvestigationEvidence(db, {
+        companyId: job.companyId,
+        query: job.query,
+        roomId: job.roomId,
+        projectId: job.projectId,
+        retrievalLimit,
       });
-      const chunks = knowledge?.chunks ?? [];
-      const { answerBody, answerSnippet } = synthesizeOwnedWorkInvestigationAnswer(chunks);
+      const { answerBody, answerSnippet } = buildInvestigationAnswerFromEvidence(evidence);
 
       await db
         .update(ownedWorkJobs)

@@ -62,6 +62,34 @@ const THEATER_SENTENCE_RES: RegExp[] = [
 const VAGUE_UPDATE_WITH_TASK_THEATER_RE =
   /\bi'?ll keep you updated\b[\s\S]{0,80}\btask\b/i;
 
+// LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
+const LEGACY_LEAD_IN_RE = /^(?:hey|hi|hello|um+|uh+|so|okay|ok|well)[,.\s]+/i;
+
+// LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
+const LEGACY_INVESTIGATION_MID_STRING_RES: RegExp[] = [
+  /\bdo you know\b/i,
+  /\bcan you remember\b/i,
+  /\brefresh my memory\b/i,
+  /\bwhere did we land\b/i,
+  /\bwhat(?:'s| is) the (?:decision|option)\b/i,
+  /\bdidn't we (?:talk|decide|pick)\b/i,
+  /\bi (?:forget|can't remember)\b/i,
+];
+
+function stripLegacyLeadIn(text: string): string {
+  let result = text.trim();
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
+  while (LEGACY_LEAD_IN_RE.test(result)) {
+    result = result.replace(LEGACY_LEAD_IN_RE, "").trim();
+  }
+  return result;
+}
+
+function matchesLegacyInvestigationMidString(text: string): boolean {
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
+  return LEGACY_INVESTIGATION_MID_STRING_RES.some((re) => re.test(text));
+}
+
 function isTheaterSentence(sentence: string): boolean {
   const trimmed = sentence.trim();
   if (!trimmed) return true;
@@ -96,7 +124,8 @@ function isWeakInvestigationReply(text: string): boolean {
  * Conservative — produce verbs and explicit work requests win.
  */
 export function isInvestigationIntent(humanText: string): boolean {
-  const text = humanText.trim();
+  const original = humanText.trim();
+  let text = stripLegacyLeadIn(original);
   if (!text || text.length > 600) return false;
   if (isAffirmativeUserReply(text)) return false;
 
@@ -104,6 +133,11 @@ export function isInvestigationIntent(humanText: string): boolean {
   if (PRODUCE_VERB_RE.test(text) && !/\?/.test(text)) return false;
 
   if (STRONG_INVESTIGATION_RES.some((re) => re.test(text))) return true;
+
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
+  if (matchesLegacyInvestigationMidString(original) || matchesLegacyInvestigationMidString(text)) {
+    return true;
+  }
 
   if (/\?/.test(text) && QUESTION_START_RE.test(text)) {
     if (PRODUCE_VERB_RE.test(text)) {
@@ -150,11 +184,13 @@ export function applyInvestigationQuietCompetenceGate(input: {
   humanText: string;
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
+  /** When true, skip legacy isInvestigationIntent — responsibility block already classified the turn. */
+  forceInvestigation?: boolean;
 }): {
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
 } {
-  if (!isInvestigationIntent(input.humanText)) {
+  if (!input.forceInvestigation && !isInvestigationIntent(input.humanText)) {
     return {
       assistantText: input.assistantText,
       recommendation: input.recommendation,

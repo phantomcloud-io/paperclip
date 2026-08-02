@@ -1,3 +1,8 @@
+import {
+  parseRoomResponsibility,
+  RESPONSIBILITY_OPEN_RE,
+} from "./conference-room-responsibility.js";
+
 export type RoomRecommendationKind =
   | "task"
   | "knowledge_update"
@@ -261,6 +266,20 @@ export function parseRoomRecommendation(response: string): {
   }
 }
 
+function stripStreamingResponsibilityBlock(withoutActions: string): string {
+  const parsed = parseRoomResponsibility(withoutActions);
+  if (parsed.responsibility) {
+    return parsed.cleanedBody;
+  }
+
+  const openIndex = withoutActions.search(RESPONSIBILITY_OPEN_RE);
+  if (openIndex >= 0) {
+    return withoutActions.slice(0, openIndex).trim();
+  }
+
+  return withoutActions.trim();
+}
+
 /** Hide structured facilitator blocks while SSE chunks are still streaming. */
 export function splitStreamingFacilitatorContent(raw: string): {
   displayBody: string;
@@ -268,7 +287,8 @@ export function splitStreamingFacilitatorContent(raw: string): {
   recommendationLoading: boolean;
 } {
   const withoutActions = raw.replace(FACILITATOR_ACTION_SIGNAL_RE, "");
-  const complete = parseRoomRecommendation(withoutActions);
+  const withoutResponsibility = stripStreamingResponsibilityBlock(withoutActions);
+  const complete = parseRoomRecommendation(withoutResponsibility);
   if (complete.recommendation) {
     return {
       displayBody: complete.cleanedBody,
@@ -277,17 +297,17 @@ export function splitStreamingFacilitatorContent(raw: string): {
     };
   }
 
-  const openIndex = withoutActions.search(RECOMMENDATION_OPEN_RE);
+  const openIndex = withoutResponsibility.search(RECOMMENDATION_OPEN_RE);
   if (openIndex >= 0) {
     return {
-      displayBody: withoutActions.slice(0, openIndex).trim(),
+      displayBody: withoutResponsibility.slice(0, openIndex).trim(),
       streamingRecommendation: null,
       recommendationLoading: true,
     };
   }
 
   return {
-    displayBody: withoutActions.trim(),
+    displayBody: withoutResponsibility.trim(),
     streamingRecommendation: null,
     recommendationLoading: false,
   };

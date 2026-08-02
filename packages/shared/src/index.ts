@@ -1247,6 +1247,14 @@ export {
 } from "./conference-room-recommendations.js";
 
 export {
+  isKnowledgeRetrievalResponsibility,
+  parseRoomResponsibility,
+  RESPONSIBILITY_OPEN_RE,
+  type ResponsibilityKind,
+  type RoomResponsibility,
+} from "./conference-room-responsibility.js";
+
+export {
   CONVERSATION_MODES,
   V1_CONVERSATION_MODES,
   END_BRAINSTORM_USER_MESSAGE,

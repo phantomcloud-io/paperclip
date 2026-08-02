@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { CompanyKnowledgeChunk } from "@paperclipai/shared";
+import { escapeLikePattern } from "../services/investigation-retrieval.js";
 import {
   INVESTIGATION_ANSWER_MISS_BODY,
   INVESTIGATION_ENQUEUE_SYNC_STRING,
   assistantMatchesOwnershipEnqueueSignal,
   buildInvestigationAnswerFromChunks,
+  buildInvestigationAnswerFromEvidence,
   buildInvestigationAnswerSnippet,
   normalizeInvestigationComparableText,
   shouldEnqueueOwnedWorkInvestigation,
@@ -79,6 +81,18 @@ describe("owned-work-investigation", () => {
         }),
       ).toBe(false);
     });
+
+    it("enqueues when treatAsInvestigation bypasses legacy produce classification", () => {
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: "Please build the checkout flow this sprint",
+          knowledgeChunkCount: 0,
+          assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+          hasRecommendation: false,
+          treatAsInvestigation: true,
+        }),
+      ).toBe(true);
+    });
   });
 
   describe("assistantMatchesOwnershipEnqueueSignal", () => {
@@ -118,7 +132,74 @@ describe("owned-work-investigation", () => {
       expect(answerSnippet).toBe(buildInvestigationAnswerSnippet(answerBody));
     });
 
-    it("returns honest miss copy when no chunks are available", () => {
+    it("returns honest miss copy when no evidence is available", () => {
+      const { answerBody, answerSnippet } = buildInvestigationAnswerFromEvidence({
+        wikiChunks: [],
+        relatedWork: [],
+        roomMessages: [],
+      });
+      expect(answerBody).toBe(INVESTIGATION_ANSWER_MISS_BODY);
+      expect(answerBody).toContain("related work");
+      expect(answerBody).toContain("prior conversation");
+      expect(answerSnippet).toBe(buildInvestigationAnswerSnippet(INVESTIGATION_ANSWER_MISS_BODY));
+    });
+
+    it("synthesizes related work when wiki is empty", () => {
+      const { answerBody, answerSnippet } = buildInvestigationAnswerFromEvidence({
+        wikiChunks: [],
+        relatedWork: [
+          {
+            identifier: "PROX-42",
+            title: "Vendor migration plan",
+            snippet: "Track the hosted migration rollout and cutover checklist.",
+          },
+        ],
+        roomMessages: [],
+      });
+
+      expect(answerBody).toContain("Related work:");
+      expect(answerBody).toContain("PROX-42");
+      expect(answerBody).toContain("Vendor migration plan");
+      expect(answerBody).not.toContain("documentation:");
+      expect(answerSnippet).toContain("PROX-42");
+      expect(answerSnippet.length).toBeLessThanOrEqual(120);
+    });
+
+    it("combines documentation, related work, conversation, and project memory", () => {
+      const { answerBody, answerSnippet } = buildInvestigationAnswerFromEvidence({
+        wikiChunks: [makeChunk()],
+        relatedWork: [
+          {
+            identifier: "PROX-7",
+            title: "Hosting decision follow-up",
+            snippet: "Confirm Acme Cloud contract terms.",
+          },
+        ],
+        roomMessages: [
+          {
+            id: "msg-1",
+            body: "We should stick with Acme Cloud unless latency becomes a problem.",
+            createdAt: new Date("2026-03-01T12:00:00Z"),
+            authorType: "user",
+          },
+        ],
+        projectMemory: {
+          purpose: "Launch the hosted product",
+          goals: ["Ship checkout", "Keep infra costs predictable"],
+        },
+        projectName: "Hosted launch",
+      });
+
+      expect(answerBody).toContain("Here's what I found in our documentation:");
+      expect(answerBody).toContain("Related work:");
+      expect(answerBody).toContain("From our earlier conversation:");
+      expect(answerBody).toContain("For this project (Hosted launch):");
+      expect(answerBody).toContain("Launch the hosted product");
+      expect(answerSnippet.length).toBeLessThanOrEqual(120);
+      expect(answerSnippet).toContain("Acme Cloud");
+    });
+
+    it("returns honest miss copy when no chunks are available via legacy helper", () => {
       const { answerBody, answerSnippet } = synthesizeOwnedWorkInvestigationAnswer([]);
       expect(answerBody).toBe(INVESTIGATION_ANSWER_MISS_BODY);
       expect(answerSnippet).toBe(buildInvestigationAnswerSnippet(INVESTIGATION_ANSWER_MISS_BODY));
@@ -130,5 +211,13 @@ describe("owned-work-investigation", () => {
       expect(snippet.length).toBeLessThanOrEqual(120);
       expect(snippet.endsWith("…")).toBe(true);
     });
+  });
+});
+
+describe("investigation-retrieval helpers", () => {
+  it("escapes LIKE metacharacters", () => {
+    expect(escapeLikePattern("100% done")).toBe("100\\% done");
+    expect(escapeLikePattern("a_b")).toBe("a\\_b");
+    expect(escapeLikePattern("path\\to")).toBe("path\\\\to");
   });
 });
