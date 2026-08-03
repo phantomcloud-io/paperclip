@@ -6,6 +6,25 @@ import { INVESTIGATION_ENQUEUE_SYNC_STRING } from "./owned-work-investigation.js
 /** Short ownership line when theater stripping leaves nothing useful. */
 export const INVESTIGATION_OWNERSHIP_FALLBACK = INVESTIGATION_ENQUEUE_SYNC_STRING;
 
+/** Normalize spaced English negations/contractions so legacy detectors match both forms. */
+export function normalizeInvestigationEnglishContractions(text: string): string {
+  return text
+    .replace(/\bdo not\b/gi, "don't")
+    .replace(/\bdoes not\b/gi, "doesn't")
+    .replace(/\bdid not\b/gi, "didn't")
+    .replace(/\bcannot\b/gi, "can't")
+    .replace(/\bcan not\b/gi, "can't")
+    .replace(/\bcould not\b/gi, "couldn't")
+    .replace(/\bwill not\b/gi, "won't")
+    .replace(/\bis not\b/gi, "isn't")
+    .replace(/\bare not\b/gi, "aren't")
+    .replace(/\bwas not\b/gi, "wasn't")
+    .replace(/\bwere not\b/gi, "weren't")
+    .replace(/\bhave not\b/gi, "haven't")
+    .replace(/\bhas not\b/gi, "hasn't")
+    .replace(/\bhad not\b/gi, "hadn't");
+}
+
 const PRODUCE_VERB_RE =
   /\b(?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch|code|scaffold|design|refactor)\b/i;
 
@@ -133,15 +152,36 @@ function matchesLegacyInvestigationMidString(text: string): boolean {
 }
 
 function isTheaterSentence(sentence: string): boolean {
-  const trimmed = sentence.trim();
+  const trimmed = normalizeInvestigationEnglishContractions(sentence.trim());
   if (!trimmed) return true;
   if (THEATER_SENTENCE_RES.some((re) => re.test(trimmed))) return true;
   if (VAGUE_UPDATE_WITH_TASK_THEATER_RE.test(trimmed)) return true;
+  // Keep honest ownership / miss lines — not theater.
+  if (
+    /\b(?:track it down|definitive answer|could(?:n't| not) find|recorded (?:answer|decision)|get back to you|notify you when)\b/i.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\bi (?:currently )?don't have\b/i.test(trimmed)) return true;
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\bi (?:currently )?don't know\b/i.test(trimmed)) return true;
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (
+    /\bi (?:currently )?(?:can't|cannot|couldn't|could not) find\b/i.test(trimmed) &&
+    !/\brecorded (?:answer|decision)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\b(?:not available|unable to (?:locate|find))\b/i.test(trimmed)) return true;
   return false;
 }
 
 export function isWeakInvestigationReply(text: string): boolean {
-  const trimmed = text.trim();
+  const trimmed = normalizeInvestigationEnglishContractions(text.trim());
   if (!trimmed) return true;
   if (trimmed.length < 12) return true;
   // Keep honest ownership / miss lines even when short.
@@ -169,8 +209,21 @@ export function isWeakInvestigationReply(text: string): boolean {
   ) {
     return true;
   }
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\bi (?:currently )?don't have\b/i.test(trimmed)) return true;
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\bi (?:currently )?don't know\b/i.test(trimmed)) return true;
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
   if (
-    /\bi don't have (?:the )?(?:specific )?details\b/i.test(trimmed) &&
+    /\bi (?:can't|couldn't) find\b/i.test(trimmed) &&
+    !/\brecorded (?:answer|decision)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\b(?:not available|unable to (?:locate|find))\b/i.test(trimmed)) return true;
+  if (
+    /\bi (?:currently )?don't have (?:the )?(?:specific )?details\b/i.test(trimmed) &&
     !/\b(?:look|track|get back|notify|investigate|find)\b/i.test(trimmed)
   ) {
     return true;

@@ -3,9 +3,15 @@ import {
   INVESTIGATION_OWNERSHIP_FALLBACK,
   applyInvestigationQuietCompetenceGate,
   isInvestigationIntent,
+  isWeakInvestigationReply,
   resolveLatestHumanMessageBody,
   stripTaskTheaterProse,
 } from "../services/conference-room-investigation-gate.js";
+
+const DOGFOOD_HUMAN =
+  "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
+const DOGFOOD_ASSISTANT_SOFT_REFUSE =
+  "I currently do not have the details on that specific option chosen for the CICD agents and migration for the worker pool and scaling policy for the Phantom Agent.";
 
 describe("conference-room-investigation-gate", () => {
   describe("isInvestigationIntent", () => {
@@ -140,9 +146,33 @@ describe("conference-room-investigation-gate", () => {
         ),
       ).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
     });
+
+    it("detects exact dogfood do-not-have soft refusal (LEGACY EXIT)", () => {
+      expect(isWeakInvestigationReply(DOGFOOD_ASSISTANT_SOFT_REFUSE)).toBe(true);
+      expect(stripTaskTheaterProse(DOGFOOD_ASSISTANT_SOFT_REFUSE)).toBe(
+        INVESTIGATION_OWNERSHIP_FALLBACK,
+      );
+    });
+  });
+
+  describe("isWeakInvestigationReply", () => {
+    it("flags exact dogfood do-not-have soft refusal (LEGACY EXIT)", () => {
+      expect(isWeakInvestigationReply(DOGFOOD_ASSISTANT_SOFT_REFUSE)).toBe(true);
+    });
   });
 
   describe("applyInvestigationQuietCompetenceGate", () => {
+    it("replaces exact dogfood soft refusal with ownership fallback", () => {
+      const result = applyInvestigationQuietCompetenceGate({
+        humanText: DOGFOOD_HUMAN,
+        assistantText: DOGFOOD_ASSISTANT_SOFT_REFUSE,
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
+      expect(result.recommendation).toBeNull();
+    });
+
     it("drops task recommendations for investigation questions", () => {
       const result = applyInvestigationQuietCompetenceGate({
         humanText: "What did we decide about the vendor?",

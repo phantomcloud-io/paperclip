@@ -10,6 +10,7 @@ import type { CompanyKnowledgeChunk, CompanyKnowledgeRetrieveResult, PaperclipPl
 import {
   isInvestigationIntent,
   isWeakInvestigationReply,
+  normalizeInvestigationEnglishContractions,
   resolvePriorSubstantiveUserQuestion,
 } from "./conference-room-investigation-gate.js";
 import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
@@ -95,10 +96,22 @@ const WOULD_YOU_LIKE_ME_TO_PRODUCE_RE =
 
 /** Assistant prose that defers lookup instead of owning it — enqueue even when wiki chunks matched. */
 export function assistantNeedsOwnedInvestigation(assistantText: string): boolean {
-  const text = assistantText.trim();
+  const text = normalizeInvestigationEnglishContractions(assistantText.trim());
   if (!text) return false;
   if (ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES.some((re) => re.test(text))) return true;
-  if (/\bi (?:currently )?don'?t have\b/i.test(text)) return true;
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\bi (?:currently )?don't have\b/i.test(text)) return true;
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\bi (?:currently )?don't know\b/i.test(text)) return true;
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (
+    /\bi (?:can't|couldn't) find\b/i.test(text) &&
+    !/\brecorded (?:answer|decision)\b/i.test(text)
+  ) {
+    return true;
+  }
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  if (/\b(?:not available|unable to (?:locate|find))\b/i.test(text)) return true;
   if (/\bi don't have the specific details\b/i.test(text) && /\?/.test(text)) return true;
   if (/\bwould you like me to\b/i.test(text) && !WOULD_YOU_LIKE_ME_TO_PRODUCE_RE.test(text)) {
     return true;

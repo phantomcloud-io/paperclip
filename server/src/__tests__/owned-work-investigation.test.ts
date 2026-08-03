@@ -27,6 +27,11 @@ import {
 } from "../services/owned-work-investigation.js";
 import type { KnowledgeAdequacy } from "../services/conference-room-knowledge-context.js";
 
+const DOGFOOD_HUMAN =
+  "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
+const DOGFOOD_ASSISTANT_SOFT_REFUSE =
+  "I currently do not have the details on that specific option chosen for the CICD agents and migration for the worker pool and scaling policy for the Phantom Agent.";
+
 function makeAdequacy(input: {
   adequate: boolean;
   chunkCount: number;
@@ -247,6 +252,10 @@ describe("owned-work-investigation", () => {
       expect(assistantNeedsOwnedInvestigation(dogfoodAssistant)).toBe(true);
       expect(assistantNeedsOwnedInvestigation(dogfoodSurvivor)).toBe(true);
     });
+
+    it("detects exact dogfood do-not-have soft refusal (LEGACY EXIT)", () => {
+      expect(assistantNeedsOwnedInvestigation(DOGFOOD_ASSISTANT_SOFT_REFUSE)).toBe(true);
+    });
   });
 
   describe("resolveInvestigationEnqueueQuery", () => {
@@ -411,6 +420,59 @@ describe("owned-work-investigation", () => {
       });
 
       expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_GAP_STRING);
+    });
+
+    it("enqueues exact dogfood soft refusal when wiki evidence is inadequate", async () => {
+      const values = vi.fn().mockReturnValue({
+        onConflictDoNothing: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "job-dogfood" }]),
+        }),
+      });
+      const db = {
+        insert: vi.fn().mockReturnValue({ values }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-dogfood",
+        humanText: DOGFOOD_HUMAN,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 3, topScore: 0.02 }),
+        assistantText: DOGFOOD_ASSISTANT_SOFT_REFUSE,
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(result.knowledgeOutcome).toBe("enqueued");
+      expect(result.ownedWorkJobId).toBe("job-dogfood");
+      expect(values).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: DOGFOOD_HUMAN,
+        }),
+      );
+    });
+
+    it("inline rewrites exact dogfood soft refusal when wiki evidence is adequate", async () => {
+      const db = {} as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+      const chunk = makeChunk({
+        text: "We chose the hosted worker pool with autoscaling for Phantom Agent CICD.",
+      });
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-dogfood-inline",
+        humanText: DOGFOOD_HUMAN,
+        knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 1 }),
+        knowledgeResult: { chunks: [chunk], queryHash: "abc" },
+        assistantText: DOGFOOD_ASSISTANT_SOFT_REFUSE,
+        recommendation: null,
+      });
+
+      expect(result.knowledgeOutcome).toBe("inline");
+      expect(result.ownedWorkJobId).toBeNull();
+      expect(result.assistantText).toContain("hosted worker pool");
+      expect(result.assistantText).not.toBe(DOGFOOD_ASSISTANT_SOFT_REFUSE);
     });
   });
 
