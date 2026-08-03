@@ -6,15 +6,19 @@
 import { and, eq, ilike, isNull, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, ownedWorkJobs } from "@paperclipai/db";
-import type { CompanyKnowledgeChunk, PaperclipPluginManifestV1, RoomRecommendationPayload } from "@paperclipai/shared";
+import type { CompanyKnowledgeChunk, CompanyKnowledgeRetrieveResult, PaperclipPluginManifestV1, RoomRecommendationPayload } from "@paperclipai/shared";
 import {
   isInvestigationIntent,
+  isWeakInvestigationReply,
   resolvePriorSubstantiveUserQuestion,
 } from "./conference-room-investigation-gate.js";
 import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
 import {
+  assessKnowledgeAdequacy,
+  buildInlineGroundedKnowledgeAnswer,
   hashKnowledgeQuery,
   truncateKnowledgeExcerpt,
+  type KnowledgeAdequacy,
 } from "./conference-room-knowledge-context.js";
 import {
   retrieveInvestigationEvidence,
@@ -118,7 +122,7 @@ export function resolveInvestigationEnqueueQuery(input: {
 
 export function shouldEnqueueOwnedWorkInvestigation(input: {
   humanText: string;
-  knowledgeChunkCount: number;
+  knowledgeAdequacy?: KnowledgeAdequacy;
   assistantText: string;
   /** Pre-gate assistant text — deferral signals stripped by investigation gate still enqueue. */
   rawAssistantText?: string;
@@ -131,12 +135,25 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
     (input.treatAsInvestigation !== false && isInvestigationIntent(input.humanText));
   if (!isInvestigation) return false;
   if (input.hasRecommendation) return false;
-  if (input.knowledgeChunkCount === 0) return true;
-  if (assistantMatchesOwnershipEnqueueSignal(input.assistantText)) return true;
+
+  // Architecture D: inadequate evidence → owned investigation; adequate → never enqueue
+  // (inline rewrite handles deferral above; good model answers pass through).
+  const adequacy = input.knowledgeAdequacy ?? { adequate: false, reason: "no_chunks" as const, topScore: null, chunkCount: 0 };
+  if (!adequacy.adequate) return true;
+  return false;
+}
+
+function assistantNeedsInlineGroundedRewrite(input: {
+  assistantText: string;
+  rawAssistantText?: string;
+}): boolean {
   if (assistantNeedsOwnedInvestigation(input.assistantText)) return true;
+  if (isWeakInvestigationReply(input.assistantText)) return true;
+  if (assistantMatchesOwnershipEnqueueSignal(input.assistantText)) return true;
   const rawText = input.rawAssistantText?.trim();
   if (rawText && rawText !== input.assistantText.trim()) {
     if (assistantNeedsOwnedInvestigation(rawText)) return true;
+    if (isWeakInvestigationReply(rawText)) return true;
   }
   return false;
 }
@@ -459,7 +476,9 @@ export async function applyOwnedWorkInvestigationEnqueue(
     /** When omitted, uses humanText; for affirmatives, pass prior question or messages. */
     investigationQuery?: string;
     messages?: ReadonlyArray<{ authorType: string; body: string }>;
-    knowledgeChunkCount: number;
+    knowledgeResult?: CompanyKnowledgeRetrieveResult | null;
+    knowledgeAdequacy?: KnowledgeAdequacy;
+    knowledgeQuery?: string;
     assistantText: string;
     /** Pre-gate assistant text — deferral signals stripped by investigation gate still enqueue. */
     rawAssistantText?: string;
@@ -472,10 +491,50 @@ export async function applyOwnedWorkInvestigationEnqueue(
   recommendation: RoomRecommendationPayload | null;
   ownedWorkJobId: string | null;
   voiceDisposition?: "idle";
+  knowledgeDisposition?: "answered_inline";
+  inlineChunkIds?: string[];
+  topScore?: number | null;
+  knowledgeQueryHash?: string;
+  knowledgeOutcome: "inline" | "enqueued" | "passthrough" | "miss";
 }> {
+  const knowledgeAdequacy =
+    input.knowledgeAdequacy ?? assessKnowledgeAdequacy(input.knowledgeResult);
+  const isInvestigation =
+    input.treatAsInvestigation === true ||
+    (input.treatAsInvestigation !== false && isInvestigationIntent(input.humanText));
+
+  if (
+    isInvestigation &&
+    knowledgeAdequacy.adequate &&
+    input.knowledgeResult?.chunks.length &&
+    assistantNeedsInlineGroundedRewrite({
+      assistantText: input.assistantText,
+      rawAssistantText: input.rawAssistantText,
+    })
+  ) {
+    const grounded = buildInlineGroundedKnowledgeAnswer(input.knowledgeResult);
+    const query =
+      input.knowledgeQuery?.trim() ||
+      resolveInvestigationEnqueueQuery({
+        humanText: input.humanText,
+        investigationQuery: input.investigationQuery,
+        messages: input.messages,
+      });
+    return {
+      assistantText: grounded.answerBody,
+      recommendation: null,
+      ownedWorkJobId: null,
+      knowledgeDisposition: "answered_inline",
+      inlineChunkIds: grounded.chunkIds,
+      topScore: knowledgeAdequacy.topScore,
+      knowledgeQueryHash: query ? hashKnowledgeQuery(query) : undefined,
+      knowledgeOutcome: "inline",
+    };
+  }
+
   const shouldEnqueue = shouldEnqueueOwnedWorkInvestigation({
     humanText: input.humanText,
-    knowledgeChunkCount: input.knowledgeChunkCount,
+    knowledgeAdequacy,
     assistantText: input.assistantText,
     rawAssistantText: input.rawAssistantText,
     hasRecommendation: input.recommendation != null,
@@ -487,6 +546,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
       assistantText: input.assistantText,
       recommendation: input.recommendation,
       ownedWorkJobId: null,
+      knowledgeOutcome: isInvestigation && !knowledgeAdequacy.adequate ? "miss" : "passthrough",
     };
   }
 
@@ -519,6 +579,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
       recommendation: null,
       ownedWorkJobId: jobId,
       voiceDisposition: "idle",
+      knowledgeOutcome: "enqueued",
     };
   }
 
@@ -526,6 +587,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
     assistantText: INVESTIGATION_ENQUEUE_GAP_STRING,
     recommendation: null,
     ownedWorkJobId: null,
+    knowledgeOutcome: "miss",
   };
 }
 

@@ -25,6 +25,31 @@ import {
   synthesizeOwnedWorkInvestigationAnswer,
   tryEscalateOwnedWorkInvestigationMiss,
 } from "../services/owned-work-investigation.js";
+import type { KnowledgeAdequacy } from "../services/conference-room-knowledge-context.js";
+
+function makeAdequacy(input: {
+  adequate: boolean;
+  chunkCount: number;
+  topScore?: number | null;
+}): KnowledgeAdequacy {
+  if (input.chunkCount === 0) {
+    return { adequate: false, reason: "no_chunks", topScore: null, chunkCount: 0 };
+  }
+  if (!input.adequate) {
+    return {
+      adequate: false,
+      reason: "below_score",
+      topScore: input.topScore ?? 0.02,
+      chunkCount: input.chunkCount,
+    };
+  }
+  return {
+    adequate: true,
+    reason: "adequate",
+    topScore: input.topScore ?? 0.85,
+    chunkCount: input.chunkCount,
+  };
+}
 
 function makeChunk(overrides: Partial<CompanyKnowledgeChunk> = {}): CompanyKnowledgeChunk {
   return {
@@ -44,18 +69,18 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "What did we decide about the vendor?",
-          knowledgeChunkCount: 0,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
           hasRecommendation: false,
         }),
       ).toBe(true);
     });
 
-    it("enqueues when chunks exist but assistant returned ownership fallback", () => {
+    it("enqueues when chunks exist but assistant returned ownership fallback (inadequate wiki)", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "What's the status of the migration?",
-          knowledgeChunkCount: 3,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 3, topScore: 0.02 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
           hasRecommendation: false,
         }),
@@ -66,7 +91,7 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "Please build the checkout flow this sprint",
-          knowledgeChunkCount: 0,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
           hasRecommendation: false,
         }),
@@ -77,7 +102,7 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "What did we decide about the vendor?",
-          knowledgeChunkCount: 0,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
           hasRecommendation: true,
         }),
@@ -88,7 +113,7 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "What did we decide about the vendor?",
-          knowledgeChunkCount: 2,
+          knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
           assistantText: "We picked Acme Cloud in March after legal review.",
           hasRecommendation: false,
         }),
@@ -99,7 +124,7 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "Please build the checkout flow this sprint",
-          knowledgeChunkCount: 0,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
           hasRecommendation: false,
           treatAsInvestigation: true,
@@ -107,22 +132,34 @@ describe("owned-work-investigation", () => {
       ).toBe(true);
     });
 
-    it("enqueues when assistant matches ownership signal on recall turns", () => {
+    it("does not enqueue ownership sync when wiki evidence is adequate (inline path owns it)", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "Do you remember where we led off with that?",
-          knowledgeChunkCount: 2,
+          knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
           hasRecommendation: false,
         }),
-      ).toBe(true);
+      ).toBe(false);
     });
 
-    it("enqueues when chunks exist but assistant asks permission to proceed", () => {
+    it("does not enqueue deferral when wiki evidence is adequate (architecture D)", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "Do you remember where we left off with the migration?",
-          knowledgeChunkCount: 3,
+          knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 3 }),
+          assistantText:
+            "I don't have the specific details in front of me. Would you like me to proceed?",
+          hasRecommendation: false,
+        }),
+      ).toBe(false);
+    });
+
+    it("enqueues deferral when only weak wiki chunks matched", () => {
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: "Do you remember where we left off with the migration?",
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 3, topScore: 0.02 }),
           assistantText:
             "I don't have the specific details in front of me. Would you like me to proceed?",
           hasRecommendation: false,
@@ -136,7 +173,7 @@ describe("owned-work-investigation", () => {
       ).toBe(false);
     });
 
-    it("enqueues dogfood wiki miss on raw assistant when kc > 0", () => {
+    it("enqueues dogfood wiki miss on weak FTS hits (inadequate, even if kc > 0)", () => {
       const dogfoodHuman =
         "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
       const dogfoodAssistant =
@@ -145,7 +182,7 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: dogfoodHuman,
-          knowledgeChunkCount: 3,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 3, topScore: 0.02 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
           rawAssistantText: dogfoodAssistant,
           hasRecommendation: false,
@@ -153,7 +190,7 @@ describe("owned-work-investigation", () => {
       ).toBe(true);
     });
 
-    it("enqueues dogfood post-strip survivor when kc > 0", () => {
+    it("enqueues dogfood post-strip survivor when evidence is inadequate", () => {
       const dogfoodHuman =
         "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
       const dogfoodSurvivor =
@@ -162,7 +199,7 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: dogfoodHuman,
-          knowledgeChunkCount: 3,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 3, topScore: 0.02 }),
           assistantText: dogfoodSurvivor,
           hasRecommendation: false,
         }),
@@ -190,7 +227,7 @@ describe("owned-work-investigation", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "What did we decide about the vendor?",
-          knowledgeChunkCount: 3,
+          knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 3, topScore: 0.02 }),
           assistantText: dogfoodProse,
           hasRecommendation: false,
         }),
@@ -245,7 +282,7 @@ describe("owned-work-investigation", () => {
         roomId: "room-1",
         triggerMessageId: "msg-1",
         humanText: "What did we decide about the vendor?",
-        knowledgeChunkCount: 0,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
         assistantText: "I'll create a task to follow up.",
         recommendation: null,
       });
@@ -256,7 +293,7 @@ describe("owned-work-investigation", () => {
       expect(result.voiceDisposition).toBe("idle");
     });
 
-    it("enqueues and replaces permission theater when wiki chunks exist", async () => {
+    it("enqueues when weak wiki chunks exist and assistant defers", async () => {
       const values = vi.fn().mockReturnValue({
         onConflictDoNothing: vi.fn().mockReturnValue({
           returning: vi.fn().mockResolvedValue([{ id: "job-proceed" }]),
@@ -271,12 +308,13 @@ describe("owned-work-investigation", () => {
         roomId: "room-1",
         triggerMessageId: "msg-2",
         humanText: "Do you remember where we left off with the migration?",
-        knowledgeChunkCount: 2,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 2, topScore: 0.02 }),
         assistantText: "Would you like me to proceed?",
         recommendation: null,
       });
 
       expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(result.knowledgeOutcome).toBe("enqueued");
       expect(values).toHaveBeenCalledWith(
         expect.objectContaining({
           query: "Do you remember where we left off with the migration?",
@@ -305,7 +343,7 @@ describe("owned-work-investigation", () => {
           { authorType: "agent", body: "Would you like me to proceed?" },
           { authorType: "user", body: "Yes" },
         ],
-        knowledgeChunkCount: 0,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
         assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
         recommendation: null,
         treatAsInvestigation: true,
@@ -334,7 +372,7 @@ describe("owned-work-investigation", () => {
         roomId: "room-1",
         triggerMessageId: "msg-1",
         humanText: "What did we decide about the vendor?",
-        knowledgeChunkCount: 0,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
         assistantText: "I'll create a task to follow up.",
         recommendation: null,
       });
@@ -367,7 +405,7 @@ describe("owned-work-investigation", () => {
         roomId: "room-1",
         triggerMessageId: "msg-1",
         humanText: "What did we decide about the vendor?",
-        knowledgeChunkCount: 0,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
         assistantText: "I'll create a task to follow up.",
         recommendation: null,
       });

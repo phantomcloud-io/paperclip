@@ -93,8 +93,11 @@ import {
 } from "../services/stream-via-phantom.js";
 import {
   buildFacilitatorKnowledgeQuery,
+  assessKnowledgeAdequacy,
+  buildKnowledgeReceipt,
   formatFacilitatorKnowledgeMarkdown,
   hashKnowledgeQuery,
+  knowledgeReceiptDispositionForOutcome,
   retrieveFacilitatorKnowledge,
 } from "../services/conference-room-knowledge-context.js";
 import { resolveFacilitatorMentionedSkillsMarkdown } from "../services/conference-room-facilitator-skills.js";
@@ -785,6 +788,7 @@ export function conferenceRoomRoutes(
       resolveFacilitatorMentionedSkillsMarkdown(db, room.companyId, messageBody),
     ]);
     if (knowledgeQuery.trim()) {
+      const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
       logger.info(
         {
           companyId: room.companyId,
@@ -793,6 +797,8 @@ export function conferenceRoomRoutes(
           chunkIds: knowledgeResult?.citations.map((item) => item.chunkId) ?? [],
           indexVersion: knowledgeResult?.indexVersion ?? null,
           chunkCount: knowledgeResult?.chunks.length ?? 0,
+          adequate: knowledgeAdequacy.adequate,
+          topScore: knowledgeAdequacy.topScore,
         },
         "conference room CEO knowledge retrieval",
       );
@@ -1007,7 +1013,7 @@ export function conferenceRoomRoutes(
         approvalGated.recommendation,
         conversationMode,
       );
-      const knowledgeChunkCount = knowledgeResult?.chunks.length ?? 0;
+      const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
       const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
       const ownedWorkProjectId =
         isWorkingContextFresh(workingContext) ? workingContext?.projectId : undefined;
@@ -1021,7 +1027,9 @@ export function conferenceRoomRoutes(
           authorType: message.authorType,
           body: message.body,
         })),
-        knowledgeChunkCount,
+        knowledgeResult,
+        knowledgeAdequacy,
+        knowledgeQuery,
         assistantText: approvalGated.assistantText,
         rawAssistantText: cleanedBody,
         recommendation: filteredRecommendation,
@@ -1030,24 +1038,45 @@ export function conferenceRoomRoutes(
       });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
+      const knowledgeReceipt = buildKnowledgeReceipt({
+        companyId: room.companyId,
+        query: knowledgeQuery,
+        result: knowledgeResult,
+        adequacy: knowledgeAdequacy,
+        disposition: knowledgeReceiptDispositionForOutcome(ownedWorkGated.knowledgeOutcome),
+      });
       let assistantMessageId: string | null = null;
       if ((cleanedResponse || postRecommendation) && !forceStopped) {
         try {
-          const facilitatorExtraMetadata = ownedWorkGated.ownedWorkJobId
-            ? {
-                voiceDisposition: "idle" as const,
-                ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
-              }
-            : userAffirmedAfterInvestigationAck
-              ? { voiceDisposition: "idle" as const }
-              : undefined;
+          const facilitatorExtraMetadata = {
+            ...(ownedWorkGated.ownedWorkJobId
+              ? {
+                  voiceDisposition: "idle" as const,
+                  ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
+                }
+              : userAffirmedAfterInvestigationAck
+                ? { voiceDisposition: "idle" as const }
+                : {}),
+            ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
+            ...(ownedWorkGated.knowledgeDisposition === "answered_inline"
+              ? {
+                  knowledgeDisposition: "answered_inline" as const,
+                  chunkIds: ownedWorkGated.inlineChunkIds,
+                  topScore: ownedWorkGated.topScore,
+                  knowledgeQueryHash: ownedWorkGated.knowledgeQueryHash,
+                }
+              : {}),
+          };
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
             {
               body: cleanedResponse || postRecommendation?.title || "",
               inReplyToRoomMessageId: userMessage.id,
               recommendation: postRecommendation,
-              extraMetadata: facilitatorExtraMetadata,
+              extraMetadata:
+                Object.keys(facilitatorExtraMetadata).length > 0
+                  ? facilitatorExtraMetadata
+                  : undefined,
             },
             actor,
           );

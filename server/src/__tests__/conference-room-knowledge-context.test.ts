@@ -10,7 +10,9 @@ vi.mock("../services/knowledge-context.js", () => ({
 }));
 
 import {
+  assessKnowledgeAdequacy,
   buildFacilitatorKnowledgeQuery,
+  buildInlineGroundedKnowledgeAnswer,
   formatFacilitatorKnowledgeMarkdown,
   formatKnowledgeContextForPrompt,
   formatKnowledgeMissForPrompt,
@@ -135,5 +137,54 @@ describe("conference-room-knowledge-context", () => {
         "hello",
       ),
     ).toContain("Relevant Company Knowledge");
+  });
+
+  it("assesses knowledge adequacy from chunk scores", () => {
+    expect(assessKnowledgeAdequacy(makeResult([])).adequate).toBe(false);
+    expect(
+      assessKnowledgeAdequacy(
+        makeResult([
+          {
+            chunkId: "weak",
+            path: "wiki/x.md",
+            title: "X",
+            text: "Hello",
+            score: 0.01,
+            sourceType: "markdown",
+          },
+        ]),
+      ).adequate,
+    ).toBe(false);
+    expect(
+      assessKnowledgeAdequacy(
+        makeResult([
+          {
+            chunkId: "strong",
+            path: "wiki/y.md",
+            title: "Y",
+            text: "Hello",
+            score: 0.9,
+            sourceType: "markdown",
+          },
+        ]),
+      ).adequate,
+    ).toBe(true);
+  });
+
+  it("builds inline grounded answers with citations", () => {
+    const { answerBody } = buildInlineGroundedKnowledgeAnswer(
+      makeResult([
+        {
+          chunkId: "c1",
+          path: "wiki/concepts/knowledge-base.md",
+          title: "Knowledge Base",
+          text: "Hosted migration uses Postgres wiki_chunks for retrieval.",
+          score: 0.9,
+          sourceType: "markdown",
+        },
+      ]),
+    );
+    expect(answerBody).toContain("Here's what I found in our documentation:");
+    expect(answerBody).toContain("`wiki/concepts/knowledge-base.md`");
   });
 });

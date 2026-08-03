@@ -140,7 +140,7 @@ function isTheaterSentence(sentence: string): boolean {
   return false;
 }
 
-function isWeakInvestigationReply(text: string): boolean {
+export function isWeakInvestigationReply(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return true;
   if (trimmed.length < 12) return true;

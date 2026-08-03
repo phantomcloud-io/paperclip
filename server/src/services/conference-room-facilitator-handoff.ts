@@ -21,8 +21,12 @@ import {
 } from "./conference-room-facilitator-stream.js";
 import { streamBoardChatLlm, type StreamBoardChatLlmInput } from "./board-chat-llm-stream.js";
 import {
+  assessKnowledgeAdequacy,
   buildFacilitatorKnowledgeQuery,
+  buildKnowledgeReceipt,
   formatFacilitatorKnowledgeMarkdown,
+  hashKnowledgeQuery,
+  knowledgeReceiptDispositionForOutcome,
   retrieveFacilitatorKnowledge,
 } from "./conference-room-knowledge-context.js";
 import { companyStateService } from "./company-state.js";
@@ -150,6 +154,22 @@ export async function runFacilitatorHandoffStream(input: {
     companyStateService(input.db).snapshotMarkdown(room.companyId),
     retrieveFacilitatorKnowledge(input.db, room.companyId, knowledgeQuery),
   ]);
+  if (knowledgeQuery.trim()) {
+    const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
+    logger.info(
+      {
+        companyId: room.companyId,
+        roomId: input.roomId,
+        queryHash: hashKnowledgeQuery(knowledgeQuery),
+        chunkIds: knowledgeResult?.citations.map((item) => item.chunkId) ?? [],
+        indexVersion: knowledgeResult?.indexVersion ?? null,
+        chunkCount: knowledgeResult?.chunks.length ?? 0,
+        adequate: knowledgeAdequacy.adequate,
+        topScore: knowledgeAdequacy.topScore,
+      },
+      "conference room CEO knowledge retrieval",
+    );
+  }
   const knowledgeMarkdown = formatFacilitatorKnowledgeMarkdown(
     knowledgeResult,
     knowledgeQuery,
@@ -299,6 +319,7 @@ export async function runFacilitatorHandoffStream(input: {
     approvalGated.recommendation,
     conversationMode,
   );
+  const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
   const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
   const ownedWorkProjectId =
     isWorkingContextFresh(workingContext) ? workingContext?.projectId : undefined;
@@ -313,7 +334,9 @@ export async function runFacilitatorHandoffStream(input: {
           authorType: message.authorType,
           body: message.body,
         })),
-        knowledgeChunkCount: knowledgeResult?.chunks.length ?? 0,
+        knowledgeResult,
+        knowledgeAdequacy,
+        knowledgeQuery,
         assistantText: approvalGated.assistantText,
         rawAssistantText: cleanedBody,
         recommendation: filteredRecommendation,
@@ -324,28 +347,50 @@ export async function runFacilitatorHandoffStream(input: {
         assistantText: approvalGated.assistantText,
         recommendation: filteredRecommendation,
         ownedWorkJobId: null,
+        knowledgeOutcome: "passthrough" as const,
       };
   const cleanedResponse = ownedWorkGated.assistantText;
   const postRecommendation = ownedWorkGated.recommendation;
+  const knowledgeReceipt = buildKnowledgeReceipt({
+    companyId: room.companyId,
+    query: knowledgeQuery,
+    result: knowledgeResult,
+    adequacy: knowledgeAdequacy,
+    disposition: knowledgeReceiptDispositionForOutcome(ownedWorkGated.knowledgeOutcome),
+  });
 
   let assistantMessageId: string | null = null;
   if ((cleanedResponse || postRecommendation) && !forceStopped) {
     try {
-      const facilitatorExtraMetadata = ownedWorkGated.ownedWorkJobId
-        ? {
-            voiceDisposition: "idle" as const,
-            ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
-          }
-        : userAffirmedAfterInvestigationAck
-          ? { voiceDisposition: "idle" as const }
-          : undefined;
+      const facilitatorExtraMetadata = {
+        ...(ownedWorkGated.ownedWorkJobId
+          ? {
+              voiceDisposition: "idle" as const,
+              ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
+            }
+          : userAffirmedAfterInvestigationAck
+            ? { voiceDisposition: "idle" as const }
+            : {}),
+        ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
+        ...(ownedWorkGated.knowledgeDisposition === "answered_inline"
+          ? {
+              knowledgeDisposition: "answered_inline" as const,
+              chunkIds: ownedWorkGated.inlineChunkIds,
+              topScore: ownedWorkGated.topScore,
+              knowledgeQueryHash: ownedWorkGated.knowledgeQueryHash,
+            }
+          : {}),
+      };
       const assistantMessage = await input.service.postFacilitatorReply(
         input.roomId,
         {
           body: cleanedResponse || postRecommendation?.title || "",
           inReplyToRoomMessageId: input.replyToAgentMessageId,
           recommendation: postRecommendation,
-          extraMetadata: facilitatorExtraMetadata,
+          extraMetadata:
+            Object.keys(facilitatorExtraMetadata).length > 0
+              ? facilitatorExtraMetadata
+              : undefined,
         },
         input.actor,
       );

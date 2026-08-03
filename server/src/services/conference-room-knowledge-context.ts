@@ -6,6 +6,99 @@ import { knowledgeContextService } from "./knowledge-context.js";
 const DEFAULT_FACILITATOR_CHUNK_LIMIT = 5;
 const MAX_EXCERPT_CHARS = 220;
 const MAX_QUERY_CHARS = 240;
+const DEFAULT_INLINE_ANSWER_MAX_CHUNKS = 3;
+
+/** ts_rank_cd weak FTS noise is often <0.05; dogfood hits in tests/mock data are ~0.5+. */
+export const DEFAULT_MIN_KNOWLEDGE_TOP_SCORE = 0.1;
+
+export type KnowledgeAdequacy = {
+  adequate: boolean;
+  reason: "no_chunks" | "below_score" | "adequate";
+  topScore: number | null;
+  chunkCount: number;
+};
+
+export type KnowledgeReceiptDisposition =
+  | "answered_inline"
+  | "enqueued_investigation"
+  | "miss_no_enqueue"
+  | "passthrough";
+
+export type KnowledgeReceipt = {
+  companyId: string;
+  queryHash: string;
+  queryPreview: string;
+  chunkCount: number;
+  topScore: number | null;
+  adequate: boolean;
+  selectedChunkIds: string[];
+  selectedPaths: string[];
+  disposition: KnowledgeReceiptDisposition;
+};
+
+/** Chunks already carry `score` from ts_rank_cd in knowledge-context.ts */
+export function assessKnowledgeAdequacy(
+  result: CompanyKnowledgeRetrieveResult | null | undefined,
+  opts?: { minTopScore?: number; minChunks?: number },
+): KnowledgeAdequacy {
+  const minTopScore = opts?.minTopScore ?? DEFAULT_MIN_KNOWLEDGE_TOP_SCORE;
+  const minChunks = opts?.minChunks ?? 1;
+  const chunks = result?.chunks ?? [];
+  const chunkCount = chunks.length;
+
+  if (chunkCount === 0) {
+    return { adequate: false, reason: "no_chunks", topScore: null, chunkCount: 0 };
+  }
+
+  const topScore = Math.max(...chunks.map((chunk) => chunk.score ?? 0));
+  if (chunkCount < minChunks || topScore < minTopScore) {
+    return { adequate: false, reason: "below_score", topScore, chunkCount };
+  }
+
+  return { adequate: true, reason: "adequate", topScore, chunkCount };
+}
+
+export function buildKnowledgeReceipt(input: {
+  companyId: string;
+  query: string;
+  result: CompanyKnowledgeRetrieveResult | null | undefined;
+  adequacy: KnowledgeAdequacy;
+  disposition: KnowledgeReceiptDisposition;
+  maxSelected?: number;
+}): KnowledgeReceipt | undefined {
+  const trimmedQuery = input.query.trim();
+  if (!trimmedQuery) return undefined;
+
+  const chunks = input.result?.chunks ?? [];
+  const selected = chunks.slice(0, input.maxSelected ?? DEFAULT_INLINE_ANSWER_MAX_CHUNKS);
+
+  return {
+    companyId: input.companyId,
+    queryHash: hashKnowledgeQuery(trimmedQuery),
+    queryPreview: trimmedQuery.slice(0, 120),
+    chunkCount: chunks.length,
+    topScore: input.adequacy.topScore,
+    adequate: input.adequacy.adequate,
+    selectedChunkIds: selected.map((chunk) => chunk.chunkId),
+    selectedPaths: selected.map((chunk) => chunk.path),
+    disposition: input.disposition,
+  };
+}
+
+export function knowledgeReceiptDispositionForOutcome(
+  outcome: "inline" | "enqueued" | "passthrough" | "miss",
+): KnowledgeReceiptDisposition {
+  switch (outcome) {
+    case "inline":
+      return "answered_inline";
+    case "enqueued":
+      return "enqueued_investigation";
+    case "miss":
+      return "miss_no_enqueue";
+    default:
+      return "passthrough";
+  }
+}
 
 export function buildFacilitatorKnowledgeQuery(
   latestUserMessage: string,
@@ -105,4 +198,35 @@ export async function retrieveFacilitatorKnowledge(
 
   const limit = opts.limit ?? DEFAULT_FACILITATOR_CHUNK_LIMIT;
   return retrieveOnce(db, companyId, trimmed, limit, opts.agentId);
+}
+
+function formatInlineGroundedDocumentationSection(
+  result: CompanyKnowledgeRetrieveResult,
+  opts: { maxChunks?: number; maxExcerptChars?: number } = {},
+): string {
+  const maxChunks = opts.maxChunks ?? DEFAULT_INLINE_ANSWER_MAX_CHUNKS;
+  const maxExcerptChars = opts.maxExcerptChars ?? MAX_EXCERPT_CHARS;
+  const lines = ["Here's what I found in our documentation:"];
+
+  for (const chunk of result.chunks.slice(0, maxChunks)) {
+    const heading = chunk.title?.trim() || chunk.path.split("/").pop() || chunk.path;
+    const excerpt = truncateKnowledgeExcerpt(chunk.text, maxExcerptChars);
+    lines.push(`- **${heading}** (\`${chunk.path}\`): ${excerpt}`);
+  }
+
+  return lines.join("\n");
+}
+
+/** Deterministic inline answer from top wiki chunks — architecture D grounded reply. */
+export function buildInlineGroundedKnowledgeAnswer(
+  result: CompanyKnowledgeRetrieveResult,
+  opts: { maxChunks?: number; maxExcerptChars?: number } = {},
+): { answerBody: string; chunkIds: string[]; paths: string[] } {
+  const maxChunks = opts.maxChunks ?? DEFAULT_INLINE_ANSWER_MAX_CHUNKS;
+  const selected = result.chunks.slice(0, maxChunks);
+  return {
+    answerBody: formatInlineGroundedDocumentationSection(result, opts),
+    chunkIds: selected.map((chunk) => chunk.chunkId),
+    paths: selected.map((chunk) => chunk.path),
+  };
 }
