@@ -7,10 +7,12 @@ import {
   INVESTIGATION_ENQUEUE_SYNC_STRING,
   applyOwnedWorkInvestigationEnqueue,
   assistantMatchesOwnershipEnqueueSignal,
+  assistantNeedsOwnedInvestigation,
   buildInvestigationAnswerFromChunks,
   buildInvestigationAnswerFromEvidence,
   buildInvestigationAnswerSnippet,
   normalizeInvestigationComparableText,
+  resolveInvestigationEnqueueQuery,
   shouldEnqueueOwnedWorkInvestigation,
   synthesizeOwnedWorkInvestigationAnswer,
 } from "../services/owned-work-investigation.js";
@@ -106,6 +108,54 @@ describe("owned-work-investigation", () => {
         }),
       ).toBe(true);
     });
+
+    it("enqueues when chunks exist but assistant asks permission to proceed", () => {
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: "Do you remember where we left off with the migration?",
+          knowledgeChunkCount: 3,
+          assistantText:
+            "I don't have the specific details in front of me. Would you like me to proceed?",
+          hasRecommendation: false,
+        }),
+      ).toBe(true);
+    });
+
+    it("does not enqueue when chunks exist and assistant answered without deferral theater", () => {
+      expect(
+        assistantNeedsOwnedInvestigation("We picked Acme Cloud in March after legal review."),
+      ).toBe(false);
+    });
+  });
+
+  describe("assistantNeedsOwnedInvestigation", () => {
+    it("detects permission-to-proceed and past-discussion deferrals", () => {
+      expect(assistantNeedsOwnedInvestigation("Would you like me to proceed?")).toBe(true);
+      expect(
+        assistantNeedsOwnedInvestigation("It might require checking previous discussions."),
+      ).toBe(true);
+      expect(
+        assistantNeedsOwnedInvestigation(
+          "I don't have the specific details — should I clarify with the team?",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  describe("resolveInvestigationEnqueueQuery", () => {
+    it("uses the prior substantive question when the user affirms", () => {
+      const priorQuestion = "Do you remember where we left off with the migration?";
+      expect(
+        resolveInvestigationEnqueueQuery({
+          humanText: "Yes",
+          messages: [
+            { authorType: "user", body: priorQuestion },
+            { authorType: "agent", body: "Would you like me to proceed?" },
+            { authorType: "user", body: "Yes" },
+          ],
+        }),
+      ).toBe(priorQuestion);
+    });
   });
 
   describe("applyOwnedWorkInvestigationEnqueue", () => {
@@ -132,6 +182,68 @@ describe("owned-work-investigation", () => {
 
       expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
       expect(result.recommendation).toBeNull();
+    });
+
+    it("enqueues and replaces permission theater when wiki chunks exist", async () => {
+      const values = vi.fn().mockReturnValue({
+        onConflictDoNothing: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "job-proceed" }]),
+        }),
+      });
+      const db = {
+        insert: vi.fn().mockReturnValue({ values }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-2",
+        humanText: "Do you remember where we left off with the migration?",
+        knowledgeChunkCount: 2,
+        assistantText: "Would you like me to proceed?",
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(values).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: "Do you remember where we left off with the migration?",
+        }),
+      );
+    });
+
+    it("uses the prior question as job query when the user affirms", async () => {
+      const priorQuestion = "Do you remember where we left off with the migration?";
+      const values = vi.fn().mockReturnValue({
+        onConflictDoNothing: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "job-affirm" }]),
+        }),
+      });
+      const db = {
+        insert: vi.fn().mockReturnValue({ values }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-3",
+        humanText: "Yes",
+        messages: [
+          { authorType: "user", body: priorQuestion },
+          { authorType: "agent", body: "Would you like me to proceed?" },
+          { authorType: "user", body: "Yes" },
+        ],
+        knowledgeChunkCount: 0,
+        assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+        recommendation: null,
+        treatAsInvestigation: true,
+      });
+
+      expect(values).toHaveBeenCalledWith(
+        expect.objectContaining({
+          query: priorQuestion,
+        }),
+      );
     });
 
     it("returns gap string when enqueue fails", async () => {

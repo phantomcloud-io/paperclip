@@ -7,7 +7,11 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { ownedWorkJobs } from "@paperclipai/db";
 import type { CompanyKnowledgeChunk, RoomRecommendationPayload } from "@paperclipai/shared";
-import { isInvestigationIntent } from "./conference-room-investigation-gate.js";
+import {
+  isInvestigationIntent,
+  resolvePriorSubstantiveUserQuestion,
+} from "./conference-room-investigation-gate.js";
+import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
 import {
   hashKnowledgeQuery,
   truncateKnowledgeExcerpt,
@@ -46,6 +50,49 @@ export function assistantMatchesOwnershipEnqueueSignal(assistantText: string): b
   return normalized === signal;
 }
 
+const ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES: RegExp[] = [
+  /\bcreate (?:a|the) task\b/i,
+  /\bwould you like me to create (?:a|the) task\b/i,
+  /\bwould you like me to proceed\b/i,
+  /\bwant me to proceed\b/i,
+  /\bit might require checking\b/i,
+  /\bthis may require checking\b/i,
+  /\bchecking previous discussions\b/i,
+  /\bmight require checking\b/i,
+  /\bmay need to be referenced\b/i,
+  /\bthis may need to be referenced\b/i,
+  /\bclarify with the team\b/i,
+];
+
+const WOULD_YOU_LIKE_ME_TO_PRODUCE_RE =
+  /\bwould you like me to (?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch)\b/i;
+
+/** Assistant prose that defers lookup instead of owning it — enqueue even when wiki chunks matched. */
+export function assistantNeedsOwnedInvestigation(assistantText: string): boolean {
+  const text = assistantText.trim();
+  if (!text) return false;
+  if (ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES.some((re) => re.test(text))) return true;
+  if (/\bi don't have the specific details\b/i.test(text) && /\?/.test(text)) return true;
+  if (/\bwould you like me to\b/i.test(text) && !WOULD_YOU_LIKE_ME_TO_PRODUCE_RE.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+export function resolveInvestigationEnqueueQuery(input: {
+  humanText: string;
+  investigationQuery?: string;
+  messages?: ReadonlyArray<{ authorType: string; body: string }>;
+}): string {
+  if (input.investigationQuery?.trim()) return input.investigationQuery.trim();
+  const humanText = input.humanText.trim();
+  if (isAffirmativeUserReply(humanText) && input.messages?.length) {
+    const prior = resolvePriorSubstantiveUserQuestion(input.messages);
+    if (prior) return prior;
+  }
+  return humanText;
+}
+
 export function shouldEnqueueOwnedWorkInvestigation(input: {
   humanText: string;
   knowledgeChunkCount: number;
@@ -60,7 +107,9 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
   if (!isInvestigation) return false;
   if (input.hasRecommendation) return false;
   if (input.knowledgeChunkCount === 0) return true;
-  return assistantMatchesOwnershipEnqueueSignal(input.assistantText);
+  if (assistantMatchesOwnershipEnqueueSignal(input.assistantText)) return true;
+  if (assistantNeedsOwnedInvestigation(input.assistantText)) return true;
+  return false;
 }
 
 export function buildInvestigationAnswerSnippet(
@@ -200,6 +249,9 @@ export async function applyOwnedWorkInvestigationEnqueue(
     triggerMessageId: string;
     userId?: string | null;
     humanText: string;
+    /** When omitted, uses humanText; for affirmatives, pass prior question or messages. */
+    investigationQuery?: string;
+    messages?: ReadonlyArray<{ authorType: string; body: string }>;
     knowledgeChunkCount: number;
     assistantText: string;
     recommendation: RoomRecommendationPayload | null;
@@ -225,13 +277,19 @@ export async function applyOwnedWorkInvestigationEnqueue(
     };
   }
 
+  const query = resolveInvestigationEnqueueQuery({
+    humanText: input.humanText,
+    investigationQuery: input.investigationQuery,
+    messages: input.messages,
+  });
+
   let jobId: string | null = null;
   try {
     jobId = await enqueueOwnedWorkInvestigation(db, {
       companyId: input.companyId,
       roomId: input.roomId,
       triggerMessageId: input.triggerMessageId,
-      query: input.humanText,
+      query,
       userId: input.userId,
       projectId: input.projectId,
     });

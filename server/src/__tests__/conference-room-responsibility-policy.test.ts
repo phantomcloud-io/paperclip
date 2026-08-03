@@ -80,4 +80,15 @@ describe("conference-room-responsibility-policy", () => {
     ).toBe(true);
     expect(assistantOffersTaskForRetrieval("We chose Acme Cloud in March.")).toBe(false);
   });
+
+  it("rescues proceed permission theater on recall questions", () => {
+    expect(
+      resolveTreatAsInvestigation({
+        responsibility: null,
+        humanText: "Do you remember where we led off with that?",
+        assistantText: "Would you like me to proceed?",
+        legacyInvestigationIntent: () => false,
+      }),
+    ).toEqual({ treatAsInvestigation: true, source: "theater_rescue" });
+  });
 });

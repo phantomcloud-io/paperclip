@@ -308,6 +308,10 @@ export async function runFacilitatorHandoffStream(input: {
         triggerMessageId: latestHumanMessage.id,
         userId: input.actor.userId,
         humanText: latestHumanMessage.body,
+        messages: history.map((message) => ({
+          authorType: message.authorType,
+          body: message.body,
+        })),
         knowledgeChunkCount: knowledgeResult?.chunks.length ?? 0,
         assistantText: approvalGated.assistantText,
         recommendation: filteredRecommendation,

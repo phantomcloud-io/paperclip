@@ -107,6 +107,17 @@ describe("conference-room-investigation-gate", () => {
         stripTaskTheaterProse("This may need to be referenced from past discussions."),
       ).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
     });
+
+    it("strips would-you-like-me-to-proceed permission theater", () => {
+      expect(
+        stripTaskTheaterProse(
+          "I couldn't find a recorded decision. Would you like me to proceed?",
+        ),
+      ).toBe("I couldn't find a recorded decision.");
+      expect(
+        stripTaskTheaterProse("It might require checking previous discussions."),
+      ).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
+    });
   });
 
   describe("applyInvestigationQuietCompetenceGate", () => {

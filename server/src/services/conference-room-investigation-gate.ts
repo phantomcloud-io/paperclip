@@ -62,6 +62,11 @@ const THEATER_SENTENCE_RES: RegExp[] = [
   /\bi'?ll create a task\b/i,
   /\bi'?ll create the task\b/i,
   /\bif you want i can\b/i,
+  /\bwould you like me to proceed\b/i,
+  /\bwant me to proceed\b/i,
+  /\bit might require checking\b/i,
+  /\bthis may require checking\b/i,
+  /\bchecking previous discussions\b/i,
 ];
 
 const VAGUE_UPDATE_WITH_TASK_THEATER_RE =
@@ -133,10 +138,20 @@ function isWeakInvestigationReply(text: string): boolean {
   }
   if (
     /\bthis (?:information )?may need to be referenced\b/i.test(trimmed) ||
-    /\bmay require checking past discussions\b/i.test(trimmed)
+    /\bmay require checking past discussions\b/i.test(trimmed) ||
+    /\bit might require checking\b/i.test(trimmed) ||
+    /\bthis may require checking\b/i.test(trimmed) ||
+    /\bchecking previous discussions\b/i.test(trimmed)
   ) {
     return true;
   }
+  if (
+    /\bi don't have (?:the )?(?:specific )?details\b/i.test(trimmed) &&
+    !/\b(?:look|track|get back|notify|investigate|find)\b/i.test(trimmed)
+  ) {
+    return true;
+  }
+  if (/\bwould you like me to proceed\b/i.test(trimmed)) return true;
   return false;
 }
 
@@ -252,4 +267,24 @@ export function resolveLatestHumanMessage(
     }
   }
   return null;
+}
+
+/** Prior substantive user question — skips the latest user turn and short affirmatives. */
+export function resolvePriorSubstantiveUserQuestion(
+  messages: ReadonlyArray<{ authorType: string; body: string }>,
+): string {
+  let skippedLatestUser = false;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.authorType !== "user") continue;
+    const body = message.body.trim();
+    if (!body) continue;
+    if (!skippedLatestUser) {
+      skippedLatestUser = true;
+      continue;
+    }
+    if (isAffirmativeUserReply(body)) continue;
+    return body;
+  }
+  return "";
 }

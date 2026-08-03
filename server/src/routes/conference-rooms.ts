@@ -1016,6 +1016,10 @@ export function conferenceRoomRoutes(
         triggerMessageId: userMessage.id,
         userId: actor.userId,
         humanText: messageBody,
+        messages: historyForAffirmation.map((message) => ({
+          authorType: message.authorType,
+          body: message.body,
+        })),
         knowledgeChunkCount,
         assistantText: approvalGated.assistantText,
         recommendation: filteredRecommendation,

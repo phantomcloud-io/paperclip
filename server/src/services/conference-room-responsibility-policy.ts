@@ -25,6 +25,13 @@ const ASSISTANT_RETRIEVAL_TASK_THEATER_RES: RegExp[] = [
   /\bcreate (?:a|the) task to follow up\b/i,
   /\bcreate (?:a|the) task.*(?:follow up|clarify with the team)\b/i,
   /\b(?:follow up|would you like|clarify with the team).*(?:create (?:a|the) task)\b/i,
+  /\bwould you like me to proceed\b/i,
+  /\bwant me to proceed\b/i,
+  /\bit might require checking\b/i,
+  /\bthis may require checking\b/i,
+  /\bchecking previous discussions\b/i,
+  /\bmay require checking past discussions\b/i,
+  /\bthis may need to be referenced\b/i,
 ];
 
 /** Human turn looks like recall / status discovery, not produce work. */
