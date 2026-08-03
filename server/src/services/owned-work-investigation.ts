@@ -3,10 +3,10 @@
  * claim-before-process, post follow-up room message when ready.
  */
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, ilike, isNull, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { ownedWorkJobs } from "@paperclipai/db";
-import type { CompanyKnowledgeChunk, RoomRecommendationPayload } from "@paperclipai/shared";
+import { agents, ownedWorkJobs } from "@paperclipai/db";
+import type { CompanyKnowledgeChunk, PaperclipPluginManifestV1, RoomRecommendationPayload } from "@paperclipai/shared";
 import {
   isInvestigationIntent,
   resolvePriorSubstantiveUserQuestion,
@@ -22,7 +22,14 @@ import {
   type InvestigationEvidence,
 } from "./investigation-retrieval.js";
 import { formatProjectMemoryForFounder } from "./project-memory.js";
+import { evaluateAgentInvokabilityFromDb } from "./agent-invokability.js";
 import { logActivity } from "./activity-log.js";
+import {
+  LLM_WIKI_PLUGIN_KEY,
+  WIKI_MAINTAINER_AGENT_KEY,
+} from "./capability-staffing.js";
+import { pluginManagedAgentService } from "./plugin-managed-agents.js";
+import { pluginRegistryService } from "./plugin-registry.js";
 import { logger } from "../middleware/logger.js";
 
 export const INVESTIGATION_ENQUEUE_SYNC_STRING =
@@ -34,6 +41,10 @@ export const INVESTIGATION_ENQUEUE_GAP_STRING =
 
 export const INVESTIGATION_ANSWER_MISS_BODY =
   "I looked through our documentation, related work, and prior conversation and couldn't find a recorded answer for that yet.";
+
+/** Founder-facing copy when a durable specialist wakeup succeeded (receipt-before-promise). */
+export const INVESTIGATION_SPECIALIST_ESCALATION_BODY =
+  "I couldn't find a recorded answer in our documentation, related work, or prior conversation yet. I'm checking with our knowledge specialist and I'll notify you when I have it.";
 
 const DEFAULT_OWNED_WORK_RETRIEVAL_LIMIT = 15;
 const DEFAULT_CLAIM_LIMIT = 20;
@@ -194,6 +205,184 @@ function pickInvestigationSnippetSource(sections: string[]): string {
     }
   }
   return sections[0]?.replace(/\*\*/g, "").trim() ?? INVESTIGATION_ANSWER_MISS_BODY;
+}
+
+export function isInvestigationEvidenceMiss(evidence: InvestigationEvidence): boolean {
+  return (
+    evidence.wikiChunks.length === 0 &&
+    evidence.relatedWork.length === 0 &&
+    evidence.roomMessages.length === 0 &&
+    !evidence.projectMemory
+  );
+}
+
+export function isInvestigationAnswerMissBody(answerBody: string): boolean {
+  return answerBody.trim() === INVESTIGATION_ANSWER_MISS_BODY;
+}
+
+export function buildOwnedWorkSpecialistWakeupInstruction(input: {
+  query: string;
+  roomId: string;
+  triggerMessageId: string;
+  ownedWorkJobId: string;
+}): string {
+  return [
+    "Internal owned-work investigation miss — multi-source retrieval found nothing.",
+    `Investigate and return an answer for the founder question: ${input.query.trim()}`,
+    `Room: ${input.roomId}`,
+    `Trigger message: ${input.triggerMessageId}`,
+    `Owned-work job: ${input.ownedWorkJobId}`,
+  ].join("\n");
+}
+
+export function buildOwnedWorkSpecialistEscalationAnswer(): {
+  answerBody: string;
+  answerSnippet: string;
+} {
+  return {
+    answerBody: INVESTIGATION_SPECIALIST_ESCALATION_BODY,
+    answerSnippet: buildInvestigationAnswerSnippet(INVESTIGATION_SPECIALIST_ESCALATION_BODY),
+  };
+}
+
+export async function resolveKnowledgeSpecialistAgent(
+  db: Db,
+  companyId: string,
+): Promise<{ id: string; name: string } | null> {
+  const plugin = await pluginRegistryService(db).getByKey(LLM_WIKI_PLUGIN_KEY);
+  if (plugin?.manifestJson) {
+    const manifest = plugin.manifestJson as PaperclipPluginManifestV1;
+    const managed = pluginManagedAgentService(db, {
+      pluginId: plugin.id,
+      pluginKey: plugin.pluginKey,
+      manifest,
+    });
+    const resolution = await managed.get(WIKI_MAINTAINER_AGENT_KEY, companyId);
+    const managedAgent = resolution.agent;
+    if (managedAgent) {
+      const invokability = await evaluateAgentInvokabilityFromDb(db, managedAgent);
+      if (invokability.invokable) {
+        return { id: managedAgent.id, name: managedAgent.name };
+      }
+    }
+  }
+
+  const byName = await db
+    .select({
+      id: agents.id,
+      companyId: agents.companyId,
+      name: agents.name,
+      reportsTo: agents.reportsTo,
+      status: agents.status,
+    })
+    .from(agents)
+    .where(
+      and(
+        eq(agents.companyId, companyId),
+        ilike(agents.name, "%Wiki Maintainer%"),
+        ne(agents.status, "terminated"),
+      ),
+    )
+    .limit(1)
+    .then((rows) => rows[0] ?? null);
+
+  if (!byName) return null;
+
+  const invokability = await evaluateAgentInvokabilityFromDb(db, byName);
+  return invokability.invokable ? { id: byName.id, name: byName.name } : null;
+}
+
+export type OwnedWorkSpecialistEscalationInput = {
+  companyId: string;
+  roomId: string;
+  triggerMessageId: string;
+  ownedWorkJobId: string;
+  query: string;
+  resolveKnowledgeSpecialistAgent?: (
+    companyId: string,
+  ) => Promise<{ id: string; name: string } | null>;
+  wakeupKnowledgeSpecialist?: (input: {
+    companyId: string;
+    agentId: string;
+    query: string;
+    roomId: string;
+    triggerMessageId: string;
+    ownedWorkJobId: string;
+  }) => Promise<{ runId: string } | null>;
+};
+
+export type OwnedWorkSpecialistEscalationResult = {
+  answerBody: string;
+  answerSnippet: string;
+  escalated: boolean;
+  specialistAgentId?: string;
+  wakeupRunId?: string;
+};
+
+export async function tryEscalateOwnedWorkInvestigationMiss(
+  db: Db,
+  input: OwnedWorkSpecialistEscalationInput,
+): Promise<OwnedWorkSpecialistEscalationResult> {
+  const missAnswer = {
+    answerBody: INVESTIGATION_ANSWER_MISS_BODY,
+    answerSnippet: buildInvestigationAnswerSnippet(INVESTIGATION_ANSWER_MISS_BODY),
+    escalated: false as const,
+  };
+
+  const resolveAgent =
+    input.resolveKnowledgeSpecialistAgent ??
+    ((companyId: string) => resolveKnowledgeSpecialistAgent(db, companyId));
+  const specialist = await resolveAgent(input.companyId);
+  if (!specialist || !input.wakeupKnowledgeSpecialist) {
+    return missAnswer;
+  }
+
+  let wakeupReceipt: { runId: string } | null = null;
+  try {
+    wakeupReceipt = await input.wakeupKnowledgeSpecialist({
+      companyId: input.companyId,
+      agentId: specialist.id,
+      query: input.query,
+      roomId: input.roomId,
+      triggerMessageId: input.triggerMessageId,
+      ownedWorkJobId: input.ownedWorkJobId,
+    });
+  } catch (err) {
+    logger.warn(
+      { err, ownedWorkJobId: input.ownedWorkJobId, agentId: specialist.id },
+      "owned-work investigation specialist wakeup failed",
+    );
+    return missAnswer;
+  }
+
+  if (!wakeupReceipt?.runId) {
+    return missAnswer;
+  }
+
+  const escalationAnswer = buildOwnedWorkSpecialistEscalationAnswer();
+  await logActivity(db, {
+    companyId: input.companyId,
+    actorType: "system",
+    actorId: "proxy-owned-work-investigation",
+    action: "conference_room.work.specialist_escalated",
+    entityType: "agent",
+    entityId: specialist.id,
+    details: {
+      ownedWorkJobId: input.ownedWorkJobId,
+      roomId: input.roomId,
+      triggerMessageId: input.triggerMessageId,
+      specialistAgentId: specialist.id,
+      wakeupRunId: wakeupReceipt.runId,
+      query: input.query,
+    },
+  });
+
+  return {
+    ...escalationAnswer,
+    escalated: true,
+    specialistAgentId: specialist.id,
+    wakeupRunId: wakeupReceipt.runId,
+  };
 }
 
 export function buildInvestigationAnswerFromEvidence(
@@ -468,6 +657,10 @@ export type ProcessOwnedWorkTickDeps = {
     body: string;
     replyToMessageId?: string;
   }) => Promise<{ id: string }>;
+  resolveKnowledgeSpecialistAgent?: (
+    companyId: string,
+  ) => Promise<{ id: string; name: string } | null>;
+  wakeupKnowledgeSpecialist?: OwnedWorkSpecialistEscalationInput["wakeupKnowledgeSpecialist"];
   limit?: number;
   retrievalLimit?: number;
   issueId?: string | null;
@@ -487,10 +680,37 @@ export async function processOwnedWorkTick(
 
   for (const result of processed) {
     try {
+      let answerBody = result.answerBody;
+      let answerSnippet = result.answerSnippet;
+
+      if (isInvestigationAnswerMissBody(answerBody)) {
+        const escalation = await tryEscalateOwnedWorkInvestigationMiss(db, {
+          companyId: result.companyId,
+          roomId: result.roomId,
+          triggerMessageId: result.triggerMessageId,
+          ownedWorkJobId: result.jobId,
+          query: result.query,
+          resolveKnowledgeSpecialistAgent: deps.resolveKnowledgeSpecialistAgent,
+          wakeupKnowledgeSpecialist: deps.wakeupKnowledgeSpecialist,
+        });
+        answerBody = escalation.answerBody;
+        answerSnippet = escalation.answerSnippet;
+        if (escalation.escalated) {
+          await db
+            .update(ownedWorkJobs)
+            .set({
+              answerBody,
+              answerSnippet,
+              updatedAt: new Date(),
+            })
+            .where(eq(ownedWorkJobs.id, result.jobId));
+        }
+      }
+
       const message = await deps.postRoomMessage({
         roomId: result.roomId,
         companyId: result.companyId,
-        body: result.answerBody,
+        body: answerBody,
         replyToMessageId: result.triggerMessageId,
       });
 
@@ -518,7 +738,7 @@ export async function processOwnedWorkTick(
             roomId: result.roomId,
             messageId: message.id,
             userId: result.userId,
-            answerSnippet: result.answerSnippet,
+            answerSnippet,
             ...(deps.issueId ? { issueId: deps.issueId } : {}),
           },
         });

@@ -52,7 +52,7 @@ import {
   roomRecommendationReminderService,
 } from "./services/index.js";
 import { conferenceRoomService } from "./services/conference-rooms.js";
-import { processOwnedWorkTick } from "./services/owned-work-investigation.js";
+import { processOwnedWorkTick, buildOwnedWorkSpecialistWakeupInstruction, resolveKnowledgeSpecialistAgent } from "./services/owned-work-investigation.js";
 import {
   parseAdapterRegistryEnv,
   reconcileAdapterAvailability,
@@ -1031,6 +1031,7 @@ export async function startServer(): Promise<StartedServer> {
   }, 15_000);
 
   const conferenceRoomsForOwnedWork = conferenceRoomService(db);
+  const heartbeatForOwnedWork = heartbeatService(db as any, { pluginWorkerManager });
   setInterval(() => {
     void processOwnedWorkTick(db, {
       postRoomMessage: async ({ roomId, body, replyToMessageId }) => {
@@ -1039,6 +1040,26 @@ export async function startServer(): Promise<StartedServer> {
           inReplyToRoomMessageId: replyToMessageId,
         });
         return { id: message.id };
+      },
+      resolveKnowledgeSpecialistAgent: (companyId) => resolveKnowledgeSpecialistAgent(db, companyId),
+      wakeupKnowledgeSpecialist: async (input) => {
+        const run = await heartbeatForOwnedWork.wakeup(input.agentId, {
+          source: "automation",
+          triggerDetail: "system",
+          reason: "owned_work_investigation_miss",
+          payload: {
+            prompt: buildOwnedWorkSpecialistWakeupInstruction(input),
+          },
+          requestedByActorType: "system",
+          requestedByActorId: "proxy-owned-work-investigation",
+          idempotencyKey: `owned-work-specialist:${input.ownedWorkJobId}`,
+          contextSnapshot: {
+            ownedWorkJobId: input.ownedWorkJobId,
+            roomId: input.roomId,
+            triggerMessageId: input.triggerMessageId,
+          },
+        });
+        return run ? { runId: run.id } : null;
       },
     }).catch((err) => {
       logger.warn({ err }, "owned-work investigation tick failed");

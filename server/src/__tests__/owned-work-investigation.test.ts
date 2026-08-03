@@ -1,20 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CompanyKnowledgeChunk } from "@paperclipai/shared";
 import { escapeLikePattern } from "../services/investigation-retrieval.js";
+
+vi.mock("../services/activity-log.js", () => ({
+  logActivity: vi.fn().mockResolvedValue(undefined),
+}));
 import {
   INVESTIGATION_ANSWER_MISS_BODY,
   INVESTIGATION_ENQUEUE_GAP_STRING,
   INVESTIGATION_ENQUEUE_SYNC_STRING,
+  INVESTIGATION_SPECIALIST_ESCALATION_BODY,
   applyOwnedWorkInvestigationEnqueue,
   assistantMatchesOwnershipEnqueueSignal,
   assistantNeedsOwnedInvestigation,
   buildInvestigationAnswerFromChunks,
   buildInvestigationAnswerFromEvidence,
   buildInvestigationAnswerSnippet,
+  buildOwnedWorkSpecialistEscalationAnswer,
+  isInvestigationAnswerMissBody,
+  isInvestigationEvidenceMiss,
   normalizeInvestigationComparableText,
   resolveInvestigationEnqueueQuery,
   shouldEnqueueOwnedWorkInvestigation,
   synthesizeOwnedWorkInvestigationAnswer,
+  tryEscalateOwnedWorkInvestigationMiss,
 } from "../services/owned-work-investigation.js";
 
 function makeChunk(overrides: Partial<CompanyKnowledgeChunk> = {}): CompanyKnowledgeChunk {
@@ -439,6 +448,98 @@ describe("owned-work-investigation", () => {
       const snippet = buildInvestigationAnswerSnippet(longBody, 120);
       expect(snippet.length).toBeLessThanOrEqual(120);
       expect(snippet.endsWith("…")).toBe(true);
+    });
+  });
+
+  describe("specialist escalation on multi-source miss", () => {
+    it("detects empty evidence and miss answer bodies", () => {
+      expect(
+        isInvestigationEvidenceMiss({
+          wikiChunks: [],
+          relatedWork: [],
+          roomMessages: [],
+        }),
+      ).toBe(true);
+      expect(
+        isInvestigationEvidenceMiss({
+          wikiChunks: [makeChunk()],
+          relatedWork: [],
+          roomMessages: [],
+        }),
+      ).toBe(false);
+      expect(isInvestigationAnswerMissBody(INVESTIGATION_ANSWER_MISS_BODY)).toBe(true);
+      expect(isInvestigationAnswerMissBody(INVESTIGATION_SPECIALIST_ESCALATION_BODY)).toBe(false);
+    });
+
+    it("escalates to specialist copy only after wakeup receipt", async () => {
+      const db = {} as Parameters<typeof tryEscalateOwnedWorkInvestigationMiss>[0];
+      const wakeupKnowledgeSpecialist = vi.fn().mockResolvedValue({ runId: "run-1" });
+
+      const result = await tryEscalateOwnedWorkInvestigationMiss(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-1",
+        ownedWorkJobId: "job-1",
+        query: "What did we decide about the vendor?",
+        resolveKnowledgeSpecialistAgent: vi.fn().mockResolvedValue({
+          id: "agent-wiki",
+          name: "Wiki Maintainer",
+        }),
+        wakeupKnowledgeSpecialist,
+      });
+
+      expect(wakeupKnowledgeSpecialist).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: "agent-wiki",
+          query: "What did we decide about the vendor?",
+          ownedWorkJobId: "job-1",
+        }),
+      );
+      expect(result.escalated).toBe(true);
+      expect(result.answerBody).toBe(INVESTIGATION_SPECIALIST_ESCALATION_BODY);
+      expect(result.wakeupRunId).toBe("run-1");
+    });
+
+    it("keeps static miss copy when no specialist agent is available", async () => {
+      const db = {} as Parameters<typeof tryEscalateOwnedWorkInvestigationMiss>[0];
+      const wakeupKnowledgeSpecialist = vi.fn();
+
+      const result = await tryEscalateOwnedWorkInvestigationMiss(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-1",
+        ownedWorkJobId: "job-1",
+        query: "What did we decide about the vendor?",
+        resolveKnowledgeSpecialistAgent: vi.fn().mockResolvedValue(null),
+        wakeupKnowledgeSpecialist,
+      });
+
+      expect(wakeupKnowledgeSpecialist).not.toHaveBeenCalled();
+      expect(result.escalated).toBe(false);
+      expect(result.answerBody).toBe(INVESTIGATION_ANSWER_MISS_BODY);
+    });
+
+    it("keeps static miss copy when specialist wakeup is skipped", async () => {
+      const db = {} as Parameters<typeof tryEscalateOwnedWorkInvestigationMiss>[0];
+
+      const result = await tryEscalateOwnedWorkInvestigationMiss(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-1",
+        ownedWorkJobId: "job-1",
+        query: "What did we decide about the vendor?",
+        resolveKnowledgeSpecialistAgent: vi.fn().mockResolvedValue({
+          id: "agent-wiki",
+          name: "Wiki Maintainer",
+        }),
+        wakeupKnowledgeSpecialist: vi.fn().mockResolvedValue(null),
+      });
+
+      expect(result.escalated).toBe(false);
+      expect(result.answerBody).toBe(INVESTIGATION_ANSWER_MISS_BODY);
+      expect(buildOwnedWorkSpecialistEscalationAnswer().answerBody).toBe(
+        INVESTIGATION_SPECIALIST_ESCALATION_BODY,
+      );
     });
   });
 });
