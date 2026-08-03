@@ -35,7 +35,7 @@ import {
   applyInvestigationQuietCompetenceGate,
   resolveLatestHumanMessage,
 } from "./conference-room-investigation-gate.js";
-import { resolveTreatAsInvestigation } from "./conference-room-responsibility-policy.js";
+import { resolveTreatAsInvestigationWithFinalize } from "./conference-room-responsibility-policy.js";
 import { applyApprovalExecutionGates, detectPriorOwnedInvestigationAck } from "./conference-room-approval-gate.js";
 import { isAffirmativeUserReply, isSoftAckUserReply } from "./conference-room-facilitator-stream.js";
 import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
@@ -278,12 +278,12 @@ export async function runFacilitatorHandoffStream(input: {
 
   const forceStopped = isConferenceRoomForceStopAbort(abortController.signal);
   const strippedActions = stripFacilitatorActionSignals(fullResponse);
-  const { cleanedBody: afterResponsibility, responsibility } =
-    parseRoomResponsibility(strippedActions);
+  const parsedResponsibility = parseRoomResponsibility(strippedActions);
+  const { cleanedBody: afterResponsibility } = parsedResponsibility;
   const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
   const latestHumanMessage = resolveLatestHumanMessage(history);
-  const investigationResolution = resolveTreatAsInvestigation({
-    responsibility,
+  const investigationResolution = resolveTreatAsInvestigationWithFinalize({
+    parsed: parsedResponsibility,
     humanText: latestHumanMessage?.body ?? "",
     assistantText: cleanedBody,
   });
@@ -293,6 +293,7 @@ export async function runFacilitatorHandoffStream(input: {
     recommendation,
     forceInvestigation:
       investigationResolution.source === "responsibility" ||
+      investigationResolution.source === "synthesized_default" ||
       investigationResolution.source === "theater_rescue",
   });
   const historyForAffirmation = history.map((message) => ({
@@ -342,6 +343,8 @@ export async function runFacilitatorHandoffStream(input: {
         recommendation: filteredRecommendation,
         projectId: ownedWorkProjectId,
         treatAsInvestigation: investigationResolution.treatAsInvestigation,
+        responsibility: investigationResolution.responsibility,
+        blockValid: investigationResolution.blockValid,
       })
     : {
         assistantText: approvalGated.assistantText,

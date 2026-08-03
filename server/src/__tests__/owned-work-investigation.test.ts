@@ -148,6 +148,24 @@ describe("owned-work-investigation", () => {
       ).toBe(false);
     });
 
+    it("does not enqueue when block marks retrieval complete even with deferral prose", () => {
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: "What did we decide about the vendor?",
+          knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
+          assistantText: "Would you like me to proceed?",
+          hasRecommendation: false,
+          treatAsInvestigation: false,
+          responsibility: {
+            kind: "knowledge_retrieval",
+            answered: true,
+            grounded: true,
+          },
+          blockValid: true,
+        }),
+      ).toBe(false);
+    });
+
     it("does not enqueue deferral when wiki evidence is adequate (architecture D)", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
@@ -271,6 +289,62 @@ describe("owned-work-investigation", () => {
           ],
         }),
       ).toBe(priorQuestion);
+    });
+  });
+
+  describe("applyOwnedWorkInvestigationEnqueue with responsibility block", () => {
+    it("passthroughs when block says answered:true grounded:true despite soft prose", async () => {
+      const db = {} as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-block-pass",
+        humanText: "What did we decide about the vendor?",
+        knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
+        assistantText: "Would you like me to proceed? I don't have the specifics.",
+        recommendation: null,
+        treatAsInvestigation: false,
+        responsibility: {
+          kind: "knowledge_retrieval",
+          answered: true,
+          grounded: true,
+        },
+        blockValid: true,
+      });
+
+      expect(result.assistantText).toBe(
+        "Would you like me to proceed? I don't have the specifics.",
+      );
+      expect(result.knowledgeOutcome).toBe("passthrough");
+      expect(result.ownedWorkJobId).toBeNull();
+    });
+
+    it("inline rewrites when block says answered:false and wiki is adequate", async () => {
+      const db = {} as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+      const chunks = [makeChunk()];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-block-inline",
+        humanText: "What did we decide about the vendor?",
+        knowledgeResult: { chunks, queryHash: "hash" },
+        knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 1 }),
+        assistantText: "We picked Acme Cloud in March after legal review.",
+        recommendation: null,
+        treatAsInvestigation: true,
+        responsibility: {
+          kind: "knowledge_retrieval",
+          answered: false,
+          grounded: false,
+        },
+        blockValid: true,
+      });
+
+      expect(result.knowledgeOutcome).toBe("inline");
+      expect(result.knowledgeDisposition).toBe("answered_inline");
+      expect(result.assistantText).toContain("documentation");
     });
   });
 

@@ -66,7 +66,7 @@ import { registerConferenceRoomStreamAbort } from "../services/conference-room-s
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
-import { resolveTreatAsInvestigation } from "../services/conference-room-responsibility-policy.js";
+import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
   isWorkingContextFresh,
@@ -971,12 +971,11 @@ export function conferenceRoomRoutes(
         },
         onSynthesisChunk: writeChunk,
       });
-      const { cleanedBody: afterResponsibility, responsibility } = parseRoomResponsibility(
-        processed.cleanedResponse,
-      );
+      const parsedResponsibility = parseRoomResponsibility(processed.cleanedResponse);
+      const { cleanedBody: afterResponsibility } = parsedResponsibility;
       const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
-      const investigationResolution = resolveTreatAsInvestigation({
-        responsibility,
+      const investigationResolution = resolveTreatAsInvestigationWithFinalize({
+        parsed: parsedResponsibility,
         humanText: messageBody,
         assistantText: cleanedBody,
       });
@@ -986,6 +985,7 @@ export function conferenceRoomRoutes(
         recommendation,
         forceInvestigation:
           investigationResolution.source === "responsibility" ||
+          investigationResolution.source === "synthesized_default" ||
           investigationResolution.source === "theater_rescue",
       });
       const userAffirmedWithoutPendingRec =
@@ -1035,6 +1035,8 @@ export function conferenceRoomRoutes(
         recommendation: filteredRecommendation,
         projectId: ownedWorkProjectId,
         treatAsInvestigation: investigationResolution.treatAsInvestigation,
+        responsibility: investigationResolution.responsibility,
+        blockValid: investigationResolution.blockValid,
       });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;

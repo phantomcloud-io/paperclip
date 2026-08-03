@@ -1247,11 +1247,15 @@ export {
 } from "./conference-room-recommendations.js";
 
 export {
+  isKnowledgeRetrievalComplete,
   isKnowledgeRetrievalResponsibility,
+  knowledgeRetrievalNeedsInvestigation,
   parseRoomResponsibility,
   RESPONSIBILITY_OPEN_RE,
   type ResponsibilityKind,
   type RoomResponsibility,
+  type RoomResponsibilityOwner,
+  type RoomResponsibilityParseResult,
 } from "./conference-room-responsibility.js";
 
 export {

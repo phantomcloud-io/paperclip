@@ -6,7 +6,11 @@
 import { and, eq, ilike, isNull, ne } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, ownedWorkJobs } from "@paperclipai/db";
-import type { CompanyKnowledgeChunk, CompanyKnowledgeRetrieveResult, PaperclipPluginManifestV1, RoomRecommendationPayload } from "@paperclipai/shared";
+import type { CompanyKnowledgeChunk, CompanyKnowledgeRetrieveResult, PaperclipPluginManifestV1, RoomRecommendationPayload, RoomResponsibility } from "@paperclipai/shared";
+import {
+  isKnowledgeRetrievalComplete,
+  knowledgeRetrievalNeedsInvestigation,
+} from "@paperclipai/shared";
 import {
   isInvestigationIntent,
   isWeakInvestigationReply,
@@ -142,12 +146,18 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
   hasRecommendation: boolean;
   /** When true, skip legacy isInvestigationIntent — responsibility block already classified the turn. */
   treatAsInvestigation?: boolean;
+  responsibility?: RoomResponsibility | null;
+  blockValid?: boolean;
 }): boolean {
   const isInvestigation =
     input.treatAsInvestigation === true ||
     (input.treatAsInvestigation !== false && isInvestigationIntent(input.humanText));
   if (!isInvestigation) return false;
   if (input.hasRecommendation) return false;
+
+  if (input.blockValid && input.responsibility && isKnowledgeRetrievalComplete(input.responsibility)) {
+    return false;
+  }
 
   // Architecture D: inadequate evidence → owned investigation; adequate → never enqueue
   // (inline rewrite handles deferral above; good model answers pass through).
@@ -159,7 +169,15 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
 function assistantNeedsInlineGroundedRewrite(input: {
   assistantText: string;
   rawAssistantText?: string;
+  responsibility?: RoomResponsibility | null;
+  blockValid?: boolean;
 }): boolean {
+  if (input.blockValid && input.responsibility) {
+    if (isKnowledgeRetrievalComplete(input.responsibility)) return false;
+    if (knowledgeRetrievalNeedsInvestigation(input.responsibility)) return true;
+    return false;
+  }
+
   if (assistantNeedsOwnedInvestigation(input.assistantText)) return true;
   if (isWeakInvestigationReply(input.assistantText)) return true;
   if (assistantMatchesOwnershipEnqueueSignal(input.assistantText)) return true;
@@ -498,6 +516,8 @@ export async function applyOwnedWorkInvestigationEnqueue(
     recommendation: RoomRecommendationPayload | null;
     projectId?: string | null;
     treatAsInvestigation?: boolean;
+    responsibility?: RoomResponsibility | null;
+    blockValid?: boolean;
   },
 ): Promise<{
   assistantText: string;
@@ -523,6 +543,8 @@ export async function applyOwnedWorkInvestigationEnqueue(
     assistantNeedsInlineGroundedRewrite({
       assistantText: input.assistantText,
       rawAssistantText: input.rawAssistantText,
+      responsibility: input.responsibility,
+      blockValid: input.blockValid,
     })
   ) {
     const grounded = buildInlineGroundedKnowledgeAnswer(input.knowledgeResult);
@@ -552,6 +574,8 @@ export async function applyOwnedWorkInvestigationEnqueue(
     rawAssistantText: input.rawAssistantText,
     hasRecommendation: input.recommendation != null,
     treatAsInvestigation: input.treatAsInvestigation,
+    responsibility: input.responsibility,
+    blockValid: input.blockValid,
   });
 
   if (!shouldEnqueue) {
