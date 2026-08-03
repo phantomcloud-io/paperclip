@@ -138,6 +138,20 @@ const STRIPE_BILLING_ENV_PASSTHROUGH = [
   "PROXY_BILLING_EXEMPT_SUBJECTS",
 ];
 
+/**
+ * Shared HydrationGrant issuerMac HMAC (Paperclip emit + Nest verify).
+ * Workers otherwise get a scrubbed env; without this allowlist the host
+ * PAPERCLIP_HYDRATION_GRANT_HMAC_KEY never reaches plugin code that calls
+ * getPaperclipHydrationGrantHmacKey() (e.g. Face ID respond-with-grant).
+ *
+ * Gated on `issue.interactions.resolve` — the capability required to accept
+ * a browser_takeover with a persisted grant — not on every plugin and not on
+ * broad webhooks.receive alone. Do not spread full process.env.
+ */
+const HYDRATION_GRANT_ENV_PASSTHROUGH = [
+  "PAPERCLIP_HYDRATION_GRANT_HMAC_KEY",
+];
+
 export function buildPluginWorkerEnv(input: {
   manifest: Pick<PaperclipPluginManifestV1, "capabilities">;
   instanceInfo: { deploymentMode?: string | null; deploymentExposure?: string | null };
@@ -160,6 +174,14 @@ export function buildPluginWorkerEnv(input: {
   }
   if (capabilities.includes("webhooks.receive")) {
     for (const key of STRIPE_BILLING_ENV_PASSTHROUGH) {
+      const value = processEnv[key];
+      if (value && value.trim().length > 0) {
+        env[key] = value;
+      }
+    }
+  }
+  if (capabilities.includes("issue.interactions.resolve")) {
+    for (const key of HYDRATION_GRANT_ENV_PASSTHROUGH) {
       const value = processEnv[key];
       if (value && value.trim().length > 0) {
         env[key] = value;

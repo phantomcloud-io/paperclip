@@ -217,6 +217,7 @@ describe("buildPluginWorkerEnv", () => {
         PROXY_BILLING_EXEMPT_EMAILS: "ben@example.com",
         PROXY_BILLING_EXEMPT_SUBJECTS: "google:sub_1",
         OPENAI_API_KEY: "openai-token",
+        PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "hmac-should-not-pass",
       },
     });
 
@@ -231,6 +232,39 @@ describe("buildPluginWorkerEnv", () => {
       STRIPE_PRICE_EXEC_LINUX_POWER: "price_exec_pw",
       PROXY_BILLING_EXEMPT_EMAILS: "ben@example.com",
       PROXY_BILLING_EXEMPT_SUBJECTS: "google:sub_1",
+    });
+  });
+
+  it("passes HydrationGrant HMAC to plugins that can resolve issue interactions", () => {
+    const env = buildPluginWorkerEnv({
+      manifest: { capabilities: ["issue.interactions.resolve", "issue.interactions.read"] },
+      instanceInfo,
+      processEnv: {
+        PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "hydration-hmac",
+        STRIPE_SECRET_KEY: "sk_test_should_not_pass",
+        AWS_SECRET_ACCESS_KEY: "aws-secret",
+      },
+    });
+
+    expect(env).toEqual({
+      PAPERCLIP_DEPLOYMENT_MODE: "authenticated",
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: "public",
+      PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "hydration-hmac",
+    });
+  });
+
+  it("does not pass HydrationGrant HMAC to plugins without issue.interactions.resolve", () => {
+    const env = buildPluginWorkerEnv({
+      manifest: { capabilities: ["webhooks.receive", "http.outbound"] },
+      instanceInfo,
+      processEnv: {
+        PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "hydration-hmac",
+      },
+    });
+
+    expect(env).toEqual({
+      PAPERCLIP_DEPLOYMENT_MODE: "authenticated",
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: "public",
     });
   });
 });
