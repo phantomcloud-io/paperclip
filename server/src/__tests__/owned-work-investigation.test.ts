@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CompanyKnowledgeChunk } from "@paperclipai/shared";
 import { escapeLikePattern } from "../services/investigation-retrieval.js";
 import {
   INVESTIGATION_ANSWER_MISS_BODY,
+  INVESTIGATION_ENQUEUE_GAP_STRING,
   INVESTIGATION_ENQUEUE_SYNC_STRING,
+  applyOwnedWorkInvestigationEnqueue,
   assistantMatchesOwnershipEnqueueSignal,
   buildInvestigationAnswerFromChunks,
   buildInvestigationAnswerFromEvidence,
@@ -92,6 +94,101 @@ describe("owned-work-investigation", () => {
           treatAsInvestigation: true,
         }),
       ).toBe(true);
+    });
+
+    it("enqueues when assistant matches ownership signal on recall turns", () => {
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: "Do you remember where we led off with that?",
+          knowledgeChunkCount: 2,
+          assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+          hasRecommendation: false,
+        }),
+      ).toBe(true);
+    });
+  });
+
+  describe("applyOwnedWorkInvestigationEnqueue", () => {
+    it("returns sync string only when enqueue yields a durable job id", async () => {
+      const db = {
+        insert: vi.fn().mockReturnValue({
+          values: vi.fn().mockReturnValue({
+            onConflictDoNothing: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([{ id: "job-1" }]),
+            }),
+          }),
+        }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-1",
+        humanText: "What did we decide about the vendor?",
+        knowledgeChunkCount: 0,
+        assistantText: "I'll create a task to follow up.",
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(result.recommendation).toBeNull();
+    });
+
+    it("returns gap string when enqueue fails", async () => {
+      const db = {
+        insert: vi.fn().mockReturnValue({
+          values: vi.fn().mockReturnValue({
+            onConflictDoNothing: vi.fn().mockReturnValue({
+              returning: vi.fn().mockRejectedValue(new Error("db down")),
+            }),
+          }),
+        }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-1",
+        humanText: "What did we decide about the vendor?",
+        knowledgeChunkCount: 0,
+        assistantText: "I'll create a task to follow up.",
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_GAP_STRING);
+      expect(result.assistantText).not.toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(result.recommendation).toBeNull();
+    });
+
+    it("returns gap string when enqueue returns null", async () => {
+      const db = {
+        insert: vi.fn().mockReturnValue({
+          values: vi.fn().mockReturnValue({
+            onConflictDoNothing: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+        select: vi.fn().mockReturnValue({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-1",
+        humanText: "What did we decide about the vendor?",
+        knowledgeChunkCount: 0,
+        assistantText: "I'll create a task to follow up.",
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_GAP_STRING);
     });
   });
 

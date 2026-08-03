@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { resolveTreatAsInvestigation } from "../services/conference-room-responsibility-policy.js";
+import {
+  assistantOffersTaskForRetrieval,
+  looksLikeRecallQuestion,
+  resolveTreatAsInvestigation,
+} from "../services/conference-room-responsibility-policy.js";
 
 describe("conference-room-responsibility-policy", () => {
   it("treats knowledge_retrieval as investigation from the responsibility block", () => {
@@ -52,5 +56,28 @@ describe("conference-room-responsibility-policy", () => {
         humanText: "Please build the checkout flow",
       }),
     ).toEqual({ treatAsInvestigation: false, source: "none" });
+  });
+
+  it("rescues retrieval task theater when recall question got a task offer", () => {
+    expect(
+      resolveTreatAsInvestigation({
+        responsibility: null,
+        humanText: "Do you remember where we led off with that?",
+        assistantText: "Would you like me to create a task to follow up with the team?",
+        legacyInvestigationIntent: () => false,
+      }),
+    ).toEqual({ treatAsInvestigation: true, source: "theater_rescue" });
+  });
+
+  it("looksLikeRecallQuestion matches recall phrasing", () => {
+    expect(looksLikeRecallQuestion("Do you remember where we led off with that?")).toBe(true);
+    expect(looksLikeRecallQuestion("Please build checkout")).toBe(false);
+  });
+
+  it("assistantOffersTaskForRetrieval matches create-the-task offers", () => {
+    expect(
+      assistantOffersTaskForRetrieval("I'll create the task now to follow up on that."),
+    ).toBe(true);
+    expect(assistantOffersTaskForRetrieval("We chose Acme Cloud in March.")).toBe(false);
   });
 });

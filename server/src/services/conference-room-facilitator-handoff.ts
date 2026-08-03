@@ -32,7 +32,8 @@ import {
   resolveLatestHumanMessage,
 } from "./conference-room-investigation-gate.js";
 import { resolveTreatAsInvestigation } from "./conference-room-responsibility-policy.js";
-import { applyApprovalExecutionGates } from "./conference-room-approval-gate.js";
+import { applyApprovalExecutionGates, detectPriorOwnedInvestigationAck } from "./conference-room-approval-gate.js";
+import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
 import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
 import {
   isWorkingContextFresh,
@@ -264,18 +265,34 @@ export async function runFacilitatorHandoffStream(input: {
   const investigationResolution = resolveTreatAsInvestigation({
     responsibility,
     humanText: latestHumanMessage?.body ?? "",
+    assistantText: cleanedBody,
   });
   const investigationGated = applyInvestigationQuietCompetenceGate({
     humanText: latestHumanMessage?.body ?? "",
     assistantText: cleanedBody,
     recommendation,
     forceInvestigation:
-      investigationResolution.treatAsInvestigation &&
-      investigationResolution.source === "responsibility",
+      investigationResolution.source === "responsibility" ||
+      investigationResolution.source === "theater_rescue",
   });
+  const historyForAffirmation = history.map((message) => ({
+    id: message.id,
+    authorType: message.authorType,
+    authorAgentId: message.authorAgentId,
+    body: message.body,
+    metadata: message.metadata as Record<string, unknown> | null,
+  }));
+  const userAffirmedAfterInvestigationAck =
+    latestHumanMessage != null &&
+    isAffirmativeUserReply(latestHumanMessage.body) &&
+    detectPriorOwnedInvestigationAck({
+      history: historyForAffirmation,
+      ceoAgentId: input.ceoAgentId,
+    });
   const approvalGated = applyApprovalExecutionGates({
     assistantText: investigationGated.assistantText,
     recommendation: investigationGated.recommendation,
+    userAffirmedAfterInvestigationAck,
   });
   const filteredRecommendation = filterRecommendationForMode(
     approvalGated.recommendation,

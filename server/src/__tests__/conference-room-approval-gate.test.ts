@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   ACCEPT_ACK_FALLBACK,
+  INVESTIGATION_PENDING_ACK,
   applyApprovalExecutionGates,
+  detectPriorOwnedInvestigationAck,
   detectPriorTaskOfferWithoutPendingRec,
   enforceShortAcceptAcknowledgment,
   stripFakeTaskCreationProse,
 } from "../services/conference-room-approval-gate.js";
 import { INVESTIGATION_OWNERSHIP_FALLBACK } from "../services/conference-room-investigation-gate.js";
+import { INVESTIGATION_ENQUEUE_SYNC_STRING } from "../services/owned-work-investigation.js";
 
 describe("conference-room-approval-gate", () => {
   describe("enforceShortAcceptAcknowledgment", () => {
@@ -137,6 +140,32 @@ describe("conference-room-approval-gate", () => {
     });
   });
 
+  describe("detectPriorOwnedInvestigationAck", () => {
+    it("detects prior ownership ack before an affirmative reply", () => {
+      expect(
+        detectPriorOwnedInvestigationAck({
+          ceoAgentId: "ceo-1",
+          history: [
+            {
+              id: "ceo-1",
+              authorType: "agent",
+              authorAgentId: "ceo-1",
+              body: INVESTIGATION_ENQUEUE_SYNC_STRING,
+              metadata: null,
+            },
+            {
+              id: "user-1",
+              authorType: "user",
+              authorAgentId: null,
+              body: "Okay.",
+              metadata: null,
+            },
+          ],
+        }),
+      ).toBe(true);
+    });
+  });
+
   describe("applyApprovalExecutionGates", () => {
     it("forces short ack after recommendation accept", () => {
       const result = applyApprovalExecutionGates({
@@ -170,6 +199,20 @@ describe("conference-room-approval-gate", () => {
       });
       expect(result.assistantText).toBe(ACCEPT_ACK_FALLBACK);
       expect(result.recommendation).toEqual(recommendation);
+    });
+
+    it("suppresses task theater after prior investigation ownership ack", () => {
+      const result = applyApprovalExecutionGates({
+        assistantText: "I'll create the task now to follow up on that.",
+        recommendation: {
+          title: "Follow up on prior work",
+          description: "Track down the decision",
+          assigneeAgentName: "Repository Engineer",
+        },
+        userAffirmedAfterInvestigationAck: true,
+      });
+      expect(result.assistantText).toBe(INVESTIGATION_PENDING_ACK);
+      expect(result.recommendation).toBeNull();
     });
   });
 });

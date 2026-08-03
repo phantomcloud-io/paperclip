@@ -37,6 +37,18 @@ describe("conference-room-investigation-gate", () => {
         ),
       ).toBe(true);
     });
+
+    it("classifies do-you-remember recall as investigation (LEGACY EXIT)", () => {
+      expect(isInvestigationIntent("Do you remember where we led off with that?")).toBe(true);
+    });
+
+    it("strips Proxy addressing before recall classification (LEGACY EXIT)", () => {
+      expect(
+        isInvestigationIntent(
+          "Hey, Proxy, um, we were working on the migration. Do you remember where we left off with that?",
+        ),
+      ).toBe(true);
+    });
   });
 
   describe("stripTaskTheaterProse", () => {
@@ -80,6 +92,20 @@ describe("conference-room-investigation-gate", () => {
           "I couldn't find a recorded decision. Just let me know how you'd like to proceed.",
         ),
       ).toBe("I couldn't find a recorded decision.");
+    });
+
+    it("strips create-the-task theater", () => {
+      expect(
+        stripTaskTheaterProse(
+          "I'll create the task now to follow up on that. Let me track it down and get back to you.",
+        ),
+      ).toBe("Let me track it down and get back to you.");
+    });
+
+    it("replaces weak reference-only replies with ownership fallback", () => {
+      expect(
+        stripTaskTheaterProse("This may need to be referenced from past discussions."),
+      ).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
     });
   });
 

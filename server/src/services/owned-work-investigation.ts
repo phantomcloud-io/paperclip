@@ -24,6 +24,10 @@ import { logger } from "../middleware/logger.js";
 export const INVESTIGATION_ENQUEUE_SYNC_STRING =
   "I don't have a definitive answer yet. I'll look into it and get back to you once I do.";
 
+/** Honest gap when enqueue fails — never claim background lookup without a durable job id. */
+export const INVESTIGATION_ENQUEUE_GAP_STRING =
+  "I don't have that available right now, and I couldn't start a background look-up. Please try asking again in a moment.";
+
 export const INVESTIGATION_ANSWER_MISS_BODY =
   "I looked through our documentation, related work, and prior conversation and couldn't find a recorded answer for that yet.";
 
@@ -221,8 +225,9 @@ export async function applyOwnedWorkInvestigationEnqueue(
     };
   }
 
+  let jobId: string | null = null;
   try {
-    await enqueueOwnedWorkInvestigation(db, {
+    jobId = await enqueueOwnedWorkInvestigation(db, {
       companyId: input.companyId,
       roomId: input.roomId,
       triggerMessageId: input.triggerMessageId,
@@ -237,8 +242,15 @@ export async function applyOwnedWorkInvestigationEnqueue(
     );
   }
 
+  if (jobId) {
+    return {
+      assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+      recommendation: null,
+    };
+  }
+
   return {
-    assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+    assistantText: INVESTIGATION_ENQUEUE_GAP_STRING,
     recommendation: null,
   };
 }

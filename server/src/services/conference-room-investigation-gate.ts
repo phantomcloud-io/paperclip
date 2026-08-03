@@ -36,12 +36,14 @@ const QUESTION_START_RE =
 
 const THEATER_SENTENCE_RES: RegExp[] = [
   /\bcreate a task\b/i,
+  /\bcreate the task\b/i,
   /\bhere'?s the task i'?ll be creating\b/i,
   /\bhere'?s the task i'?m creating\b/i,
   /\bthe task i'?ll be creating\b/i,
   /\bhere'?s the task summary\b/i,
   /\btask summary\s*:/i,
   /\bwould you like me to create a task\b/i,
+  /\bwould you like me to create a task to follow up\b/i,
   /\bwant me to create a task\b/i,
   /\bshall i create a task\b/i,
   /\bshould i create a task\b/i,
@@ -51,11 +53,14 @@ const THEATER_SENTENCE_RES: RegExp[] = [
   /\bcreate a project for (?:you|this|that)\b/i,
   /\bclarify with the team\b/i,
   /\bthis information may need to be referenced\b/i,
+  /\bthis may need to be referenced\b/i,
+  /\bmay require checking past discussions\b/i,
   /\bjust let me know how you'?d like to proceed\b/i,
   /\blet me know how (?:you'?d like to )?proceed\b/i,
   /\bfollow[- ]up task\b/i,
   /\bcreate a task to (?:follow up|clarify|investigate|track)\b/i,
   /\bi'?ll create a task\b/i,
+  /\bi'?ll create the task\b/i,
   /\bif you want i can\b/i,
 ];
 
@@ -66,11 +71,18 @@ const VAGUE_UPDATE_WITH_TASK_THEATER_RE =
 const LEGACY_LEAD_IN_RE = /^(?:hey|hi|hello|um+|uh+|so|okay|ok|well)[,.\s]+/i;
 
 // LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
+const LEGACY_PROXY_ADDRESSING_RE = /^(?:hey[,.\s]+)?proxy[,.\s]+/i;
+
+// LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
 const LEGACY_INVESTIGATION_MID_STRING_RES: RegExp[] = [
   /\bdo you know\b/i,
+  /\bdo you remember\b/i,
   /\bcan you remember\b/i,
   /\brefresh my memory\b/i,
   /\bwhere did we land\b/i,
+  /\bwhere we (?:left|led) off\b/i,
+  /\bled off with\b/i,
+  /\bleft off with\b/i,
   /\bwhat(?:'s| is) the (?:decision|option)\b/i,
   /\bdidn't we (?:talk|decide|pick)\b/i,
   /\bi (?:forget|can't remember)\b/i,
@@ -79,6 +91,9 @@ const LEGACY_INVESTIGATION_MID_STRING_RES: RegExp[] = [
 function stripLegacyLeadIn(text: string): string {
   let result = text.trim();
   // LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
+  while (LEGACY_PROXY_ADDRESSING_RE.test(result)) {
+    result = result.replace(LEGACY_PROXY_ADDRESSING_RE, "").trim();
+  }
   while (LEGACY_LEAD_IN_RE.test(result)) {
     result = result.replace(LEGACY_LEAD_IN_RE, "").trim();
   }
@@ -113,6 +128,12 @@ function isWeakInvestigationReply(text: string): boolean {
   if (
     /^(?:i(?:'ll| will)|let me)\s+(?:investigate|look|check|search|track)\b/i.test(trimmed) &&
     trimmed.length < 40
+  ) {
+    return true;
+  }
+  if (
+    /\bthis (?:information )?may need to be referenced\b/i.test(trimmed) ||
+    /\bmay require checking past discussions\b/i.test(trimmed)
   ) {
     return true;
   }

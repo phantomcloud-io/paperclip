@@ -73,6 +73,7 @@ import {
 } from "../services/conference-room-working-context.js";
 import {
   applyApprovalExecutionGates,
+  detectPriorOwnedInvestigationAck,
   detectPriorTaskOfferWithoutPendingRec,
 } from "../services/conference-room-approval-gate.js";
 import {
@@ -970,14 +971,15 @@ export function conferenceRoomRoutes(
       const investigationResolution = resolveTreatAsInvestigation({
         responsibility,
         humanText: messageBody,
+        assistantText: cleanedBody,
       });
       const investigationGated = applyInvestigationQuietCompetenceGate({
         humanText: messageBody,
         assistantText: cleanedBody,
         recommendation,
         forceInvestigation:
-          investigationResolution.treatAsInvestigation &&
-          investigationResolution.source === "responsibility",
+          investigationResolution.source === "responsibility" ||
+          investigationResolution.source === "theater_rescue",
       });
       const userAffirmedWithoutPendingRec =
         !recommendationJustAccepted &&
@@ -986,11 +988,19 @@ export function conferenceRoomRoutes(
           history: historyForAffirmation,
           ceoAgentId,
         });
+      const userAffirmedAfterInvestigationAck =
+        !recommendationJustAccepted &&
+        isAffirmativeUserReply(messageBody) &&
+        detectPriorOwnedInvestigationAck({
+          history: historyForAffirmation,
+          ceoAgentId,
+        });
       const approvalGated = applyApprovalExecutionGates({
         assistantText: investigationGated.assistantText,
         recommendation: investigationGated.recommendation,
         recommendationJustAccepted,
         userAffirmedWithoutPendingRec,
+        userAffirmedAfterInvestigationAck,
       });
       const filteredRecommendation = filterRecommendationForMode(
         approvalGated.recommendation,
