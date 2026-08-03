@@ -966,14 +966,29 @@ export function issueThreadInteractionService(db: Db) {
           actorUserId: args.actor.userId ?? null,
         }, tx);
 
-        if (returnedIssue) {
-          continuationIssue = {
-            id: returnedIssue.id,
-            assigneeAgentId: returnedIssue.assigneeAgentId ?? null,
-            assigneeUserId: returnedIssue.assigneeUserId ?? null,
-            status: returnedIssue.status,
-          };
+        // WHY: a null / sticky-human return used to commit accept + Face ID grant
+        // while leaving assignee on the board user (Access Browser opens, wake
+        // skipped). Require the write to stick inside this transaction.
+        if (!returnedIssue || returnedIssue.assigneeAgentId !== continuationAgentId) {
+          throw unprocessable(
+            "Failed to reassign issue to continuation agent after grant accept",
+            {
+              code: "continuation_reassign_failed",
+              continuationAgentId,
+              returnedAssigneeAgentId: returnedIssue?.assigneeAgentId ?? null,
+              returnedAssigneeUserId: returnedIssue?.assigneeUserId ?? null,
+              interactionId: args.current.id,
+              issueId: args.issue.id,
+            },
+          );
         }
+
+        continuationIssue = {
+          id: returnedIssue.id,
+          assigneeAgentId: returnedIssue.assigneeAgentId ?? null,
+          assigneeUserId: returnedIssue.assigneeUserId ?? null,
+          status: returnedIssue.status,
+        };
       } else {
         // WHY: Face ID grant + human-minted browser_takeover without a resume
         // target used to accept quietly (assignee stayed the board user, wake

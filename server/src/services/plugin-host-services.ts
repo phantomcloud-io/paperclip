@@ -2257,6 +2257,19 @@ export function buildHostServices(
         );
         const continuationWakeIssue = continuationIssue ?? issue;
 
+        // WHY: Face ID / Access Browser must not proceed on a dead wake. Host
+        // already fail-closes inside accept; this is a last-line check before
+        // queueing wakeup with a stale pre-accept issue snapshot.
+        if (
+          params.hydrationGrant
+          && interaction.status === "accepted"
+          && !(continuationWakeIssue.assigneeAgentId)
+        ) {
+          throw new Error(
+            "Grant accept did not reassign the issue to a continuation agent — refusing wake",
+          );
+        }
+
         await logPluginActivity({
           companyId,
           action: interaction.status === "expired" ? "issue.thread_interaction_expired" : "issue.thread_interaction_accepted",
@@ -2270,6 +2283,7 @@ export function buildHostServices(
             interactionStatus: interaction.status,
             notificationCategory: interaction.notificationCategory,
             notificationUrgency: interaction.notificationUrgency,
+            continuationAssigneeAgentId: continuationWakeIssue.assigneeAgentId ?? null,
           },
         });
 
