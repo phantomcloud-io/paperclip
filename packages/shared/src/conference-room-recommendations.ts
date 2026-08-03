@@ -12,8 +12,8 @@ export type RoomRecommendationKind =
   /** Structural workspace change — create/rename/archive projects (Accept handler later). */
   | "organization_change";
 
-/** organization_change action — union ready for rename | archive. */
-export type OrganizationChangeAction = "create_project";
+/** organization_change action — create, rename, or archive a project. */
+export type OrganizationChangeAction = "create_project" | "rename_project" | "archive_project";
 
 export type RoomKnowledgeEntryType = "decision_log" | "concept" | "runbook" | "other";
 
@@ -43,9 +43,13 @@ export type RoomRecommendationPayload = {
   entryType?: RoomKnowledgeEntryType;
   /** Short quote from the room — not the full transcript. */
   sourceExcerpt?: string;
-  /** Create or reuse a company project on Accept. */
+  /** Create or reuse a company project on Accept; rename/archive target by current name. */
   projectName?: string;
-  /** organization_change: what to do (create_project today; rename/archive later). */
+  /** organization_change rename/archive: target project id when name is ambiguous. */
+  targetProjectId?: string;
+  /** organization_change rename: new project name (falls back to title). */
+  newProjectName?: string;
+  /** organization_change: what to do on Accept. */
   action?: OrganizationChangeAction;
   /** organization_change: why this structural change is suggested. */
   reason?: string;
@@ -131,8 +135,41 @@ function parseRecommendationKind(raw: unknown): RoomRecommendationKind | undefin
 }
 
 function parseOrganizationChangeAction(raw: unknown): OrganizationChangeAction | undefined {
-  if (raw === "create_project") return raw;
+  if (
+    raw === "create_project" ||
+    raw === "rename_project" ||
+    raw === "archive_project"
+  ) {
+    return raw;
+  }
   return undefined;
+}
+
+function hasResolvableOrganizationProject(input: {
+  projectName?: string;
+  targetProjectId?: string;
+}): boolean {
+  return Boolean(input.projectName?.trim() || input.targetProjectId?.trim());
+}
+
+function isValidOrganizationChangeRecommendation(input: {
+  action: OrganizationChangeAction;
+  title: string;
+  projectName?: string;
+  targetProjectId?: string;
+  newProjectName?: string;
+}): boolean {
+  switch (input.action) {
+    case "create_project":
+      return Boolean(input.projectName?.trim());
+    case "rename_project":
+      return (
+        hasResolvableOrganizationProject(input) &&
+        Boolean((input.newProjectName?.trim() || input.title.trim()))
+      );
+    case "archive_project":
+      return hasResolvableOrganizationProject(input);
+  }
 }
 
 export type RoomCompletionSummaryPrompt = {
@@ -208,6 +245,14 @@ export function parseRoomRecommendation(response: string): {
       typeof parsed.assigneeRole === "string" ? parsed.assigneeRole.trim() : undefined;
     const projectName =
       typeof parsed.projectName === "string" ? parsed.projectName.trim() : undefined;
+    const targetProjectId =
+      typeof parsed.projectId === "string"
+        ? parsed.projectId.trim()
+        : typeof parsed.targetProjectId === "string"
+          ? parsed.targetProjectId.trim()
+          : undefined;
+    const newProjectName =
+      typeof parsed.newProjectName === "string" ? parsed.newProjectName.trim() : undefined;
     const repoUrl = typeof parsed.repoUrl === "string" ? parsed.repoUrl.trim() : undefined;
     const parentIssueIdentifier =
       typeof parsed.parentIssueIdentifier === "string"
@@ -234,7 +279,16 @@ export function parseRoomRecommendation(response: string): {
     const benefit = typeof parsed.benefit === "string" ? parsed.benefit.trim() : undefined;
 
     if (kind === "organization_change") {
-      if (action !== "create_project" || !projectName) {
+      if (
+        !action ||
+        !isValidOrganizationChangeRecommendation({
+          action,
+          title,
+          projectName,
+          targetProjectId,
+          newProjectName,
+        })
+      ) {
         return { cleanedBody, recommendation: null };
       }
     }
@@ -252,6 +306,8 @@ export function parseRoomRecommendation(response: string): {
         entryType,
         sourceExcerpt: sourceExcerpt || undefined,
         projectName: projectName || undefined,
+        targetProjectId: targetProjectId || undefined,
+        newProjectName: newProjectName || undefined,
         action: kind === "organization_change" ? action : undefined,
         reason: reason || undefined,
         benefit: benefit || undefined,
@@ -349,6 +405,13 @@ export function readRoomRecommendation(
     entryType,
     sourceExcerpt: typeof row.sourceExcerpt === "string" ? row.sourceExcerpt : undefined,
     projectName: typeof row.projectName === "string" ? row.projectName : undefined,
+    targetProjectId:
+      typeof row.targetProjectId === "string"
+        ? row.targetProjectId
+        : typeof row.projectId === "string" && row.action !== "create_project"
+          ? row.projectId
+          : undefined,
+    newProjectName: typeof row.newProjectName === "string" ? row.newProjectName : undefined,
     action: parseOrganizationChangeAction(row.action),
     reason: typeof row.reason === "string" ? row.reason : undefined,
     benefit: typeof row.benefit === "string" ? row.benefit : undefined,

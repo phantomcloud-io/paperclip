@@ -189,11 +189,12 @@ describe("conference-room-investigation-gate", () => {
           assistantText: "Not in wiki yet.",
           recommendation: {
             kind: "organization_change",
-            action: "create_project",
-            title: "Create Phantom Agent",
-            projectName: "Phantom Agent",
-            reason: "Repeated agent work",
-            benefit: "Keeps Personal clean",
+            action: "rename_project",
+            title: "Conference Room Mobile",
+            projectName: "Mobile",
+            newProjectName: "Conference Room Mobile",
+            reason: "Name matches team vocabulary",
+            benefit: "Clearer routing",
           },
         }).recommendation,
       ).toBeNull();

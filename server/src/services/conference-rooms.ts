@@ -85,10 +85,11 @@ import {
   staffTeamFromRecommendation,
 } from "./team-staffing-from-recommendation.js";
 import {
-  createProjectFromOrganizationRecommendation,
+  executeOrganizationChangeFromRecommendation,
   formatOrganizationChangeReceiptBody,
 } from "./organization-change-from-recommendation.js";
 import {
+  readWorkingContext,
   resolveProjectIdFromWorkingContext,
   writeWorkingContext,
 } from "./conference-room-working-context.js";
@@ -2696,7 +2697,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       if (isOrganizationChangeRecommendation(recommendation)) {
         const title = data.title?.trim() || recommendation.title;
         const description = data.description?.trim() || recommendation.description || title;
-        const projectResult = await createProjectFromOrganizationRecommendation(db, {
+        const orgAction = recommendation.action ?? "create_project";
+        const projectResult = await executeOrganizationChangeFromRecommendation(db, {
           companyId: room.companyId,
           recommendation: { ...recommendation, title, description },
           roomId: room.id,
@@ -2725,20 +2727,36 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           .where(eq(roomMessages.id, message.id))
           .returning();
 
-        await db
-          .update(rooms)
-          .set({
-            metadata: writeWorkingContext(
-              room.metadata as Record<string, unknown> | null,
-              {
-                projectId: projectResult.projectId,
-                setAt: new Date().toISOString(),
-                sourceMessageId: message.id,
-              },
-            ),
-            updatedAt: new Date(),
-          })
-          .where(eq(rooms.id, room.id));
+        const existingWorkingContext = readWorkingContext(
+          room.metadata as Record<string, unknown> | null,
+        );
+        let nextRoomMetadata = room.metadata as Record<string, unknown> | null;
+        if (orgAction === "create_project") {
+          nextRoomMetadata = writeWorkingContext(nextRoomMetadata, {
+            projectId: projectResult.projectId,
+            setAt: new Date().toISOString(),
+            sourceMessageId: message.id,
+          });
+        } else if (
+          orgAction === "archive_project" &&
+          existingWorkingContext?.projectId === projectResult.projectId
+        ) {
+          nextRoomMetadata = writeWorkingContext(nextRoomMetadata, {
+            projectId: undefined,
+            setAt: new Date().toISOString(),
+            sourceMessageId: message.id,
+          });
+        }
+
+        if (nextRoomMetadata !== room.metadata) {
+          await db
+            .update(rooms)
+            .set({
+              metadata: nextRoomMetadata,
+              updatedAt: new Date(),
+            })
+            .where(eq(rooms.id, room.id));
+        }
 
         publishRoomLiveEvent({
           roomId: room.id,
@@ -2756,9 +2774,11 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           entityId: message.id,
           details: {
             kind: "organization_change",
+            action: orgAction,
             projectId: projectResult.projectId,
             projectName: projectResult.projectName,
-            created: projectResult.created,
+            previousProjectName: projectResult.previousProjectName,
+            changed: projectResult.changed,
           },
         });
 
@@ -2766,7 +2786,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         try {
           const facilitator = await ensureFacilitatorAgent(room.companyId);
           const receiptBody = formatOrganizationChangeReceiptBody({
+            action: orgAction,
             projectName: projectResult.projectName,
+            previousProjectName: projectResult.previousProjectName,
           });
           receiptMessage = await persistAgentRoomMessage(
             room,
@@ -2779,6 +2801,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
                   title,
                   description,
                   kind: "organization_change",
+                  action: orgAction,
                   projectId: projectResult.projectId,
                   projectName: projectResult.projectName,
                 },

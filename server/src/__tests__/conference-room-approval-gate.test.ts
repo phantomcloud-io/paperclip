@@ -60,6 +60,21 @@ describe("conference-room-approval-gate", () => {
         ),
       ).toBe("Let me track it down and notify you.");
     });
+
+    it("strips permission-asking rename and archive offers when no recommendation block exists", () => {
+      expect(
+        stripFakeTaskCreationProse(
+          "Would you like me to rename this project for you? Let me track it down and notify you.",
+          false,
+        ),
+      ).toBe("Let me track it down and notify you.");
+      expect(
+        stripFakeTaskCreationProse(
+          "Want me to archive the project for this? Let me track it down and notify you.",
+          false,
+        ),
+      ).toBe("Let me track it down and notify you.");
+    });
   });
 
   describe("detectPriorTaskOfferWithoutPendingRec", () => {

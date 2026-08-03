@@ -214,7 +214,7 @@ describe("conference-room-recommendations", () => {
 
     const invalidAction = [
       "%%RECOMMENDATION%%",
-      '{"kind":"organization_change","title":"Create Mobile","action":"rename","projectName":"Mobile"}',
+      '{"kind":"organization_change","title":"Create Mobile","action":"move_tasks","projectName":"Mobile"}',
       "%%/RECOMMENDATION%%",
     ].join("\n");
     expect(parseRoomRecommendation(invalidAction).recommendation).toBeNull();
@@ -225,6 +225,85 @@ describe("conference-room-recommendations", () => {
       "%%/RECOMMENDATION%%",
     ].join("\n");
     expect(parseRoomRecommendation(missingProject).recommendation).toBeNull();
+  });
+
+  it("parses rename_project organization_change recommendations", () => {
+    const raw = [
+      "This name no longer fits.",
+      "",
+      "%%RECOMMENDATION%%",
+      JSON.stringify({
+        kind: "organization_change",
+        title: "Conference Room Mobile",
+        action: "rename_project",
+        projectName: "Mobile",
+        newProjectName: "Conference Room Mobile",
+        reason: "Matches team vocabulary",
+        benefit: "Clearer routing",
+      }),
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    const { recommendation } = parseRoomRecommendation(raw);
+    expect(recommendation).toMatchObject({
+      kind: "organization_change",
+      action: "rename_project",
+      projectName: "Mobile",
+      newProjectName: "Conference Room Mobile",
+    });
+  });
+
+  it("parses archive_project by projectId", () => {
+    const raw = [
+      "%%RECOMMENDATION%%",
+      JSON.stringify({
+        kind: "organization_change",
+        title: "Archive Legacy Import",
+        action: "archive_project",
+        projectId: "proj_legacy",
+        reason: "Work moved elsewhere",
+      }),
+      "%%/RECOMMENDATION%%",
+    ].join("\n");
+    const { recommendation } = parseRoomRecommendation(raw);
+    expect(recommendation).toMatchObject({
+      kind: "organization_change",
+      action: "archive_project",
+      targetProjectId: "proj_legacy",
+    });
+  });
+
+  it("rejects rename_project without resolvable target or new name", () => {
+    expect(
+      parseRoomRecommendation(
+        [
+          "%%RECOMMENDATION%%",
+          '{"kind":"organization_change","action":"rename_project","title":"New Name"}',
+          "%%/RECOMMENDATION%%",
+        ].join("\n"),
+      ).recommendation,
+    ).toBeNull();
+
+    expect(
+      parseRoomRecommendation(
+        [
+          "%%RECOMMENDATION%%",
+          '{"kind":"organization_change","action":"rename_project","title":"New Name","projectName":"Mobile"}',
+          "%%/RECOMMENDATION%%",
+        ].join("\n"),
+      ).recommendation,
+    ).toMatchObject({ action: "rename_project", newProjectName: undefined, title: "New Name" });
+  });
+
+  it("rejects archive_project without resolvable target", () => {
+    expect(
+      parseRoomRecommendation(
+        [
+          "%%RECOMMENDATION%%",
+          '{"kind":"organization_change","action":"archive_project","title":"Archive it"}',
+          "%%/RECOMMENDATION%%",
+        ].join("\n"),
+      ).recommendation,
+    ).toBeNull();
   });
 
   it("reads organization_change fields from message metadata round-trip", () => {

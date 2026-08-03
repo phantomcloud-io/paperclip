@@ -82,8 +82,9 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("Organizational structure");
     expect(prompt).toContain("organization_change");
     expect(prompt).toContain("Minimum useful structure");
-    expect(prompt).toContain("Would you like me to create a project?");
-    expect(prompt).toContain("Create Phantom Agent");
+    expect(prompt).toContain("Would you like me to create/rename/archive a project?");
+    expect(prompt).toContain("rename_project");
+    expect(prompt).toContain("archive_project");
     expect(prompt).not.toContain("Paperclip");
   });
 

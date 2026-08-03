@@ -32,9 +32,21 @@ const FAKE_TASK_PROMISE_RES: RegExp[] = [
 
 const ORG_CRUD_THEATER_RES: RegExp[] = [
   /\bwould you like me to create a project\b/i,
+  /\bwould you like me to rename a project\b/i,
+  /\bwould you like me to archive a project\b/i,
+  /\bwould you like me to rename\b/i,
+  /\bwould you like me to archive\b/i,
   /\bwant me to create a project\b/i,
+  /\bwant me to rename a project\b/i,
+  /\bwant me to rename the project\b/i,
+  /\bwant me to archive a project\b/i,
+  /\bwant me to archive the project\b/i,
   /\bshall i create a project\b/i,
+  /\bshall i rename a project\b/i,
+  /\bshall i archive a project\b/i,
   /\bcreate a project for (?:you|this|that)\b/i,
+  /\brename (?:this|the) project for (?:you|me)\b/i,
+  /\barchive (?:this|the) project for (?:you|me)\b/i,
 ];
 
 const TASK_SUMMARY_THEATER_RES: RegExp[] = [
