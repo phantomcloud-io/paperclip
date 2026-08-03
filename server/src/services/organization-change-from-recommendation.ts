@@ -12,7 +12,50 @@ import type {
 import { unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { projectService } from "./projects.js";
-import { buildInitialProjectMemory } from "./project-memory.js";
+import {
+  appendProjectMajorDecision,
+  buildInitialProjectMemory,
+} from "./project-memory.js";
+
+export function buildOrganizationChangeDecisionSummary(input: {
+  reason?: string;
+  benefit?: string;
+  description?: string;
+}): string | undefined {
+  return (
+    [input.reason?.trim(), input.benefit?.trim()].filter(Boolean).join(" — ") ||
+    input.description?.trim() ||
+    undefined
+  );
+}
+
+async function recordOrganizationChangeMajorDecision(
+  db: Db,
+  input: {
+    companyId: string;
+    projectId: string;
+    recommendation: RoomRecommendationPayload;
+    sourceMessageId: string;
+  },
+): Promise<void> {
+  const summary = buildOrganizationChangeDecisionSummary(input.recommendation);
+  if (!summary) return;
+
+  try {
+    await appendProjectMajorDecision(db, {
+      companyId: input.companyId,
+      projectId: input.projectId,
+      summary,
+      sourceMessageId: input.sourceMessageId,
+    });
+  } catch (error) {
+    console.warn(
+      "[organization-change] failed to append project major decision",
+      input.projectId,
+      error,
+    );
+  }
+}
 
 export type OrganizationChangeResult = {
   action: OrganizationChangeAction;
@@ -124,6 +167,12 @@ export async function createProjectFromOrganizationRecommendation(
     .limit(1)
     .then((rows) => rows[0] ?? null);
   if (existing) {
+    await recordOrganizationChangeMajorDecision(db, {
+      companyId: input.companyId,
+      projectId: existing.id,
+      recommendation: input.recommendation,
+      sourceMessageId: input.sourceMessageId,
+    });
     return {
       projectId: existing.id,
       projectName: existing.name,
@@ -138,12 +187,7 @@ export async function createProjectFromOrganizationRecommendation(
     description: input.recommendation.description,
     sourceMessageId: input.sourceMessageId,
   });
-  const purpose =
-    [input.recommendation.reason?.trim(), input.recommendation.benefit?.trim()]
-      .filter(Boolean)
-      .join(" — ") ||
-    input.recommendation.description?.trim() ||
-    null;
+  const purpose = buildOrganizationChangeDecisionSummary(input.recommendation) ?? null;
   const memory = buildInitialProjectMemory({
     purpose,
     sourceMessageId: input.sourceMessageId,
@@ -170,6 +214,13 @@ export async function createProjectFromOrganizationRecommendation(
       sourceMessageId: input.sourceMessageId,
       recommendationTitle: input.recommendation.title,
     },
+  });
+
+  await recordOrganizationChangeMajorDecision(db, {
+    companyId: input.companyId,
+    projectId: created.id,
+    recommendation: input.recommendation,
+    sourceMessageId: input.sourceMessageId,
   });
 
   return {

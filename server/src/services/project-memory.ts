@@ -7,13 +7,21 @@ import {
   readWorkingContext,
 } from "./conference-room-working-context.js";
 
+export type ProjectMajorDecision = {
+  summary: string;
+  decidedAt?: string;
+  sourceMessageId?: string;
+};
+
 export type ProjectMemory = {
   purpose?: string;
   goals?: string[];
   openQuestions?: string[];
-  majorDecisions?: Array<{ summary: string; decidedAt?: string; sourceMessageId?: string }>;
+  majorDecisions?: ProjectMajorDecision[];
   updatedAt?: string;
 };
+
+export const PROJECT_MAJOR_DECISIONS_MAX = 25;
 
 function trimString(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -160,6 +168,67 @@ export function formatProjectMemoryForFounder(
   return lines.join("\n");
 }
 
+function normalizeMajorDecisionSummary(summary: string): string {
+  return summary.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+export function mergeMajorDecisions(
+  existing: ProjectMemory["majorDecisions"],
+  incoming: ProjectMajorDecision,
+  max = PROJECT_MAJOR_DECISIONS_MAX,
+): ProjectMemory["majorDecisions"] {
+  const summary = trimString(incoming.summary);
+  if (!summary) return existing;
+
+  const current = existing ?? [];
+  const normalized = normalizeMajorDecisionSummary(summary);
+  if (current.some((decision) => normalizeMajorDecisionSummary(decision.summary) === normalized)) {
+    return current.length > 0 ? current : undefined;
+  }
+
+  const decidedAt = trimString(incoming.decidedAt) ?? new Date().toISOString();
+  const next: ProjectMajorDecision[] = [
+    ...current,
+    {
+      summary,
+      decidedAt,
+      sourceMessageId: trimString(incoming.sourceMessageId),
+    },
+  ];
+  return next.length > max ? next.slice(next.length - max) : next;
+}
+
+export async function appendProjectMajorDecision(
+  db: Db,
+  input: {
+    companyId: string;
+    projectId: string;
+    summary: string;
+    sourceMessageId?: string;
+    decidedAt?: string;
+  },
+): Promise<ProjectMemory | null> {
+  const summary = trimString(input.summary);
+  if (!summary) return null;
+
+  const row = await db
+    .select({ memory: projects.memory, description: projects.description })
+    .from(projects)
+    .where(and(eq(projects.id, input.projectId), eq(projects.companyId, input.companyId)))
+    .then((rows) => rows[0] ?? null);
+  if (!row) return null;
+
+  const current = readProjectMemory(row);
+  const majorDecisions = mergeMajorDecisions(current.majorDecisions, {
+    summary,
+    decidedAt: input.decidedAt,
+    sourceMessageId: input.sourceMessageId,
+  });
+  if (majorDecisions === current.majorDecisions) return current;
+
+  return patchProjectMemory(db, input.projectId, input.companyId, { majorDecisions });
+}
+
 export async function patchProjectMemory(
   db: Db,
   projectId: string,
@@ -188,6 +257,19 @@ export async function patchProjectMemory(
     .where(and(eq(projects.id, projectId), eq(projects.companyId, companyId)));
 
   return merged;
+}
+
+export function buildKnowledgeDecisionSummary(input: {
+  title?: string;
+  description?: string;
+  sourceExcerpt?: string;
+}): string | undefined {
+  return (
+    input.sourceExcerpt?.trim() ||
+    input.description?.trim() ||
+    input.title?.trim() ||
+    undefined
+  );
 }
 
 export async function loadFacilitatorProjectPromptBlocks(

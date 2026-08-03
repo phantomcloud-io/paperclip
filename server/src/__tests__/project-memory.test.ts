@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  appendProjectMajorDecision,
   buildInitialProjectMemory,
+  buildKnowledgeDecisionSummary,
   formatProjectMemoryForFounder,
   formatProjectMemoryForPrompt,
+  mergeMajorDecisions,
   parseProjectMemory,
+  PROJECT_MAJOR_DECISIONS_MAX,
   readProjectMemory,
 } from "../services/project-memory.js";
 
@@ -105,5 +109,145 @@ describe("formatProjectMemoryForFounder", () => {
 
   it("returns null for empty memory", () => {
     expect(formatProjectMemoryForFounder({})).toBeNull();
+  });
+});
+
+describe("mergeMajorDecisions", () => {
+  it("appends a decision with decidedAt and sourceMessageId", () => {
+    const merged = mergeMajorDecisions(undefined, {
+      summary: "Start with iOS",
+      decidedAt: "2026-08-02T12:00:00.000Z",
+      sourceMessageId: "msg-1",
+    });
+    expect(merged).toEqual([
+      {
+        summary: "Start with iOS",
+        decidedAt: "2026-08-02T12:00:00.000Z",
+        sourceMessageId: "msg-1",
+      },
+    ]);
+  });
+
+  it("dedupes near-identical summaries", () => {
+    const existing = [{ summary: "Start with iOS", decidedAt: "2026-08-01" }];
+    const merged = mergeMajorDecisions(existing, {
+      summary: "  start   with ios ",
+      decidedAt: "2026-08-02T12:00:00.000Z",
+    });
+    expect(merged).toBe(existing);
+    expect(merged).toEqual([{ summary: "Start with iOS", decidedAt: "2026-08-01" }]);
+  });
+
+  it("caps the list and drops oldest entries", () => {
+    const existing = Array.from({ length: PROJECT_MAJOR_DECISIONS_MAX }, (_, index) => ({
+      summary: `Decision ${index + 1}`,
+      decidedAt: `2026-08-${String(index + 1).padStart(2, "0")}`,
+    }));
+    const merged = mergeMajorDecisions(existing, {
+      summary: "Decision 26",
+      decidedAt: "2026-08-26",
+    });
+    expect(merged).toHaveLength(PROJECT_MAJOR_DECISIONS_MAX);
+    expect(merged?.[0]?.summary).toBe("Decision 2");
+    expect(merged?.at(-1)?.summary).toBe("Decision 26");
+  });
+});
+
+describe("buildKnowledgeDecisionSummary", () => {
+  it("prefers source excerpt over description and title", () => {
+    expect(
+      buildKnowledgeDecisionSummary({
+        title: "Capture decision: Path B",
+        description: "Record credential resolver choice",
+        sourceExcerpt: "We chose Path B for hosted.",
+      }),
+    ).toBe("We chose Path B for hosted.");
+  });
+
+  it("falls back to description then title", () => {
+    expect(
+      buildKnowledgeDecisionSummary({
+        title: "Capture decision: Path B",
+        description: "Record credential resolver choice",
+      }),
+    ).toBe("Record credential resolver choice");
+  });
+});
+
+describe("appendProjectMajorDecision", () => {
+  it("persists appended decisions on the project memory jsonb", async () => {
+    const projectRow = {
+      id: "proj-1",
+      companyId: "co-1",
+      memory: { purpose: "Ship mobile" },
+      description: null,
+    };
+    const updateSet = vi.fn(() => ({
+      where: vi.fn(async () => undefined),
+    }));
+
+    const db = {
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({
+            then: (resolve: (rows: typeof projectRow[]) => unknown) =>
+              Promise.resolve(resolve([projectRow])),
+          })),
+        })),
+      })),
+      update: vi.fn(() => ({
+        set: updateSet,
+      })),
+    };
+
+    const merged = await appendProjectMajorDecision(db as never, {
+      companyId: "co-1",
+      projectId: "proj-1",
+      summary: "Start with iOS",
+      sourceMessageId: "msg-accept",
+      decidedAt: "2026-08-02T12:00:00.000Z",
+    });
+
+    expect(merged?.majorDecisions).toEqual([
+      {
+        summary: "Start with iOS",
+        decidedAt: "2026-08-02T12:00:00.000Z",
+        sourceMessageId: "msg-accept",
+      },
+    ]);
+    expect(updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memory: expect.objectContaining({
+          purpose: "Ship mobile",
+          majorDecisions: [
+            {
+              summary: "Start with iOS",
+              decidedAt: "2026-08-02T12:00:00.000Z",
+              sourceMessageId: "msg-accept",
+            },
+          ],
+        }),
+      }),
+    );
+  });
+
+  it("returns null when project is missing", async () => {
+    const db = {
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({
+            then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve([])),
+          })),
+        })),
+      })),
+    };
+
+    await expect(
+      appendProjectMajorDecision(db as never, {
+        companyId: "co-1",
+        projectId: "missing",
+        summary: "Start with iOS",
+      }),
+    ).resolves.toBeNull();
   });
 });

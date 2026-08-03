@@ -89,6 +89,10 @@ import {
   formatOrganizationChangeReceiptBody,
 } from "./organization-change-from-recommendation.js";
 import {
+  appendProjectMajorDecision,
+  buildKnowledgeDecisionSummary,
+} from "./project-memory.js";
+import {
   readWorkingContext,
   resolveProjectIdFromWorkingContext,
   writeWorkingContext,
@@ -2985,6 +2989,34 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         entityId: message.id,
         details: { issueId: issue.id, assigneeAgentId },
       });
+
+      if (
+        recommendation.kind === "knowledge_update" &&
+        recommendation.entryType === "decision_log" &&
+        projectId
+      ) {
+        const decisionSummary = buildKnowledgeDecisionSummary({
+          title,
+          description,
+          sourceExcerpt: recommendation.sourceExcerpt,
+        });
+        if (decisionSummary) {
+          try {
+            await appendProjectMajorDecision(db, {
+              companyId: room.companyId,
+              projectId,
+              summary: decisionSummary,
+              sourceMessageId: message.id,
+            });
+          } catch (error) {
+            console.warn(
+              "[conference-rooms] failed to append project major decision",
+              message.id,
+              error,
+            );
+          }
+        }
+      }
 
       // Shipping contract Gate D: Accept must leave a receipt the founder (and
       // the next facilitator turn) can use — never "I created it" with no body.
