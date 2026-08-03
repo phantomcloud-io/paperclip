@@ -978,6 +978,7 @@ export function conferenceRoomRoutes(
         parsed: parsedResponsibility,
         humanText: messageBody,
         assistantText: cleanedBody,
+        hasTaskRecommendation: recommendation != null,
       });
       const investigationGated = applyInvestigationQuietCompetenceGate({
         humanText: messageBody,

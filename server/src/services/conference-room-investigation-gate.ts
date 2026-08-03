@@ -65,6 +65,8 @@ const THEATER_SENTENCE_RES: RegExp[] = [
   /\btask summary\s*:/i,
   /\bwould you like me to create a task\b/i,
   /\bwould you like me to create a task to follow up\b/i,
+  /\bwould you like me to create a task to follow up and gather\b/i,
+  /\bcreate a task to follow up and gather\b/i,
   /\bwant me to create a task\b/i,
   /\bshall i create a task\b/i,
   /\bshould i create a task\b/i,
@@ -105,6 +107,8 @@ const THEATER_SENTENCE_RES: RegExp[] = [
   /\blet me do that now\b/i,
   /\bi currently don'?t have\b/i,
   /\bi don'?t have the specifics\b/i,
+  /\b(?:don'?t|do not) have the specifics\b/i,
+  /\bmay need to be referenced from earlier discussions or documents\b/i,
   /\bi (?:currently )?don'?t have\b/i,
   /\bmay need to be checked\b/i,
   /\bearlier discussions\b/i,
@@ -200,6 +204,7 @@ export function isWeakInvestigationReply(text: string): boolean {
   }
   if (
     /\bthis (?:information )?may need to be referenced\b/i.test(trimmed) ||
+    /\bmay need to be referenced from earlier discussions or documents\b/i.test(trimmed) ||
     /\bmay require checking past discussions\b/i.test(trimmed) ||
     /\bit might require checking\b/i.test(trimmed) ||
     /\bthis may require checking\b/i.test(trimmed) ||

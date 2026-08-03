@@ -17,6 +17,7 @@ import {
   normalizeInvestigationEnglishContractions,
   resolvePriorSubstantiveUserQuestion,
 } from "./conference-room-investigation-gate.js";
+import { reconcileKnowledgeRetrievalResponsibility } from "./conference-room-responsibility-policy.js";
 import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
 import {
   assessKnowledgeAdequacy,
@@ -93,10 +94,34 @@ const ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES: RegExp[] = [
   /\bi(?:'?ll| will) keep you updated\b/i,
   /\bi currently don'?t have\b/i,
   /\bi don'?t have the specifics\b/i,
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  /\b(?:don'?t|do not) have the specifics\b/i,
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  /\bmay need to be referenced from earlier discussions or documents\b/i,
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  /\bwould you like me to create a task to follow up and gather\b/i,
+  // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
+  /\bcreate a task to follow up and gather\b/i,
 ];
 
 const WOULD_YOU_LIKE_ME_TO_PRODUCE_RE =
   /\bwould you like me to (?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch)\b/i;
+
+function reconcileOwnedWorkResponsibility(input: {
+  responsibility?: RoomResponsibility | null;
+  blockValid?: boolean;
+  assistantText: string;
+  rawAssistantText?: string;
+  hasTaskRecommendation?: boolean;
+}): RoomResponsibility | null | undefined {
+  if (!input.blockValid || !input.responsibility) return input.responsibility;
+  return reconcileKnowledgeRetrievalResponsibility({
+    responsibility: input.responsibility,
+    assistantText: input.assistantText,
+    rawAssistantText: input.rawAssistantText,
+    hasTaskRecommendation: input.hasTaskRecommendation,
+  });
+}
 
 /** Assistant prose that defers lookup instead of owning it — enqueue even when wiki chunks matched. */
 export function assistantNeedsOwnedInvestigation(assistantText: string): boolean {
@@ -155,7 +180,15 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
   if (!isInvestigation) return false;
   if (input.hasRecommendation) return false;
 
-  if (input.blockValid && input.responsibility && isKnowledgeRetrievalComplete(input.responsibility)) {
+  const responsibility = reconcileOwnedWorkResponsibility({
+    responsibility: input.responsibility,
+    blockValid: input.blockValid,
+    assistantText: input.assistantText,
+    rawAssistantText: input.rawAssistantText,
+    hasTaskRecommendation: input.hasRecommendation,
+  });
+
+  if (responsibility && input.blockValid && isKnowledgeRetrievalComplete(responsibility)) {
     return false;
   }
 
@@ -171,10 +204,19 @@ function assistantNeedsInlineGroundedRewrite(input: {
   rawAssistantText?: string;
   responsibility?: RoomResponsibility | null;
   blockValid?: boolean;
+  hasTaskRecommendation?: boolean;
 }): boolean {
-  if (input.blockValid && input.responsibility) {
-    if (isKnowledgeRetrievalComplete(input.responsibility)) return false;
-    if (knowledgeRetrievalNeedsInvestigation(input.responsibility)) return true;
+  const responsibility = reconcileOwnedWorkResponsibility({
+    responsibility: input.responsibility,
+    blockValid: input.blockValid,
+    assistantText: input.assistantText,
+    rawAssistantText: input.rawAssistantText,
+    hasTaskRecommendation: input.hasTaskRecommendation,
+  });
+
+  if (input.blockValid && responsibility) {
+    if (isKnowledgeRetrievalComplete(responsibility)) return false;
+    if (knowledgeRetrievalNeedsInvestigation(responsibility)) return true;
     return false;
   }
 
@@ -535,6 +577,13 @@ export async function applyOwnedWorkInvestigationEnqueue(
   const isInvestigation =
     input.treatAsInvestigation === true ||
     (input.treatAsInvestigation !== false && isInvestigationIntent(input.humanText));
+  const reconciledResponsibility = reconcileOwnedWorkResponsibility({
+    responsibility: input.responsibility,
+    blockValid: input.blockValid,
+    assistantText: input.assistantText,
+    rawAssistantText: input.rawAssistantText,
+    hasTaskRecommendation: input.recommendation != null,
+  });
 
   if (
     isInvestigation &&
@@ -543,8 +592,9 @@ export async function applyOwnedWorkInvestigationEnqueue(
     assistantNeedsInlineGroundedRewrite({
       assistantText: input.assistantText,
       rawAssistantText: input.rawAssistantText,
-      responsibility: input.responsibility,
+      responsibility: reconciledResponsibility,
       blockValid: input.blockValid,
+      hasTaskRecommendation: input.recommendation != null,
     })
   ) {
     const grounded = buildInlineGroundedKnowledgeAnswer(input.knowledgeResult);
@@ -574,7 +624,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
     rawAssistantText: input.rawAssistantText,
     hasRecommendation: input.recommendation != null,
     treatAsInvestigation: input.treatAsInvestigation,
-    responsibility: input.responsibility,
+    responsibility: reconciledResponsibility,
     blockValid: input.blockValid,
   });
 

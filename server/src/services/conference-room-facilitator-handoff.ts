@@ -286,6 +286,7 @@ export async function runFacilitatorHandoffStream(input: {
     parsed: parsedResponsibility,
     humanText: latestHumanMessage?.body ?? "",
     assistantText: cleanedBody,
+    hasTaskRecommendation: recommendation != null,
   });
   const investigationGated = applyInvestigationQuietCompetenceGate({
     humanText: latestHumanMessage?.body ?? "",

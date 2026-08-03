@@ -31,6 +31,8 @@ const DOGFOOD_HUMAN =
   "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
 const DOGFOOD_ASSISTANT_SOFT_REFUSE =
   "I currently do not have the details on that specific option chosen for the CICD agents and migration for the worker pool and scaling policy for the Phantom Agent.";
+const DOGFOOD =
+  "I currently don't have the specifics on the option or vendor path chosen for the CICD agent migration related to the Phantom agent. This information may need to be referenced from earlier discussions or documents. Would you like me to create a task to follow up and gather the necessary details?";
 
 function makeAdequacy(input: {
   adequate: boolean;
@@ -148,7 +150,7 @@ describe("owned-work-investigation", () => {
       ).toBe(false);
     });
 
-    it("does not enqueue when block marks retrieval complete even with deferral prose", () => {
+    it("does not enqueue when reconciled lying block meets adequate wiki (inline owns it)", () => {
       expect(
         shouldEnqueueOwnedWorkInvestigation({
           humanText: "What did we decide about the vendor?",
@@ -156,6 +158,24 @@ describe("owned-work-investigation", () => {
           assistantText: "Would you like me to proceed?",
           hasRecommendation: false,
           treatAsInvestigation: false,
+          responsibility: {
+            kind: "knowledge_retrieval",
+            answered: true,
+            grounded: true,
+          },
+          blockValid: true,
+        }),
+      ).toBe(false);
+    });
+
+    it("does not enqueue exact dogfood lying block when wiki is adequate (inline path)", () => {
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: DOGFOOD_HUMAN,
+          knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
+          assistantText: DOGFOOD,
+          hasRecommendation: false,
+          treatAsInvestigation: true,
           responsibility: {
             kind: "knowledge_retrieval",
             answered: true,
@@ -293,8 +313,100 @@ describe("owned-work-investigation", () => {
   });
 
   describe("applyOwnedWorkInvestigationEnqueue with responsibility block", () => {
-    it("passthroughs when block says answered:true grounded:true despite soft prose", async () => {
+    it("inline rewrites when block lies answered:true grounded:true with theater prose and adequate wiki", async () => {
       const db = {} as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+      const chunk = makeChunk({
+        text: "We chose the hosted worker pool with autoscaling for Phantom Agent CICD.",
+      });
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-block-inline-lying",
+        humanText: DOGFOOD_HUMAN,
+        knowledgeResult: { chunks: [chunk], queryHash: "hash" },
+        knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 1 }),
+        assistantText: DOGFOOD,
+        recommendation: null,
+        treatAsInvestigation: true,
+        responsibility: {
+          kind: "knowledge_retrieval",
+          answered: true,
+          grounded: true,
+        },
+        blockValid: true,
+      });
+
+      expect(result.knowledgeOutcome).toBe("inline");
+      expect(result.ownedWorkJobId).toBeNull();
+      expect(result.recommendation).toBeNull();
+      expect(result.assistantText).toContain("hosted worker pool");
+      expect(result.assistantText).not.toBe(DOGFOOD);
+    });
+
+    it("enqueues when lying block plus inadequate wiki", async () => {
+      const values = vi.fn().mockReturnValue({
+        onConflictDoNothing: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "job-lying-block" }]),
+        }),
+      });
+      const db = {
+        insert: vi.fn().mockReturnValue({ values }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-block-enqueue-lying",
+        humanText: DOGFOOD_HUMAN,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 3, topScore: 0.02 }),
+        assistantText: DOGFOOD,
+        recommendation: null,
+        treatAsInvestigation: true,
+        responsibility: {
+          kind: "knowledge_retrieval",
+          answered: true,
+          grounded: true,
+        },
+        blockValid: true,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(result.knowledgeOutcome).toBe("enqueued");
+      expect(result.recommendation).toBeNull();
+      expect(result.ownedWorkJobId).toBe("job-lying-block");
+    });
+
+    it("does not create-task recommend when lying block has task recommendation", async () => {
+      const db = {} as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+      const chunk = makeChunk();
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-block-drop-rec",
+        humanText: DOGFOOD_HUMAN,
+        knowledgeResult: { chunks: [chunk], queryHash: "hash" },
+        knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 1 }),
+        assistantText: DOGFOOD,
+        recommendation: { kind: "task", title: "Follow up on CICD migration" },
+        treatAsInvestigation: true,
+        responsibility: {
+          kind: "knowledge_retrieval",
+          answered: true,
+          grounded: true,
+        },
+        blockValid: true,
+      });
+
+      expect(result.recommendation).toBeNull();
+      expect(result.knowledgeOutcome).toBe("inline");
+    });
+
+    it("passthroughs when block truthfully marks retrieval complete with substantive answer", async () => {
+      const db = {} as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+      const substantive =
+        "We picked the hosted worker pool with autoscaling for Phantom Agent CICD, per wiki/decisions/vendor.md.";
 
       const result = await applyOwnedWorkInvestigationEnqueue(db, {
         companyId: "co-1",
@@ -302,7 +414,7 @@ describe("owned-work-investigation", () => {
         triggerMessageId: "msg-block-pass",
         humanText: "What did we decide about the vendor?",
         knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
-        assistantText: "Would you like me to proceed? I don't have the specifics.",
+        assistantText: substantive,
         recommendation: null,
         treatAsInvestigation: false,
         responsibility: {
@@ -313,9 +425,7 @@ describe("owned-work-investigation", () => {
         blockValid: true,
       });
 
-      expect(result.assistantText).toBe(
-        "Would you like me to proceed? I don't have the specifics.",
-      );
+      expect(result.assistantText).toBe(substantive);
       expect(result.knowledgeOutcome).toBe("passthrough");
       expect(result.ownedWorkJobId).toBeNull();
     });
