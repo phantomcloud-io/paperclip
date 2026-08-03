@@ -956,6 +956,8 @@ export function issueThreadInteractionService(db: Db) {
       });
       if (continuationAgentId) {
         const returnStatus = issueContext.status === "blocked" ? "blocked" : "todo";
+        // WHY: issueService must see the same tx as the interaction CAS — outer
+        // `db` is only the service binder; writes go through the third-arg tx.
         const returnedIssue = await issueService(db).update(args.issue.id, {
           status: returnStatus,
           assigneeAgentId: continuationAgentId,
@@ -973,6 +975,55 @@ export function issueThreadInteractionService(db: Db) {
           };
         }
       } else {
+        // WHY: Face ID grant + human-minted browser_takeover without a resume
+        // target used to accept quietly (assignee stayed the board user, wake
+        // skipped). Fail closed so Proxy cannot open Access Browser on a dead
+        // return-to-agent path. Board approve (no grant) stays soft.
+        if (
+          persistedHydrationGrant
+          && args.current.kind === "request_confirmation"
+          && !args.current.createdByAgentId
+        ) {
+          if (!args.actor.userId) {
+            throw unprocessable(
+              "browser_takeover grant accept requires board actorUserId",
+              { code: "continuation_actor_missing", interactionId: args.current.id },
+            );
+          }
+          if (
+            !issueContext.assigneeUserId
+            || issueContext.assigneeAgentId
+            || isTerminalIssueStatus(issueContext.status)
+          ) {
+            throw unprocessable(
+              "browser_takeover grant accept requires a human-owned non-terminal issue",
+              {
+                code: "continuation_issue_not_human_owned",
+                interactionId: args.current.id,
+                issueId: args.issue.id,
+                status: issueContext.status,
+                assigneeUserId: issueContext.assigneeUserId,
+                assigneeAgentId: issueContext.assigneeAgentId,
+              },
+            );
+          }
+          const payload = requestConfirmationPayloadSchema.safeParse(args.current.payload);
+          const stamped =
+            payload.success && typeof payload.data.continuationAgentId === "string"
+              ? payload.data.continuationAgentId
+              : null;
+          throw unprocessable(
+            stamped
+              ? "continuationAgentId is not a company-scoped agent for this issue"
+              : "browser_takeover grant accept requires payload.continuationAgentId when createdByAgentId is absent",
+            {
+              code: "continuation_agent_unresolved",
+              continuationAgentId: stamped,
+              interactionId: args.current.id,
+              issueId: args.issue.id,
+            },
+          );
+        }
         await touchIssue(tx, args.issue.id);
       }
 

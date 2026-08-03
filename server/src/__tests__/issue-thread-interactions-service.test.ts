@@ -963,6 +963,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     const companyId = randomUUID();
     const goalId = randomUUID();
     const issueId = randomUUID();
+    const creatorAgentId = randomUUID();
 
     await db.insert(companies).values({
       id: companyId,
@@ -977,6 +978,17 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       title: "Need access",
       level: "task",
       status: "active",
+    });
+    await db.insert(agents).values({
+      id: creatorAgentId,
+      companyId,
+      name: "Worker Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
     });
     await db.insert(issues).values({
       id: issueId,
@@ -1002,7 +1014,8 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       id: issueId,
       companyId,
     }, createInput, {
-      agentId: null,
+      // Product /browser-access path — agent creator; grant accept returns to creator.
+      agentId: creatorAgentId,
       userId: null,
     });
 
@@ -1051,6 +1064,12 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
           issuerMac: "test-issuer-mac",
         },
       },
+    });
+    expect(accepted.continuationIssue).toEqual({
+      id: issueId,
+      assigneeAgentId: creatorAgentId,
+      assigneeUserId: null,
+      status: "todo",
     });
   });
 
@@ -1538,7 +1557,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(updatedIssue?.assigneeAgentId).not.toBe(continuationAgentId);
   });
 
-  it("does not reassign browser_takeover when continuationAgentId is invalid or foreign-company", async () => {
+  it("rejects grant accept when continuationAgentId is invalid or foreign-company", async () => {
     const companyId = randomUUID();
     const otherCompanyId = randomUUID();
     const goalId = randomUUID();
@@ -1608,15 +1627,17 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       userId: null,
     });
 
-    const acceptedForeign = await interactionsSvc.acceptInteraction({
+    await expect(interactionsSvc.acceptInteraction({
       id: issueId,
       companyId,
       goalId,
       projectId: null,
     }, created.id, {}, {
       userId: "board-user-1",
-    }, { hydrationGrant: sampleHydrationGrant(companyId) });
-    expect(acceptedForeign.continuationIssue).toBeNull();
+    }, { hydrationGrant: sampleHydrationGrant(companyId) })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringMatching(/continuationAgentId is not a company-scoped agent/),
+    });
 
     await db.delete(issueThreadInteractions);
 
@@ -1640,20 +1661,42 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       userId: null,
     });
 
-    const acceptedInvalid = await interactionsSvc.acceptInteraction({
+    await expect(interactionsSvc.acceptInteraction({
       id: issueId,
       companyId,
       goalId,
       projectId: null,
     }, createdInvalid.id, {}, {
       userId: "board-user-1",
-    }, { hydrationGrant: sampleHydrationGrant(companyId) });
-    expect(acceptedInvalid.continuationIssue).toBeNull();
+    }, { hydrationGrant: sampleHydrationGrant(companyId) })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringMatching(/continuationAgentId is not a company-scoped agent/),
+    });
 
     const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
     expect(updatedIssue).toMatchObject({
       assigneeAgentId: null,
       assigneeUserId: "board-user-1",
+    });
+
+    const stillPending = (await db.select().from(issueThreadInteractions))
+      .find((row) => row.id === createdInvalid.id);
+    expect(stillPending?.status).toBe("pending");
+  });
+
+  it("rejects grant accept for browser_takeover when continuationAgentId is missing", async () => {
+    const { companyId, goalId, issueId, created } = await seedBrowserTakeoverIssue();
+
+    await expect(interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, created.id, {}, {
+      userId: "board-user-1",
+    }, { hydrationGrant: sampleHydrationGrant(companyId) })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringMatching(/requires payload\.continuationAgentId/),
     });
   });
 
