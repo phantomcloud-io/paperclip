@@ -1023,6 +1023,7 @@ export function conferenceRoomRoutes(
         })),
         knowledgeChunkCount,
         assistantText: approvalGated.assistantText,
+        rawAssistantText: cleanedBody,
         recommendation: filteredRecommendation,
         projectId: ownedWorkProjectId,
         treatAsInvestigation: investigationResolution.treatAsInvestigation,

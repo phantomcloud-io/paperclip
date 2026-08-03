@@ -315,6 +315,7 @@ export async function runFacilitatorHandoffStream(input: {
         })),
         knowledgeChunkCount: knowledgeResult?.chunks.length ?? 0,
         assistantText: approvalGated.assistantText,
+        rawAssistantText: cleanedBody,
         recommendation: filteredRecommendation,
         projectId: ownedWorkProjectId,
         treatAsInvestigation: investigationResolution.treatAsInvestigation,

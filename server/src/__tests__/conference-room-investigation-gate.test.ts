@@ -49,6 +49,16 @@ describe("conference-room-investigation-gate", () => {
         ),
       ).toBe(true);
     });
+
+    it("classifies curious-about recall without trailing question (dogfood)", () => {
+      const dogfoodHumanFull =
+        "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
+      const dogfoodHumanVoice =
+        "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent.";
+
+      expect(isInvestigationIntent(dogfoodHumanFull)).toBe(true);
+      expect(isInvestigationIntent(dogfoodHumanVoice)).toBe(true);
+    });
   });
 
   describe("stripTaskTheaterProse", () => {
@@ -116,6 +126,18 @@ describe("conference-room-investigation-gate", () => {
       ).toBe("I couldn't find a recorded decision.");
       expect(
         stripTaskTheaterProse("It might require checking previous discussions."),
+      ).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
+    });
+
+    it("replaces dogfood deferral survivor with ownership fallback", () => {
+      const dogfoodAssistant =
+        "I don't have the specific details about the option chosen for the CICD agents and the migration to workloads for scaling policy regarding the Phantom Agent. This may need to be checked in earlier discussions or documentation.";
+
+      expect(stripTaskTheaterProse(dogfoodAssistant)).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
+      expect(
+        stripTaskTheaterProse(
+          "This may need to be checked in earlier discussions or documentation.",
+        ),
       ).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
     });
   });

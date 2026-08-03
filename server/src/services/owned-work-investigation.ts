@@ -72,6 +72,9 @@ const ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES: RegExp[] = [
   /\bmight require checking\b/i,
   /\bmay need to be referenced\b/i,
   /\bthis may need to be referenced\b/i,
+  /\bmay need to be checked\b/i,
+  /\bthis may need to be checked\b/i,
+  /\bearlier discussions\b/i,
   /\bclarify with the team\b/i,
   /\b(?:may be|might be) documented\b/i,
   /\bpast discussions\b/i,
@@ -117,6 +120,8 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
   humanText: string;
   knowledgeChunkCount: number;
   assistantText: string;
+  /** Pre-gate assistant text — deferral signals stripped by investigation gate still enqueue. */
+  rawAssistantText?: string;
   hasRecommendation: boolean;
   /** When true, skip legacy isInvestigationIntent — responsibility block already classified the turn. */
   treatAsInvestigation?: boolean;
@@ -129,6 +134,10 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
   if (input.knowledgeChunkCount === 0) return true;
   if (assistantMatchesOwnershipEnqueueSignal(input.assistantText)) return true;
   if (assistantNeedsOwnedInvestigation(input.assistantText)) return true;
+  const rawText = input.rawAssistantText?.trim();
+  if (rawText && rawText !== input.assistantText.trim()) {
+    if (assistantNeedsOwnedInvestigation(rawText)) return true;
+  }
   return false;
 }
 
@@ -452,6 +461,8 @@ export async function applyOwnedWorkInvestigationEnqueue(
     messages?: ReadonlyArray<{ authorType: string; body: string }>;
     knowledgeChunkCount: number;
     assistantText: string;
+    /** Pre-gate assistant text — deferral signals stripped by investigation gate still enqueue. */
+    rawAssistantText?: string;
     recommendation: RoomRecommendationPayload | null;
     projectId?: string | null;
     treatAsInvestigation?: boolean;
@@ -466,6 +477,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
     humanText: input.humanText,
     knowledgeChunkCount: input.knowledgeChunkCount,
     assistantText: input.assistantText,
+    rawAssistantText: input.rawAssistantText,
     hasRecommendation: input.recommendation != null,
     treatAsInvestigation: input.treatAsInvestigation,
   });

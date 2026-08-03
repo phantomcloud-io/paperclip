@@ -29,6 +29,8 @@ const STRONG_INVESTIGATION_RES: RegExp[] = [
   /\bwhat was the (?:decision|outcome|verdict)\b/i,
   /\bare we (?:still )?using\b/i,
   /\bdid we (?:pick|choose|select|go with)\b/i,
+  /\bi'?m curious (?:about|if|whether)\b/i,
+  /\b(?:what )?option we chose\b/i,
 ];
 
 const QUESTION_START_RE =
@@ -85,6 +87,8 @@ const THEATER_SENTENCE_RES: RegExp[] = [
   /\bi currently don'?t have\b/i,
   /\bi don'?t have the specifics\b/i,
   /\bi (?:currently )?don'?t have\b/i,
+  /\bmay need to be checked\b/i,
+  /\bearlier discussions\b/i,
 ];
 
 const VAGUE_UPDATE_WITH_TASK_THEATER_RE =
@@ -159,7 +163,9 @@ function isWeakInvestigationReply(text: string): boolean {
     /\bmay require checking past discussions\b/i.test(trimmed) ||
     /\bit might require checking\b/i.test(trimmed) ||
     /\bthis may require checking\b/i.test(trimmed) ||
-    /\bchecking previous discussions\b/i.test(trimmed)
+    /\bchecking previous discussions\b/i.test(trimmed) ||
+    /\bmay need to be checked\b/i.test(trimmed) ||
+    /\bearlier discussions\b/i.test(trimmed)
   ) {
     return true;
   }

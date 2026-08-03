@@ -135,6 +135,39 @@ describe("owned-work-investigation", () => {
         assistantNeedsOwnedInvestigation("We picked Acme Cloud in March after legal review."),
       ).toBe(false);
     });
+
+    it("enqueues dogfood wiki miss on raw assistant when kc > 0", () => {
+      const dogfoodHuman =
+        "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
+      const dogfoodAssistant =
+        "I don't have the specific details about the option chosen for the CICD agents and the migration to workloads for scaling policy regarding the Phantom Agent. This may need to be checked in earlier discussions or documentation.";
+
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: dogfoodHuman,
+          knowledgeChunkCount: 3,
+          assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+          rawAssistantText: dogfoodAssistant,
+          hasRecommendation: false,
+        }),
+      ).toBe(true);
+    });
+
+    it("enqueues dogfood post-strip survivor when kc > 0", () => {
+      const dogfoodHuman =
+        "I'm curious about our CICD agents and the migration to workloads for scaling policy for Phantom Agent. Do you know what option we chose?";
+      const dogfoodSurvivor =
+        "This may need to be checked in earlier discussions or documentation.";
+
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: dogfoodHuman,
+          knowledgeChunkCount: 3,
+          assistantText: dogfoodSurvivor,
+          hasRecommendation: false,
+        }),
+      ).toBe(true);
+    });
   });
 
   describe("assistantNeedsOwnedInvestigation", () => {
@@ -166,6 +199,16 @@ describe("owned-work-investigation", () => {
 
     it("detects ignorance without a question mark", () => {
       expect(assistantNeedsOwnedInvestigation("I currently don't have that on hand.")).toBe(true);
+    });
+
+    it("detects dogfood deferral phrasing", () => {
+      const dogfoodAssistant =
+        "I don't have the specific details about the option chosen for the CICD agents and the migration to workloads for scaling policy regarding the Phantom Agent. This may need to be checked in earlier discussions or documentation.";
+      const dogfoodSurvivor =
+        "This may need to be checked in earlier discussions or documentation.";
+
+      expect(assistantNeedsOwnedInvestigation(dogfoodAssistant)).toBe(true);
+      expect(assistantNeedsOwnedInvestigation(dogfoodSurvivor)).toBe(true);
     });
   });
 
