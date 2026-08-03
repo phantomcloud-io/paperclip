@@ -42,24 +42,27 @@ describeEmbeddedPostgres("heartbeat worktree suppression", () => {
   }, 20_000);
 
   afterEach(async () => {
-    // heartbeatRunEvents can still be written by the background execution
-    // machinery for a short window after a run reaches a terminal status
+    // heartbeatRunEvents / activity_log can still be written by background
+    // execution for a short window after a run reaches a terminal status
     // (waitForRuntimeStateLastRun only confirms agentRuntimeState caught up,
-    // not that every trailing event write has landed) -- delete it a second
-    // time immediately before heartbeatRuns, right next to the runs delete,
-    // to close that race window instead of leaving 5 unrelated deletes
-    // between the two and risking an orphaned insert violating the FK.
+    // not that every trailing write has landed). A single second delete is
+    // not enough under CI load — retry the FK-sensitive deletes.
     await db.delete(heartbeatRunEvents);
     await db.delete(issueComments);
     await db.delete(issueDocuments);
     await db.delete(documentRevisions);
     await db.delete(documents);
-    await db.delete(activityLog);
-    await db.delete(heartbeatRunEvents);
-    // Heartbeat failure/finalization paths can emit run-linked activity after
-    // the first cleanup pass (same race as heartbeatRunEvents above).
-    await db.delete(activityLog);
-    await db.delete(heartbeatRuns);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await db.delete(activityLog);
+      await db.delete(heartbeatRunEvents);
+      try {
+        await db.delete(heartbeatRuns);
+        break;
+      } catch (error) {
+        if (attempt === 4) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
     await db.delete(agentWakeupRequests);
     await db.delete(issues);
     await db.delete(agentRuntimeState);

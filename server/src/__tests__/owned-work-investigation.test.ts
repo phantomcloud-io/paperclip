@@ -16,9 +16,12 @@ import {
   buildInvestigationAnswerFromChunks,
   buildInvestigationAnswerFromEvidence,
   buildInvestigationAnswerSnippet,
+  buildOwnedWorkCompletionMessageMetadata,
   buildOwnedWorkSpecialistEscalationAnswer,
+  finalizeOwnedWorkInvestigationResults,
   isInvestigationAnswerMissBody,
   isInvestigationEvidenceMiss,
+  isOwnedWorkCompletionPostSwallowed,
   normalizeInvestigationComparableText,
   resolveInvestigationEnqueueQuery,
   shouldEnqueueOwnedWorkInvestigation,
@@ -881,5 +884,170 @@ describe("investigation-retrieval helpers", () => {
     expect(escapeLikePattern("100% done")).toBe("100\\% done");
     expect(escapeLikePattern("a_b")).toBe("a\\_b");
     expect(escapeLikePattern("path\\to")).toBe("path\\\\to");
+  });
+});
+
+describe("owned-work completion → room message", () => {
+  it("detects when reply-dedup returns the sync ack instead of the answer", () => {
+    const answer = "Here's what I found in our documentation:\n- We chose Acme.";
+    expect(isOwnedWorkCompletionPostSwallowed(INVESTIGATION_ENQUEUE_SYNC_STRING, answer)).toBe(
+      true,
+    );
+    expect(isOwnedWorkCompletionPostSwallowed(answer, answer)).toBe(false);
+  });
+
+  it("builds completion metadata without voiceDisposition idle", () => {
+    const metadata = buildOwnedWorkCompletionMessageMetadata({ ownedWorkJobId: "job-9" });
+    expect(metadata).toEqual({
+      ownedWorkJobId: "job-9",
+      ownedWorkResult: true,
+    });
+    expect(metadata).not.toHaveProperty("voiceDisposition");
+  });
+
+  it("posts answer with skipExistingReplyLookup and marks job succeeded", async () => {
+    const updates: Array<Record<string, unknown>> = [];
+    const db = {
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async () => {
+            updates.push(values);
+            return [];
+          },
+        }),
+      }),
+    } as unknown as Parameters<typeof finalizeOwnedWorkInvestigationResults>[0];
+
+    const postRoomMessage = vi.fn().mockResolvedValue({
+      id: "reply-answer",
+      body: "Here's what I found in our documentation:\n- We chose Acme.",
+    });
+
+    const result = await finalizeOwnedWorkInvestigationResults(
+      db,
+      [
+        {
+          jobId: "job-1",
+          companyId: "co-1",
+          roomId: "room-1",
+          userId: "user-1",
+          triggerMessageId: "trigger-1",
+          query: "What vendor did we choose?",
+          answerBody: "Here's what I found in our documentation:\n- We chose Acme.",
+          answerSnippet: "We chose Acme.",
+        },
+      ],
+      { postRoomMessage },
+    );
+
+    expect(result).toEqual({ posted: 1, failed: 0 });
+    expect(postRoomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roomId: "room-1",
+        body: "Here's what I found in our documentation:\n- We chose Acme.",
+        replyToMessageId: "trigger-1",
+        skipExistingReplyLookup: true,
+        metadata: {
+          ownedWorkJobId: "job-1",
+          ownedWorkResult: true,
+        },
+      }),
+    );
+    expect(updates.some((row) => row.status === "succeeded")).toBe(true);
+    expect(updates.some((row) => row.replyMessageId === "reply-answer")).toBe(true);
+  });
+
+  it("fails the job when post returns the sync ack body (dedup swallow)", async () => {
+    const updates: Array<Record<string, unknown>> = [];
+    const db = {
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async () => {
+            updates.push(values);
+            return [];
+          },
+        }),
+      }),
+    } as unknown as Parameters<typeof finalizeOwnedWorkInvestigationResults>[0];
+
+    const answer = "Here's what I found in our documentation:\n- We chose Acme.";
+    const result = await finalizeOwnedWorkInvestigationResults(
+      db,
+      [
+        {
+          jobId: "job-1",
+          companyId: "co-1",
+          roomId: "room-1",
+          userId: null,
+          triggerMessageId: "trigger-1",
+          query: "What vendor did we choose?",
+          answerBody: answer,
+          answerSnippet: "We chose Acme.",
+        },
+      ],
+      {
+        postRoomMessage: vi.fn().mockResolvedValue({
+          id: "reply-sync",
+          body: INVESTIGATION_ENQUEUE_SYNC_STRING,
+        }),
+      },
+    );
+
+    expect(result).toEqual({ posted: 0, failed: 1 });
+    expect(updates.some((row) => row.status === "failed")).toBe(true);
+    expect(
+      updates.some(
+        (row) =>
+          typeof row.error === "string" &&
+          (row.error as string).includes("non-answer body"),
+      ),
+    ).toBe(true);
+  });
+
+  it("posts miss body when no specialist escalation is available", async () => {
+    const updates: Array<Record<string, unknown>> = [];
+    const db = {
+      update: () => ({
+        set: (values: Record<string, unknown>) => ({
+          where: async () => {
+            updates.push(values);
+            return [];
+          },
+        }),
+      }),
+    } as unknown as Parameters<typeof finalizeOwnedWorkInvestigationResults>[0];
+
+    const postRoomMessage = vi.fn().mockResolvedValue({
+      id: "reply-miss",
+      body: INVESTIGATION_ANSWER_MISS_BODY,
+    });
+
+    const result = await finalizeOwnedWorkInvestigationResults(
+      db,
+      [
+        {
+          jobId: "job-miss",
+          companyId: "co-1",
+          roomId: "room-1",
+          userId: null,
+          triggerMessageId: "trigger-1",
+          query: "What vendor did we choose?",
+          answerBody: INVESTIGATION_ANSWER_MISS_BODY,
+          answerSnippet: buildInvestigationAnswerSnippet(INVESTIGATION_ANSWER_MISS_BODY),
+        },
+      ],
+      {
+        postRoomMessage,
+        resolveKnowledgeSpecialistAgent: vi.fn().mockResolvedValue(null),
+      },
+    );
+
+    expect(result).toEqual({ posted: 1, failed: 0 });
+    expect(postRoomMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: INVESTIGATION_ANSWER_MISS_BODY,
+        skipExistingReplyLookup: true,
+      }),
+    );
   });
 });

@@ -3,9 +3,9 @@
  * claim-before-process, post follow-up room message when ready.
  */
 
-import { and, eq, ilike, isNull, ne } from "drizzle-orm";
+import { and, eq, ilike, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agents, ownedWorkJobs } from "@paperclipai/db";
+import { agents, ownedWorkJobs, roomMessages } from "@paperclipai/db";
 import type { CompanyKnowledgeChunk, CompanyKnowledgeRetrieveResult, PaperclipPluginManifestV1, RoomRecommendationPayload, RoomResponsibility } from "@paperclipai/shared";
 import {
   isKnowledgeRetrievalComplete,
@@ -60,6 +60,9 @@ const DEFAULT_OWNED_WORK_RETRIEVAL_LIMIT = 15;
 const DEFAULT_CLAIM_LIMIT = 20;
 const DEFAULT_ANSWER_SNIPPET_CHARS = 120;
 const DEFAULT_WIKI_EXCERPT_CHARS = 220;
+/** Reclaim jobs stuck in running after process crash / hung retrieval. */
+export const OWNED_WORK_STALE_RUNNING_MS = 5 * 60 * 1000;
+const DEFAULT_HEAL_LIMIT = 20;
 
 export function normalizeInvestigationComparableText(text: string): string {
   return text.trim().replace(/\s+/g, " ").toLowerCase();
@@ -69,6 +72,30 @@ export function assistantMatchesOwnershipEnqueueSignal(assistantText: string): b
   const normalized = normalizeInvestigationComparableText(assistantText);
   const signal = normalizeInvestigationComparableText(INVESTIGATION_ENQUEUE_SYNC_STRING);
   return normalized === signal;
+}
+
+/**
+ * True when postRoomMessage returned the sync ack (or any body other than the
+ * investigation answer) — historically caused by reply-dedup against the enqueue ack.
+ */
+export function isOwnedWorkCompletionPostSwallowed(
+  postedBody: string,
+  expectedAnswerBody: string,
+): boolean {
+  const posted = normalizeInvestigationComparableText(postedBody);
+  const expected = normalizeInvestigationComparableText(expectedAnswerBody);
+  if (posted === expected) return false;
+  return true;
+}
+
+/** Metadata on completion room messages — omit voiceDisposition so reply-TTS can speak. */
+export function buildOwnedWorkCompletionMessageMetadata(input: {
+  ownedWorkJobId: string;
+}): Record<string, unknown> {
+  return {
+    ownedWorkJobId: input.ownedWorkJobId,
+    ownedWorkResult: true,
+  };
 }
 
 const ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES: RegExp[] = [
@@ -721,6 +748,123 @@ export async function enqueueOwnedWorkInvestigation(
   return existing[0]?.id ?? null;
 }
 
+export async function reclaimStaleRunningOwnedWorkJobs(
+  db: Db,
+  input: { now?: Date; staleAfterMs?: number } = {},
+): Promise<number> {
+  const now = input.now ?? new Date();
+  const staleAfterMs = input.staleAfterMs ?? OWNED_WORK_STALE_RUNNING_MS;
+  const staleBefore = new Date(now.getTime() - staleAfterMs);
+
+  const reclaimed = await db
+    .update(ownedWorkJobs)
+    .set({
+      status: "pending",
+      claimedAt: null,
+      updatedAt: now,
+      error: "reclaimed_stale_running",
+    })
+    .where(
+      and(
+        eq(ownedWorkJobs.status, "running"),
+        isNotNull(ownedWorkJobs.claimedAt),
+        lt(ownedWorkJobs.claimedAt, staleBefore),
+      ),
+    )
+    .returning({ id: ownedWorkJobs.id });
+
+  if (reclaimed.length > 0) {
+    logger.warn(
+      { count: reclaimed.length, jobIds: reclaimed.map((row) => row.id) },
+      "owned-work investigation reclaimed stale running jobs",
+    );
+  }
+
+  return reclaimed.length;
+}
+
+/**
+ * Jobs marked succeeded whose reply is still the sync "I'll look into it" ack
+ * (reply-dedup swallowed the real answer), plus failed jobs that hit the same
+ * swallow guard. Reset so the next tick can post.
+ */
+export async function reclaimFalseSucceededOwnedWorkJobs(
+  db: Db,
+  input: { limit?: number; now?: Date } = {},
+): Promise<number> {
+  const now = input.now ?? new Date();
+  const limit = input.limit ?? DEFAULT_HEAL_LIMIT;
+
+  const candidates = await db
+    .select({
+      id: ownedWorkJobs.id,
+      status: ownedWorkJobs.status,
+      replyMessageId: ownedWorkJobs.replyMessageId,
+      answerBody: ownedWorkJobs.answerBody,
+      error: ownedWorkJobs.error,
+    })
+    .from(ownedWorkJobs)
+    .where(
+      and(
+        isNotNull(ownedWorkJobs.answerBody),
+        or(eq(ownedWorkJobs.status, "succeeded"), eq(ownedWorkJobs.status, "failed")),
+      ),
+    )
+    .limit(Math.max(limit * 4, 40));
+
+  let reclaimed = 0;
+  for (const candidate of candidates) {
+    if (reclaimed >= limit) break;
+    if (!candidate.answerBody?.trim()) continue;
+    if (assistantMatchesOwnershipEnqueueSignal(candidate.answerBody)) continue;
+
+    const failedSwallowed =
+      candidate.status === "failed" &&
+      typeof candidate.error === "string" &&
+      (candidate.error.includes("non-answer body") ||
+        candidate.error.includes("reply dedup"));
+
+    let succeededWithSyncReply = false;
+    if (candidate.status === "succeeded" && candidate.replyMessageId) {
+      const [reply] = await db
+        .select({ body: roomMessages.body })
+        .from(roomMessages)
+        .where(eq(roomMessages.id, candidate.replyMessageId))
+        .limit(1);
+      succeededWithSyncReply = Boolean(
+        reply && assistantMatchesOwnershipEnqueueSignal(reply.body),
+      );
+    }
+
+    if (!failedSwallowed && !succeededWithSyncReply) continue;
+
+    await db
+      .update(ownedWorkJobs)
+      .set({
+        status: "pending",
+        claimedAt: null,
+        completedAt: null,
+        replyMessageId: null,
+        failedAt: null,
+        error: succeededWithSyncReply
+          ? "reclaimed_false_succeeded_sync_reply"
+          : "reclaimed_failed_swallowed_post",
+        updatedAt: now,
+      })
+      .where(eq(ownedWorkJobs.id, candidate.id));
+    reclaimed += 1;
+  }
+
+  if (reclaimed > 0) {
+    logger.warn(
+      { count: reclaimed },
+      "owned-work investigation reclaimed jobs needing completion re-post",
+    );
+  }
+
+  return reclaimed;
+}
+
 export async function claimAndProcessPendingOwnedWork(
   db: Db,
   input: {
@@ -818,7 +962,10 @@ export type ProcessOwnedWorkTickDeps = {
     companyId: string;
     body: string;
     replyToMessageId?: string;
-  }) => Promise<{ id: string }>;
+    /** Correlates completion messages; do not set voiceDisposition idle (blocks TTS). */
+    metadata?: Record<string, unknown>;
+    skipExistingReplyLookup?: boolean;
+  }) => Promise<{ id: string; body?: string }>;
   resolveKnowledgeSpecialistAgent?: (
     companyId: string,
   ) => Promise<{ id: string; name: string } | null>;
@@ -828,17 +975,13 @@ export type ProcessOwnedWorkTickDeps = {
   issueId?: string | null;
 };
 
-export async function processOwnedWorkTick(
+export async function finalizeOwnedWorkInvestigationResults(
   db: Db,
+  processed: OwnedWorkJobProcessResult[],
   deps: ProcessOwnedWorkTickDeps,
-): Promise<{ claimed: number; posted: number; failed: number }> {
+): Promise<{ posted: number; failed: number }> {
   let posted = 0;
   let failed = 0;
-
-  const processed = await claimAndProcessPendingOwnedWork(db, {
-    limit: deps.limit,
-    retrievalLimit: deps.retrievalLimit,
-  });
 
   for (const result of processed) {
     try {
@@ -874,7 +1017,20 @@ export async function processOwnedWorkTick(
         companyId: result.companyId,
         body: answerBody,
         replyToMessageId: result.triggerMessageId,
+        skipExistingReplyLookup: true,
+        metadata: buildOwnedWorkCompletionMessageMetadata({
+          ownedWorkJobId: result.jobId,
+        }),
       });
+
+      if (
+        typeof message.body === "string" &&
+        isOwnedWorkCompletionPostSwallowed(message.body, answerBody)
+      ) {
+        throw new Error(
+          "owned-work completion post returned a non-answer body (likely reply dedup against sync ack)",
+        );
+      }
 
       const now = new Date();
       await db
@@ -883,6 +1039,7 @@ export async function processOwnedWorkTick(
           status: "succeeded",
           completedAt: now,
           replyMessageId: message.id,
+          error: null,
           updatedAt: now,
         })
         .where(eq(ownedWorkJobs.id, result.jobId));
@@ -923,5 +1080,29 @@ export async function processOwnedWorkTick(
     }
   }
 
-  return { claimed: processed.length, posted, failed };
+  return { posted, failed };
+}
+
+export async function processOwnedWorkTick(
+  db: Db,
+  deps: ProcessOwnedWorkTickDeps,
+): Promise<{ claimed: number; posted: number; failed: number; reclaimed: number }> {
+  const staleReclaimed = await reclaimStaleRunningOwnedWorkJobs(db);
+  const falseSucceededReclaimed = await reclaimFalseSucceededOwnedWorkJobs(db, {
+    limit: deps.limit,
+  });
+
+  const processed = await claimAndProcessPendingOwnedWork(db, {
+    limit: deps.limit,
+    retrievalLimit: deps.retrievalLimit,
+  });
+
+  const { posted, failed } = await finalizeOwnedWorkInvestigationResults(db, processed, deps);
+
+  return {
+    claimed: processed.length,
+    posted,
+    failed,
+    reclaimed: staleReclaimed + falseSucceededReclaimed,
+  };
 }

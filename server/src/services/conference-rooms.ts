@@ -1217,10 +1217,12 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       body: string;
       inReplyToRoomMessageId?: string | null;
       extraMetadata?: Record<string, unknown> | null;
+      /** When true, always insert — owned-work completion must follow the sync ack. */
+      skipExistingReplyLookup?: boolean;
     },
     actor: ActorContext,
   ) {
-    if (data.inReplyToRoomMessageId) {
+    if (data.inReplyToRoomMessageId && !data.skipExistingReplyLookup) {
       const existing = await findAgentReplyToMessage(
         room.id,
         room.companyId,
@@ -2088,6 +2090,13 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       data: {
         body: string;
         inReplyToRoomMessageId?: string;
+        extraMetadata?: Record<string, unknown> | null;
+        /**
+         * Owned-work completion intentionally posts a second facilitator reply to the
+         * same trigger after the sync "I'll look into it" ack. Skip dedup or the
+         * completion is swallowed and the job is falsely marked succeeded.
+         */
+        skipExistingReplyLookup?: boolean;
       },
     ) => {
       const room = await getRoomOrThrow(roomId);
@@ -2099,6 +2108,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         {
           body: data.body,
           inReplyToRoomMessageId: data.inReplyToRoomMessageId,
+          extraMetadata: data.extraMetadata,
+          skipExistingReplyLookup: data.skipExistingReplyLookup,
         },
         SYSTEM_ROOM_ACTOR,
       );

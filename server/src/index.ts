@@ -1034,12 +1034,14 @@ export async function startServer(): Promise<StartedServer> {
   const heartbeatForOwnedWork = heartbeatService(db as any, { pluginWorkerManager });
   setInterval(() => {
     void processOwnedWorkTick(db, {
-      postRoomMessage: async ({ roomId, body, replyToMessageId }) => {
+      postRoomMessage: async ({ roomId, body, replyToMessageId, metadata, skipExistingReplyLookup }) => {
         const message = await conferenceRoomsForOwnedWork.postSystemFacilitatorReply(roomId, {
           body,
           inReplyToRoomMessageId: replyToMessageId,
+          extraMetadata: metadata,
+          skipExistingReplyLookup: skipExistingReplyLookup ?? true,
         });
-        return { id: message.id };
+        return { id: message.id, body: message.body };
       },
       resolveKnowledgeSpecialistAgent: (companyId) => resolveKnowledgeSpecialistAgent(db, companyId),
       wakeupKnowledgeSpecialist: async (input) => {
