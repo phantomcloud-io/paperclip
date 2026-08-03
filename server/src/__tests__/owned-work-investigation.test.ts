@@ -760,8 +760,13 @@ describe("owned-work-investigation", () => {
       expect(answerBody).toContain("From our earlier conversation:");
       expect(answerBody).toContain("For this project (Hosted launch):");
       expect(answerBody).toContain("Launch the hosted product");
+      // Project Memory, related work, wiki, room
+      expect(answerBody.indexOf("For this project")).toBeLessThan(answerBody.indexOf("Related work:"));
+      expect(answerBody.indexOf("Related work:")).toBeLessThan(
+        answerBody.indexOf("Here's what I found in our documentation:"),
+      );
       expect(answerSnippet.length).toBeLessThanOrEqual(120);
-      expect(answerSnippet).toContain("Acme Cloud");
+      expect(answerSnippet).toContain("Launch the hosted product");
     });
 
     it("returns honest miss copy when no chunks are available via legacy helper", () => {

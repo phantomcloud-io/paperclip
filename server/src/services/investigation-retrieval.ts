@@ -5,7 +5,7 @@
 import { and, desc, eq, ilike } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { projects, roomMessages } from "@paperclipai/db";
-import type { CompanyKnowledgeChunk } from "@paperclipai/shared";
+import type { CompanyKnowledgeChunk, CompanyKnowledgeRetrieveResult } from "@paperclipai/shared";
 import {
   retrieveFacilitatorKnowledge,
   truncateKnowledgeExcerpt,
@@ -22,6 +22,57 @@ const DEFAULT_RELATED_WORK_SNIPPET_CHARS = 160;
 
 export function escapeLikePattern(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+/** True when path/title mentions the working-context project name. */
+export function chunkMatchesProjectName(
+  chunk: Pick<CompanyKnowledgeChunk, "path" | "title">,
+  projectName: string,
+): boolean {
+  const needle = projectName.trim().toLowerCase();
+  if (!needle) return false;
+  const haystack = `${chunk.path} ${chunk.title ?? ""}`.toLowerCase();
+  return haystack.includes(needle);
+}
+
+/**
+ * Stable reorder: project-name hits first, then score / original order.
+ * Prefer when Working Context (or turn home) is set — does not drop company-wide hits.
+ */
+export function preferProjectMatchedChunks<
+  T extends Pick<CompanyKnowledgeChunk, "path" | "title" | "score">,
+>(chunks: ReadonlyArray<T>, projectName?: string | null): T[] {
+  const name = projectName?.trim();
+  if (!name || chunks.length <= 1) return [...chunks];
+
+  return chunks
+    .map((chunk, index) => ({ chunk, index, match: chunkMatchesProjectName(chunk, name) }))
+    .sort((a, b) => {
+      if (a.match !== b.match) return a.match ? -1 : 1;
+      const scoreDelta = (b.chunk.score ?? 0) - (a.chunk.score ?? 0);
+      if (scoreDelta !== 0) return scoreDelta;
+      return a.index - b.index;
+    })
+    .map((entry) => entry.chunk);
+}
+
+export function preferProjectMatchedKnowledge(
+  result: CompanyKnowledgeRetrieveResult | null | undefined,
+  projectName?: string | null,
+): CompanyKnowledgeRetrieveResult | null {
+  if (!result) return null;
+  const name = projectName?.trim();
+  if (!name || result.chunks.length <= 1) return result;
+
+  const chunks = preferProjectMatchedChunks(result.chunks, name);
+  const unchanged = chunks.every((chunk, index) => chunk === result.chunks[index]);
+  if (unchanged) return result;
+
+  return {
+    ...result,
+    chunks,
+    citations: chunks.map((chunk) => ({ path: chunk.path, chunkId: chunk.chunkId })),
+  };
 }
 
 export type RoomMessageHit = {
@@ -181,12 +232,15 @@ export async function retrieveInvestigationEvidence(
       : Promise.resolve(null),
   ]);
 
+  const projectName = projectContext?.projectName ?? null;
+  const wikiChunks = preferProjectMatchedChunks(knowledge?.chunks ?? [], projectName);
+
   return {
-    wikiChunks: knowledge?.chunks ?? [],
+    wikiChunks,
     relatedWork,
     roomMessages: roomMessageHits,
     projectMemory: projectContext?.memory ?? null,
-    projectName: projectContext?.projectName ?? null,
+    projectName,
   };
 }
 

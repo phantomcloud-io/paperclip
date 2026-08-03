@@ -43,15 +43,25 @@ export function isWorkingContextFresh(context: RoomWorkingContext | null | undef
   return Date.now() - setAtMs <= WORKING_CONTEXT_TTL_MS;
 }
 
+/**
+ * Fresh Working Context project id when present — sync, no Personal fallback.
+ * Prefer resolveTurnHomeProject for turn roots that need Personal default.
+ */
+export function resolveFreshWorkingContextProjectId(
+  roomMetadata: Record<string, unknown> | null | undefined,
+): string | null {
+  const context = readWorkingContext(roomMetadata);
+  if (!isWorkingContextFresh(context)) return null;
+  return context?.projectId?.trim() || null;
+}
+
 /** Use room focus project when a task recommendation omits projectName. */
 export function resolveProjectIdFromWorkingContext(
   recommendation: Pick<RoomRecommendationPayload, "projectName">,
   roomMetadata: Record<string, unknown> | null | undefined,
 ): string | null {
   if (recommendation.projectName?.trim()) return null;
-  const context = readWorkingContext(roomMetadata);
-  if (!isWorkingContextFresh(context)) return null;
-  return context?.projectId?.trim() ?? null;
+  return resolveFreshWorkingContextProjectId(roomMetadata);
 }
 
 /** Prompt block so the facilitator keeps follow-up work in the focused project. */

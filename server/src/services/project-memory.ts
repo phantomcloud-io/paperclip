@@ -1,11 +1,13 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, ilike } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { projects } from "@paperclipai/db";
 import {
   formatWorkingContextForPrompt,
-  isWorkingContextFresh,
-  readWorkingContext,
+  resolveFreshWorkingContextProjectId,
 } from "./conference-room-working-context.js";
+
+/** Keep in sync with DEFAULT_PERSONAL_PROJECT_NAME in company-day0-defaults.ts */
+const PERSONAL_PROJECT_NAME = "Personal";
 
 export type ProjectMajorDecision = {
   summary: string;
@@ -272,33 +274,122 @@ export function buildKnowledgeDecisionSummary(input: {
   );
 }
 
-export async function loadFacilitatorProjectPromptBlocks(
-  db: Db,
-  roomMetadata: Record<string, unknown> | null | undefined,
-): Promise<{ workingContextMarkdown?: string; projectMemoryMarkdown?: string }> {
-  const workingContext = readWorkingContext(roomMetadata);
-  if (!isWorkingContextFresh(workingContext) || !workingContext?.projectId) {
-    return {};
-  }
+export type TurnHomeProjectSource = "working_context" | "room_project" | "personal_default";
 
-  const focusedProject = await db
+/** Resolved home for a room turn — Working Context, else room project, else Personal. */
+export type TurnHomeProject = {
+  projectId: string;
+  projectName: string;
+  source: TurnHomeProjectSource;
+  memory: ProjectMemory;
+};
+
+async function loadProjectRow(
+  db: Db,
+  companyId: string,
+  projectId: string,
+): Promise<{ id: string; name: string; memory: unknown; description: string | null } | null> {
+  return db
     .select({
+      id: projects.id,
       name: projects.name,
       memory: projects.memory,
       description: projects.description,
     })
     .from(projects)
-    .where(eq(projects.id, workingContext.projectId))
+    .where(and(eq(projects.id, projectId), eq(projects.companyId, companyId)))
     .then((rows) => rows[0] ?? null);
+}
 
-  const memory = readProjectMemory(focusedProject ?? {});
+function toTurnHome(
+  row: { id: string; name: string; memory: unknown; description: string | null },
+  source: TurnHomeProjectSource,
+): TurnHomeProject {
+  return {
+    projectId: row.id,
+    projectName: row.name?.trim() || row.id,
+    source,
+    memory: readProjectMemory(row),
+  };
+}
+
+/** Read-only Personal project lookup (does not create). */
+export async function findPersonalProject(
+  db: Db,
+  companyId: string,
+): Promise<{ id: string; name: string } | null> {
+  const row = await db
+    .select({ id: projects.id, name: projects.name })
+    .from(projects)
+    .where(and(eq(projects.companyId, companyId), ilike(projects.name, PERSONAL_PROJECT_NAME)))
+    .limit(1)
+    .then((rows) => rows[0] ?? null);
+  return row ?? null;
+}
+
+/**
+ * Every turn resolves a home project id: fresh Working Context, else room.projectId, else Personal.
+ * Session-open brief builders should reuse this rather than inventing a parallel path.
+ */
+export async function resolveTurnHomeProject(
+  db: Db,
+  input: {
+    companyId: string;
+    roomMetadata?: Record<string, unknown> | null;
+    roomProjectId?: string | null;
+  },
+): Promise<TurnHomeProject | null> {
+  const workingProjectId = resolveFreshWorkingContextProjectId(input.roomMetadata);
+  if (workingProjectId) {
+    const row = await loadProjectRow(db, input.companyId, workingProjectId);
+    if (row) return toTurnHome(row, "working_context");
+  }
+
+  const roomProjectId = input.roomProjectId?.trim();
+  if (roomProjectId) {
+    const row = await loadProjectRow(db, input.companyId, roomProjectId);
+    if (row) return toTurnHome(row, "room_project");
+  }
+
+  const personalRow = await db
+    .select({
+      id: projects.id,
+      name: projects.name,
+      memory: projects.memory,
+      description: projects.description,
+    })
+    .from(projects)
+    .where(and(eq(projects.companyId, input.companyId), ilike(projects.name, PERSONAL_PROJECT_NAME)))
+    .limit(1)
+    .then((rows) => rows[0] ?? null);
+  if (!personalRow) return null;
+  return toTurnHome(personalRow, "personal_default");
+}
+
+export async function loadFacilitatorProjectPromptBlocks(
+  db: Db,
+  input: {
+    companyId: string;
+    roomMetadata?: Record<string, unknown> | null;
+    roomProjectId?: string | null;
+  },
+): Promise<{
+  turnHome: TurnHomeProject | null;
+  workingContextMarkdown?: string;
+  projectMemoryMarkdown?: string;
+}> {
+  const turnHome = await resolveTurnHomeProject(db, input);
+  if (!turnHome) {
+    return { turnHome: null };
+  }
 
   return {
+    turnHome,
     workingContextMarkdown: formatWorkingContextForPrompt({
-      projectId: workingContext.projectId,
-      projectName: focusedProject?.name ?? null,
+      projectId: turnHome.projectId,
+      projectName: turnHome.projectName,
     }),
     projectMemoryMarkdown:
-      formatProjectMemoryForPrompt(memory, focusedProject?.name ?? undefined) ?? undefined,
+      formatProjectMemoryForPrompt(turnHome.memory, turnHome.projectName) ?? undefined,
   };
 }

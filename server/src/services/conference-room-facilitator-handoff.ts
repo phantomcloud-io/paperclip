@@ -40,10 +40,6 @@ import { applyApprovalExecutionGates, detectPriorOwnedInvestigationAck } from ".
 import { isAffirmativeUserReply, isSoftAckUserReply } from "./conference-room-facilitator-stream.js";
 import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
 import {
-  isWorkingContextFresh,
-  readWorkingContext,
-} from "./conference-room-working-context.js";
-import {
   collectWorkReceiptsFromMessages,
   formatWorkReceiptsForPrompt,
 } from "./conference-room-work-receipts.js";
@@ -52,6 +48,7 @@ import { registerConferenceRoomStreamAbort } from "./conference-room-stream-abor
 import { agentInstructionsService } from "./agent-instructions.js";
 import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js";
 import { loadFacilitatorProjectPromptBlocks } from "./project-memory.js";
+import { preferProjectMatchedKnowledge } from "./investigation-retrieval.js";
 import { logger } from "../middleware/logger.js";
 
 type ConferenceRoomService = ReturnType<typeof conferenceRoomService>;
@@ -150,10 +147,19 @@ export async function runFacilitatorHandoffStream(input: {
     agentLabels,
   );
   const knowledgeQuery = buildFacilitatorKnowledgeQuery(triggerMessage.body, room.title);
-  const [companyStateMarkdown, knowledgeResult] = await Promise.all([
+  const [companyStateMarkdown, knowledgeResultRaw, projectPromptBlocks] = await Promise.all([
     companyStateService(input.db).snapshotMarkdown(room.companyId),
     retrieveFacilitatorKnowledge(input.db, room.companyId, knowledgeQuery),
+    loadFacilitatorProjectPromptBlocks(input.db, {
+      companyId: room.companyId,
+      roomMetadata: room.metadata as Record<string, unknown> | null,
+      roomProjectId: room.projectId,
+    }),
   ]);
+  const knowledgeResult = preferProjectMatchedKnowledge(
+    knowledgeResultRaw,
+    projectPromptBlocks.turnHome?.projectName,
+  );
   if (knowledgeQuery.trim()) {
     const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
     logger.info(
@@ -166,6 +172,8 @@ export async function runFacilitatorHandoffStream(input: {
         chunkCount: knowledgeResult?.chunks.length ?? 0,
         adequate: knowledgeAdequacy.adequate,
         topScore: knowledgeAdequacy.topScore,
+        turnHomeProjectId: projectPromptBlocks.turnHome?.projectId ?? null,
+        turnHomeSource: projectPromptBlocks.turnHome?.source ?? null,
       },
       "conference room CEO knowledge retrieval",
     );
@@ -215,11 +223,6 @@ export async function runFacilitatorHandoffStream(input: {
 
   let fullResponse = "";
   input.onStart();
-
-  const projectPromptBlocks = await loadFacilitatorProjectPromptBlocks(
-    input.db,
-    room.metadata as Record<string, unknown> | null,
-  );
 
   try {
     await streamBoardChatLlm({
@@ -322,9 +325,7 @@ export async function runFacilitatorHandoffStream(input: {
     conversationMode,
   );
   const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-  const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
-  const ownedWorkProjectId =
-    isWorkingContextFresh(workingContext) ? workingContext?.projectId : undefined;
+  const ownedWorkProjectId = projectPromptBlocks.turnHome?.projectId;
   const ownedWorkGated = latestHumanMessage
     ? await applyOwnedWorkInvestigationEnqueue(input.db, {
         companyId: room.companyId,

@@ -69,10 +69,6 @@ import { applyInvestigationQuietCompetenceGate } from "../services/conference-ro
 import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
-  isWorkingContextFresh,
-  readWorkingContext,
-} from "../services/conference-room-working-context.js";
-import {
   applyApprovalExecutionGates,
   detectPriorOwnedInvestigationAck,
   detectPriorTaskOfferWithoutPendingRec,
@@ -82,6 +78,7 @@ import {
   formatWorkReceiptsForPrompt,
 } from "../services/conference-room-work-receipts.js";
 import { loadFacilitatorProjectPromptBlocks } from "../services/project-memory.js";
+import { preferProjectMatchedKnowledge } from "../services/investigation-retrieval.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import {
   streamViaPhantom,
@@ -782,11 +779,21 @@ export function conferenceRoomRoutes(
     const conversationMode = room.conversationMode ?? "discussion";
     const modeObjective = room.modeObjective ?? null;
     const knowledgeQuery = buildFacilitatorKnowledgeQuery(userMessage.body, room.title);
-    const [companyStateMarkdown, knowledgeResult, mentionedSkillsMarkdown] = await Promise.all([
-      companyStateService(db).snapshotMarkdown(room.companyId),
-      retrieveFacilitatorKnowledge(db, room.companyId, knowledgeQuery),
-      resolveFacilitatorMentionedSkillsMarkdown(db, room.companyId, messageBody),
-    ]);
+    const [companyStateMarkdown, knowledgeResultRaw, mentionedSkillsMarkdown, projectPromptBlocks] =
+      await Promise.all([
+        companyStateService(db).snapshotMarkdown(room.companyId),
+        retrieveFacilitatorKnowledge(db, room.companyId, knowledgeQuery),
+        resolveFacilitatorMentionedSkillsMarkdown(db, room.companyId, messageBody),
+        loadFacilitatorProjectPromptBlocks(db, {
+          companyId: room.companyId,
+          roomMetadata: room.metadata as Record<string, unknown> | null,
+          roomProjectId: room.projectId,
+        }),
+      ]);
+    const knowledgeResult = preferProjectMatchedKnowledge(
+      knowledgeResultRaw,
+      projectPromptBlocks.turnHome?.projectName,
+    );
     if (knowledgeQuery.trim()) {
       const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
       logger.info(
@@ -799,6 +806,8 @@ export function conferenceRoomRoutes(
           chunkCount: knowledgeResult?.chunks.length ?? 0,
           adequate: knowledgeAdequacy.adequate,
           topScore: knowledgeAdequacy.topScore,
+          turnHomeProjectId: projectPromptBlocks.turnHome?.projectId ?? null,
+          turnHomeSource: projectPromptBlocks.turnHome?.source ?? null,
         },
         "conference room CEO knowledge retrieval",
       );
@@ -1015,9 +1024,7 @@ export function conferenceRoomRoutes(
         conversationMode,
       );
       const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-      const workingContext = readWorkingContext(room.metadata as Record<string, unknown> | null);
-      const ownedWorkProjectId =
-        isWorkingContextFresh(workingContext) ? workingContext?.projectId : undefined;
+      const ownedWorkProjectId = projectPromptBlocks.turnHome?.projectId;
       const ownedWorkGated = await applyOwnedWorkInvestigationEnqueue(db, {
         companyId: room.companyId,
         roomId,
@@ -1189,10 +1196,6 @@ export function conferenceRoomRoutes(
 
     let workingContextMarkdown: string | undefined;
     let projectMemoryMarkdown: string | undefined;
-    const projectPromptBlocks = await loadFacilitatorProjectPromptBlocks(
-      db,
-      room.metadata as Record<string, unknown> | null,
-    );
     workingContextMarkdown = projectPromptBlocks.workingContextMarkdown;
     projectMemoryMarkdown = projectPromptBlocks.projectMemoryMarkdown;
 

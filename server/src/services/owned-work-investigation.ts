@@ -489,18 +489,19 @@ export function buildInvestigationAnswerFromEvidence(
 ): { answerBody: string; answerSnippet: string } {
   const sections: string[] = [];
 
-  if (evidence.wikiChunks.length > 0) {
-    sections.push(formatDocumentationSection(evidence.wikiChunks));
-  }
+  // Preference order when WC/home set: Project Memory, project tasks, company wiki, room.
+  const projectMemorySection = buildProjectMemorySection(evidence);
+  if (projectMemorySection) sections.push(projectMemorySection);
 
   const relatedWorkSection = buildRelatedWorkSection(evidence.relatedWork);
   if (relatedWorkSection) sections.push(relatedWorkSection);
 
+  if (evidence.wikiChunks.length > 0) {
+    sections.push(formatDocumentationSection(evidence.wikiChunks));
+  }
+
   const priorConversationSection = buildPriorConversationSection(evidence.roomMessages);
   if (priorConversationSection) sections.push(priorConversationSection);
-
-  const projectMemorySection = buildProjectMemorySection(evidence);
-  if (projectMemorySection) sections.push(projectMemorySection);
 
   if (sections.length === 0) {
     return {
