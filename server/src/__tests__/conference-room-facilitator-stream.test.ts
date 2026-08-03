@@ -7,6 +7,7 @@ import {
   detectPendingRecommendationAffirmation,
   formatRoomPresenceForPrompt,
   isAffirmativeUserReply,
+  isSoftAckUserReply,
 } from "../services/conference-room-facilitator-stream.js";
 
 describe("conference-room-facilitator-stream", () => {
@@ -197,6 +198,9 @@ describe("conference-room-facilitator-stream", () => {
     expect(isAffirmativeUserReply("yes please")).toBe(true);
     expect(isAffirmativeUserReply("Yes — please do")).toBe(true);
     expect(isAffirmativeUserReply("maybe later")).toBe(false);
+    expect(isSoftAckUserReply("Okay, thank you.")).toBe(true);
+    expect(isSoftAckUserReply("thanks")).toBe(true);
+    expect(isSoftAckUserReply("Yes, do it.")).toBe(false);
     expect(
       ceoOfferedToSummarizeCompletedWork(
         "Do you want me to pull the findings from PHA-1105 and surface them here?",

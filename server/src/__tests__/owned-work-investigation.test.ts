@@ -140,6 +140,24 @@ describe("owned-work-investigation", () => {
         ),
       ).toBe(true);
     });
+
+    it("detects ignorance plus promise-to-investigate dogfood prose", () => {
+      const dogfoodProse =
+        "I currently don't have the specifics... may be documented in past discussions or plans. Let me do that now.";
+      expect(assistantNeedsOwnedInvestigation(dogfoodProse)).toBe(true);
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: "What did we decide about the vendor?",
+          knowledgeChunkCount: 3,
+          assistantText: dogfoodProse,
+          hasRecommendation: false,
+        }),
+      ).toBe(true);
+    });
+
+    it("detects ignorance without a question mark", () => {
+      expect(assistantNeedsOwnedInvestigation("I currently don't have that on hand.")).toBe(true);
+    });
   });
 
   describe("resolveInvestigationEnqueueQuery", () => {
@@ -182,6 +200,8 @@ describe("owned-work-investigation", () => {
 
       expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
       expect(result.recommendation).toBeNull();
+      expect(result.ownedWorkJobId).toBe("job-1");
+      expect(result.voiceDisposition).toBe("idle");
     });
 
     it("enqueues and replaces permission theater when wiki chunks exist", async () => {

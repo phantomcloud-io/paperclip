@@ -67,6 +67,12 @@ const THEATER_SENTENCE_RES: RegExp[] = [
   /\bit might require checking\b/i,
   /\bthis may require checking\b/i,
   /\bchecking previous discussions\b/i,
+  /\b(?:may be|might be) documented\b/i,
+  /\bpast discussions\b/i,
+  /\blet me do that now\b/i,
+  /\bi currently don'?t have\b/i,
+  /\bi don'?t have the specifics\b/i,
+  /\bi (?:currently )?don'?t have\b/i,
 ];
 
 const VAGUE_UPDATE_WITH_TASK_THEATER_RE =

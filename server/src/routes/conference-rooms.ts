@@ -51,6 +51,7 @@ import {
   detectCompletedIssueSummaryAffirmation,
   detectPendingRecommendationAffirmation,
   isAffirmativeUserReply,
+  isSoftAckUserReply,
   stripFacilitatorActionSignals,
   type RoomMessageForFacilitator,
 } from "../services/conference-room-facilitator-stream.js";
@@ -990,7 +991,7 @@ export function conferenceRoomRoutes(
         });
       const userAffirmedAfterInvestigationAck =
         !recommendationJustAccepted &&
-        isAffirmativeUserReply(messageBody) &&
+        (isAffirmativeUserReply(messageBody) || isSoftAckUserReply(messageBody)) &&
         detectPriorOwnedInvestigationAck({
           history: historyForAffirmation,
           ceoAgentId,
@@ -1031,12 +1032,21 @@ export function conferenceRoomRoutes(
       let assistantMessageId: string | null = null;
       if ((cleanedResponse || postRecommendation) && !forceStopped) {
         try {
+          const facilitatorExtraMetadata = ownedWorkGated.ownedWorkJobId
+            ? {
+                voiceDisposition: "idle" as const,
+                ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
+              }
+            : userAffirmedAfterInvestigationAck
+              ? { voiceDisposition: "idle" as const }
+              : undefined;
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
             {
               body: cleanedResponse || postRecommendation?.title || "",
               inReplyToRoomMessageId: userMessage.id,
               recommendation: postRecommendation,
+              extraMetadata: facilitatorExtraMetadata,
             },
             actor,
           );

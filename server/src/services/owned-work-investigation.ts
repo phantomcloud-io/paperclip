@@ -62,6 +62,14 @@ const ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES: RegExp[] = [
   /\bmay need to be referenced\b/i,
   /\bthis may need to be referenced\b/i,
   /\bclarify with the team\b/i,
+  /\b(?:may be|might be) documented\b/i,
+  /\bpast discussions\b/i,
+  /\blet me do that now\b/i,
+  /\blet me (?:look|check|track|find|investigate)\b/i,
+  /\bi'?ll (?:look into|follow up|get back|keep you updated|check)\b/i,
+  /\bi(?:'?ll| will) keep you updated\b/i,
+  /\bi currently don'?t have\b/i,
+  /\bi don'?t have the specifics\b/i,
 ];
 
 const WOULD_YOU_LIKE_ME_TO_PRODUCE_RE =
@@ -72,6 +80,7 @@ export function assistantNeedsOwnedInvestigation(assistantText: string): boolean
   const text = assistantText.trim();
   if (!text) return false;
   if (ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES.some((re) => re.test(text))) return true;
+  if (/\bi (?:currently )?don'?t have\b/i.test(text)) return true;
   if (/\bi don't have the specific details\b/i.test(text) && /\?/.test(text)) return true;
   if (/\bwould you like me to\b/i.test(text) && !WOULD_YOU_LIKE_ME_TO_PRODUCE_RE.test(text)) {
     return true;
@@ -261,6 +270,8 @@ export async function applyOwnedWorkInvestigationEnqueue(
 ): Promise<{
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
+  ownedWorkJobId: string | null;
+  voiceDisposition?: "idle";
 }> {
   const shouldEnqueue = shouldEnqueueOwnedWorkInvestigation({
     humanText: input.humanText,
@@ -274,6 +285,7 @@ export async function applyOwnedWorkInvestigationEnqueue(
     return {
       assistantText: input.assistantText,
       recommendation: input.recommendation,
+      ownedWorkJobId: null,
     };
   }
 
@@ -304,12 +316,15 @@ export async function applyOwnedWorkInvestigationEnqueue(
     return {
       assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
       recommendation: null,
+      ownedWorkJobId: jobId,
+      voiceDisposition: "idle",
     };
   }
 
   return {
     assistantText: INVESTIGATION_ENQUEUE_GAP_STRING,
     recommendation: null,
+    ownedWorkJobId: null,
   };
 }
 

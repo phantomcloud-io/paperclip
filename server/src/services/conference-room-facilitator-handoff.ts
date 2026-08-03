@@ -33,7 +33,7 @@ import {
 } from "./conference-room-investigation-gate.js";
 import { resolveTreatAsInvestigation } from "./conference-room-responsibility-policy.js";
 import { applyApprovalExecutionGates, detectPriorOwnedInvestigationAck } from "./conference-room-approval-gate.js";
-import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
+import { isAffirmativeUserReply, isSoftAckUserReply } from "./conference-room-facilitator-stream.js";
 import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
 import {
   isWorkingContextFresh,
@@ -284,7 +284,8 @@ export async function runFacilitatorHandoffStream(input: {
   }));
   const userAffirmedAfterInvestigationAck =
     latestHumanMessage != null &&
-    isAffirmativeUserReply(latestHumanMessage.body) &&
+    (isAffirmativeUserReply(latestHumanMessage.body) ||
+      isSoftAckUserReply(latestHumanMessage.body)) &&
     detectPriorOwnedInvestigationAck({
       history: historyForAffirmation,
       ceoAgentId: input.ceoAgentId,
@@ -321,6 +322,7 @@ export async function runFacilitatorHandoffStream(input: {
     : {
         assistantText: approvalGated.assistantText,
         recommendation: filteredRecommendation,
+        ownedWorkJobId: null,
       };
   const cleanedResponse = ownedWorkGated.assistantText;
   const postRecommendation = ownedWorkGated.recommendation;
@@ -328,12 +330,21 @@ export async function runFacilitatorHandoffStream(input: {
   let assistantMessageId: string | null = null;
   if ((cleanedResponse || postRecommendation) && !forceStopped) {
     try {
+      const facilitatorExtraMetadata = ownedWorkGated.ownedWorkJobId
+        ? {
+            voiceDisposition: "idle" as const,
+            ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
+          }
+        : userAffirmedAfterInvestigationAck
+          ? { voiceDisposition: "idle" as const }
+          : undefined;
       const assistantMessage = await input.service.postFacilitatorReply(
         input.roomId,
         {
           body: cleanedResponse || postRecommendation?.title || "",
           inReplyToRoomMessageId: input.replyToAgentMessageId,
           recommendation: postRecommendation,
+          extraMetadata: facilitatorExtraMetadata,
         },
         input.actor,
       );

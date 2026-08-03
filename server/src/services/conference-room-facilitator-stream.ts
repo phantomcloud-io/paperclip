@@ -427,6 +427,15 @@ export function isAffirmativeUserReply(body: string): boolean {
   return false;
 }
 
+/** Gratitude / soft closure after ownership was already stated — not a new work request. */
+const SOFT_ACK_RE = /^(ok|okay|thanks|thank you|thx)([,.\s].*)?$/i;
+
+export function isSoftAckUserReply(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed || trimmed.length > 48) return false;
+  return SOFT_ACK_RE.test(trimmed);
+}
+
 export function extractIssueIdentifiers(text: string): string[] {
   const matches = text.match(/\bPHA-\d+\b/gi) ?? [];
   return [...new Set(matches.map((match) => match.toUpperCase()))];

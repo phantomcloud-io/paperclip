@@ -2020,13 +2020,14 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         body: string;
         inReplyToRoomMessageId: string;
         recommendation?: RoomRecommendationPayload | null;
+        extraMetadata?: Record<string, unknown>;
       },
       actor: ActorContext,
     ) => {
       const room = await assertRoomAccess(roomId, actor);
       const ceo = await findCeoAgent(room.companyId);
       await ensureCeoParticipant(room, actor);
-      const extraMetadata =
+      const recommendationMetadata =
         data.recommendation != null
           ? {
               recommendation: {
@@ -2034,6 +2035,10 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
                 status: "pending" as const,
               },
             }
+          : {};
+      const extraMetadata =
+        data.extraMetadata != null || data.recommendation != null
+          ? { ...recommendationMetadata, ...(data.extraMetadata ?? {}) }
           : null;
       const message = await persistAgentRoomMessage(
         room,
