@@ -12,6 +12,13 @@ export const createConferenceRoomSchema = z
   })
   .strict();
 
+/** POST session-open / mic-open leadership brief. */
+export const sessionOpenSchema = z
+  .object({
+    channel: z.enum(["voice", "text"]).optional().default("voice"),
+  })
+  .strict();
+
 export const createRoomMessageSchema = z
   .object({
     body: z.string().trim().max(20_000).optional().default(""),
@@ -117,6 +124,7 @@ export const facilitatorStreamRequestSchema = z
   );
 
 export type CreateConferenceRoom = z.infer<typeof createConferenceRoomSchema>;
+export type SessionOpenRequest = z.infer<typeof sessionOpenSchema>;
 export type CreateRoomMessage = z.infer<typeof createRoomMessageSchema>;
 export type CreateAgentRoomMessage = z.infer<typeof createAgentRoomMessageSchema>;
 export type InviteRoomMember = z.infer<typeof inviteRoomMemberSchema>;

@@ -668,6 +668,7 @@ export {
 
 export {
   createConferenceRoomSchema,
+  sessionOpenSchema,
   createRoomMessageSchema,
   createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -679,6 +680,7 @@ export {
   recordDecisionSchema,
   assignDecisionSchema,
   type CreateConferenceRoom,
+  type SessionOpenRequest,
   type CreateRoomMessage,
   type CreateAgentRoomMessage,
   type InviteRoomMember,

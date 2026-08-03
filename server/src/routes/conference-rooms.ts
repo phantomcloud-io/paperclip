@@ -25,6 +25,7 @@ import {
   facilitatorStreamRequestSchema,
   recordDecisionSchema,
   submitProposalApprovalSchema,
+  sessionOpenSchema,
   updateProposalSchema,
   updateRoomModeSchema,
   updateRoomSchema,
@@ -68,6 +69,11 @@ import { parseRoomRecommendation } from "../services/conference-room-recommendat
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
 import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
+import {
+  buildSessionOpenBrief,
+  loadSessionOpenSignals,
+  sessionOpenMessageMetadata,
+} from "../services/conference-room-session-open.js";
 import {
   applyApprovalExecutionGates,
   detectPriorOwnedInvestigationAck,
@@ -373,6 +379,41 @@ export function conferenceRoomRoutes(
     const room = await service.createConferenceRoom(companyId, body, actor);
     res.status(201).json(room);
   });
+
+  /**
+   * Conversation Leadership — session / mic open.
+   * Writes a store-backed CoS brief (one truth for TTS) and returns the message.
+   */
+  router.post(
+    "/companies/:companyId/conference-rooms/:roomId/session-open",
+    async (req, res) => {
+      if (!(await assertMultiplayerEnabled(db, res))) return;
+      const companyId = req.params.companyId as string;
+      const roomId = req.params.roomId as string;
+      const body = sessionOpenSchema.parse(req.body ?? {});
+      const room = await loadRoom(db, roomId);
+      if (room.companyId !== companyId) {
+        throw notFound("Conference room not found");
+      }
+      const actor = await resolveBoardActorForRoom(req, room, db);
+      const signals = await loadSessionOpenSignals(db, {
+        companyId: room.companyId,
+        roomId: room.id,
+        roomMetadata: room.metadata as Record<string, unknown> | null,
+        userId: actor.userId,
+      });
+      const brief = buildSessionOpenBrief(signals);
+      const message = await service.postSessionOpenBrief(
+        roomId,
+        {
+          body: brief.body,
+          extraMetadata: sessionOpenMessageMetadata(body.channel),
+        },
+        actor,
+      );
+      res.status(201).json(message);
+    },
+  );
 
   router.get("/conference-rooms/:roomId", async (req, res) => {
     if (!(await assertMultiplayerEnabled(db, res))) return;

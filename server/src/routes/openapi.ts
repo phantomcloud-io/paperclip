@@ -127,6 +127,7 @@ import {
   submitProposalApprovalSchema,
   recordDecisionSchema,
   assignDecisionSchema,
+  sessionOpenSchema,
   // Auth / profile
   updateCurrentUserProfileSchema,
   // Company portability (legacy routes)
@@ -2936,6 +2937,18 @@ registry.registerPath({
     body: jsonBody(z.object({ title: z.string().trim().min(1).max(80).optional() }).strict()),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 422: r.unprocessable },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/conference-rooms/{roomId}/session-open",
+  tags: ["conference-rooms"],
+  summary: "Open a conversation session with a store-backed CoS brief (voice/text)",
+  request: {
+    params: z.object({ companyId: z.string().uuid(), roomId: z.string().uuid() }),
+    body: jsonBody(sessionOpenSchema),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });
 
 registry.registerPath({

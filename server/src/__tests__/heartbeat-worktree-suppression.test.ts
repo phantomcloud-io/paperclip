@@ -45,24 +45,14 @@ describeEmbeddedPostgres("heartbeat worktree suppression", () => {
     // heartbeatRunEvents / activity_log can still be written by background
     // execution for a short window after a run reaches a terminal status
     // (waitForRuntimeStateLastRun only confirms agentRuntimeState caught up,
-    // not that every trailing write has landed). A single second delete is
-    // not enough under CI load — retry the FK-sensitive deletes.
-    await db.delete(heartbeatRunEvents);
+    // not that every trailing event write has landed). A single second pass
+    // is not enough when another insert lands between delete(events) and
+    // delete(runs) — retry that pair until the FK race settles.
     await db.delete(issueComments);
     await db.delete(issueDocuments);
     await db.delete(documentRevisions);
     await db.delete(documents);
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      await db.delete(activityLog);
-      await db.delete(heartbeatRunEvents);
-      try {
-        await db.delete(heartbeatRuns);
-        break;
-      } catch (error) {
-        if (attempt === 4) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-    }
+    await deleteHeartbeatRunsClosingEventRace();
     await db.delete(agentWakeupRequests);
     await db.delete(issues);
     await db.delete(agentRuntimeState);
@@ -70,6 +60,37 @@ describeEmbeddedPostgres("heartbeat worktree suppression", () => {
     await db.delete(agents);
     await db.delete(companies);
   });
+
+  function isHeartbeatRunEventsFkRace(error: unknown): boolean {
+    let current: unknown = error;
+    for (let depth = 0; depth < 6 && current; depth += 1) {
+      if (typeof current !== "object" || current === null) return false;
+      const record = current as { code?: unknown; cause?: unknown; message?: unknown };
+      if (record.code === "23503") {
+        const message = typeof record.message === "string" ? record.message : "";
+        if (message.includes("heartbeat_run_events") || message.includes("heartbeat_runs")) {
+          return true;
+        }
+      }
+      current = record.cause;
+    }
+    return false;
+  }
+
+  async function deleteHeartbeatRunsClosingEventRace() {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await db.delete(heartbeatRunEvents);
+      await db.delete(activityLog);
+      await db.delete(heartbeatRunEvents);
+      try {
+        await db.delete(heartbeatRuns);
+        return;
+      } catch (error) {
+        if (!isHeartbeatRunEventsFkRace(error) || attempt === 19) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+  }
 
   afterAll(async () => {
     await tempDb?.cleanup();

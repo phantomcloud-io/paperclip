@@ -1197,6 +1197,7 @@ export {
 
 export {
   createConferenceRoomSchema,
+  sessionOpenSchema,
   createRoomMessageSchema,
   createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -1207,7 +1208,11 @@ export {
   submitProposalApprovalSchema,
   recordDecisionSchema,
   assignDecisionSchema,
+  updateRoomModeSchema,
+  updateRoomSchema,
+  facilitatorStreamRequestSchema,
   type CreateConferenceRoom,
+  type SessionOpenRequest,
   type CreateRoomMessage,
   type CreateAgentRoomMessage,
   type InviteRoomMember,
@@ -1221,9 +1226,6 @@ export {
   type UpdateRoomMode,
   type UpdateRoom,
   type FacilitatorStreamRequest,
-  updateRoomModeSchema,
-  updateRoomSchema,
-  facilitatorStreamRequestSchema,
 } from "./validators/conference-room.js";
 
 export {

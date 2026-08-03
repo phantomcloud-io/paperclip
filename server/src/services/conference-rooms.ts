@@ -2108,10 +2108,43 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         {
           body: data.body,
           inReplyToRoomMessageId: data.inReplyToRoomMessageId,
-          extraMetadata: data.extraMetadata,
+          extraMetadata: data.extraMetadata ?? null,
           skipExistingReplyLookup: data.skipExistingReplyLookup,
         },
         SYSTEM_ROOM_ACTOR,
+      );
+    },
+
+    /**
+     * Conversation Leadership session-open: persist a store-backed CoS brief
+     * with voiceDisposition listen so clients can TTS then open Listening.
+     */
+    postSessionOpenBrief: async (
+      roomId: string,
+      data: {
+        body: string;
+        extraMetadata?: Record<string, unknown> | null;
+      },
+      actor: ActorContext,
+    ) => {
+      const room = await assertRoomAccess(roomId, actor);
+      const ceo = await findCeoAgent(room.companyId);
+      await ensureCeoParticipant(room, actor);
+      return persistAgentRoomMessage(
+        room,
+        ceo.id,
+        {
+          body: data.body,
+          extraMetadata: data.extraMetadata ?? null,
+        },
+        {
+          actorType: "agent",
+          actorId: ceo.id,
+          userId: null,
+          agentId: ceo.id,
+          membershipRole: actor.membershipRole,
+          isLocalImplicit: actor.isLocalImplicit,
+        },
       );
     },
 
