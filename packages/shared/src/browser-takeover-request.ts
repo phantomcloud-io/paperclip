@@ -96,8 +96,15 @@ export const createBrowserTakeoverRequestSchema = z.preprocess(
   detailsMarkdown: z.string().max(20000).nullable().optional(),
   acceptLabel: z.string().trim().min(1).max(80).nullable().optional(),
   rejectLabel: z.string().trim().min(1).max(80).nullable().optional(),
-  /** Default `none` — grant attach / wake-on-grant is Lane E, not M2.0. */
-  continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("none"),
+  /**
+   * Default `wake_assignee_on_accept` — Face ID Accept must re-wake Proxy with
+   * the persisted HydrationGrant (Lane E). `none` left Proxy on `todo` with a
+   * stranded grant (VAN-58 Gate C: Accept 200, no post-Accept run-task).
+   * Explicit `none` remains allowed for callers that deliberately mute wake.
+   */
+  continuationPolicy: issueThreadInteractionContinuationPolicySchema
+    .optional()
+    .default("wake_assignee_on_accept"),
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().uuid().nullable().optional(),
   sourceRunId: z.string().uuid().nullable().optional(),
@@ -121,7 +128,7 @@ export function buildBrowserTakeoverInteractionCreate(
   // (same pattern as POST /interactions) and may not be re-validated as UUID here.
   const created = createIssueThreadInteractionSchema.parse({
     kind: "request_confirmation",
-    continuationPolicy: input.continuationPolicy ?? "none",
+    continuationPolicy: input.continuationPolicy ?? "wake_assignee_on_accept",
     idempotencyKey: input.idempotencyKey ?? null,
     sourceCommentId: input.sourceCommentId ?? null,
     sourceRunId: null,

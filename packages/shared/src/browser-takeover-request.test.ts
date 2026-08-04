@@ -20,7 +20,7 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
 
     expect(interaction).toMatchObject({
       kind: "request_confirmation",
-      continuationPolicy: "none",
+      continuationPolicy: "wake_assignee_on_accept",
       title: "Company Drive sign-in approval",
       payload: {
         version: 1,
@@ -127,5 +127,15 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
       }),
     );
     expect(interaction.payload.allowedCapabilities).toEqual([]);
+  });
+
+  it("preserves explicit continuationPolicy none when callers mute wake", () => {
+    const interaction = buildBrowserTakeoverInteractionCreate(
+      createBrowserTakeoverRequestSchema.parse({
+        ...base,
+        continuationPolicy: "none",
+      }),
+    );
+    expect(interaction.continuationPolicy).toBe("none");
   });
 });

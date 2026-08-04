@@ -1795,12 +1795,23 @@ export function queueResolvedInteractionContinuationWakeup(input: {
   forceFreshSession?: boolean;
   workspaceRefreshReason?: string | null;
 }) {
+  // Lane E / P6: carry Face-ID grant from browser_takeover accept onto the
+  // continuation wake so heartbeat can attachHydrationGrantRunMetadata.
+  // Read grant before policy gate — Face ID Accept must wake even when the
+  // mint used legacy continuationPolicy=none (stranded-grant failure mode).
+  const hydrationGrantForWake = readHydrationGrantForWake(input.interaction.result);
+  const grantForcesWake =
+    Boolean(hydrationGrantForWake)
+    && input.interaction.status === "accepted";
+
   if (
-    input.interaction.continuationPolicy !== "wake_assignee"
+    !grantForcesWake
+    && input.interaction.continuationPolicy !== "wake_assignee"
     && input.interaction.continuationPolicy !== "wake_assignee_on_accept"
   ) return;
   if (
-    input.interaction.continuationPolicy === "wake_assignee_on_accept"
+    !grantForcesWake
+    && input.interaction.continuationPolicy === "wake_assignee_on_accept"
     && input.interaction.status !== "accepted"
   ) return;
   if (input.interaction.status === "expired") return;
@@ -1811,9 +1822,6 @@ export function queueResolvedInteractionContinuationWakeup(input: {
   const planTarget = readPlanConfirmationTargetForIssue(input.interaction.payload, input.issue.id);
   const interactionResult = readConfirmationResultForWake(input.interaction.result);
   const checkboxSelection = readCheckboxSelectionForWake(input.interaction);
-  // Lane E / P6: carry Face-ID grant from browser_takeover accept onto the
-  // continuation wake so heartbeat can attachHydrationGrantRunMetadata.
-  const hydrationGrantForWake = readHydrationGrantForWake(input.interaction.result);
   const planReviewInteraction =
     planTarget && input.interaction.kind === "request_confirmation"
       ? {
