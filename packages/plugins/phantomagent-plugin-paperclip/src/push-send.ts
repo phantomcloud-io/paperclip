@@ -583,8 +583,9 @@ export async function planRecommendationPendingPushMessages(
 }
 
 /**
- * Plan Expo messages when approved conference-room work is ready.
- * Gated by `work_ready` preference.
+ * Plan Expo messages when conference-room work is ready.
+ * Issue-backed results respect `work_ready`. Owned-work investigations
+ * ("I'll get back to you") always notify — that promise is the notify contract.
  */
 export async function planWorkReadyPushMessages(
   event: PluginEvent,
@@ -617,9 +618,13 @@ export async function planWorkReadyPushMessages(
     return null;
   }
 
-  const preferences = await deps.readPreferences(companyId, userId);
-  if (!preferences.work_ready) {
-    return null;
+  // Owned investigation follow-ups always attempt push. Issue-backed results
+  // still honor the Results ready preference.
+  if (!ownedWorkJobId) {
+    const preferences = await deps.readPreferences(companyId, userId);
+    if (!preferences.work_ready) {
+      return null;
+    }
   }
 
   const answerSnippet = titleSnippet(record.answerSnippet, 120);

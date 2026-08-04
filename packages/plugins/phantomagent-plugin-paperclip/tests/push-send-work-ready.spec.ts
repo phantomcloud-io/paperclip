@@ -104,4 +104,51 @@ describe("planWorkReadyPushMessages", () => {
       { companyId },
     );
   });
+
+  it("notifies owned-work investigations even when work_ready preference is off", async () => {
+    const planned = await planWorkReadyPushMessages(
+      workReadyEvent({
+        roomId,
+        messageId,
+        userId,
+        ownedWorkJobId,
+        answerSnippet: "Found it in the wiki.",
+      }),
+      mockDeps({
+        readPreferences: vi.fn(async () => ({
+          info_needed: true,
+          proposed_work: true,
+          work_ready: false,
+          action_confirmation: true,
+          security_sensitive: true,
+        })),
+      }),
+    );
+
+    expect(planned).not.toBeNull();
+    expect(planned?.messages).toHaveLength(1);
+    expect(planned?.messages[0]?.title).toBe("Proxy has an update");
+  });
+
+  it("still gates issue-backed work.ready on the work_ready preference", async () => {
+    const planned = await planWorkReadyPushMessages(
+      workReadyEvent({
+        roomId,
+        messageId,
+        userId,
+        issueId,
+      }),
+      mockDeps({
+        readPreferences: vi.fn(async () => ({
+          info_needed: true,
+          proposed_work: true,
+          work_ready: false,
+          action_confirmation: true,
+          security_sensitive: true,
+        })),
+      }),
+    );
+
+    expect(planned).toBeNull();
+  });
 });

@@ -303,8 +303,18 @@ async function readPreferences(ctx: PluginContext, companyId: string, userId: st
   });
   const stored = isPlainRecord(value) ? value : {};
   const merged = { ...DEFAULT_PREFERENCES };
+  let missingCategory = false;
   for (const key of NOTIFICATION_CATEGORY_KEYS) {
-    if (typeof stored[key] === "boolean") merged[key] = stored[key] as boolean;
+    if (typeof stored[key] === "boolean") {
+      merged[key] = stored[key] as boolean;
+    } else {
+      missingCategory = true;
+    }
+  }
+  // Persist newly introduced categories (e.g. work_ready) so GET/PATCH never
+  // return partial maps that look like toggles stuck off in the mobile UI.
+  if (missingCategory) {
+    await writePreferences(ctx, companyId, userId, merged);
   }
   return merged;
 }
