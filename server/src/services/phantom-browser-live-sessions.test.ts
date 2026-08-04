@@ -1,5 +1,8 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { attemptPhantomLiveSessionsList } from "./phantom-browser-live-sessions.js";
+import {
+  attemptPhantomLiveSessionsList,
+  resetPhantomLiveSessionsListCacheForTests,
+} from "./phantom-browser-live-sessions.js";
 
 const mockPluginRegistryService = vi.hoisted(() => ({
   getByKey: vi.fn(),
@@ -30,6 +33,7 @@ describe("attemptPhantomLiveSessionsList", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.restoreAllMocks();
+    resetPhantomLiveSessionsListCacheForTests();
   });
 
   it("returns phantom_not_configured when plugin config is absent", async () => {
@@ -131,5 +135,36 @@ describe("attemptPhantomLiveSessionsList", () => {
       expect(result.reason).toBe("phantom_live_sessions_error");
       expect(result.status).toBe(503);
     }
+  });
+
+  it("coalesces concurrent + TTL-cached Nest inventory calls", async () => {
+    configurePlugin();
+    let nestHits = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/v1/auth/application/token")) {
+        return new Response(JSON.stringify({ accessToken: "app-token" }), { status: 200 });
+      }
+      if (url.includes("/browser-sessions/live")) {
+        nestHits += 1;
+        return new Response(
+          JSON.stringify({ listedAt: "2026-08-01T12:00:00.000Z", sessions: [] }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const [a, b] = await Promise.all([
+      attemptPhantomLiveSessionsList({ db: {} as any }),
+      attemptPhantomLiveSessionsList({ db: {} as any }),
+    ]);
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(nestHits).toBe(1);
+
+    const c = await attemptPhantomLiveSessionsList({ db: {} as any });
+    expect(c.ok).toBe(true);
+    expect(nestHits).toBe(1);
   });
 });

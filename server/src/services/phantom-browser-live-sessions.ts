@@ -107,7 +107,66 @@ function mapSummary(raw: unknown): LiveSessionSummary | null {
   return summary;
 }
 
+/**
+ * WHY coalesce: Proxy Live Sessions fans into this endpoint. Under dogfood, Nest saw
+ * ~5+ req/s of GET …/browser-sessions/live, each rebuilding a K8s client + reading
+ * supervisor secrets — starving web BFF org-units (ConnectTimeout to api:8000).
+ * Short TTL + in-flight share collapses N concurrent clients to one Nest trip.
+ */
+const LIVE_SESSIONS_COALESCE_TTL_MS = 3_000;
+
+type LiveSessionsCacheEntry = {
+  expiresAt: number;
+  result: PhantomLiveSessionsResult;
+};
+
+const liveSessionsResultCache = new Map<string, LiveSessionsCacheEntry>();
+const liveSessionsInflight = new Map<string, Promise<PhantomLiveSessionsResult>>();
+
+function liveSessionsCacheKey(profileId?: string, siteBindingId?: string): string {
+  return `${profileId?.trim() ?? ""}|${siteBindingId?.trim() ?? ""}`;
+}
+
+/** Test-only — clears coalesce caches between cases. */
+export function resetPhantomLiveSessionsListCacheForTests(): void {
+  liveSessionsResultCache.clear();
+  liveSessionsInflight.clear();
+}
+
 export async function attemptPhantomLiveSessionsList(input: {
+  db: Db;
+  profileId?: string;
+  siteBindingId?: string;
+}): Promise<PhantomLiveSessionsResult> {
+  const key = liveSessionsCacheKey(input.profileId, input.siteBindingId);
+  const now = Date.now();
+  const cached = liveSessionsResultCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.result;
+  }
+
+  const pending = liveSessionsInflight.get(key);
+  if (pending) {
+    return pending;
+  }
+
+  const promise = fetchPhantomLiveSessionsList(input)
+    .then((result) => {
+      liveSessionsResultCache.set(key, {
+        expiresAt: Date.now() + LIVE_SESSIONS_COALESCE_TTL_MS,
+        result,
+      });
+      return result;
+    })
+    .finally(() => {
+      liveSessionsInflight.delete(key);
+    });
+
+  liveSessionsInflight.set(key, promise);
+  return promise;
+}
+
+async function fetchPhantomLiveSessionsList(input: {
   db: Db;
   profileId?: string;
   siteBindingId?: string;
