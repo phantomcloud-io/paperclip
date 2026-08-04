@@ -20,6 +20,10 @@ LEGACY_COMPOSE_FILE="docker/docker-compose.yml"
 HEALTH_URL="${PAPERCLIP_HEALTH_URL:-http://127.0.0.1:3100/api/health}"
 PUBLIC_HEALTH_URL="${PAPERCLIP_PUBLIC_HEALTH_URL:-https://paperclip.phantomagent.io/api/health}"
 DEPLOY_LOCK="${PAPERCLIP_DEPLOY_LOCK:-/var/lock/paperclip-deploy.lock}"
+# Retain newest N paperclip image tags (plus any in-use / PAPERCLIP_IMAGE / :production).
+PAPERCLIP_IMAGE_KEEP_COUNT="${PAPERCLIP_IMAGE_KEEP_COUNT:-2}"
+# Fail deploy before pull if root has less free space than this (KiB). ~4G image extract needs headroom.
+PAPERCLIP_MIN_FREE_KB="${PAPERCLIP_MIN_FREE_KB:-8388608}"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Run as root (sudo)." >&2
@@ -105,24 +109,96 @@ acr_login() {
   echo "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" -u "$ACR_USERNAME" --password-stdin
 }
 
+root_free_kb() {
+  df -Pk / | awk 'NR==2 { print $4 }'
+}
+
+require_disk_headroom() {
+  local free_kb
+  free_kb="$(root_free_kb)"
+  if [[ -z "$free_kb" || ! "$free_kb" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: could not read free space on /" >&2
+    df -h / || true
+    exit 1
+  fi
+  if (( free_kb < PAPERCLIP_MIN_FREE_KB )); then
+    local free_gb min_gb
+    free_gb="$(awk -v k="$free_kb" 'BEGIN { printf "%.1f", k / 1024 / 1024 }')"
+    min_gb="$(awk -v k="$PAPERCLIP_MIN_FREE_KB" 'BEGIN { printf "%.1f", k / 1024 / 1024 }')"
+    echo "ERROR: insufficient disk before docker pull: ${free_gb}GiB free on / (need ≥ ${min_gb}GiB)." >&2
+    echo "Prune reclaimable Docker data, or grow the root volume (recommended 50–60GiB while images ~4GiB)." >&2
+    df -h / || true
+    docker system df || true
+    exit 1
+  fi
+  echo "==> Disk headroom OK: $(awk -v k="$free_kb" 'BEGIN { printf "%.1f", k / 1024 / 1024 }')GiB free on / (min $(awk -v k="$PAPERCLIP_MIN_FREE_KB" 'BEGIN { printf "%.1f", k / 1024 / 1024 }')GiB)"
+}
+
+# Remove old paperclip ACR tags, keeping newest PAPERCLIP_IMAGE_KEEP_COUNT plus
+# in-use images, PAPERCLIP_IMAGE (deploy target), and :production.
+prune_stale_paperclip_images() {
+  local image_repo="${1:-}"
+  [[ -n "$image_repo" ]] || return 0
+
+  local -A keep=()
+  local ref i=0
+
+  while read -r ref; do
+    [[ -n "$ref" ]] || continue
+    keep["$ref"]=1
+  done < <(docker ps --format '{{.Image}}' 2>/dev/null || true)
+
+  if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
+    keep["$PAPERCLIP_IMAGE"]=1
+  fi
+  keep["${image_repo}:production"]=1
+
+  while read -r ref; do
+    [[ -z "$ref" || "$ref" == *':<none>' ]] && continue
+    if (( i < PAPERCLIP_IMAGE_KEEP_COUNT )); then
+      keep["$ref"]=1
+      i=$((i + 1))
+    fi
+  done < <(
+    docker images "$image_repo" --format '{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}' 2>/dev/null \
+      | grep -v ':<none>' \
+      | sort -t$'\t' -k2,2r \
+      | cut -f1 || true
+  )
+
+  while read -r ref; do
+    [[ -z "$ref" || "$ref" == *':<none>' ]] && continue
+    if [[ -n "${keep[$ref]:-}" ]]; then
+      echo "    keep $ref"
+      continue
+    fi
+    echo "    remove $ref"
+    docker rmi "$ref" 2>/dev/null || true
+  done < <(docker images "$image_repo" --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
+}
+
+# Reclaim Docker disk. Safe while containers run: never removes in-use images.
+# WHY: post-only cleanup left pull peak = old image + new extract + build cache on a 30G root.
+# The previous `image prune --filter until=24h` also skipped same-day orphan SHAs when the
+# filtered prune exited 0, so reclaimable tags piled up between frequent deploys.
 free_docker_disk() {
-  echo "==> Docker disk before cleanup"
+  local phase="${1:-cleanup}"
+  echo "==> Docker disk before cleanup (${phase})"
   df -h / | tail -1
   docker system df || true
-  # Drop unused images/layers so pulls do not fail with "no space left on device".
-  docker image prune -af --filter "until=24h" 2>/dev/null || docker image prune -af || true
+
+  echo "==> Pruning build cache"
   docker builder prune -af 2>/dev/null || true
+
   if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
-    image_repo="${PAPERCLIP_IMAGE%:*}"
-    keep_tag="${PAPERCLIP_IMAGE##*:}"
-    while read -r stale_image; do
-      [[ -z "$stale_image" ]] && continue
-      stale_tag="${stale_image##*:}"
-      [[ "$stale_tag" == "$keep_tag" || "$stale_tag" == "production" ]] && continue
-      docker rmi "$stale_image" 2>/dev/null || true
-    done < <(docker images "$image_repo" --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
+    echo "==> Pruning stale ${PAPERCLIP_IMAGE%:*} tags (keep newest ${PAPERCLIP_IMAGE_KEEP_COUNT} + in-use)"
+    prune_stale_paperclip_images "${PAPERCLIP_IMAGE%:*}"
   fi
-  echo "==> Docker disk after cleanup"
+
+  echo "==> Pruning unused images (in-use protected)"
+  docker image prune -af || true
+
+  echo "==> Docker disk after cleanup (${phase})"
   df -h / | tail -1
   docker system df || true
 }
@@ -136,6 +212,9 @@ if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
   echo "==> Pull deploy (${COMPOSE_FILE})"
   echo "    Image: ${PAPERCLIP_IMAGE}"
   acr_login
+  # Reclaim before pull so peak usage (running image + new extract) fits on root.
+  free_docker_disk "pre-pull"
+  require_disk_headroom
   echo "==> Pulling image"
   docker pull "$PAPERCLIP_IMAGE"
   docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
@@ -144,6 +223,8 @@ else
   export DOCKER_BUILDKIT=1
   export COMPOSE_DOCKER_CLI_BUILD=1
   export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=2048}"
+  free_docker_disk "pre-build"
+  require_disk_headroom
   docker compose -f "$LEGACY_COMPOSE_FILE" stop paperclip 2>/dev/null || true
   docker compose -f "$LEGACY_COMPOSE_FILE" build paperclip
   docker compose -f "$LEGACY_COMPOSE_FILE" up -d
@@ -170,14 +251,10 @@ echo "Local health OK:"
 curl -sS "$HEALTH_URL"
 echo
 
-# Cleanup runs AFTER the new container is confirmed healthy, not before: free_docker_disk's
-# stale-image removal only works once the OLD image is actually orphaned (no container
-# referencing it). Running it pre-deploy (the previous position) meant the old image was
-# still in active use at prune time, so docker rmi always silently no-op'd (swallowed by
-# `|| true`) and dead tags accumulated every single deploy - confirmed via disk usage
-# (82% full, ~3.66GB/deploy) before this fix.
+# Post-switch cleanup: outgoing image is orphaned once the new container is healthy.
+# Pre-pull already freed builders/stale SHAs; this removes the just-replaced tag.
 if [[ -n "${PAPERCLIP_IMAGE:-}" ]]; then
-  free_docker_disk
+  free_docker_disk "post-deploy"
 fi
 
 if curl -sf "$PUBLIC_HEALTH_URL" >/dev/null; then

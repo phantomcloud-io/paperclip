@@ -11,7 +11,10 @@ ec2_ami_architecture: arm64
 ec2_ami_name: "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-*"
 # Optional launch keypair (instance still gets access via SSM-injected pubkey below).
 ec2_key_name: distributed-service-key
-ec2_volume_size_gb: 30
+# 30 GiB was enough for smaller images; ~4 GiB paperclip pulls need pull-peak headroom
+# (running + extract). Prefer 50–60 for new hosts. Existing i-0084b5e08bf294cf5: grow via
+# AWS modify-volume (deploy-remote.sh also prunes + fails fast below 8 GiB free).
+ec2_volume_size_gb: 50
 ec2_iam_instance_profile: paperclip-ec2-ssm-role
 
 # Operator SSH access: public key is installed over SSM; private key is used by Ansible.
