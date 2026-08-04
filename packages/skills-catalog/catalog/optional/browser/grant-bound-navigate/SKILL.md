@@ -23,16 +23,18 @@ Use this when a Face ID Accept just woke you with a HydrationGrant (`browser_tak
 Face ID Accept
   → wake carries HydrationGrant
   → Nest run-task admit spends grant + hydrates profile
+    (Nest may log event hydration_grant_run_task_spent — NOT a tool)
   → call browser_navigate_read_title on tool:phantom.browser
   → report returned page title
 ```
 
-1. Confirm Nest already handled spend/hydrate on this continuation (do not re-mint or re-spend).
+1. Confirm Nest already handled spend/hydrate on this continuation (do not re-mint or re-spend). Spend is automatic on grant-bearing `POST /v1/execute/run-task` admit — you never invoke a spend tool.
 2. Call MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` set to a **host-first** HTTPS URL (e.g. `https://drive.google.com/`).
 3. Report the tool's `title` (and origin if present). That is Gate C proof.
 
 ## Forbidden
 
+- **Do not** invent or call `hydration_grant_run_task_spent` (or any Nest log/event name) as an MCP tool. That string is a control-plane log event when Nest spends a HydrationGrant — not a capability. Calling it yields `tool \"…\" is not allowed for this capability`.
 - **Do not** `POST /api/browser-sessions` with the HydrationGrant. That route is board-only Connected Accounts upsert (`assertBoard`). Agents get `403 Board access required`. It does not spend or hydrate.
 - **Do not** put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer. That JWT is for the capability dispatcher session (SEC-DEC-205), not Capability MCP inbound auth.
 - **Do not** invent `google-web` or other opaque application ids. Prefer `host` hostnames.

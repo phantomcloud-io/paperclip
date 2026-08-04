@@ -651,6 +651,11 @@ describe("renderPaperclipWakePrompt", () => {
     expect(prompt).toContain("PHANTOM_CAPABILITY_SESSION_JWT");
     expect(prompt).toContain("browser_navigate_read_title");
     expect(prompt).toContain("Never invent google-web");
+    expect(prompt).toContain("hydration_grant_run_task_spent");
+    expect(prompt).toContain("NOT an MCP tool");
+    expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain(
+      "hydration_grant_run_task_spent` — that is NOT an MCP/agent tool",
+    );
   });
 
   it("adds the execution contract to scoped wake prompts", () => {

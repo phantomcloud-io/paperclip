@@ -38,8 +38,9 @@ Use it:
 When a task needs an auth-walled site session, mint access with `POST /api/issues/{issueId}/browser-access` (**host-first**: always send `host` like `drive.google.com`; never invent `google-web`). After Face ID Accept wakes you (`browser_takeover_grant_issued`):
 
 1. Nest run-task admit already **spends** the HydrationGrant and **hydrates** the profile — do not try to spend it again.
-2. **Never** `POST /api/browser-sessions` with the grant. That route is **board-only** Connected Accounts upsert (`assertBoard`); agents get `403 Board access required`. It does not hydrate.
-3. **Never** put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (dispatcher session JWT ≠ Capability MCP inbound auth).
-4. Call injected MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS URL) and report the page title.
+2. **`hydration_grant_run_task_spent` is a Nest LOG/event name** (written when admit spends the grant). It is **not** an MCP tool. Never invent or call it — capability boundaries correctly deny it.
+3. **Never** `POST /api/browser-sessions` with the grant. That route is **board-only** Connected Accounts upsert (`assertBoard`); agents get `403 Board access required`. It does not hydrate.
+4. **Never** put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (dispatcher session JWT ≠ Capability MCP inbound auth).
+5. The **only** tool to call is injected MCP `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS URL). Report the page title.
 
-Gate C title proof = that Nest-terminating tool result — not Access Browser chrome chrome, not Paperclip browser-sessions.
+Gate C title proof = that Nest-terminating tool result — not Access Browser chrome title, not Paperclip browser-sessions, not inventing Nest log names as tools.

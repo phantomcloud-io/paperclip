@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "packageName": "@paperclipai/skills-catalog",
   "packageVersion": "0.3.1",
-  "generatedAt": "2026-08-04T14:46:02.154Z",
+  "generatedAt": "2026-08-04T18:24:12.125Z",
   "skills": [
     {
       "id": "paperclipai:bundled:docs:doc-maintenance",
@@ -374,11 +374,11 @@
         {
           "path": "SKILL.md",
           "kind": "skill",
-          "sizeBytes": 2406,
-          "sha256": "7ca6e9aa29da1d6b0ed19f9fff59c4c3175bb87241ac2ea3b0bda37193bb5dba"
+          "sizeBytes": 2853,
+          "sha256": "449873f16d4bc876a6c0664d71c40370cdb53834f6acb8cd1268d54856273434"
         }
       ],
-      "contentHash": "sha256:abd841c2f0be8ee516bcbcd9715da851a051186041d420d33b8657c0ae77ad33"
+      "contentHash": "sha256:513200bc3b286b8dddb8a0afbe9d6a7e7c74e72cb84e8cc052813ebabf2d1fc5"
     },
     {
       "id": "paperclipai:optional:content:release-announcement",

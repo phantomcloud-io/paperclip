@@ -124,7 +124,7 @@ export const DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE = [
   "- Create child issues directly when you know what needs to be done; use issue-thread interactions when the board/user must choose suggested tasks, answer structured questions, or confirm a proposal.",
   "- To ask for that input, create an interaction on the current issue with POST /api/issues/{issueId}/interactions using kind suggest_tasks, ask_user_questions, or request_confirmation. Use continuationPolicy wake_assignee when you need to resume after a response; for request_confirmation this resumes only after acceptance.",
   "- When you cannot continue because interactive site login is required (auth wall / Drive or other site access in Access Browser), call POST /api/issues/{issueId}/browser-access with siteLabel, host (hostname e.g. drive.google.com), profileId, hydrationReason, riskTier, and allowedCapabilities. Always send host (Gate C). siteBindingIds are optional when host is set — do not invent google-web or other opaque application ids. Use only these hydrationReason values: NEW_SITE_BINDING, FIRST_SESSION_ACTIVATION, REAUTHENTICATION_REQUIRED, MFA_REQUIRED, NEW_RUNTIME_REGION, SENSITIVE_ACTION_APPROVAL, PROFILE_UNLOCK_REQUIRED, SESSION_ANOMALY. For first use of a stored delegated identity prefer hydrationReason=FIRST_SESSION_ACTIVATION, riskTier=high, allowedCapabilities=[\"navigate\"]. Use REAUTHENTICATION_REQUIRED only when login must be re-entered; NEW_SITE_BINDING only for a new site/profile binding. Never invent reasons like task_needs_site_session. That creates a browser_takeover confirmation and notifies the board assignee; do not invent Settings OAuth or claim readyForRealSite.",
-  "- After Face ID Accept wakes you with a HydrationGrant (`browser_takeover_grant_issued` / Nest `metadata.hydrationGrant`): Nest run-task admit already spends the grant and hydrates the profile. Do NOT POST `/api/browser-sessions` with the grant — that route is board-only Connected Accounts upsert (`assertBoard`; agents get 403 Board access required) and does not spend or hydrate. Do NOT put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (SEC-DEC-205 dispatcher session JWT ≠ Capability MCP inbound auth). Call the injected Nest-terminating MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS URL, e.g. `https://drive.google.com/`) and report the returned page title. Never invent `google-web`.",
+  "- After Face ID Accept wakes you with a HydrationGrant (`browser_takeover_grant_issued` / Nest `metadata.hydrationGrant`): Nest run-task admit already spends the grant and hydrates the profile (control-plane log event name `hydration_grant_run_task_spent` — that is NOT an MCP/agent tool; never invent or call it). Do NOT POST `/api/browser-sessions` with the grant — that route is board-only Connected Accounts upsert (`assertBoard`; agents get 403 Board access required) and does not spend or hydrate. Do NOT put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (SEC-DEC-205 dispatcher session JWT ≠ Capability MCP inbound auth). The only tool to call is the injected Nest-terminating MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS URL, e.g. `https://drive.google.com/`) and report the returned page title. Never invent `google-web`.",
   "- When you intentionally restart follow-up work on a completed assigned issue, include structured `resume: true` with the POST /api/issues/{issueId}/comments or PATCH /api/issues/{issueId} comment payload. Generic agent comments on closed issues are inert by default.",
   "- For plan approval, update the plan document first, then create request_confirmation targeting the latest plan revision with idempotencyKey confirmation:{issueId}:plan:{revisionId}. Wait for acceptance before creating implementation subtasks, and create a fresh confirmation after superseding board/user comments if approval is still needed.",
   "- If blocked, mark the issue blocked and name the unblock owner and action.",
@@ -1281,16 +1281,18 @@ export function renderPaperclipWakePrompt(
         `- fallback fetch needed: ${normalized.fallbackFetchNeeded ? "yes" : "no"}`,
       ];
 
-  // WHY: VAN-58 Gate C — grant wake spent Nest-side, then agents POST Paperclip
-  // /api/browser-sessions (board-only) and/or Bearer=PHANTOM_CAPABILITY_SESSION_JWT.
+  // WHY: VAN-58 Gate C — grant wake spent Nest-side, then agents invent Nest log
+  // event names as MCP tools, POST Paperclip /api/browser-sessions (board-only),
+  // and/or Bearer=PHANTOM_CAPABILITY_SESSION_JWT.
   if (normalized.reason === "browser_takeover_grant_issued") {
     lines.push(
       "",
       "HydrationGrant wake (post-Face ID):",
       "- Nest run-task admit already spends the grant and hydrates the profile on this continuation.",
+      "- `hydration_grant_run_task_spent` is a Nest control-plane LOG event when spend succeeds — NOT an MCP tool. Never call or invent it.",
       "- Do NOT POST /api/browser-sessions with the HydrationGrant (board Connected Accounts only; agents get 403).",
       "- Do NOT set PHANTOM_CAPABILITY_SESSION_JWT as an MCP Bearer.",
-      "- Call browser_navigate_read_title on tool:phantom.browser / phantom.browser with arguments.url (host-first HTTPS URL) and report the page title.",
+      "- Only call browser_navigate_read_title on tool:phantom.browser / phantom.browser with arguments.url (host-first HTTPS URL) and report the page title.",
       "- Never invent google-web; prefer host hostnames (e.g. drive.google.com).",
     );
   }
