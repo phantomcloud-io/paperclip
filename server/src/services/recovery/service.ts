@@ -242,10 +242,17 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
 ]);
 
 // A continuation cancelled with this code is a *deliberate wait* (the latest run
-// reported it was parked for review/approval), not a lost execution path. When the
-// issue has a real waiting target we convert it into a normal dependency wait rather
-// than escalating it as stranded.
+// reported it was parked for review/approval), not a lost execution path.
+// WHY: Escalating that park as stranded opens Recovery + forced `blocked`, then a
+// corrective wake hits the same park again (Gate C Approvals / Face ID loops). Prefer
+// converting to a dependency wait / in_review when a waiting target exists; otherwise
+// keep the issue non-escalated rather than treating deliberate human wait as a lost run.
 const CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE = "issue_continuation_waiting_on_review";
+const PENDING_HUMAN_WAIT_INTERACTION_KINDS = [
+  "request_confirmation",
+  "request_checkbox_confirmation",
+  "ask_user_questions",
+] as const;
 
 const CONTINUATION_RECOVERY_TRANSIENT_MAX_ATTEMPTS = 3;
 const CONTINUATION_RECOVERY_DEFAULT_MAX_ATTEMPTS = 1;
@@ -684,6 +691,38 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
       )
       .limit(1)
       .then((rows) => Boolean(rows[0]));
+  }
+
+  async function hasPendingHumanWaitTarget(companyId: string, issueId: string) {
+    const [pendingInteraction, pendingApproval] = await Promise.all([
+      db
+        .select({ id: issueThreadInteractions.id })
+        .from(issueThreadInteractions)
+        .where(
+          and(
+            eq(issueThreadInteractions.companyId, companyId),
+            eq(issueThreadInteractions.issueId, issueId),
+            eq(issueThreadInteractions.status, "pending"),
+            inArray(issueThreadInteractions.kind, [...PENDING_HUMAN_WAIT_INTERACTION_KINDS]),
+          ),
+        )
+        .limit(1)
+        .then((rows) => rows[0] ?? null),
+      db
+        .select({ approvalId: issueApprovals.approvalId })
+        .from(issueApprovals)
+        .innerJoin(approvals, eq(issueApprovals.approvalId, approvals.id))
+        .where(
+          and(
+            eq(issueApprovals.companyId, companyId),
+            eq(issueApprovals.issueId, issueId),
+            inArray(approvals.status, ["pending", "revision_requested"]),
+          ),
+        )
+        .limit(1)
+        .then((rows) => rows[0] ?? null),
+    ]);
+    return Boolean(pendingInteraction || pendingApproval);
   }
 
   async function hasQueuedIssueWake(companyId: string, issueId: string, agentId?: string | null) {
@@ -2634,39 +2673,78 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
         ),
       );
     const blockedByIssueIds = [...new Set([...existingBlockers.map((row) => row.id), ...openChildren.map((row) => row.id)])];
-    if (blockedByIssueIds.length === 0) return null;
+    if (blockedByIssueIds.length > 0) {
+      const updated = await issuesSvc.update(issue.id, { status: "blocked", blockedByIssueIds });
+      if (!updated) return null;
 
-    const updated = await issuesSvc.update(issue.id, { status: "blocked", blockedByIssueIds });
-    if (!updated) return null;
+      const waitingOn = formatIssueLinksForComment([...openChildren, ...existingBlockers]);
+      await issuesSvc.addComment(
+        issue.id,
+        `This task is waiting on ${waitingOn} to finish. ` +
+          "It will continue automatically when that work is done — there's nothing you need to do. " +
+          "(It was paused because the latest run reported it was waiting for review/approval; " +
+          "Paperclip turned that into a normal dependency wait instead of flagging it as stuck.)",
+        {},
+        { authorType: "system" },
+      );
+      await logActivity(db, {
+        companyId: issue.companyId,
+        actorType: "system",
+        actorId: "system",
+        agentId: null,
+        runId: null,
+        action: "issue.updated",
+        entityType: "issue",
+        entityId: issue.id,
+        details: {
+          identifier: issue.identifier,
+          status: "blocked",
+          previousStatus: issue.status,
+          source: "recovery.reconcile_continuation_waiting_on_review",
+          blockedByIssueIds,
+        },
+      });
+      return updated;
+    }
 
-    const waitingOn = formatIssueLinksForComment([...openChildren, ...existingBlockers]);
-    await issuesSvc.addComment(
-      issue.id,
-      `This task is waiting on ${waitingOn} to finish. ` +
-        "It will continue automatically when that work is done — there's nothing you need to do. " +
-        "(It was paused because the latest run reported it was waiting for review/approval; " +
-        "Paperclip turned that into a normal dependency wait instead of flagging it as stuck.)",
-      {},
-      { authorType: "system" },
-    );
-    await logActivity(db, {
-      companyId: issue.companyId,
-      actorType: "system",
-      actorId: "system",
-      agentId: null,
-      runId: null,
-      action: "issue.updated",
-      entityType: "issue",
-      entityId: issue.id,
-      details: {
-        identifier: issue.identifier,
-        status: "blocked",
-        previousStatus: issue.status,
-        source: "recovery.reconcile_continuation_waiting_on_review",
-        blockedByIssueIds,
-      },
-    });
-    return updated;
+    // Pending confirmation / approval is a first-class human wait target for this
+    // deliberate park only (Gate C Approvals, Face ID). Prefer in_review over stranded
+    // Recovery. Checked after child/blocker conversion so dependency waits still win.
+    if (await hasPendingHumanWaitTarget(issue.companyId, issue.id)) {
+      if (issue.status === "in_review") return issue;
+      const updated = await issuesSvc.update(issue.id, { status: "in_review" });
+      if (!updated) return null;
+      await issuesSvc.addComment(
+        issue.id,
+        "This task is waiting on a pending confirmation or approval. " +
+          "It will continue when that decision is provided — there's nothing for recovery to retry. " +
+          "(It was paused because the latest run reported it was waiting for review/approval.)",
+        {},
+        { authorType: "system" },
+      );
+      await logActivity(db, {
+        companyId: issue.companyId,
+        actorType: "system",
+        actorId: "system",
+        agentId: null,
+        runId: null,
+        action: "issue.updated",
+        entityType: "issue",
+        entityId: issue.id,
+        details: {
+          identifier: issue.identifier,
+          status: "in_review",
+          previousStatus: issue.status,
+          source: "recovery.reconcile_continuation_waiting_on_review",
+          waitingTarget: "pending_confirmation_or_approval",
+        },
+      });
+      return updated;
+    }
+
+    // No explicit waiting target yet — still a deliberate park, not a lost run.
+    // Leave status as-is (typically in_progress); caller must not escalate.
+    return issue;
   }
 
   async function escalateStrandedAssignedIssue(input: {
@@ -3198,12 +3276,15 @@ export function recoveryService(db: Db, deps: { enqueueWakeup: RecoveryWakeup })
         const classification = classifyContinuationFailure(latestRun);
 
         if (classification.errorCode === CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE) {
+          // Always short-circuit: deliberate park must not fall through to retry/escalate.
           const resolved = await resolveContinuationWaitingOnReview(issue);
           if (resolved) {
             result.waitingOnReviewResolved += 1;
             result.issueIds.push(issue.id);
-            continue;
+          } else {
+            result.skipped += 1;
           }
+          continue;
         }
 
         if (classification.kind === "non_retryable") {

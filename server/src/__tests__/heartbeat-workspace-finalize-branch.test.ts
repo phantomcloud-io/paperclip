@@ -278,9 +278,20 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
     await db.delete(documents);
     await db.delete(agentTaskSessions);
     await db.delete(environmentLeases);
-    await db.delete(activityLog);
-    await db.delete(heartbeatRunEvents);
-    await db.delete(heartbeatRuns);
+    // Heartbeat failure/finalization can insert run-linked activity/events after
+    // waitForHeartbeatIdle observes non-active runs; retry so heartbeat_runs
+    // delete does not race activity_log_run_id_heartbeat_runs_id_fk.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await db.delete(activityLog);
+      await db.delete(heartbeatRunEvents);
+      try {
+        await db.delete(heartbeatRuns);
+        break;
+      } catch (error) {
+        if (attempt === 4) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
     await db.delete(issueComments);
     await db.delete(issues);
     await db.delete(projectWorkspaces);
