@@ -10254,8 +10254,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       }
       // Lane E / P6: attach Face-ID HydrationGrant onto run-task context when
       // this wake continues a browser_takeover respond-with-grant approval.
+      // Pass run.id so #215's prior-admit heuristic never self-clears this wake's grant.
       try {
-        await resolveAndAttachHydrationGrantRunMetadata(db, context);
+        await resolveAndAttachHydrationGrantRunMetadata(db, context, {
+          excludeRunId: run.id,
+        });
       } catch (err) {
         logger.warn(
           {

@@ -473,6 +473,17 @@ export async function recordHydrationGrantSpendFromAdapterResult(
   return false;
 }
 
+export type HydrationGrantNestSubmitLookupOptions = {
+  /**
+   * WHY: Accept wakes persist `hydrationGrant` on their own context_snapshot
+   * before Nest admit. `#215`'s "running grant wake ⇒ already spent" heuristic
+   * then self-matched the current run, cleared the grant, and Nest admitted
+   * with null hydrationGrantSpend → navigate -32004 NO_SPEND (VAN-58 / f20337ec).
+   * Exclude the run that is still resolving attach.
+   */
+  excludeRunId?: string | null;
+};
+
 /**
  * Legacy / race fallback: Nest already admitted this grantId on a prior run
  * (run_id present or REPLAYED), but Paperclip never wrote hydrationGrantSpend.
@@ -481,9 +492,12 @@ export async function wasHydrationGrantSubmittedToNest(
   db: Db,
   issueId: string,
   grantId: string,
+  options?: HydrationGrantNestSubmitLookupOptions,
 ): Promise<boolean> {
+  const excludeRunId = readNonEmptyString(options?.excludeRunId);
   const rows = await db
     .select({
+      id: heartbeatRuns.id,
       status: heartbeatRuns.status,
       errorCode: heartbeatRuns.errorCode,
       error: heartbeatRuns.error,
@@ -504,6 +518,7 @@ export async function wasHydrationGrantSubmittedToNest(
     .limit(40);
 
   for (const row of rows) {
+    if (excludeRunId && row.id === excludeRunId) continue;
     if (!contextHasGrantId(row.contextSnapshot ?? undefined, grantId)) continue;
     const resultJson =
       row.resultJson && typeof row.resultJson === "object"
@@ -518,7 +533,8 @@ export async function wasHydrationGrantSubmittedToNest(
     ) {
       return true;
     }
-    // Nest spends at POST before poll; a still-running grant wake already spent.
+    // Nest spends at POST before poll; a different still-running grant wake
+    // already spent — never treat the current attach run as prior submit.
     if (row.status === "running" && !PRE_NEST_SUBMIT_ERROR_CODES.has(row.errorCode ?? "")) {
       return true;
     }
@@ -573,6 +589,7 @@ async function hasNewerPendingBrowserTakeover(
 export async function findAcceptedUnspentHydrationGrantForIssue(
   db: Db,
   issueId: string,
+  options?: HydrationGrantNestSubmitLookupOptions,
 ): Promise<{ interactionId: string; grant: HydrationGrant } | null> {
   const rows = await db
     .select({
@@ -602,7 +619,7 @@ export async function findAcceptedUnspentHydrationGrantForIssue(
     if (await hasNewerPendingBrowserTakeover(db, issueId, row.resolvedAt ?? null)) {
       continue;
     }
-    if (await wasHydrationGrantSubmittedToNest(db, issueId, grant.grantId)) {
+    if (await wasHydrationGrantSubmittedToNest(db, issueId, grant.grantId, options)) {
       // Heal missing local spend marker so later wakes don't re-query Nest.
       await markHydrationGrantSpentOnInteraction(db, {
         interactionId: row.id,
@@ -623,13 +640,21 @@ export async function findAcceptedUnspentHydrationGrantForIssue(
 export async function resolveAndAttachHydrationGrantRunMetadata(
   db: Db,
   context: Record<string, unknown>,
+  options?: HydrationGrantNestSubmitLookupOptions,
 ): Promise<HydrationGrant | null> {
   const issueId =
     readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId);
+  const nestSubmitOptions: HydrationGrantNestSubmitLookupOptions | undefined =
+    options?.excludeRunId != null
+      ? { excludeRunId: options.excludeRunId }
+      : options;
 
   const fromCanonical = parseHydrationGrant(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]);
   if (fromCanonical && isHydrationGrantAttachable(fromCanonical)) {
-    if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromCanonical.grantId)) {
+    if (
+      issueId
+      && await wasHydrationGrantSubmittedToNest(db, issueId, fromCanonical.grantId, nestSubmitOptions)
+    ) {
       return clearHydrationGrantFromContext(context);
     }
     return commitHydrationGrantOnContext(context, fromCanonical);
@@ -637,7 +662,10 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
 
   const fromWake = parseHydrationGrant(context.hydrationGrant);
   if (fromWake && isHydrationGrantAttachable(fromWake)) {
-    if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromWake.grantId)) {
+    if (
+      issueId
+      && await wasHydrationGrantSubmittedToNest(db, issueId, fromWake.grantId, nestSubmitOptions)
+    ) {
       return clearHydrationGrantFromContext(context);
     }
     return commitHydrationGrantOnContext(context, fromWake);
@@ -663,7 +691,10 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
     if (row?.status === "accepted") {
       const fromResult = grantFromAcceptedInteractionResult(row.result);
       if (fromResult) {
-        if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromResult.grantId)) {
+        if (
+          issueId
+          && await wasHydrationGrantSubmittedToNest(db, issueId, fromResult.grantId, nestSubmitOptions)
+        ) {
           await markHydrationGrantSpentOnInteraction(db, {
             interactionId,
             reason: "nest_admit",
@@ -680,7 +711,11 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
   // when Face ID Accept already persisted an unspent grant on the issue.
   // Also used when wake bag / interactionId pointed at an empty-caps legacy grant.
   if (issueId) {
-    const fromIssue = await findAcceptedUnspentHydrationGrantForIssue(db, issueId);
+    const fromIssue = await findAcceptedUnspentHydrationGrantForIssue(
+      db,
+      issueId,
+      nestSubmitOptions,
+    );
     if (fromIssue) {
       context.interactionId = fromIssue.interactionId;
       return commitHydrationGrantOnContext(context, fromIssue.grant);

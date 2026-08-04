@@ -145,6 +145,12 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
     }>,
     options?: {
       priorNestSubmitGrantIds?: Set<string>;
+      /**
+       * When set, stub returns a still-running row for that grantId (the #215
+       * false-positive self-hit). Pass the same id as excludeRunId to prove
+       * attach still keeps the wake grant.
+       */
+      selfRunningGrantWake?: { runId: string; grantId: string };
       pendingTakeoverRows?: Array<{
         id: string;
         payload: unknown;
@@ -154,6 +160,7 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
   ) {
     const priorNest = options?.priorNestSubmitGrantIds ?? new Set<string>();
     const pendingRows = options?.pendingTakeoverRows ?? [];
+    const selfRunning = options?.selfRunningGrantWake;
 
     return {
       select: (projection?: Record<string, unknown>) => {
@@ -171,9 +178,24 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
 
         // wasHydrationGrantSubmittedToNest
         if (keys.includes("resultJson") || keys.includes("errorCode")) {
-          if (priorNest.size === 0) return fromWhereOrderLimit([]);
-          return fromWhereOrderLimit(
-            [...priorNest].map((grantId) => ({
+          const rows: Array<Record<string, unknown>> = [];
+          if (selfRunning) {
+            rows.push({
+              id: selfRunning.runId,
+              status: "running",
+              errorCode: null,
+              error: null,
+              resultJson: null,
+              contextSnapshot: {
+                issueId: "ignored",
+                hydrationGrant: { grantId: selfRunning.grantId },
+                paperclipPhantomHydrationGrant: { grantId: selfRunning.grantId },
+              },
+            });
+          }
+          for (const grantId of priorNest) {
+            rows.push({
+              id: randomUUID(),
               status: "succeeded",
               errorCode: null,
               error: null,
@@ -183,8 +205,9 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
                 hydrationGrant: { grantId },
                 paperclipPhantomHydrationGrant: { grantId },
               },
-            })),
-          );
+            });
+          }
+          return fromWhereOrderLimit(rows);
         }
 
         // hasNewerPendingBrowserTakeover
@@ -342,6 +365,53 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
     const attached = await resolveAndAttachHydrationGrantRunMetadata(
       stubDbForIssueGrantLookup([], { priorNestSubmitGrantIds: new Set([grant.grantId]) }),
       context,
+    );
+
+    expect(attached).toBeNull();
+    expect(context.hydrationGrant).toBeUndefined();
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+  });
+
+  it("keeps Accept wake grant when the only running row is this attach run (VAN-58 NO_SPEND)", async () => {
+    const grant = fakeGrant({ allowedCapabilities: ["navigate"] });
+    const issueId = randomUUID();
+    const currentRunId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "browser_takeover_grant_issued",
+      issueId,
+      interactionId: randomUUID(),
+      hydrationGrant: grant,
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup([], {
+        selfRunningGrantWake: { runId: currentRunId, grantId: grant.grantId },
+      }),
+      context,
+      { excludeRunId: currentRunId },
+    );
+
+    expect(attached).toEqual(grant);
+    expect(context.hydrationGrant).toEqual(grant);
+    expect(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]).toEqual(grant);
+    expect(context.wakeReason).toBe("browser_takeover_grant_issued");
+  });
+
+  it("still clears when a different running grant wake already submitted to Nest", async () => {
+    const grant = fakeGrant({ allowedCapabilities: ["navigate"] });
+    const issueId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "browser_takeover_grant_issued",
+      issueId,
+      hydrationGrant: grant,
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup([], {
+        selfRunningGrantWake: { runId: randomUUID(), grantId: grant.grantId },
+      }),
+      context,
+      { excludeRunId: randomUUID() },
     );
 
     expect(attached).toBeNull();
