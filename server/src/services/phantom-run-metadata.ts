@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agentWakeupRequests, issueComments, issueThreadInteractions } from "@paperclipai/db";
 import type { CredentialRef, HydrationGrant } from "@paperclipai/shared";
@@ -10,6 +10,12 @@ import {
   resolvePhantomIdentityInitiatingUserId,
   type PhantomCallerIdentityClaims,
 } from "./phantom-caller-identity.js";
+
+/** Wake reasons that must not strip an accepted Face ID grant (VAN-58 Gate C). */
+const GRANT_RESUME_WAKE_REASONS = new Set([
+  "issue_commented",
+  "issue_reopened_via_comment",
+]);
 
 /** External Phantom Agent facade adapters (plugin), not legacy built-in phantom_runner. */
 export function isPhantomAgentAdapter(adapterType: string): boolean {
@@ -169,55 +175,147 @@ function parseHydrationGrant(value: unknown): HydrationGrant | null {
   return parsed.success ? parsed.data : null;
 }
 
+function isHydrationGrantTimeValid(grant: HydrationGrant, nowMs = Date.now()): boolean {
+  const expiresAtMs = Date.parse(grant.expiresAt);
+  if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) return false;
+  const notBeforeMs = Date.parse(grant.notBefore);
+  if (Number.isFinite(notBeforeMs) && notBeforeMs > nowMs) return false;
+  return true;
+}
+
 /**
- * Resolve a grant for this wake (context bag → interaction result) and attach
- * under PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY for the Phantom adapter.
+ * WHY: Human comments between Face ID Accept and navigate wake as
+ * `issue_commented` without hydrationGrant on the context bag. Nest then
+ * admits with null hydrationGrantSpend → navigate → -32004 NO_SPEND.
+ * Promote wakeReason so agent prompt + Nest paperclipWakeReason stay on the
+ * grant path (`browser_takeover_grant_issued`).
+ */
+function promoteGrantWakeReason(context: Record<string, unknown>): void {
+  const current = readNonEmptyString(context.wakeReason);
+  if (!current || GRANT_RESUME_WAKE_REASONS.has(current)) {
+    context.wakeReason = "browser_takeover_grant_issued";
+  }
+}
+
+function commitHydrationGrantOnContext(
+  context: Record<string, unknown>,
+  grant: HydrationGrant,
+): HydrationGrant {
+  context.hydrationGrant = grant;
+  attachHydrationGrantRunMetadata(context, grant);
+  promoteGrantWakeReason(context);
+  return grant;
+}
+
+function grantFromAcceptedInteractionResult(result: unknown): HydrationGrant | null {
+  if (!result || typeof result !== "object") return null;
+  const record = result as Record<string, unknown>;
+  if (record.outcome !== "accepted") return null;
+  const grant = parseHydrationGrant(record.hydrationGrant);
+  if (!grant || !isHydrationGrantTimeValid(grant)) return null;
+  return grant;
+}
+
+function isBrowserTakeoverPayload(payload: unknown): boolean {
+  return (
+    Boolean(payload)
+    && typeof payload === "object"
+    && (payload as Record<string, unknown>).actionType === "browser_takeover"
+  );
+}
+
+/**
+ * Latest accepted browser_takeover interaction on the issue with a time-valid
+ * HydrationGrant. Paperclip does not mirror Nest spend ledger — Nest rejects
+ * already-spent grants on admit; attaching unspent ones is the Gate C resume.
+ */
+export async function findAcceptedUnspentHydrationGrantForIssue(
+  db: Db,
+  issueId: string,
+): Promise<{ interactionId: string; grant: HydrationGrant } | null> {
+  const rows = await db
+    .select({
+      id: issueThreadInteractions.id,
+      payload: issueThreadInteractions.payload,
+      result: issueThreadInteractions.result,
+    })
+    .from(issueThreadInteractions)
+    .where(
+      and(
+        eq(issueThreadInteractions.issueId, issueId),
+        eq(issueThreadInteractions.status, "accepted"),
+        eq(issueThreadInteractions.kind, "request_confirmation"),
+      ),
+    )
+    .orderBy(
+      desc(issueThreadInteractions.resolvedAt),
+      desc(issueThreadInteractions.updatedAt),
+    )
+    .limit(25);
+
+  for (const row of rows) {
+    if (!isBrowserTakeoverPayload(row.payload)) continue;
+    const grant = grantFromAcceptedInteractionResult(row.result);
+    if (!grant) continue;
+    return { interactionId: row.id, grant };
+  }
+  return null;
+}
+
+/**
+ * Resolve a grant for this wake (context bag → interaction result → issue
+ * accepted grant) and attach under PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY
+ * for the Phantom adapter.
  */
 export async function resolveAndAttachHydrationGrantRunMetadata(
   db: Db,
   context: Record<string, unknown>,
 ): Promise<HydrationGrant | null> {
   const fromCanonical = parseHydrationGrant(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]);
-  if (fromCanonical) {
-    attachHydrationGrantRunMetadata(context, fromCanonical);
-    return fromCanonical;
+  if (fromCanonical && isHydrationGrantTimeValid(fromCanonical)) {
+    return commitHydrationGrantOnContext(context, fromCanonical);
   }
 
   const fromWake = parseHydrationGrant(context.hydrationGrant);
-  if (fromWake) {
-    attachHydrationGrantRunMetadata(context, fromWake);
-    return fromWake;
+  if (fromWake && isHydrationGrantTimeValid(fromWake)) {
+    return commitHydrationGrantOnContext(context, fromWake);
   }
 
   const interactionId = readNonEmptyString(context.interactionId);
-  if (!interactionId) {
-    attachHydrationGrantRunMetadata(context, null);
-    return null;
+  if (interactionId) {
+    const row = await db
+      .select({
+        status: issueThreadInteractions.status,
+        result: issueThreadInteractions.result,
+      })
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, interactionId))
+      .then((rows) => rows[0] ?? null);
+
+    if (row?.status === "accepted") {
+      const fromResult = grantFromAcceptedInteractionResult(row.result);
+      if (fromResult) {
+        return commitHydrationGrantOnContext(context, fromResult);
+      }
+    }
   }
 
-  const row = await db
-    .select({
-      status: issueThreadInteractions.status,
-      result: issueThreadInteractions.result,
-    })
-    .from(issueThreadInteractions)
-    .where(eq(issueThreadInteractions.id, interactionId))
-    .then((rows) => rows[0] ?? null);
-
-  if (!row || row.status !== "accepted" || !row.result || typeof row.result !== "object") {
-    attachHydrationGrantRunMetadata(context, null);
-    return null;
+  // Fallback: comment / reopen wakes omit interactionId + hydrationGrant even
+  // when Face ID Accept already persisted an unspent grant on the issue.
+  const issueId =
+    readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId);
+  if (issueId) {
+    const fromIssue = await findAcceptedUnspentHydrationGrantForIssue(db, issueId);
+    if (fromIssue) {
+      if (!readNonEmptyString(context.interactionId)) {
+        context.interactionId = fromIssue.interactionId;
+      }
+      return commitHydrationGrantOnContext(context, fromIssue.grant);
+    }
   }
 
-  const result = row.result as unknown as Record<string, unknown>;
-  if (result.outcome !== "accepted") {
-    attachHydrationGrantRunMetadata(context, null);
-    return null;
-  }
-
-  const fromResult = parseHydrationGrant(result.hydrationGrant);
-  attachHydrationGrantRunMetadata(context, fromResult);
-  return fromResult;
+  attachHydrationGrantRunMetadata(context, null);
+  return null;
 }
 
 /** Defensive check used by tests — observe-mode payloads must never carry secrets. */

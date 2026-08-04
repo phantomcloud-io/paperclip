@@ -46,6 +46,7 @@ describe("isPhantomAgentAdapter", () => {
 
 describe("attachHydrationGrantRunMetadata", () => {
   function fakeGrant(overrides: Partial<HydrationGrant> = {}): HydrationGrant {
+    const now = Date.now();
     return {
       grantId: randomUUID(),
       issuer: "paperclip",
@@ -56,9 +57,9 @@ describe("attachHydrationGrantRunMetadata", () => {
       projectId: null,
       allowedRuntimeRegion: "us-east-1",
       allowedCapabilities: ["navigate"],
-      issuedAt: "2026-07-23T00:00:00.000Z",
-      notBefore: "2026-07-23T00:00:00.000Z",
-      expiresAt: "2026-07-30T00:00:00.000Z",
+      issuedAt: new Date(now - 60_000).toISOString(),
+      notBefore: new Date(now - 60_000).toISOString(),
+      expiresAt: new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString(),
       maxActivations: null,
       policyVersion: 1,
       nonce: "nonce-1",
@@ -104,6 +105,7 @@ describe("attachHydrationGrantRunMetadata", () => {
 
 describe("resolveAndAttachHydrationGrantRunMetadata", () => {
   function fakeGrant(overrides: Partial<HydrationGrant> = {}): HydrationGrant {
+    const now = Date.now();
     return {
       grantId: randomUUID(),
       issuer: "paperclip",
@@ -114,9 +116,9 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
       projectId: null,
       allowedRuntimeRegion: "us-east-1",
       allowedCapabilities: ["navigate"],
-      issuedAt: "2026-07-23T00:00:00.000Z",
-      notBefore: "2026-07-23T00:00:00.000Z",
-      expiresAt: "2026-07-30T00:00:00.000Z",
+      issuedAt: new Date(now - 60_000).toISOString(),
+      notBefore: new Date(now - 60_000).toISOString(),
+      expiresAt: new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString(),
       maxActivations: null,
       policyVersion: 1,
       nonce: "nonce-1",
@@ -128,6 +130,24 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
       issuerMac: "test-issuer-mac",
       ...overrides,
     };
+  }
+
+  function stubDbForIssueGrantLookup(
+    rows: Array<{ id: string; payload: unknown; result: unknown }>,
+  ) {
+    return {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: async () => rows,
+            }),
+            // interactionId path: await select().from().where()
+            then: (resolve: (value: unknown) => unknown) => resolve([]),
+          }),
+        }),
+      }),
+    } as never;
   }
 
   it("attaches a grant already present on the wake context bag", async () => {
@@ -146,10 +166,81 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
     assertNoSecretMaterialInObserveModePayload(context);
   });
 
+  it("promotes issue_commented wakeReason when grant is already on the wake bag", async () => {
+    const grant = fakeGrant();
+    const context: Record<string, unknown> = {
+      wakeReason: "issue_commented",
+      hydrationGrant: grant,
+    };
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      { select: () => ({ from: () => ({ where: async () => [] }) }) } as never,
+      context,
+    );
+    expect(attached).toEqual(grant);
+    expect(context.wakeReason).toBe("browser_takeover_grant_issued");
+    expect(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]).toEqual(grant);
+  });
+
+  it("attaches accepted unspent issue grant on issue_commented resume without wake grant", async () => {
+    const grant = fakeGrant({ host: "drive.google.com" });
+    const interactionId = randomUUID();
+    const issueId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "issue_commented",
+      issueId,
+      wakeCommentId: randomUUID(),
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup([
+        {
+          id: interactionId,
+          payload: { actionType: "browser_takeover", version: 1 },
+          result: { version: 1, outcome: "accepted", hydrationGrant: grant },
+        },
+      ]),
+      context,
+    );
+
+    expect(attached).toEqual(grant);
+    expect(context.hydrationGrant).toEqual(grant);
+    expect(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]).toEqual(grant);
+    expect(context.wakeReason).toBe("browser_takeover_grant_issued");
+    expect(context.interactionId).toBe(interactionId);
+    assertNoSecretMaterialInObserveModePayload(context);
+  });
+
+  it("skips expired issue grants on comment resume", async () => {
+    const expired = fakeGrant({
+      expiresAt: "2020-01-01T00:00:00.000Z",
+      notBefore: "2019-01-01T00:00:00.000Z",
+    });
+    const issueId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "issue_commented",
+      issueId,
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup([
+        {
+          id: randomUUID(),
+          payload: { actionType: "browser_takeover", version: 1 },
+          result: { version: 1, outcome: "accepted", hydrationGrant: expired },
+        },
+      ]),
+      context,
+    );
+
+    expect(attached).toBeNull();
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+    expect(context.wakeReason).toBe("issue_commented");
+  });
+
   it("leaves grant absent when wake has no interaction or grant", async () => {
     const context: Record<string, unknown> = { wakeReason: "timer" };
     const attached = await resolveAndAttachHydrationGrantRunMetadata(
-      { select: () => ({ from: () => ({ where: async () => [] }) }) } as never,
+      stubDbForIssueGrantLookup([]),
       context,
     );
     expect(attached).toBeNull();
