@@ -13,6 +13,7 @@ import {
   applyOwnedWorkInvestigationEnqueue,
   assistantMatchesOwnershipEnqueueSignal,
   assistantNeedsOwnedInvestigation,
+  assistantPromisesOwnedFollowUp,
   buildInvestigationAnswerFromChunks,
   buildInvestigationAnswerFromEvidence,
   buildInvestigationAnswerSnippet,
@@ -264,6 +265,16 @@ describe("owned-work-investigation", () => {
           "I don't have the specific details — should I clarify with the team?",
         ),
       ).toBe(true);
+    });
+
+    it("detects I'll investigate and report-back soft ownership", () => {
+      expect(assistantNeedsOwnedInvestigation("I'll investigate and get back to you.")).toBe(true);
+      expect(assistantNeedsOwnedInvestigation("I will investigate and report back.")).toBe(true);
+      expect(assistantPromisesOwnedFollowUp("I'll investigate and get back to you.")).toBe(true);
+      expect(assistantPromisesOwnedFollowUp("I don't know that yet. I'll report back soon.")).toBe(
+        true,
+      );
+      expect(assistantPromisesOwnedFollowUp(INVESTIGATION_ENQUEUE_GAP_STRING)).toBe(false);
     });
 
     it("detects ignorance plus promise-to-investigate dogfood prose", () => {
@@ -637,6 +648,96 @@ describe("owned-work-investigation", () => {
           query: DOGFOOD_HUMAN,
         }),
       );
+    });
+
+    it("fail-closes founder Pass B soft investigate without a job into enqueue sync", async () => {
+      const passB =
+        "Look into why so many of our open tasks are blocked. What was the top blocker pattern? Get back to me when you know. Don't create a task!";
+      const softInvestigate =
+        "I don't know that yet. I'll investigate and get back to you when I have more.";
+      const values = vi.fn().mockReturnValue({
+        onConflictDoNothing: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "job-pass-b" }]),
+        }),
+      });
+      const db = {
+        insert: vi.fn().mockReturnValue({ values }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-pass-b",
+        humanText: passB,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
+        assistantText: softInvestigate,
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(result.assistantText).not.toContain("I'll investigate");
+      expect(result.ownedWorkJobId).toBe("job-pass-b");
+      expect(result.voiceDisposition).toBe("idle");
+      expect(result.knowledgeOutcome).toBe("enqueued");
+    });
+
+    it("fail-closes soft ownership theater to gap when not eligible to enqueue", async () => {
+      const softInvestigate = "I'll investigate and report back.";
+      const insert = vi.fn();
+      const db = { insert } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-soft-gap",
+        humanText: "Please build the checkout flow this sprint",
+        knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
+        assistantText: softInvestigate,
+        recommendation: null,
+        treatAsInvestigation: false,
+      });
+
+      expect(insert).not.toHaveBeenCalled();
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_GAP_STRING);
+      expect(result.assistantText).not.toBe(softInvestigate);
+      expect(result.ownedWorkJobId).toBeNull();
+      expect(result.recommendation).toBeNull();
+    });
+
+    it("fail-closes soft ownership to gap when investigation enqueue returns null", async () => {
+      const softInvestigate = "I'll investigate and get back to you.";
+      const passB =
+        "Look into why so many of our open tasks are blocked. What was the top blocker pattern? Get back to me when you know. Don't create a task!";
+      const db = {
+        insert: vi.fn().mockReturnValue({
+          values: vi.fn().mockReturnValue({
+            onConflictDoNothing: vi.fn().mockReturnValue({
+              returning: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+        select: vi.fn().mockReturnValue({
+          from: vi.fn().mockReturnValue({
+            where: vi.fn().mockReturnValue({
+              limit: vi.fn().mockResolvedValue([]),
+            }),
+          }),
+        }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-pass-b-gap",
+        humanText: passB,
+        knowledgeAdequacy: makeAdequacy({ adequate: false, chunkCount: 0 }),
+        assistantText: softInvestigate,
+        recommendation: null,
+      });
+
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_GAP_STRING);
+      expect(result.ownedWorkJobId).toBeNull();
+      expect(result.recommendation).toBeNull();
     });
 
     it("inline rewrites exact dogfood soft refusal when wiki evidence is adequate", async () => {

@@ -1,10 +1,13 @@
 import type { RoomRecommendationPayload } from "@paperclipai/shared";
 import { isExecutionRecommendation } from "@paperclipai/shared";
 import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
-import { INVESTIGATION_ENQUEUE_SYNC_STRING } from "./owned-work-investigation.js";
+import { INVESTIGATION_ENQUEUE_GAP_STRING } from "./owned-work-investigation.js";
 
-/** Short ownership line when theater stripping leaves nothing useful. */
-export const INVESTIGATION_OWNERSHIP_FALLBACK = INVESTIGATION_ENQUEUE_SYNC_STRING;
+/**
+ * Quiet-competence replacement when theater stripping leaves nothing useful.
+ * Must NOT be the owned-work sync string — that line is only legal with a job id.
+ */
+export const INVESTIGATION_OWNERSHIP_FALLBACK = INVESTIGATION_ENQUEUE_GAP_STRING;
 
 /** Normalize spaced English negations/contractions so legacy detectors match both forms. */
 export function normalizeInvestigationEnglishContractions(text: string): string {
@@ -31,6 +34,10 @@ const PRODUCE_VERB_RE =
 const PRODUCE_REQUEST_RE =
   /\b(?:please|can you|could you|i need you to|go ahead and|want you to)\s+(?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch)\b/i;
 
+/** "Don't create a task" must not trip produce-block — mask before produce tests. */
+const NEGATED_PRODUCE_RE =
+  /\b(?:don'?t|do not|never)\s+(?:create|build|hire|write|draft|implement|fix|ship|deploy|develop|produce|prepare|launch)\b/gi;
+
 const STRONG_INVESTIGATION_RES: RegExp[] = [
   /\bwhat did we decide\b/i,
   /\bwhich vendor\b/i,
@@ -52,8 +59,43 @@ const STRONG_INVESTIGATION_RES: RegExp[] = [
   /\b(?:what )?option we chose\b/i,
 ];
 
+/** Imperative discovery — founder Pass B / Stage 1 typed ask. */
+const IMPERATIVE_DISCOVERY_RES: RegExp[] = [
+  /\blook into\b/i,
+  /\binvestigate\b/i,
+  /\bfind out\b/i,
+  /\bget back to me when\b/i,
+  /\bfigure out\b/i,
+  /\bdig into\b/i,
+];
+
 const QUESTION_START_RE =
   /^(?:what|which|who|when|where|why|how|did|do|does|is|are|was|were|have|has|can|could|should)\b/i;
+
+function maskNegatedProduceVerbs(text: string): string {
+  return text.replace(NEGATED_PRODUCE_RE, " ");
+}
+
+function hasProduceVerb(text: string): boolean {
+  return PRODUCE_VERB_RE.test(maskNegatedProduceVerbs(text));
+}
+
+function hasProduceRequest(text: string): boolean {
+  return PRODUCE_REQUEST_RE.test(maskNegatedProduceVerbs(text));
+}
+
+/** True when any sentence is a question (handles mid-string "? …" asks). */
+function hasQuestionSentence(text: string): boolean {
+  if (!/\?/.test(text)) return false;
+  if (QUESTION_START_RE.test(text)) return true;
+  // Split on sentence enders and colon lead-ins ("For review: What was…?")
+  const parts = text.split(/(?<=[.!?:])\s+/);
+  if (parts.some((sentence) => QUESTION_START_RE.test(sentence.trim()))) return true;
+  // Fallback: question word somewhere before a "?"
+  return /\b(?:what|which|who|when|where|why|how|did|do|does|is|are|was|were|have|has|can|could|should)\b[^?]*\?/i.test(
+    text,
+  );
+}
 
 const THEATER_SENTENCE_RES: RegExp[] = [
   /\bcreate a task\b/i,
@@ -240,6 +282,7 @@ export function isWeakInvestigationReply(text: string): boolean {
 /**
  * Heuristic: founder is asking to DISCOVER (recall/status), not PRODUCE work.
  * Conservative — produce verbs and explicit work requests win.
+ * Negated produce ("don't create") does not count as produce.
  */
 export function isInvestigationIntent(humanText: string): boolean {
   const original = humanText.trim();
@@ -247,26 +290,30 @@ export function isInvestigationIntent(humanText: string): boolean {
   if (!text || text.length > 600) return false;
   if (isAffirmativeUserReply(text)) return false;
 
-  if (PRODUCE_REQUEST_RE.test(text)) return false;
-  if (PRODUCE_VERB_RE.test(text) && !/\?/.test(text)) return false;
+  if (hasProduceRequest(text)) return false;
+  if (hasProduceVerb(text) && !/\?/.test(text) && !IMPERATIVE_DISCOVERY_RES.some((re) => re.test(text))) {
+    return false;
+  }
 
   if (STRONG_INVESTIGATION_RES.some((re) => re.test(text))) return true;
+
+  if (IMPERATIVE_DISCOVERY_RES.some((re) => re.test(text))) return true;
 
   // LEGACY EXIT: remove when %%RESPONSIBILITY%% emission is enforced; see conference-room-responsibility-policy.ts
   if (matchesLegacyInvestigationMidString(original) || matchesLegacyInvestigationMidString(text)) {
     return true;
   }
 
-  if (/\?/.test(text) && QUESTION_START_RE.test(text)) {
-    if (PRODUCE_VERB_RE.test(text)) {
-      return /\b(?:decide|decision|status|approve|vendor|timeline|deadline|policy|budget|chosen|selected)\b/i.test(
+  if (hasQuestionSentence(text)) {
+    if (hasProduceVerb(text)) {
+      return /\b(?:decide|decision|status|approve|vendor|timeline|deadline|policy|budget|chosen|selected|blocker|blocked|pattern)\b/i.test(
         text,
       );
     }
     return true;
   }
 
-  if (QUESTION_START_RE.test(text) && !PRODUCE_VERB_RE.test(text)) return true;
+  if (QUESTION_START_RE.test(text) && !hasProduceVerb(text)) return true;
 
   return false;
 }

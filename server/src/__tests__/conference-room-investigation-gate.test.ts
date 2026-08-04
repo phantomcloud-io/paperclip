@@ -65,6 +65,45 @@ describe("conference-room-investigation-gate", () => {
       expect(isInvestigationIntent(dogfoodHumanFull)).toBe(true);
       expect(isInvestigationIntent(dogfoodHumanVoice)).toBe(true);
     });
+
+    it("classifies founder Pass B imperative discovery as investigation", () => {
+      const passB =
+        "Look into why so many of our open tasks are blocked. What was the top blocker pattern? Get back to me when you know. Don't create a task!";
+      expect(isInvestigationIntent(passB)).toBe(true);
+      expect(isInvestigationIntent("Look into why so many of our open tasks are blocked.")).toBe(
+        true,
+      );
+      expect(isInvestigationIntent("Find out what was the top blocker pattern.")).toBe(true);
+      expect(isInvestigationIntent("Investigate the blocker pattern and get back to me when you know.")).toBe(
+        true,
+      );
+    });
+
+    it("does not let don't-create negate investigation intent", () => {
+      expect(
+        isInvestigationIntent(
+          "What was the top blocker pattern among open tasks? Don't create a task!",
+        ),
+      ).toBe(true);
+      expect(isInvestigationIntent("Don't create a task to refactor billing")).toBe(false);
+    });
+
+    it("classifies mid-string questions as investigation", () => {
+      expect(
+        isInvestigationIntent(
+          "For our board health review: What was the top blocker pattern among open tasks?",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  describe("ownership fallback hygiene", () => {
+    it("does not use the enqueue sync string without a job id", async () => {
+      const { INVESTIGATION_ENQUEUE_SYNC_STRING } = await import(
+        "../services/owned-work-investigation.js"
+      );
+      expect(INVESTIGATION_OWNERSHIP_FALLBACK).not.toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+    });
   });
 
   describe("stripTaskTheaterProse", () => {

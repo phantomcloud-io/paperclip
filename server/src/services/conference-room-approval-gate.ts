@@ -7,6 +7,7 @@ import {
 import {
   INVESTIGATION_ENQUEUE_SYNC_STRING,
   assistantMatchesOwnershipEnqueueSignal,
+  normalizeInvestigationComparableText,
 } from "./owned-work-investigation.js";
 
 /** Short line after Accept / verbal yes that filed work. */
@@ -203,10 +204,14 @@ export function applyApprovalExecutionGates(input: {
 
   if (input.userAffirmedAfterInvestigationAck) {
     assistantText = stripFakeTaskCreationProse(assistantText, false);
+    const isOwnershipFallback =
+      normalizeInvestigationComparableText(assistantText) ===
+      normalizeInvestigationComparableText(INVESTIGATION_OWNERSHIP_FALLBACK);
     if (
       !assistantText.trim() ||
       proseClaimsMachineryTheater(assistantText) ||
-      assistantMatchesOwnershipEnqueueSignal(assistantText)
+      assistantMatchesOwnershipEnqueueSignal(assistantText) ||
+      isOwnershipFallback
     ) {
       assistantText = INVESTIGATION_PENDING_ACK;
     } else {

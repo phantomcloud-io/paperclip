@@ -117,7 +117,10 @@ const ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES: RegExp[] = [
   /\bpast discussions\b/i,
   /\blet me do that now\b/i,
   /\blet me (?:look|check|track|find|investigate)\b/i,
-  /\bi'?ll (?:look into|follow up|get back|keep you updated|check)\b/i,
+  /\bi'?ll (?:look into|follow up|get back|keep you updated|check|investigate|report back)\b/i,
+  /\bi will (?:look into|follow up|get back|keep you updated|check|investigate|report back)\b/i,
+  /\bi(?:'?ll| will) investigate\b/i,
+  /\breport back\b/i,
   /\bi(?:'?ll| will) keep you updated\b/i,
   /\bi currently don'?t have\b/i,
   /\bi don'?t have the specifics\b/i,
@@ -129,6 +132,17 @@ const ASSISTANT_NEEDS_OWNED_INVESTIGATION_RES: RegExp[] = [
   /\bwould you like me to create a task to follow up and gather\b/i,
   // LEGACY EXIT: remove when %%RESPONSIBILITY%% is mandatory authority
   /\bcreate a task to follow up and gather\b/i,
+];
+
+/** Soft ownership / follow-up promises that are illegal without ownedWorkJobId. */
+const OWNERSHIP_FOLLOW_UP_PROMISE_RES: RegExp[] = [
+  /\bi(?:'?ll| will) (?:look into|investigate|check|track|find out|follow up|report back|get back|keep you updated)\b/i,
+  /\blet me (?:look into|investigate|check|track|find out)\b/i,
+  /\bi(?:'?ll| will) notify you\b/i,
+  /\breport back\b/i,
+  /\bget back to you\b/i,
+  /\bkeep you updated\b/i,
+  /\btrack it down\b/i,
 ];
 
 const WOULD_YOU_LIKE_ME_TO_PRODUCE_RE =
@@ -173,6 +187,24 @@ export function assistantNeedsOwnedInvestigation(assistantText: string): boolean
     return true;
   }
   return false;
+}
+
+/**
+ * True when assistant text promises a follow-up / background look-up.
+ * Illegal without ownedWorkJobId (Slice 0 fail-closed invariant).
+ */
+export function assistantPromisesOwnedFollowUp(assistantText: string): boolean {
+  const text = normalizeInvestigationEnglishContractions(assistantText.trim());
+  if (!text) return false;
+  if (assistantMatchesOwnershipEnqueueSignal(text)) return true;
+  // Gap copy is honest non-ownership — never treat as a follow-up promise.
+  if (
+    normalizeInvestigationComparableText(text) ===
+    normalizeInvestigationComparableText(INVESTIGATION_ENQUEUE_GAP_STRING)
+  ) {
+    return false;
+  }
+  return OWNERSHIP_FOLLOW_UP_PROMISE_RES.some((re) => re.test(text));
 }
 
 export function resolveInvestigationEnqueueQuery(input: {
@@ -656,54 +688,99 @@ export async function applyOwnedWorkInvestigationEnqueue(
     blockValid: input.blockValid,
   });
 
-  if (!shouldEnqueue) {
+  const runEnqueue = async (): Promise<{
+    assistantText: string;
+    recommendation: RoomRecommendationPayload | null;
+    ownedWorkJobId: string | null;
+    voiceDisposition?: "idle";
+    knowledgeOutcome: "enqueued" | "miss";
+  }> => {
+    const query = resolveInvestigationEnqueueQuery({
+      humanText: input.humanText,
+      investigationQuery: input.investigationQuery,
+      messages: input.messages,
+    });
+
+    let jobId: string | null = null;
+    try {
+      jobId = await enqueueOwnedWorkInvestigation(db, {
+        companyId: input.companyId,
+        roomId: input.roomId,
+        triggerMessageId: input.triggerMessageId,
+        query,
+        userId: input.userId,
+        projectId: input.projectId,
+      });
+    } catch (err) {
+      logger.warn(
+        { err, roomId: input.roomId, triggerMessageId: input.triggerMessageId },
+        "owned-work investigation enqueue failed",
+      );
+    }
+
+    if (jobId) {
+      return {
+        assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+        recommendation: null,
+        ownedWorkJobId: jobId,
+        voiceDisposition: "idle",
+        knowledgeOutcome: "enqueued",
+      };
+    }
+
     return {
+      assistantText: INVESTIGATION_ENQUEUE_GAP_STRING,
+      recommendation: null,
+      ownedWorkJobId: null,
+      knowledgeOutcome: "miss",
+    };
+  };
+
+  let result: {
+    assistantText: string;
+    recommendation: RoomRecommendationPayload | null;
+    ownedWorkJobId: string | null;
+    voiceDisposition?: "idle";
+    knowledgeDisposition?: "answered_inline";
+    inlineChunkIds?: string[];
+    topScore?: number | null;
+    knowledgeQueryHash?: string;
+    knowledgeOutcome: "inline" | "enqueued" | "passthrough" | "miss";
+  };
+
+  if (!shouldEnqueue) {
+    result = {
       assistantText: input.assistantText,
       recommendation: input.recommendation,
       ownedWorkJobId: null,
       knowledgeOutcome: isInvestigation && !knowledgeAdequacy.adequate ? "miss" : "passthrough",
     };
+  } else {
+    result = await runEnqueue();
   }
 
-  const query = resolveInvestigationEnqueueQuery({
-    humanText: input.humanText,
-    investigationQuery: input.investigationQuery,
-    messages: input.messages,
-  });
+  // Slice 0 fail-closed: no follow-up promise without ownedWorkJobId.
+  const needsFailClosed =
+    result.ownedWorkJobId == null &&
+    (assistantPromisesOwnedFollowUp(result.assistantText) ||
+      (result.knowledgeOutcome !== "inline" &&
+        !!input.rawAssistantText &&
+        assistantPromisesOwnedFollowUp(input.rawAssistantText)));
 
-  let jobId: string | null = null;
-  try {
-    jobId = await enqueueOwnedWorkInvestigation(db, {
-      companyId: input.companyId,
-      roomId: input.roomId,
-      triggerMessageId: input.triggerMessageId,
-      query,
-      userId: input.userId,
-      projectId: input.projectId,
-    });
-  } catch (err) {
-    logger.warn(
-      { err, roomId: input.roomId, triggerMessageId: input.triggerMessageId },
-      "owned-work investigation enqueue failed",
-    );
-  }
-
-  if (jobId) {
+  if (needsFailClosed) {
+    // Eligible → enqueue + sync (+idle). Not eligible → gap. Never soft theater.
+    if (shouldEnqueue) {
+      return runEnqueue();
+    }
     return {
-      assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+      assistantText: INVESTIGATION_ENQUEUE_GAP_STRING,
       recommendation: null,
-      ownedWorkJobId: jobId,
-      voiceDisposition: "idle",
-      knowledgeOutcome: "enqueued",
+      ownedWorkJobId: null,
+      knowledgeOutcome: "miss",
     };
   }
 
-  return {
-    assistantText: INVESTIGATION_ENQUEUE_GAP_STRING,
-    recommendation: null,
-    ownedWorkJobId: null,
-    knowledgeOutcome: "miss",
-  };
+  return result;
 }
 
 export async function enqueueOwnedWorkInvestigation(
