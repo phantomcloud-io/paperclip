@@ -2,12 +2,53 @@ import { z } from "zod";
 import {
   BROWSER_HYDRATION_REASONS,
   BROWSER_HYDRATION_RISK_TIERS,
+  type BrowserHydrationReason,
 } from "./constants.js";
 import {
   createIssueThreadInteractionSchema,
   issueThreadInteractionContinuationPolicySchema,
   type CreateIssueThreadInteraction,
 } from "./validators/issue.js";
+
+/**
+ * Agent-invented / legacy reason strings seen in dogfood → locked enum.
+ * WHY: prompts listed field names but not enum values; Proxy/paperclip
+ * agents commonly emit `task_needs_site_session` and get HTTP 400, blocking
+ * Face ID takeover mint entirely. Map at the contract boundary; do not grow
+ * the product enum for slang.
+ */
+export const BROWSER_HYDRATION_REASON_ALIASES: Readonly<Record<string, BrowserHydrationReason>> = {
+  // Dogfood agents invent this when they mean “first use of stored identity.”
+  // Map to FIRST_SESSION_ACTIVATION — do not grow the product enum for slang.
+  task_needs_site_session: "FIRST_SESSION_ACTIVATION",
+};
+
+/** Default when agent omit/empty — Nest spend rejects empty allowedCapabilities. */
+export const BROWSER_ACCESS_DEFAULT_ALLOWED_CAPABILITIES = ["navigate"] as const;
+
+function normalizeHydrationReason(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  return BROWSER_HYDRATION_REASON_ALIASES[trimmed] ?? trimmed;
+}
+
+function normalizeBrowserAccessBody(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const body = { ...(raw as Record<string, unknown>) };
+  if (typeof body.hydrationReason === "string") {
+    const trimmed = body.hydrationReason.trim();
+    const aliased = BROWSER_HYDRATION_REASON_ALIASES[trimmed];
+    if (aliased) {
+      body.hydrationReason = aliased;
+      // Slang path omitted tier in dogfood; escalate to high so Expo gets
+      // security_sensitive / Time Sensitive (same as preferred FIRST_SESSION dogfood).
+      if (body.riskTier === undefined || body.riskTier === null || body.riskTier === "") {
+        body.riskTier = "high";
+      }
+    }
+  }
+  return body;
+}
 
 /**
  * M2.0 task/run trigger contract — explicit agent/run hook for “need access”.
@@ -32,7 +73,9 @@ import {
  * - ≠ Connect Claude unlock
  * - ≠ HydrationGrant attach on run-task (Lane E)
  */
-export const createBrowserTakeoverRequestSchema = z.object({
+export const createBrowserTakeoverRequestSchema = z.preprocess(
+  normalizeBrowserAccessBody,
+  z.object({
   /** Operator-facing site label (Drive exemplar OK). Used in title/prompt defaults. */
   siteLabel: z.string().trim().min(1).max(80),
   /**
@@ -44,8 +87,9 @@ export const createBrowserTakeoverRequestSchema = z.object({
   host: z.string().trim().min(1).max(255).optional(),
   profileId: z.string().trim().min(1).max(255),
   siteBindingIds: z.array(z.string().trim().min(1).max(255)).min(1).max(50),
-  hydrationReason: z.enum(BROWSER_HYDRATION_REASONS),
-  riskTier: z.enum(BROWSER_HYDRATION_RISK_TIERS),
+  hydrationReason: z.preprocess(normalizeHydrationReason, z.enum(BROWSER_HYDRATION_REASONS)),
+  /** Default medium when omitted — agents often forget the field. */
+  riskTier: z.enum(BROWSER_HYDRATION_RISK_TIERS).default("medium"),
   prompt: z.string().trim().min(1).max(1000).optional(),
   title: z.string().trim().min(1).max(240).optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
@@ -59,7 +103,8 @@ export const createBrowserTakeoverRequestSchema = z.object({
   sourceRunId: z.string().uuid().nullable().optional(),
   allowedRuntimeRegion: z.string().trim().min(1).max(120).optional(),
   allowedCapabilities: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
-});
+}),
+);
 
 export type CreateBrowserTakeoverRequest = z.infer<typeof createBrowserTakeoverRequestSchema>;
 
@@ -97,7 +142,14 @@ export function buildBrowserTakeoverInteractionCreate(
       siteLabel: site,
       ...(input.host?.trim() ? { host: input.host.trim() } : {}),
       ...(input.allowedRuntimeRegion ? { allowedRuntimeRegion: input.allowedRuntimeRegion } : {}),
-      ...(input.allowedCapabilities ? { allowedCapabilities: input.allowedCapabilities } : {}),
+      // WHY: Face ID → Nest run-task spend fails closed with empty caps
+      // (HYDRATION_GRANT_SCOPE_DENIED). Default navigate only when omitted —
+      // explicit [] stays presented (Nest will deny spend; do not widen).
+      ...(input.allowedCapabilities === undefined
+        ? { allowedCapabilities: [...BROWSER_ACCESS_DEFAULT_ALLOWED_CAPABILITIES] }
+        : input.allowedCapabilities.length > 0
+          ? { allowedCapabilities: input.allowedCapabilities }
+          : { allowedCapabilities: [] }),
     },
   });
 

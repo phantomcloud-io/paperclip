@@ -91,4 +91,41 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
       }),
     ).toThrow();
   });
+
+  it("maps legacy task_needs_site_session → FIRST_SESSION_ACTIVATION and defaults riskTier high when omitted", () => {
+    const parsed = createBrowserTakeoverRequestSchema.parse({
+      siteLabel: "Google Drive",
+      host: "drive.google.com",
+      profileId: "default-v1",
+      siteBindingIds: ["google-web"],
+      hydrationReason: "task_needs_site_session",
+    });
+    expect(parsed.hydrationReason).toBe("FIRST_SESSION_ACTIVATION");
+    expect(parsed.riskTier).toBe("high");
+    expect(parsed.allowedCapabilities).toBeUndefined();
+
+    const interaction = buildBrowserTakeoverInteractionCreate(parsed);
+    expect(interaction.payload).toMatchObject({
+      hydrationReason: "FIRST_SESSION_ACTIVATION",
+      riskTier: "high",
+      allowedCapabilities: ["navigate"],
+      host: "drive.google.com",
+    });
+    expect(
+      deriveBrowserHydrationNotificationCategory(
+        interaction.payload.hydrationReason!,
+        interaction.payload.riskTier!,
+      ),
+    ).toBe("security_sensitive");
+  });
+
+  it("preserves explicit empty allowedCapabilities (does not widen to navigate)", () => {
+    const interaction = buildBrowserTakeoverInteractionCreate(
+      createBrowserTakeoverRequestSchema.parse({
+        ...base,
+        allowedCapabilities: [],
+      }),
+    );
+    expect(interaction.payload.allowedCapabilities).toEqual([]);
+  });
 });
