@@ -57,7 +57,13 @@ export async function authenticatePhantomApplicationClient(
 }
 
 
-/** Phantom request `applicationId` must match the ApplicationClient used for token auth. */
+/** Phantom request `applicationId` must match the ApplicationClient used for token auth.
+
+ * WHY = clientId (not product slug `paperclip`): OU path + Tools Policy inject
+ * hang off `/applications/{ApplicationClient.clientId}/{tenant}`. Remapping
+ * identity to `paperclip` (api#334 / paperclip#189 era) created an orphan tree
+ * that never inherits Applications-page inject on Proxy Mobile.
+ */
 export function phantomApplicationId(
   config: Required<Pick<PhantomPluginConfig, "applicationClientId">>,
 ): string {
