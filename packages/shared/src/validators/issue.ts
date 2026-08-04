@@ -936,6 +936,14 @@ export const requestCheckboxConfirmationPayloadSchema = z.object({
   }
 });
 
+export const hydrationGrantSpendRecordSchema = z.object({
+  status: z.enum(["spent", "replayed"]),
+  at: z.string().datetime({ offset: true }),
+  reason: z.enum(["nest_admit", "nest_replayed"]),
+  heartbeatRunId: z.string().uuid().nullable().optional(),
+  nestRunId: z.string().trim().min(1).max(200).nullable().optional(),
+});
+
 export const requestConfirmationResultSchema = z.object({
   version: z.literal(1),
   outcome: z.enum(["accepted", "rejected", "superseded_by_comment", "stale_target"]),
@@ -944,6 +952,8 @@ export const requestConfirmationResultSchema = z.object({
   staleTarget: requestConfirmationTargetSchema.nullable().optional(),
   // Lane E persistence only — never part of REST accept body (see host param).
   hydrationGrant: hydrationGrantSchema.nullable().optional(),
+  // Local Nest spend mirror — written after admit success or REPLAYED.
+  hydrationGrantSpend: hydrationGrantSpendRecordSchema.nullable().optional(),
 });
 
 export const requestCheckboxConfirmationResultSchema = requestConfirmationResultSchema.extend({

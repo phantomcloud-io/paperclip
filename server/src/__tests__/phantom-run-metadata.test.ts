@@ -17,6 +17,8 @@ import {
   assertNoSecretMaterialInObserveModePayload,
   attachHydrationGrantRunMetadata,
   attachObserveModeRunMetadata,
+  detectHydrationGrantSpendFromAdapterResult,
+  isHydrationGrantReplaySignal,
   isPhantomAgentAdapter,
   resolveAndAttachHydrationGrantRunMetadata,
   PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY,
@@ -133,17 +135,76 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
   }
 
   function stubDbForIssueGrantLookup(
-    rows: Array<{ id: string; payload: unknown; result: unknown }>,
+    rows: Array<{
+      id: string;
+      payload: unknown;
+      result: unknown;
+      resolvedAt?: Date | null;
+      createdAt?: Date;
+      status?: string;
+    }>,
+    options?: {
+      priorNestSubmitGrantIds?: Set<string>;
+      pendingTakeoverRows?: Array<{
+        id: string;
+        payload: unknown;
+        createdAt: Date;
+      }>;
+    },
   ) {
+    const priorNest = options?.priorNestSubmitGrantIds ?? new Set<string>();
+    const pendingRows = options?.pendingTakeoverRows ?? [];
+
     return {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            orderBy: () => ({
-              limit: async () => rows,
+      select: (projection?: Record<string, unknown>) => {
+        const keys = projection ? Object.keys(projection) : [];
+        const fromWhereOrderLimit = (limitRows: unknown[]) => ({
+          from: () => ({
+            where: () => ({
+              orderBy: () => ({
+                limit: async () => limitRows,
+              }),
+              then: (resolve: (value: unknown) => unknown) => resolve([]),
             }),
-            // interactionId path: await select().from().where()
-            then: (resolve: (value: unknown) => unknown) => resolve([]),
+          }),
+        });
+
+        // wasHydrationGrantSubmittedToNest
+        if (keys.includes("resultJson") || keys.includes("errorCode")) {
+          if (priorNest.size === 0) return fromWhereOrderLimit([]);
+          return fromWhereOrderLimit(
+            [...priorNest].map((grantId) => ({
+              status: "succeeded",
+              errorCode: null,
+              error: null,
+              resultJson: { run_id: randomUUID() },
+              contextSnapshot: {
+                issueId: "ignored",
+                hydrationGrant: { grantId },
+                paperclipPhantomHydrationGrant: { grantId },
+              },
+            })),
+          );
+        }
+
+        // hasNewerPendingBrowserTakeover
+        if (keys.includes("createdAt") && !keys.includes("result") && !keys.includes("resolvedAt")) {
+          return fromWhereOrderLimit(pendingRows);
+        }
+
+        // findAcceptedUnspent / generic interaction lookup
+        return fromWhereOrderLimit(
+          rows.map((row) => ({
+            ...row,
+            resolvedAt: row.resolvedAt ?? new Date(Date.now() - 60_000),
+            createdAt: row.createdAt ?? new Date(Date.now() - 60_000),
+          })),
+        );
+      },
+      update: () => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => [{ id: rows[0]?.id ?? randomUUID() }],
           }),
         }),
       }),
@@ -156,9 +217,9 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
       wakeReason: "browser_takeover_grant_issued",
       hydrationGrant: grant,
     };
-    // db unused when grant is on context — pass a minimal stub
+    // db unused when grant is on context without issueId
     const attached = await resolveAndAttachHydrationGrantRunMetadata(
-      { select: () => ({ from: () => ({ where: async () => [] }) }) } as never,
+      stubDbForIssueGrantLookup([]),
       context,
     );
     expect(attached).toEqual(grant);
@@ -173,7 +234,7 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
       hydrationGrant: grant,
     };
     const attached = await resolveAndAttachHydrationGrantRunMetadata(
-      { select: () => ({ from: () => ({ where: async () => [] }) }) } as never,
+      stubDbForIssueGrantLookup([]),
       context,
     );
     expect(attached).toEqual(grant);
@@ -208,6 +269,105 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
     expect(context.wakeReason).toBe("browser_takeover_grant_issued");
     expect(context.interactionId).toBe(interactionId);
     assertNoSecretMaterialInObserveModePayload(context);
+  });
+
+  it("does not reattach a grant marked locally spent (Nest admit)", async () => {
+    const grant = fakeGrant();
+    const issueId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "issue_commented",
+      issueId,
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup([
+        {
+          id: randomUUID(),
+          payload: { actionType: "browser_takeover", version: 1 },
+          result: {
+            version: 1,
+            outcome: "accepted",
+            hydrationGrant: grant,
+            hydrationGrantSpend: {
+              status: "spent",
+              at: new Date().toISOString(),
+              reason: "nest_admit",
+            },
+          },
+        },
+      ]),
+      context,
+    );
+
+    expect(attached).toBeNull();
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+    expect(context.wakeReason).toBe("issue_commented");
+  });
+
+  it("does not reattach a grant Nest already admitted on a prior run (legacy heal)", async () => {
+    const grant = fakeGrant();
+    const issueId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "issue_commented",
+      issueId,
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup(
+        [
+          {
+            id: randomUUID(),
+            payload: { actionType: "browser_takeover", version: 1 },
+            result: { version: 1, outcome: "accepted", hydrationGrant: grant },
+          },
+        ],
+        { priorNestSubmitGrantIds: new Set([grant.grantId]) },
+      ),
+      context,
+    );
+
+    expect(attached).toBeNull();
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+  });
+
+  it("strips a spent grant from the wake bag when Nest already admitted it", async () => {
+    const grant = fakeGrant();
+    const issueId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "issue_commented",
+      issueId,
+      hydrationGrant: grant,
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup([], { priorNestSubmitGrantIds: new Set([grant.grantId]) }),
+      context,
+    );
+
+    expect(attached).toBeNull();
+    expect(context.hydrationGrant).toBeUndefined();
+    expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+  });
+
+  it("detects Nest REPLAYED and admit spend from adapter results", () => {
+    expect(
+      isHydrationGrantReplaySignal({
+        errorCode: "phantom_request_failed",
+        errorMessage: "HydrationGrant already spent or nonce reused",
+        resultJson: { code: "HYDRATION_GRANT_REPLAYED" },
+      }),
+    ).toBe(true);
+    expect(
+      detectHydrationGrantSpendFromAdapterResult({
+        resultJson: { run_id: "run-abc" },
+      }),
+    ).toEqual({ reason: "nest_admit", nestRunId: "run-abc" });
+    expect(
+      detectHydrationGrantSpendFromAdapterResult({
+        errorCode: "phantom_auth_missing",
+        errorMessage: "missing auth",
+      }),
+    ).toBeNull();
   });
 
   it("skips expired issue grants on comment resume", async () => {
@@ -245,6 +405,18 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
     );
     expect(attached).toBeNull();
     expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+  });
+});
+
+describe("detectHydrationGrantSpendFromAdapterResult", () => {
+  it("maps REPLAYED payload to nest_replayed", () => {
+    expect(
+      detectHydrationGrantSpendFromAdapterResult({
+        errorCode: "phantom_request_failed",
+        errorMessage: "HydrationGrant already spent or nonce reused",
+        resultJson: { code: "HYDRATION_GRANT_REPLAYED", message: "already spent" },
+      }),
+    ).toEqual({ reason: "nest_replayed", nestRunId: null });
   });
 });
 

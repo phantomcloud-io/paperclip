@@ -1,7 +1,16 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agentWakeupRequests, issueComments, issueThreadInteractions } from "@paperclipai/db";
-import type { CredentialRef, HydrationGrant } from "@paperclipai/shared";
+import {
+  agentWakeupRequests,
+  heartbeatRuns,
+  issueComments,
+  issueThreadInteractions,
+} from "@paperclipai/db";
+import type {
+  CredentialRef,
+  HydrationGrant,
+  HydrationGrantSpendRecord,
+} from "@paperclipai/shared";
 import { hydrationGrantSchema } from "@paperclipai/shared";
 import { companyIntegrationService } from "./company-integrations.js";
 import {
@@ -15,6 +24,19 @@ import {
 const GRANT_RESUME_WAKE_REASONS = new Set([
   "issue_commented",
   "issue_reopened_via_comment",
+]);
+
+/** Adapter / Nest signals that the HydrationGrant nonce was already consumed. */
+const HYDRATION_GRANT_REPLAYED_CODE = "HYDRATION_GRANT_REPLAYED";
+const HYDRATION_GRANT_REPLAYED_ERROR_CODE = "hydration_grant_replayed";
+const HYDRATION_GRANT_REPLAYED_MESSAGE_RE =
+  /HYDRATION_GRANT_REPLAYED|already spent or nonce reused/i;
+
+/** Failures that mean Nest never admitted (grant still unspent on Redis). */
+const PRE_NEST_SUBMIT_ERROR_CODES = new Set([
+  "phantom_auth_missing",
+  "phantom_auth_failed",
+  "phantom_runtime_credential_missing",
 ]);
 
 /** External Phantom Agent facade adapters (plugin), not legacy built-in phantom_runner. */
@@ -183,6 +205,32 @@ function isHydrationGrantTimeValid(grant: HydrationGrant, nowMs = Date.now()): b
   return true;
 }
 
+function readHydrationGrantSpend(result: unknown): HydrationGrantSpendRecord | null {
+  if (!result || typeof result !== "object") return null;
+  const spend = (result as Record<string, unknown>).hydrationGrantSpend;
+  if (!spend || typeof spend !== "object") return null;
+  const record = spend as Record<string, unknown>;
+  const status = record.status;
+  const reason = record.reason;
+  const at = typeof record.at === "string" ? record.at : "";
+  if ((status !== "spent" && status !== "replayed") || (reason !== "nest_admit" && reason !== "nest_replayed")) {
+    return null;
+  }
+  if (!at || !Number.isFinite(Date.parse(at))) return null;
+  return {
+    status,
+    at,
+    reason,
+    heartbeatRunId: typeof record.heartbeatRunId === "string" ? record.heartbeatRunId : null,
+    nestRunId: typeof record.nestRunId === "string" ? record.nestRunId : null,
+  };
+}
+
+/** True when interaction result already records Nest spend / replay. */
+export function isHydrationGrantMarkedSpent(result: unknown): boolean {
+  return readHydrationGrantSpend(result) != null;
+}
+
 /**
  * WHY: Human comments between Face ID Accept and navigate wake as
  * `issue_commented` without hydrationGrant on the context bag. Nest then
@@ -207,10 +255,18 @@ function commitHydrationGrantOnContext(
   return grant;
 }
 
+function clearHydrationGrantFromContext(context: Record<string, unknown>): null {
+  delete context.hydrationGrant;
+  attachHydrationGrantRunMetadata(context, null);
+  return null;
+}
+
 function grantFromAcceptedInteractionResult(result: unknown): HydrationGrant | null {
   if (!result || typeof result !== "object") return null;
   const record = result as Record<string, unknown>;
   if (record.outcome !== "accepted") return null;
+  // Never reattach after Nest spend / REPLAYED.
+  if (isHydrationGrantMarkedSpent(record)) return null;
   const grant = parseHydrationGrant(record.hydrationGrant);
   if (!grant || !isHydrationGrantTimeValid(grant)) return null;
   return grant;
@@ -224,15 +280,155 @@ function isBrowserTakeoverPayload(payload: unknown): boolean {
   );
 }
 
+function readGrantIdFromContextValue(value: unknown): string | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const grantId = (value as Record<string, unknown>).grantId;
+  return typeof grantId === "string" && grantId.trim().length > 0 ? grantId.trim() : null;
+}
+
+function contextHasGrantId(context: Record<string, unknown> | null | undefined, grantId: string): boolean {
+  if (!context) return false;
+  if (readGrantIdFromContextValue(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]) === grantId) {
+    return true;
+  }
+  return readGrantIdFromContextValue(context.hydrationGrant) === grantId;
+}
+
+export function isHydrationGrantReplaySignal(input: {
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  resultJson?: Record<string, unknown> | null;
+}): boolean {
+  const errorCode = readNonEmptyString(input.errorCode);
+  if (errorCode === HYDRATION_GRANT_REPLAYED_ERROR_CODE || errorCode === HYDRATION_GRANT_REPLAYED_CODE) {
+    return true;
+  }
+  const resultJson = input.resultJson ?? {};
+  const bodyCode = readNonEmptyString(resultJson.code);
+  if (bodyCode === HYDRATION_GRANT_REPLAYED_CODE) return true;
+  const message =
+    readNonEmptyString(input.errorMessage)
+    ?? readNonEmptyString(resultJson.message)
+    ?? readNonEmptyString(resultJson.error)
+    ?? "";
+  return HYDRATION_GRANT_REPLAYED_MESSAGE_RE.test(message);
+}
+
 /**
- * Latest accepted browser_takeover interaction on the issue with a time-valid
- * HydrationGrant. Paperclip does not mirror Nest spend ledger — Nest rejects
- * already-spent grants on admit; attaching unspent ones is the Gate C resume.
+ * Detect Nest spend from a completed adapter invocation.
+ * Nest spends on run-task admit (run_id) or reports REPLAYED for already-spent.
  */
-export async function findAcceptedUnspentHydrationGrantForIssue(
+export function detectHydrationGrantSpendFromAdapterResult(input: {
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  resultJson?: Record<string, unknown> | null;
+}): { reason: "nest_admit" | "nest_replayed"; nestRunId: string | null } | null {
+  if (isHydrationGrantReplaySignal(input)) {
+    return { reason: "nest_replayed", nestRunId: null };
+  }
+  if (PRE_NEST_SUBMIT_ERROR_CODES.has(readNonEmptyString(input.errorCode) ?? "")) {
+    return null;
+  }
+  const nestRunId = readNonEmptyString(input.resultJson?.run_id) ?? null;
+  if (nestRunId) {
+    return { reason: "nest_admit", nestRunId };
+  }
+  return null;
+}
+
+/**
+ * Persist local Nest spend mirror onto the accepting browser_takeover result.
+ * Idempotent — leaves an existing spend record untouched.
+ */
+export async function markHydrationGrantSpentOnInteraction(
   db: Db,
-  issueId: string,
-): Promise<{ interactionId: string; grant: HydrationGrant } | null> {
+  args: {
+    interactionId: string;
+    reason: "nest_admit" | "nest_replayed";
+    heartbeatRunId?: string | null;
+    nestRunId?: string | null;
+    at?: Date;
+  },
+): Promise<boolean> {
+  const row = await db
+    .select({
+      id: issueThreadInteractions.id,
+      result: issueThreadInteractions.result,
+    })
+    .from(issueThreadInteractions)
+    .where(eq(issueThreadInteractions.id, args.interactionId))
+    .then((rows) => rows[0] ?? null);
+  if (!row?.result || typeof row.result !== "object") return false;
+  const result = row.result as unknown as Record<string, unknown>;
+  if (result.outcome !== "accepted") return false;
+  if (!parseHydrationGrant(result.hydrationGrant)) return false;
+  if (isHydrationGrantMarkedSpent(result)) return false;
+
+  const spend: HydrationGrantSpendRecord = {
+    status: args.reason === "nest_replayed" ? "replayed" : "spent",
+    at: (args.at ?? new Date()).toISOString(),
+    reason: args.reason,
+    heartbeatRunId: args.heartbeatRunId ?? null,
+    nestRunId: args.nestRunId ?? null,
+  };
+
+  const nextResult = {
+    ...result,
+    hydrationGrantSpend: spend,
+  } as unknown as typeof row.result;
+
+  const updated = await db
+    .update(issueThreadInteractions)
+    .set({
+      result: nextResult,
+      updatedAt: new Date(),
+    })
+    .where(eq(issueThreadInteractions.id, args.interactionId))
+    .returning({ id: issueThreadInteractions.id });
+  return updated.length > 0;
+}
+
+/**
+ * After Phantom adapter returns: if this wake carried a grant and Nest
+ * admitted or REPLAYED, stamp the interaction so remint comments never
+ * reattach the spent Face ID grant.
+ */
+export async function recordHydrationGrantSpendFromAdapterResult(
+  db: Db,
+  args: {
+    context: Record<string, unknown>;
+    heartbeatRunId: string;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    resultJson?: Record<string, unknown> | null;
+  },
+): Promise<boolean> {
+  const grant =
+    parseHydrationGrant(args.context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY])
+    ?? parseHydrationGrant(args.context.hydrationGrant);
+  if (!grant) return false;
+
+  const detected = detectHydrationGrantSpendFromAdapterResult({
+    errorCode: args.errorCode,
+    errorMessage: args.errorMessage,
+    resultJson: args.resultJson,
+  });
+  if (!detected) return false;
+
+  const interactionId = readNonEmptyString(args.context.interactionId);
+  if (interactionId) {
+    return markHydrationGrantSpentOnInteraction(db, {
+      interactionId,
+      reason: detected.reason,
+      heartbeatRunId: args.heartbeatRunId,
+      nestRunId: detected.nestRunId,
+    });
+  }
+
+  const issueId =
+    readNonEmptyString(args.context.issueId) ?? readNonEmptyString(args.context.taskId);
+  if (!issueId) return false;
+
   const rows = await db
     .select({
       id: issueThreadInteractions.id,
@@ -255,8 +451,159 @@ export async function findAcceptedUnspentHydrationGrantForIssue(
 
   for (const row of rows) {
     if (!isBrowserTakeoverPayload(row.payload)) continue;
+    const rowGrant = parseHydrationGrant(
+      row.result && typeof row.result === "object"
+        ? (row.result as unknown as Record<string, unknown>).hydrationGrant
+        : null,
+    );
+    if (!rowGrant || rowGrant.grantId !== grant.grantId) continue;
+    return markHydrationGrantSpentOnInteraction(db, {
+      interactionId: row.id,
+      reason: detected.reason,
+      heartbeatRunId: args.heartbeatRunId,
+      nestRunId: detected.nestRunId,
+    });
+  }
+  return false;
+}
+
+/**
+ * Legacy / race fallback: Nest already admitted this grantId on a prior run
+ * (run_id present or REPLAYED), but Paperclip never wrote hydrationGrantSpend.
+ */
+export async function wasHydrationGrantSubmittedToNest(
+  db: Db,
+  issueId: string,
+  grantId: string,
+): Promise<boolean> {
+  const rows = await db
+    .select({
+      status: heartbeatRuns.status,
+      errorCode: heartbeatRuns.errorCode,
+      error: heartbeatRuns.error,
+      resultJson: heartbeatRuns.resultJson,
+      contextSnapshot: heartbeatRuns.contextSnapshot,
+    })
+    .from(heartbeatRuns)
+    .where(
+      and(
+        sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issueId}`,
+        sql`(
+          ${heartbeatRuns.contextSnapshot} -> 'hydrationGrant' ->> 'grantId' = ${grantId}
+          OR ${heartbeatRuns.contextSnapshot} -> 'paperclipPhantomHydrationGrant' ->> 'grantId' = ${grantId}
+        )`,
+      ),
+    )
+    .orderBy(desc(heartbeatRuns.createdAt))
+    .limit(40);
+
+  for (const row of rows) {
+    if (!contextHasGrantId(row.contextSnapshot ?? undefined, grantId)) continue;
+    const resultJson =
+      row.resultJson && typeof row.resultJson === "object"
+        ? (row.resultJson as Record<string, unknown>)
+        : null;
+    if (
+      detectHydrationGrantSpendFromAdapterResult({
+        errorCode: row.errorCode,
+        errorMessage: row.error,
+        resultJson,
+      })
+    ) {
+      return true;
+    }
+    // Nest spends at POST before poll; a still-running grant wake already spent.
+    if (row.status === "running" && !PRE_NEST_SUBMIT_ERROR_CODES.has(row.errorCode ?? "")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Remint in progress: a newer pending browser_takeover exists after this
+ * grant was accepted — do not reattach the prior Face ID grant.
+ */
+async function hasNewerPendingBrowserTakeover(
+  db: Db,
+  issueId: string,
+  acceptedResolvedAt: Date | null,
+): Promise<boolean> {
+  const pending = await db
+    .select({
+      id: issueThreadInteractions.id,
+      payload: issueThreadInteractions.payload,
+      createdAt: issueThreadInteractions.createdAt,
+    })
+    .from(issueThreadInteractions)
+    .where(
+      and(
+        eq(issueThreadInteractions.issueId, issueId),
+        eq(issueThreadInteractions.status, "pending"),
+        eq(issueThreadInteractions.kind, "request_confirmation"),
+      ),
+    )
+    .orderBy(desc(issueThreadInteractions.createdAt))
+    .limit(10);
+
+  for (const row of pending) {
+    if (!isBrowserTakeoverPayload(row.payload)) continue;
+    const createdAtMs =
+      row.createdAt instanceof Date
+        ? row.createdAt.getTime()
+        : Date.parse(String(row.createdAt ?? ""));
+    if (!Number.isFinite(createdAtMs)) continue;
+    if (!acceptedResolvedAt || createdAtMs >= acceptedResolvedAt.getTime()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Latest accepted browser_takeover interaction on the issue with a time-valid,
+ * locally-unspent HydrationGrant that Nest has not already admitted.
+ */
+export async function findAcceptedUnspentHydrationGrantForIssue(
+  db: Db,
+  issueId: string,
+): Promise<{ interactionId: string; grant: HydrationGrant } | null> {
+  const rows = await db
+    .select({
+      id: issueThreadInteractions.id,
+      payload: issueThreadInteractions.payload,
+      result: issueThreadInteractions.result,
+      resolvedAt: issueThreadInteractions.resolvedAt,
+    })
+    .from(issueThreadInteractions)
+    .where(
+      and(
+        eq(issueThreadInteractions.issueId, issueId),
+        eq(issueThreadInteractions.status, "accepted"),
+        eq(issueThreadInteractions.kind, "request_confirmation"),
+      ),
+    )
+    .orderBy(
+      desc(issueThreadInteractions.resolvedAt),
+      desc(issueThreadInteractions.updatedAt),
+    )
+    .limit(25);
+
+  for (const row of rows) {
+    if (!isBrowserTakeoverPayload(row.payload)) continue;
     const grant = grantFromAcceptedInteractionResult(row.result);
     if (!grant) continue;
+    if (await hasNewerPendingBrowserTakeover(db, issueId, row.resolvedAt ?? null)) {
+      continue;
+    }
+    if (await wasHydrationGrantSubmittedToNest(db, issueId, grant.grantId)) {
+      // Heal missing local spend marker so later wakes don't re-query Nest.
+      await markHydrationGrantSpentOnInteraction(db, {
+        interactionId: row.id,
+        reason: "nest_admit",
+      });
+      continue;
+    }
     return { interactionId: row.id, grant };
   }
   return null;
@@ -265,19 +612,28 @@ export async function findAcceptedUnspentHydrationGrantForIssue(
 /**
  * Resolve a grant for this wake (context bag → interaction result → issue
  * accepted grant) and attach under PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY
- * for the Phantom adapter.
+ * for the Phantom adapter. Never attaches Nest-spent / replayed grants.
  */
 export async function resolveAndAttachHydrationGrantRunMetadata(
   db: Db,
   context: Record<string, unknown>,
 ): Promise<HydrationGrant | null> {
+  const issueId =
+    readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId);
+
   const fromCanonical = parseHydrationGrant(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]);
   if (fromCanonical && isHydrationGrantTimeValid(fromCanonical)) {
+    if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromCanonical.grantId)) {
+      return clearHydrationGrantFromContext(context);
+    }
     return commitHydrationGrantOnContext(context, fromCanonical);
   }
 
   const fromWake = parseHydrationGrant(context.hydrationGrant);
   if (fromWake && isHydrationGrantTimeValid(fromWake)) {
+    if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromWake.grantId)) {
+      return clearHydrationGrantFromContext(context);
+    }
     return commitHydrationGrantOnContext(context, fromWake);
   }
 
@@ -295,6 +651,13 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
     if (row?.status === "accepted") {
       const fromResult = grantFromAcceptedInteractionResult(row.result);
       if (fromResult) {
+        if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromResult.grantId)) {
+          await markHydrationGrantSpentOnInteraction(db, {
+            interactionId,
+            reason: "nest_admit",
+          });
+          return clearHydrationGrantFromContext(context);
+        }
         return commitHydrationGrantOnContext(context, fromResult);
       }
     }
@@ -302,8 +665,6 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
 
   // Fallback: comment / reopen wakes omit interactionId + hydrationGrant even
   // when Face ID Accept already persisted an unspent grant on the issue.
-  const issueId =
-    readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId);
   if (issueId) {
     const fromIssue = await findAcceptedUnspentHydrationGrantForIssue(db, issueId);
     if (fromIssue) {
@@ -314,8 +675,7 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
     }
   }
 
-  attachHydrationGrantRunMetadata(context, null);
-  return null;
+  return clearHydrationGrantFromContext(context);
 }
 
 /** Defensive check used by tests — observe-mode payloads must never carry secrets. */

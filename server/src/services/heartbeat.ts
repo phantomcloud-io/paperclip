@@ -139,6 +139,7 @@ import {
   attachObserveModeRunMetadata,
   isPhantomAgentAdapter,
   resolveAndAttachHydrationGrantRunMetadata,
+  recordHydrationGrantSpendFromAdapterResult,
 } from "./phantom-run-metadata.js";
 import { issueService } from "./issues.js";
 import {
@@ -12210,6 +12211,24 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           "skipping late run finalization because the run already left running state",
         );
         return;
+      }
+
+      // Mirror Nest grant spend locally so remint/comment wakes never reattach.
+      if (isPhantomAgentAdapter(agent.adapterType)) {
+        try {
+          await recordHydrationGrantSpendFromAdapterResult(db, {
+            context,
+            heartbeatRunId: run.id,
+            errorCode: runErrorCode,
+            errorMessage: runErrorMessage,
+            resultJson: parseObject(adapterResult.resultJson),
+          });
+        } catch (err) {
+          logger.warn(
+            { runId: run.id, agentId: agent.id, err },
+            "failed to record hydration-grant Nest spend locally",
+          );
+        }
       }
 
       let persistedRun = persistedRunWrite.run;

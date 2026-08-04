@@ -1079,6 +1079,22 @@ export interface RequestCheckboxConfirmationPayload {
   target?: RequestConfirmationTarget | null;
 }
 
+/**
+ * Local Paperclip mirror of Nest Redis spend ledger for HydrationGrant.
+ * WHY: Nest spends on run-task admit; Paperclip must not reattach a spent
+ * grant on later issue_commented / remint wakes (HYDRATION_GRANT_REPLAYED).
+ */
+export type HydrationGrantSpendStatus = "spent" | "replayed";
+
+export interface HydrationGrantSpendRecord {
+  status: HydrationGrantSpendStatus;
+  /** ISO timestamp when Paperclip learned Nest spent / replayed. */
+  at: string;
+  reason: "nest_admit" | "nest_replayed";
+  heartbeatRunId?: string | null;
+  nestRunId?: string | null;
+}
+
 export interface RequestConfirmationResult {
   version: 1;
   outcome: "accepted" | "rejected" | "superseded_by_comment" | "stale_target";
@@ -1092,6 +1108,11 @@ export interface RequestConfirmationResult {
    * on plain accept routes. ≠ readyForRealSite · ≠ Drive login complete.
    */
   hydrationGrant?: HydrationGrant | null;
+  /**
+   * Set after Nest admit spends the grant, or Nest returns
+   * HYDRATION_GRANT_REPLAYED. Attach paths must refuse reattachment.
+   */
+  hydrationGrantSpend?: HydrationGrantSpendRecord | null;
 }
 
 export interface RequestCheckboxConfirmationResult extends RequestConfirmationResult {
