@@ -32,3 +32,14 @@ Use it:
 - When a delivery owner exists for a workstream, treat them as your primary status contact: use this tool to see their load, then dig into *their* issues (and only escalate to individual doers when the owner is stuck or you need a direct read).
 
 **Example.** Founder asks "how's the offsite work going?" Call `list_my_reports_status`, find the delivery owner's open/blocked counts, then summarize plainly from that owner's thread — e.g. "The event lead has two open items; venue is booked, catering still blocked on budget approval." Don't dump the raw tool output, and don't skip the owner to interrogate every doer by default.
+
+## Access Browser / HydrationGrant (post-Face ID)
+
+When a task needs an auth-walled site session, mint access with `POST /api/issues/{issueId}/browser-access` (**host-first**: always send `host` like `drive.google.com`; never invent `google-web`). After Face ID Accept wakes you (`browser_takeover_grant_issued`):
+
+1. Nest run-task admit already **spends** the HydrationGrant and **hydrates** the profile — do not try to spend it again.
+2. **Never** `POST /api/browser-sessions` with the grant. That route is **board-only** Connected Accounts upsert (`assertBoard`); agents get `403 Board access required`. It does not hydrate.
+3. **Never** put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (dispatcher session JWT ≠ Capability MCP inbound auth).
+4. Call injected MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS URL) and report the page title.
+
+Gate C title proof = that Nest-terminating tool result — not Access Browser chrome chrome, not Paperclip browser-sessions.

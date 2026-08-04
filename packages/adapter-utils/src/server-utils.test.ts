@@ -618,11 +618,39 @@ describe("renderPaperclipWakePrompt", () => {
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("do not invent google-web");
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("Always send host");
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("browser_takeover");
+    expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("browser_takeover_grant_issued");
+    expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("Do NOT POST `/api/browser-sessions`");
+    expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("browser_navigate_read_title");
+    expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("PHANTOM_CAPABILITY_SESSION_JWT");
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("confirmation:{issueId}:plan:{revisionId}");
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("Wait for acceptance before creating implementation subtasks");
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain(
       "Respect budget, pause/cancel, approval gates, and company boundaries",
     );
+  });
+
+  it("steers HydrationGrant wake away from Paperclip browser-sessions and toward Nest navigate_read_title", () => {
+    const prompt = renderPaperclipWakePrompt({
+      reason: "browser_takeover_grant_issued",
+      issue: {
+        id: "issue-van-58",
+        identifier: "VAN-58",
+        title: "Access Browser Drive hydrate + page title",
+        status: "todo",
+      },
+      commentWindow: {
+        requestedCount: 0,
+        includedCount: 0,
+        missingCount: 0,
+      },
+      comments: [],
+      fallbackFetchNeeded: false,
+    });
+    expect(prompt).toContain("HydrationGrant wake (post-Face ID)");
+    expect(prompt).toContain("Do NOT POST /api/browser-sessions");
+    expect(prompt).toContain("PHANTOM_CAPABILITY_SESSION_JWT");
+    expect(prompt).toContain("browser_navigate_read_title");
+    expect(prompt).toContain("Never invent google-web");
   });
 
   it("adds the execution contract to scoped wake prompts", () => {

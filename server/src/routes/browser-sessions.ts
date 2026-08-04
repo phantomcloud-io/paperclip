@@ -142,7 +142,12 @@ export function browserSessionRoutes(db: Db) {
     res.json(svc.toDto(row));
   });
 
-  /** Upsert after Access Browser sign-in or grant accept. */
+  /**
+   * Board-only Connected Accounts upsert (after human Access Browser sign-in).
+   * WHY: Agents must NOT spend a HydrationGrant here — Nest run-task admit
+   * spends + hydrates; agents then call browser_navigate_read_title on
+   * tool:phantom.browser. assertBoard rejects agent JWTs (403 Board access).
+   */
   router.post("/browser-sessions", async (req, res) => {
     assertBoard(req);
     const body = req.body ?? {};

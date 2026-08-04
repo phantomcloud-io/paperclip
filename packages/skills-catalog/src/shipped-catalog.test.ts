@@ -14,6 +14,7 @@ const EXPECTED_BUNDLED_KEYS = [
 
 const EXPECTED_OPTIONAL_KEYS = [
   "paperclipai/optional/browser/agent-browser",
+  "paperclipai/optional/browser/grant-bound-navigate",
   "paperclipai/optional/content/release-announcement",
   "paperclipai/optional/finance/ramp",
   "paperclipai/optional/product/design-critique",
