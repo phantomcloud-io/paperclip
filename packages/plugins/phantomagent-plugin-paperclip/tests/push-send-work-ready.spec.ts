@@ -53,6 +53,7 @@ describe("planWorkReadyPushMessages", () => {
     expect(planned).not.toBeNull();
     expect(planned?.messages).toHaveLength(1);
     expect(planned?.messages[0]?.body).toBe("We chose Acme Cloud in March.");
+    expect(planned?.messages[0]?.title).toBe("Proxy has an update");
     expect(planned?.messages[0]?.data).toEqual({
       type: "work_ready",
       companyId,

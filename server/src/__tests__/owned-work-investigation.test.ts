@@ -20,6 +20,7 @@ import {
   buildOwnedWorkCompletionMessageMetadata,
   buildOwnedWorkSpecialistEscalationAnswer,
   finalizeOwnedWorkInvestigationResults,
+  investigationOwnershipIntentWins,
   isInvestigationAnswerMissBody,
   isInvestigationEvidenceMiss,
   isOwnedWorkCompletionPostSwallowed,
@@ -37,6 +38,8 @@ const DOGFOOD_ASSISTANT_SOFT_REFUSE =
   "I currently do not have the details on that specific option chosen for the CICD agents and migration for the worker pool and scaling policy for the Phantom Agent.";
 const DOGFOOD =
   "I currently don't have the specifics on the option or vendor path chosen for the CICD agent migration related to the Phantom agent. This information may need to be referenced from earlier discussions or documents. Would you like me to create a task to follow up and gather the necessary details?";
+const PASS_B_HUMAN =
+  "Look into why so many of our open tasks are blocked. What was the top blocker pattern? Get back to me when you know. Don't create a task!";
 
 function makeAdequacy(input: {
   adequate: boolean;
@@ -149,6 +152,31 @@ describe("owned-work-investigation", () => {
           humanText: "Do you remember where we led off with that?",
           knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
           assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+          hasRecommendation: false,
+        }),
+      ).toBe(false);
+    });
+
+    it("enqueues ownership intent even when wiki evidence is adequate", () => {
+      expect(investigationOwnershipIntentWins(PASS_B_HUMAN)).toBe(true);
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: PASS_B_HUMAN,
+          knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
+          assistantText: INVESTIGATION_ENQUEUE_SYNC_STRING,
+          hasRecommendation: false,
+        }),
+      ).toBe(true);
+    });
+
+    it("does not treat pure recall questions as ownership intent", () => {
+      expect(investigationOwnershipIntentWins("What did we decide about pricing?")).toBe(false);
+      expect(investigationOwnershipIntentWins("What is AgentTag?")).toBe(false);
+      expect(
+        shouldEnqueueOwnedWorkInvestigation({
+          humanText: "What did we decide about pricing?",
+          knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 2 }),
+          assistantText: "Would you like me to proceed?",
           hasRecommendation: false,
         }),
       ).toBe(false);
@@ -651,8 +679,7 @@ describe("owned-work-investigation", () => {
     });
 
     it("fail-closes founder Pass B soft investigate without a job into enqueue sync", async () => {
-      const passB =
-        "Look into why so many of our open tasks are blocked. What was the top blocker pattern? Get back to me when you know. Don't create a task!";
+      const passB = PASS_B_HUMAN;
       const softInvestigate =
         "I don't know that yet. I'll investigate and get back to you when I have more.";
       const values = vi.fn().mockReturnValue({
@@ -681,6 +708,40 @@ describe("owned-work-investigation", () => {
       expect(result.knowledgeOutcome).toBe("enqueued");
     });
 
+    it("enqueues Pass B ownership intent even when wiki evidence is adequate (intent wins)", async () => {
+      const softInvestigate =
+        "I don't know that yet. I'll investigate and get back to you when I have more.";
+      const values = vi.fn().mockReturnValue({
+        onConflictDoNothing: vi.fn().mockReturnValue({
+          returning: vi.fn().mockResolvedValue([{ id: "job-pass-b-adequate" }]),
+        }),
+      });
+      const db = {
+        insert: vi.fn().mockReturnValue({ values }),
+      } as unknown as Parameters<typeof applyOwnedWorkInvestigationEnqueue>[0];
+      const chunk = makeChunk({
+        text: "Most open tasks are blocked waiting on Access Browser credentials.",
+      });
+
+      const result = await applyOwnedWorkInvestigationEnqueue(db, {
+        companyId: "co-1",
+        roomId: "room-1",
+        triggerMessageId: "msg-pass-b-adequate",
+        humanText: PASS_B_HUMAN,
+        knowledgeResult: { chunks: [chunk], queryHash: "hash" },
+        knowledgeAdequacy: makeAdequacy({ adequate: true, chunkCount: 1 }),
+        assistantText: softInvestigate,
+        recommendation: null,
+      });
+
+      expect(result.knowledgeOutcome).toBe("enqueued");
+      expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_SYNC_STRING);
+      expect(result.ownedWorkJobId).toBe("job-pass-b-adequate");
+      expect(result.voiceDisposition).toBe("idle");
+      expect(result.assistantText).not.toContain("Access Browser credentials");
+      expect(result.knowledgeDisposition).toBeUndefined();
+    });
+
     it("fail-closes soft ownership theater to gap when not eligible to enqueue", async () => {
       const softInvestigate = "I'll investigate and report back.";
       const insert = vi.fn();
@@ -706,8 +767,7 @@ describe("owned-work-investigation", () => {
 
     it("fail-closes soft ownership to gap when investigation enqueue returns null", async () => {
       const softInvestigate = "I'll investigate and get back to you.";
-      const passB =
-        "Look into why so many of our open tasks are blocked. What was the top blocker pattern? Get back to me when you know. Don't create a task!";
+      const passB = PASS_B_HUMAN;
       const db = {
         insert: vi.fn().mockReturnValue({
           values: vi.fn().mockReturnValue({

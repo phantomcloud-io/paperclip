@@ -18,7 +18,7 @@ export type PushNotificationCategoryKey =
 const GENERIC_COPY: Record<PushNotificationCategoryKey, { title: string; body: string }> = {
   info_needed: { title: "Question for you", body: "Open Proxy to answer." },
   proposed_work: { title: "Suggested work", body: "Open Proxy to review." },
-  work_ready: { title: "Ready for you", body: "Open Proxy for the answer." },
+  work_ready: { title: "Proxy has an update", body: "Open Proxy for the answer." },
   action_confirmation: { title: "Approval needed", body: "Open Proxy to review." },
   security_sensitive: {
     title: "Access Requested",

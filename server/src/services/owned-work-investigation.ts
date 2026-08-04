@@ -221,6 +221,37 @@ export function resolveInvestigationEnqueueQuery(input: {
   return humanText;
 }
 
+/**
+ * Imperative discovery + explicit deferral — founder is assigning investigation ownership.
+ * Narrower than isInvestigationIntent so pure recall ("What did we decide about X?")
+ * can still inline when wiki knowledge is adequate.
+ */
+const INVESTIGATION_OWNERSHIP_INTENT_RES: RegExp[] = [
+  // Imperative discovery
+  /\blook into\b/i,
+  /\binvestigate\b/i,
+  /\bfind out\b/i,
+  /\bfigure out\b/i,
+  /\bdig into\b/i,
+  /\bget back to me when\b/i,
+  // Explicit deferral
+  /\bget back to me\b/i,
+  /\bwhen you know\b/i,
+  /\breport back\b/i,
+  /\bown the investigation\b/i,
+];
+
+/**
+ * True when the founder is assigning investigation ownership (not pure recall).
+ * Product rule: routing determines ownership; knowledge determines execution.
+ * Ownership intent → Path B enqueue even when wiki adequacy is adequate.
+ */
+export function investigationOwnershipIntentWins(humanText: string): boolean {
+  const text = humanText.trim();
+  if (!text) return false;
+  return INVESTIGATION_OWNERSHIP_INTENT_RES.some((re) => re.test(text));
+}
+
 export function shouldEnqueueOwnedWorkInvestigation(input: {
   humanText: string;
   knowledgeAdequacy?: KnowledgeAdequacy;
@@ -251,11 +282,11 @@ export function shouldEnqueueOwnedWorkInvestigation(input: {
     return false;
   }
 
-  // Architecture D: inadequate evidence → owned investigation; adequate → never enqueue
-  // (inline rewrite handles deferral above; good model answers pass through).
+  // Architecture D: inadequate → enqueue. Adequate → enqueue only when ownership intent wins
+  // (imperative discovery / explicit deferral). Pure recall stays Path A inline.
   const adequacy = input.knowledgeAdequacy ?? { adequate: false, reason: "no_chunks" as const, topScore: null, chunkCount: 0 };
   if (!adequacy.adequate) return true;
-  return false;
+  return investigationOwnershipIntentWins(input.humanText);
 }
 
 function assistantNeedsInlineGroundedRewrite(input: {
@@ -645,10 +676,13 @@ export async function applyOwnedWorkInvestigationEnqueue(
     hasTaskRecommendation: input.recommendation != null,
   });
 
+  // Ownership intent wins over adequate wiki: skip Architecture D inline rewrite and
+  // fall through to enqueue. Pure recall questions keep today's adequate→inline path.
   if (
     isInvestigation &&
     knowledgeAdequacy.adequate &&
     input.knowledgeResult?.chunks.length &&
+    !investigationOwnershipIntentWins(input.humanText) &&
     assistantNeedsInlineGroundedRewrite({
       assistantText: input.assistantText,
       rawAssistantText: input.rawAssistantText,

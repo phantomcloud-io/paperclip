@@ -641,7 +641,7 @@ export async function planWorkReadyPushMessages(
       };
       return {
         to: expoPushToken,
-        title: "Ready for you",
+        title: "Proxy has an update",
         body,
         sound: "default",
         priority: "high",
