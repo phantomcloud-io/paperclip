@@ -1475,6 +1475,9 @@ describe("phantomagent.plugin-paperclip", () => {
         expect.objectContaining({
           to: "ExponentPushToken[live]",
           title: "Approval needed",
+          priority: "high",
+          interruptionLevel: "time-sensitive",
+          channelId: "proxy_alerts",
           data: {
             type: "interaction_pending",
             companyId,

@@ -37,6 +37,28 @@ export const PROXY_PROPOSED_WORK_CATEGORY_ID = "proxyProposedWork";
  */
 export const PROXY_SECURE_CHANNEL_ID = "proxy_secure_access";
 
+/**
+ * Must match proxy-mobile `PROXY_ALERTS_CHANNEL_ID`. Used for Results ready,
+ * confirmations, questions, and mentions — same HIGH importance as Access so
+ * banners show under Focus / Driving (paired with interruptionLevel).
+ */
+export const PROXY_ALERTS_CHANNEL_ID = "proxy_alerts";
+
+/** Founder-facing interrupts that must break through Focus the way Access does. */
+function withFounderAlertDelivery(
+  message: Omit<ExpoPushMessage, "interruptionLevel" | "priority" | "channelId"> &
+    Partial<Pick<ExpoPushMessage, "interruptionLevel" | "priority" | "channelId">>,
+  channelId: typeof PROXY_SECURE_CHANNEL_ID | typeof PROXY_ALERTS_CHANNEL_ID = PROXY_ALERTS_CHANNEL_ID,
+): ExpoPushMessage {
+  return {
+    ...message,
+    sound: message.sound ?? "default",
+    priority: "high",
+    interruptionLevel: "time-sensitive",
+    channelId,
+  };
+}
+
 export interface DevicePushTarget {
   deviceId: string;
   expoPushToken: string;
@@ -263,23 +285,29 @@ export async function planPushMessages(
       issueId,
       notificationCategory: category,
     };
-    const message: ExpoPushMessage = {
-      to: device.expoPushToken,
-      title: copy.title,
-      body: copy.body,
-      sound: "default",
-      priority: category === "security_sensitive" ? "high" : "default",
-      data,
-    };
-    // Shade actions (Approve / View) + TIME-SENSITIVE / Android heads-up — access only.
-    if (category === "security_sensitive") {
-      message.categoryId = PROXY_SECURE_ACCESS_CATEGORY_ID;
+    const isSecure = category === "security_sensitive";
+    if (isSecure) {
       data.categoryId = PROXY_SECURE_ACCESS_CATEGORY_ID;
-      message.interruptionLevel = "time-sensitive";
-      message.channelId = PROXY_SECURE_CHANNEL_ID;
-      message.mutableContent = true;
     }
-    messages.push(message);
+    // All founder approval categories are TIME-SENSITIVE so Driving/Focus
+    // cannot silence confirmations the way Access alone used to break through.
+    messages.push(
+      withFounderAlertDelivery(
+        {
+          to: device.expoPushToken,
+          title: copy.title,
+          body: copy.body,
+          data,
+          ...(isSecure
+            ? {
+                categoryId: PROXY_SECURE_ACCESS_CATEGORY_ID,
+                mutableContent: true,
+              }
+            : {}),
+        },
+        isSecure ? PROXY_SECURE_CHANNEL_ID : PROXY_ALERTS_CHANNEL_ID,
+      ),
+    );
     deviceIds.push(device.deviceId);
   }
 
@@ -419,19 +447,19 @@ export async function planRoomMentionPushMessages(
   for (const device of devices) {
     if (device.enabled === false || !device.expoPushToken) continue;
     if (await deps.isDeviceRevoked(companyId, device.deviceId)) continue;
-    messages.push({
-      to: device.expoPushToken,
-      title: `Mentioned in ${roomTitle}`,
-      body: snippet,
-      sound: "default",
-      priority: "high",
-      data: {
-        type: "room_mention",
-        companyId,
-        roomId,
-        messageId,
-      },
-    });
+    messages.push(
+      withFounderAlertDelivery({
+        to: device.expoPushToken,
+        title: `Mentioned in ${roomTitle}`,
+        body: snippet,
+        data: {
+          type: "room_mention",
+          companyId,
+          roomId,
+          messageId,
+        },
+      }),
+    );
     deviceIds.push(device.deviceId);
   }
 
@@ -558,15 +586,13 @@ export async function planRecommendationPendingPushMessages(
         userId,
         categoryId: PROXY_PROPOSED_WORK_CATEGORY_ID,
       };
-      return {
+      return withFounderAlertDelivery({
         to: expoPushToken,
         title: "Approval needed",
         body,
-        sound: "default",
-        priority: "high",
         categoryId: PROXY_PROPOSED_WORK_CATEGORY_ID,
         data,
-      };
+      });
     },
   );
 
@@ -644,14 +670,12 @@ export async function planWorkReadyPushMessages(
         ...(issueId ? { issueId } : {}),
         ...(ownedWorkJobId ? { ownedWorkJobId } : {}),
       };
-      return {
+      return withFounderAlertDelivery({
         to: expoPushToken,
         title: "Proxy has an update",
         body,
-        sound: "default",
-        priority: "high",
         data,
-      };
+      });
     },
   );
 
@@ -717,14 +741,12 @@ export async function planWorkNeedsYouPushMessages(
         userId,
         ...(roomId ? { roomId } : {}),
       };
-      return {
+      return withFounderAlertDelivery({
         to: expoPushToken,
         title: "Proxy needs you",
         body,
-        sound: "default",
-        priority: "high",
         data,
-      };
+      });
     },
   );
 
