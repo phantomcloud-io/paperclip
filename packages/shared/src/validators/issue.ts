@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  hostToSiteBindingSlug,
+  normalizeHydrationGrantHost,
+} from "../hydration-grant-host.js";
+import {
   BROWSER_HYDRATION_REASONS,
   BROWSER_HYDRATION_RISK_TIERS,
   ISSUE_EXECUTION_DECISION_OUTCOMES,
@@ -762,7 +766,7 @@ export const requestConfirmationPayloadSchema = z.object({
   hydrationReason: z.enum(BROWSER_HYDRATION_REASONS).optional(),
   riskTier: z.enum(BROWSER_HYDRATION_RISK_TIERS).optional(),
   profileId: z.string().trim().min(1).max(255).optional(),
-  siteBindingIds: z.array(z.string().trim().min(1).max(255)).min(1).max(50).optional(),
+  siteBindingIds: z.array(z.string().trim().min(1).max(255)).max(50).optional(),
   siteLabel: z.string().trim().min(1).max(80).optional(),
   host: z.string().trim().min(1).max(255).optional(),
   allowedRuntimeRegion: z.string().trim().min(1).max(120).optional(),
@@ -792,14 +796,44 @@ export const requestConfirmationPayloadSchema = z.object({
       path: ["profileId"],
     });
   }
-  if (!value.siteBindingIds || value.siteBindingIds.length === 0) {
+  const hasBindings = Boolean(value.siteBindingIds && value.siteBindingIds.length > 0);
+  const hostRaw = typeof value.host === "string" ? value.host.trim() : "";
+  const hostNormalized = hostRaw ? normalizeHydrationGrantHost(hostRaw) : null;
+  if (hostRaw && !hostNormalized) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: "siteBindingIds is required when actionType is browser_takeover",
+      message: "host must be a hostname (e.g. drive.google.com)",
+      path: ["host"],
+    });
+  }
+  // Gate C host-first: host alone is enough. Transform below persists a temporary
+  // FQDN slug binding when bindings are omitted so Face ID mint + Nest parse pass.
+  if (!hasBindings && !hostNormalized) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "siteBindingIds or host is required when actionType is browser_takeover",
       path: ["siteBindingIds"],
     });
   }
-  // siteLabel/host optional for older create paths; POST /browser-access persists them.
+  // siteLabel optional for older create paths; POST /browser-access persists host.
+}).transform((value) => {
+  if (value.actionType !== "browser_takeover") return value;
+  const host =
+    typeof value.host === "string" && value.host.trim().length > 0
+      ? normalizeHydrationGrantHost(value.host)
+      : null;
+  let siteBindingIds = (value.siteBindingIds ?? [])
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (siteBindingIds.length === 0 && host) {
+    const slug = hostToSiteBindingSlug(host);
+    if (slug) siteBindingIds = [slug];
+  }
+  return {
+    ...value,
+    ...(host ? { host } : {}),
+    ...(siteBindingIds.length > 0 ? { siteBindingIds } : {}),
+  };
 });
 
 export const requestCheckboxConfirmationOptionSchema = z.object({

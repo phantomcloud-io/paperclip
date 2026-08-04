@@ -72,6 +72,11 @@ export interface HydrationGrant {
   browserRuntimeId?: string | null;
   executionId?: string | null;
   allowedOperation: string;
+  /**
+   * Optional navigate hostname from the approved interaction (Gate C).
+   * IssuerMac-bound when present — matches Nest omit-when-absent MAC bytes.
+   */
+  host?: string | null;
   issuerMac: string;
 }
 
@@ -81,6 +86,28 @@ export interface PresentedHydrationScope {
   siteBindingIds: string[];
   allowedRuntimeRegion: string | null;
   allowedCapabilities: string[];
+  /** When set, stamped onto HydrationGrant claims.host (normalized). */
+  host?: string | null;
+}
+
+/**
+ * Hostname only — strips scheme/path/port. Must match Nest
+ * `normalizeHydrationGrantHost` (hydration-grant.verify.ts).
+ */
+export function normalizeHydrationGrantHost(raw: string): string | null {
+  let h = raw.trim().toLowerCase();
+  h = h.replace(/^https?:\/\//, "");
+  h = h.split("/")[0] ?? "";
+  h = h.split(":")[0] ?? "";
+  if (!h || h.includes(" ") || h.includes("@")) return null;
+  return h;
+}
+
+/** Temporary Nest-compatible binding: drive.google.com → site-drive-google-com (never google-web). */
+export function hostToSiteBindingSlug(host: string): string | null {
+  const normalized = normalizeHydrationGrantHost(host);
+  if (!normalized) return null;
+  return `site-${normalized.replace(/\./g, "-")}`;
 }
 
 /**
@@ -105,11 +132,16 @@ export function canonicalizeHydrationGrantRequest(request: HydrationGrantRequest
 /**
  * Fixed key order + sorted arrays — MUST match Nest
  * `canonicalizeHydrationGrantForIssuerMac` byte-for-byte. Excludes issuerMac
- * and device `signature`.
+ * and device `signature`. Optional `host` is omitted when absent so pre-host
+ * issuerMac bytes still verify; when present, inserted after grantId.
  */
 export function canonicalizeHydrationGrantForIssuerMac(
   claims: Omit<HydrationGrant, "issuerMac" | "signature">,
 ): string {
+  const host =
+    typeof claims.host === "string" && claims.host.trim().length > 0
+      ? claims.host.trim().toLowerCase()
+      : undefined;
   return JSON.stringify({
     allowedCapabilities: [...claims.allowedCapabilities].sort(),
     allowedOperation: claims.allowedOperation,
@@ -121,6 +153,7 @@ export function canonicalizeHydrationGrantForIssuerMac(
     executionId: claims.executionId ?? null,
     expiresAt: claims.expiresAt,
     grantId: claims.grantId,
+    ...(host ? { host } : {}),
     issuedAt: claims.issuedAt,
     issuer: claims.issuer,
     maxActivations: claims.maxActivations,
@@ -287,6 +320,17 @@ export function buildHydrationGrant(input: {
       ? null
       : request.allowedRuntimeRegion.trim() || null;
 
+  // Gate C: stamp claims.host from the approved interaction when present.
+  // Invalid/empty host is omitted (pre-host MAC bytes) — do not invent hosts.
+  const presentedHostRaw =
+    typeof presented.host === "string" && presented.host.trim().length > 0
+      ? presented.host
+      : null;
+  const host = presentedHostRaw ? normalizeHydrationGrantHost(presentedHostRaw) : null;
+  if (presentedHostRaw && !host) {
+    return { ok: false, error: "presented host must be a hostname (e.g. drive.google.com)" };
+  }
+
   const unsigned: Omit<HydrationGrant, "issuerMac" | "signature"> = {
     grantId: randomUUID(),
     issuer: "paperclip",
@@ -307,6 +351,7 @@ export function buildHydrationGrant(input: {
     browserRuntimeId,
     executionId,
     allowedOperation,
+    ...(host ? { host } : {}),
   };
 
   return {

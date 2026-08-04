@@ -135,12 +135,76 @@ describe("buildHydrationGrant", () => {
       executionId: null,
       allowedOperation: "hydrate_profile",
     });
+    expect(result.grant.host).toBeUndefined();
     expect(result.grant.grantId).toBeTruthy();
     expect(result.grant.issuerMac).toBeTruthy();
     const { issuerMac: _m, signature: _s, ...unsigned } = result.grant;
     void _m;
     void _s;
     expect(result.grant.issuerMac).toBe(computeIssuerMac(unsigned, HMAC_KEY));
+  });
+
+  it("stamps claims.host into grant + issuerMac when presented host is drive.google.com", () => {
+    const result = build({
+      presented: {
+        ...presented,
+        siteBindingIds: ["site-drive-google-com"],
+        host: "https://Drive.Google.com/u/0",
+      },
+      request: baseRequest({ siteBindingIds: ["site-drive-google-com"] }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.grant.host).toBe("drive.google.com");
+    expect(result.grant.siteBindingIds).toEqual(["site-drive-google-com"]);
+    expect(result.grant.siteBindingIds).not.toContain("google-web");
+    const { issuerMac, signature: _s, ...unsigned } = result.grant;
+    void _s;
+    expect(issuerMac).toBe(computeIssuerMac(unsigned, HMAC_KEY));
+    const canonical = canonicalizeHydrationGrantForIssuerMac(unsigned);
+    expect(canonical).toContain('"host":"drive.google.com"');
+    expect(canonical.indexOf('"grantId"')).toBeLessThan(canonical.indexOf('"host"'));
+    expect(canonical.indexOf('"host"')).toBeLessThan(canonical.indexOf('"issuedAt"'));
+    // Tampering host must invalidate MAC (Gate C allowlist seed).
+    expect(computeIssuerMac({ ...unsigned, host: "evil.example" }, HMAC_KEY)).not.toBe(issuerMac);
+  });
+
+  it("omits host from issuerMac bytes when presented has no host (backward compat)", () => {
+    const result = build();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { issuerMac: _m, signature: _s, ...unsigned } = result.grant;
+    void _m;
+    void _s;
+    const canonical = canonicalizeHydrationGrantForIssuerMac(unsigned);
+    expect(canonical).not.toContain('"host"');
+    expect(result.grant.issuerMac).toBe(computeIssuerMac(unsigned, HMAC_KEY));
+  });
+
+  it("rejects invalid presented host", () => {
+    const result = build({ presented: { ...presented, host: "not a host" } });
+    expect(result.ok).toBe(false);
+  });
+
+  it("does not require google-web as a binding dependency", () => {
+    const result = build({
+      presented: {
+        profileId: "profile-1",
+        siteBindingIds: ["site-drive-google-com"],
+        allowedRuntimeRegion: null,
+        allowedCapabilities: ["navigate"],
+        host: "drive.google.com",
+      },
+      request: baseRequest({
+        siteBindingIds: ["site-drive-google-com"],
+        allowedCapabilities: ["navigate"],
+        allowedRuntimeRegion: null,
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.grant.host).toBe("drive.google.com");
+    expect(JSON.stringify(result.grant)).not.toContain("google-web");
   });
 
   it("rejects missing applicationClientId (ownership / freeze fail-closed)", () => {
@@ -190,6 +254,29 @@ describe("buildHydrationGrant", () => {
     // Key order: allowedCapabilities before allowedOperation (Nest contract).
     expect(canonical.indexOf('"allowedCapabilities"')).toBeLessThan(canonical.indexOf('"allowedOperation"'));
     expect(canonical.indexOf('"applicationClientId"')).toBeLessThan(canonical.indexOf('"browserRuntimeId"'));
+  });
+
+  it("canonicalize inserts host alphabetically after grantId when present (Nest omit-when-absent)", () => {
+    const result = build({
+      presented: {
+        ...presented,
+        siteBindingIds: ["site-drive-google-com"],
+        host: "drive.google.com",
+      },
+      request: baseRequest({ siteBindingIds: ["site-drive-google-com"] }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { issuerMac: _m, signature: _s, ...unsigned } = result.grant;
+    void _m;
+    void _s;
+    const canonical = canonicalizeHydrationGrantForIssuerMac(unsigned);
+    const grantIdIdx = canonical.indexOf('"grantId"');
+    const hostIdx = canonical.indexOf('"host"');
+    const issuedAtIdx = canonical.indexOf('"issuedAt"');
+    expect(grantIdIdx).toBeGreaterThan(-1);
+    expect(hostIdx).toBeGreaterThan(grantIdIdx);
+    expect(issuedAtIdx).toBeGreaterThan(hostIdx);
   });
 
   it("rejects a profileId that doesn't match what was presented", () => {

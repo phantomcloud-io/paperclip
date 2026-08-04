@@ -373,8 +373,15 @@ export {
 export {
   createBrowserTakeoverRequestSchema,
   buildBrowserTakeoverInteractionCreate,
+  BROWSER_ACCESS_DEFAULT_ALLOWED_CAPABILITIES,
+  BROWSER_HYDRATION_REASON_ALIASES,
   type CreateBrowserTakeoverRequest,
 } from "../browser-takeover-request.js";
+
+export {
+  normalizeHydrationGrantHost,
+  hostToSiteBindingSlug,
+} from "../hydration-grant-host.js";
 
 export {
   COMPANY_SEARCH_DEFAULT_LIMIT,

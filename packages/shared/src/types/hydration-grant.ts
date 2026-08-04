@@ -42,6 +42,12 @@ export interface HydrationGrant {
   /** Allowed hydrate operation (first slice: hydrate_profile). */
   allowedOperation: string;
   /**
+   * Optional navigate hostname from browser-access (e.g. drive.google.com).
+   * IssuerMac-bound when present — Nest Gate C spends from claims.host.
+   * Opaque siteBindingIds are not hosts; do not invent google-web.
+   */
+  host?: string | null;
+  /**
    * Paperclip→Phantom issuer MAC over canonical claims (excludes issuerMac +
    * device signature). HMAC-SHA256 with PAPERCLIP_HYDRATION_GRANT_HMAC_KEY.
    */

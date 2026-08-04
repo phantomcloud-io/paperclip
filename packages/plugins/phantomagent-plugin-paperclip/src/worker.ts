@@ -1,7 +1,9 @@
 import { definePlugin, runWorker, type PluginApiRequestInput, type PluginApiResponse, type PluginContext } from "@paperclipai/plugin-sdk";
 import {
   getPaperclipHydrationGrantHmacKey,
+  hostToSiteBindingSlug,
   HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+  normalizeHydrationGrantHost,
   PAPERCLIP_HYDRATION_GRANT_HMAC_ENV,
   verifyAndBuildHydrationGrant,
   type HydrationGrantRequest,
@@ -620,15 +622,34 @@ const plugin = definePlugin({
           return { status: 404, body: { error: "No pending browser-takeover interaction found for this issue/interaction id" } };
         }
         const { payload } = interaction;
-        if (!payload.hydrationReason || !payload.riskTier || !payload.profileId || !payload.siteBindingIds) {
+        if (!payload.hydrationReason || !payload.riskTier || !payload.profileId) {
           return { status: 500, body: { error: "Interaction is missing required hydration fields" } };
+        }
+        let presentedBindings = Array.isArray(payload.siteBindingIds)
+          ? payload.siteBindingIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          : [];
+        const hostRaw = typeof payload.host === "string" ? payload.host.trim() : "";
+        const host = hostRaw ? normalizeHydrationGrantHost(hostRaw) : null;
+        // Belt-and-suspenders: host-only rows (pre-transform or non-browser-access
+        // create) get a temporary FQDN slug so Nest parse + Face ID scope still work.
+        if (presentedBindings.length === 0 && host) {
+          const slug = hostToSiteBindingSlug(host);
+          if (slug) presentedBindings = [slug];
+        }
+        if (presentedBindings.length === 0) {
+          return { status: 500, body: { error: "Interaction is missing siteBindingIds or a valid host" } };
+        }
+        if (hostRaw && !host) {
+          return { status: 500, body: { error: "Interaction host must be a hostname (e.g. drive.google.com)" } };
         }
 
         const presented: PresentedHydrationScope = {
           profileId: payload.profileId,
-          siteBindingIds: payload.siteBindingIds,
+          siteBindingIds: presentedBindings,
           allowedRuntimeRegion: payload.allowedRuntimeRegion ?? null,
           allowedCapabilities: payload.allowedCapabilities ?? [],
+          // Gate C: Face ID grant stamps claims.host from the approved interaction.
+          ...(host ? { host } : {}),
         };
 
         // SEC-DEC-707 freeze claims for Nest Phase 2 consume: applicationClientId

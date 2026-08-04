@@ -26,6 +26,11 @@ export const hydrationGrantSchema = z.object({
   browserRuntimeId: z.string().trim().min(1).max(200).nullable().optional(),
   executionId: z.string().trim().min(1).max(200).nullable().optional(),
   allowedOperation: z.string().trim().min(1).max(120),
+  /**
+   * Optional navigate hostname (Gate C). Nested issuerMac bytes omit when
+   * absent — keep optional so pre-host grants still parse.
+   */
+  host: z.string().trim().min(1).max(255).nullable().optional(),
   issuerMac: z.string().trim().min(1).max(4000),
 }).superRefine((value, ctx) => {
   const hasRuntimeSubject =

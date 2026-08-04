@@ -26,6 +26,13 @@ export const BROWSER_HYDRATION_REASON_ALIASES: Readonly<Record<string, BrowserHy
 /** Default when agent omit/empty — Nest spend rejects empty allowedCapabilities. */
 export const BROWSER_ACCESS_DEFAULT_ALLOWED_CAPABILITIES = ["navigate"] as const;
 
+import {
+  normalizeHydrationGrantHost,
+  hostToSiteBindingSlug,
+} from "./hydration-grant-host.js";
+
+export { normalizeHydrationGrantHost, hostToSiteBindingSlug };
+
 function normalizeHydrationReason(raw: unknown): unknown {
   if (typeof raw !== "string") return raw;
   const trimmed = raw.trim();
@@ -75,42 +82,66 @@ function normalizeBrowserAccessBody(raw: unknown): unknown {
  */
 export const createBrowserTakeoverRequestSchema = z.preprocess(
   normalizeBrowserAccessBody,
-  z.object({
-  /** Operator-facing site label (Drive exemplar OK). Used in title/prompt defaults. */
-  siteLabel: z.string().trim().min(1).max(80),
-  /**
-   * Hostname for Access Browser grant-store upsert / live navigate
-   * (e.g. `www.google.com`). Persisted on the interaction payload so Proxy
-   * can open Access Browser without inventing a host. Prefer an explicit
-   * host over deriving from siteLabel.
-   */
-  host: z.string().trim().min(1).max(255).optional(),
-  profileId: z.string().trim().min(1).max(255),
-  siteBindingIds: z.array(z.string().trim().min(1).max(255)).min(1).max(50),
-  hydrationReason: z.preprocess(normalizeHydrationReason, z.enum(BROWSER_HYDRATION_REASONS)),
-  /** Default medium when omitted — agents often forget the field. */
-  riskTier: z.enum(BROWSER_HYDRATION_RISK_TIERS).default("medium"),
-  prompt: z.string().trim().min(1).max(1000).optional(),
-  title: z.string().trim().min(1).max(240).optional(),
-  summary: z.string().trim().max(1000).nullable().optional(),
-  detailsMarkdown: z.string().max(20000).nullable().optional(),
-  acceptLabel: z.string().trim().min(1).max(80).nullable().optional(),
-  rejectLabel: z.string().trim().min(1).max(80).nullable().optional(),
-  /**
-   * Default `wake_assignee_on_accept` — Face ID Accept must re-wake Proxy with
-   * the persisted HydrationGrant (Lane E). `none` left Proxy on `todo` with a
-   * stranded grant (VAN-58 Gate C: Accept 200, no post-Accept run-task).
-   * Explicit `none` remains allowed for callers that deliberately mute wake.
-   */
-  continuationPolicy: issueThreadInteractionContinuationPolicySchema
-    .optional()
-    .default("wake_assignee_on_accept"),
-  idempotencyKey: z.string().trim().max(255).nullable().optional(),
-  sourceCommentId: z.string().uuid().nullable().optional(),
-  sourceRunId: z.string().uuid().nullable().optional(),
-  allowedRuntimeRegion: z.string().trim().min(1).max(120).optional(),
-  allowedCapabilities: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
-}),
+  z
+    .object({
+      /** Operator-facing site label (Drive exemplar OK). Used in title/prompt defaults. */
+      siteLabel: z.string().trim().min(1).max(80),
+      /**
+       * Hostname for Access Browser / Gate C claims.host
+       * (e.g. `drive.google.com`). Prefer host over opaque siteBindingIds —
+       * never invent google-web.
+       */
+      host: z.string().trim().min(1).max(255).optional(),
+      profileId: z.string().trim().min(1).max(255),
+      /**
+       * Optional when `host` is present (Gate C host-first). Nest still needs
+       * non-empty bindings on the issued grant — mint derives
+       * `site-{fqdn-with-dashes}` when omitted.
+       */
+      siteBindingIds: z.array(z.string().trim().min(1).max(255)).max(50).optional(),
+      hydrationReason: z.preprocess(normalizeHydrationReason, z.enum(BROWSER_HYDRATION_REASONS)),
+      /** Default medium when omitted — agents often forget the field. */
+      riskTier: z.enum(BROWSER_HYDRATION_RISK_TIERS).default("medium"),
+      prompt: z.string().trim().min(1).max(1000).optional(),
+      title: z.string().trim().min(1).max(240).optional(),
+      summary: z.string().trim().max(1000).nullable().optional(),
+      detailsMarkdown: z.string().max(20000).nullable().optional(),
+      acceptLabel: z.string().trim().min(1).max(80).nullable().optional(),
+      rejectLabel: z.string().trim().min(1).max(80).nullable().optional(),
+      /**
+       * Default `wake_assignee_on_accept` — Face ID Accept must re-wake Proxy with
+       * the persisted HydrationGrant (Lane E). `none` left Proxy on `todo` with a
+       * stranded grant (VAN-58 Gate C: Accept 200, no post-Accept run-task).
+       * Explicit `none` remains allowed for callers that deliberately mute wake.
+       */
+      continuationPolicy: issueThreadInteractionContinuationPolicySchema
+        .optional()
+        .default("wake_assignee_on_accept"),
+      idempotencyKey: z.string().trim().max(255).nullable().optional(),
+      sourceCommentId: z.string().uuid().nullable().optional(),
+      sourceRunId: z.string().uuid().nullable().optional(),
+      allowedRuntimeRegion: z.string().trim().min(1).max(120).optional(),
+      allowedCapabilities: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+    })
+    .superRefine((value, ctx) => {
+      const hasBindings = Boolean(value.siteBindingIds && value.siteBindingIds.length > 0);
+      const hostNormalized =
+        typeof value.host === "string" ? normalizeHydrationGrantHost(value.host) : null;
+      if (!hasBindings && !hostNormalized) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "siteBindingIds or a valid host is required",
+          path: hasBindings ? ["host"] : ["siteBindingIds"],
+        });
+      }
+      if (typeof value.host === "string" && value.host.trim() && !hostNormalized) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "host must be a hostname (e.g. drive.google.com)",
+          path: ["host"],
+        });
+      }
+    }),
 );
 
 export type CreateBrowserTakeoverRequest = z.infer<typeof createBrowserTakeoverRequestSchema>;
@@ -123,6 +154,19 @@ export function buildBrowserTakeoverInteractionCreate(
   const title = (input.title?.trim() || `${site} sign-in approval`).slice(0, 240);
   const prompt =
     (input.prompt?.trim() || `Authorize a delegated browser session for ${site}?`).slice(0, 1000);
+
+  const host = input.host?.trim() ? normalizeHydrationGrantHost(input.host) : null;
+  const explicitBindings = (input.siteBindingIds ?? []).map((id) => id.trim()).filter(Boolean);
+  // Gate C: host claim is primary. When agents omit bindings, derive a temporary
+  // FQDN slug so Nest's non-empty siteBindingIds parse still passes — never google-web.
+  let siteBindingIds = explicitBindings;
+  if (siteBindingIds.length === 0 && host) {
+    const slug = hostToSiteBindingSlug(host);
+    if (slug) siteBindingIds = [slug];
+  }
+  if (siteBindingIds.length === 0) {
+    throw new Error("siteBindingIds or a valid host is required for browser_takeover");
+  }
 
   // Parse without sourceRunId — agent run ids are stamped by the route after auth
   // (same pattern as POST /interactions) and may not be re-validated as UUID here.
@@ -144,10 +188,10 @@ export function buildBrowserTakeoverInteractionCreate(
       hydrationReason: input.hydrationReason,
       riskTier: input.riskTier,
       profileId: input.profileId,
-      siteBindingIds: input.siteBindingIds,
+      siteBindingIds,
       // Persist handoff keys Proxy needs after Face ID → Access Browser.
       siteLabel: site,
-      ...(input.host?.trim() ? { host: input.host.trim() } : {}),
+      ...(host ? { host } : {}),
       ...(input.allowedRuntimeRegion ? { allowedRuntimeRegion: input.allowedRuntimeRegion } : {}),
       // WHY: Face ID → Nest run-task spend fails closed with empty caps
       // (HYDRATION_GRANT_SCOPE_DENIED). Default navigate only when omitted —

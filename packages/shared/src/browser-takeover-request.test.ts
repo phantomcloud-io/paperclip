@@ -48,20 +48,58 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
     const interaction = buildBrowserTakeoverInteractionCreate(
       createBrowserTakeoverRequestSchema.parse({
         ...base,
-        siteLabel: "GoogleWeb",
-        host: "www.google.com",
-        siteBindingIds: ["google-web"],
+        siteLabel: "Google Drive",
+        host: "drive.google.com",
+        siteBindingIds: ["site-drive-google-com"],
         profileId: "default-v1",
       }),
     );
 
     expect(interaction.payload).toMatchObject({
       actionType: "browser_takeover",
-      siteLabel: "GoogleWeb",
-      host: "www.google.com",
+      siteLabel: "Google Drive",
+      host: "drive.google.com",
       profileId: "default-v1",
-      siteBindingIds: ["google-web"],
+      siteBindingIds: ["site-drive-google-com"],
     });
+  });
+
+  it("host-first: omits siteBindingIds and derives FQDN slug (never google-web)", () => {
+    const parsed = createBrowserTakeoverRequestSchema.parse({
+      siteLabel: "Google Drive",
+      host: "https://drive.google.com/drive/u/0/",
+      profileId: "default-v1",
+      hydrationReason: "FIRST_SESSION_ACTIVATION",
+      riskTier: "high",
+    });
+    expect(parsed.siteBindingIds).toBeUndefined();
+    expect(parsed.host).toBe("https://drive.google.com/drive/u/0/");
+
+    const interaction = buildBrowserTakeoverInteractionCreate(parsed);
+    expect(interaction.payload.host).toBe("drive.google.com");
+    expect(interaction.payload.siteBindingIds).toEqual(["site-drive-google-com"]);
+    expect(interaction.payload.siteBindingIds).not.toContain("google-web");
+  });
+
+  it("rejects missing host and siteBindingIds together", () => {
+    expect(() =>
+      createBrowserTakeoverRequestSchema.parse({
+        siteLabel: "Drive",
+        profileId: "default-v1",
+        hydrationReason: "FIRST_SESSION_ACTIVATION",
+      }),
+    ).toThrow();
+  });
+
+  it("rejects invalid host when siteBindingIds also absent", () => {
+    expect(() =>
+      createBrowserTakeoverRequestSchema.parse({
+        siteLabel: "Drive",
+        host: "not a host",
+        profileId: "default-v1",
+        hydrationReason: "FIRST_SESSION_ACTIVATION",
+      }),
+    ).toThrow();
   });
 
   it("honors explicit title, prompt, idempotencyKey, and capabilities", () => {
@@ -84,7 +122,7 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
     expect(interaction.payload.siteLabel).toBe("Company Drive");
   });
 
-  it("rejects missing profileId / siteBindingIds / hydration fields", () => {
+  it("rejects missing profileId / hydration fields", () => {
     expect(() =>
       createBrowserTakeoverRequestSchema.parse({
         siteLabel: "Drive",
@@ -97,12 +135,12 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
       siteLabel: "Google Drive",
       host: "drive.google.com",
       profileId: "default-v1",
-      siteBindingIds: ["google-web"],
       hydrationReason: "task_needs_site_session",
     });
     expect(parsed.hydrationReason).toBe("FIRST_SESSION_ACTIVATION");
     expect(parsed.riskTier).toBe("high");
     expect(parsed.allowedCapabilities).toBeUndefined();
+    expect(parsed.siteBindingIds).toBeUndefined();
 
     const interaction = buildBrowserTakeoverInteractionCreate(parsed);
     expect(interaction.payload).toMatchObject({
@@ -110,7 +148,9 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
       riskTier: "high",
       allowedCapabilities: ["navigate"],
       host: "drive.google.com",
+      siteBindingIds: ["site-drive-google-com"],
     });
+    expect(interaction.payload.siteBindingIds).not.toContain("google-web");
     expect(
       deriveBrowserHydrationNotificationCategory(
         interaction.payload.hydrationReason!,

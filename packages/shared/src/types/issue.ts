@@ -1015,9 +1015,11 @@ export interface RequestConfirmationPayload {
   /**
    * Browser-takeover/hydration-authorization discriminator (see
    * docs/design/PAPERCLIP_BROWSER_SESSION_PLANE.md). When set, `hydrationReason`,
-   * `profileId`, and `siteBindingIds` describe exactly what scope is being
-   * presented for approval -- a later phone-signed HydrationGrant response
-   * must not exceed this scope.
+   * `profileId`, and (`siteBindingIds` and/or `host`) describe exactly what
+   * scope is being presented for approval -- a later phone-signed
+   * HydrationGrant response must not exceed this scope. Gate C: prefer `host`
+   * (stamped onto HydrationGrant claims); temporary FQDN slug bindings when
+   * Nest still requires non-empty siteBindingIds — never invent google-web.
    */
   actionType?: "browser_takeover";
   hydrationReason?: BrowserHydrationReason;
@@ -1039,8 +1041,9 @@ export interface RequestConfirmationPayload {
    */
   siteLabel?: string;
   /**
-   * Hostname for grant-store upsert / live navigate (e.g. www.google.com).
-   * Optional on older interactions; Proxy may derive a fallback from siteLabel.
+   * Navigate hostname (e.g. drive.google.com). Gate C primary allowlist seed
+   * when stamped onto HydrationGrant claims.host. Preferred over opaque
+   * siteBindingIds; optional on older interactions.
    */
   host?: string;
   allowedRuntimeRegion?: string;

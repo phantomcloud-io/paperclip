@@ -466,6 +466,53 @@ describe("issue validators", () => {
     }
   });
 
+  it("host-first: accepts host-only browser_takeover and derives FQDN slug + normalizes host", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Authorize a delegated browser session?",
+      actionType: "browser_takeover",
+      hydrationReason: "FIRST_SESSION_ACTIVATION",
+      riskTier: "high",
+      profileId: "default-v1",
+      host: "https://Drive.Google.com/u/0",
+    });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) return;
+    expect(parsed.data.host).toBe("drive.google.com");
+    expect(parsed.data.siteBindingIds).toEqual(["site-drive-google-com"]);
+    expect(parsed.data.siteBindingIds).not.toContain("google-web");
+  });
+
+  it("rejects invalid host on browser_takeover even when bindings are present", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Authorize a delegated browser session?",
+      actionType: "browser_takeover",
+      hydrationReason: "FIRST_SESSION_ACTIVATION",
+      riskTier: "high",
+      profileId: "default-v1",
+      host: "not a host",
+      siteBindingIds: ["site-drive-google-com"],
+    });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues.some((i) => i.path.join(".") === "host")).toBe(true);
+    }
+  });
+
+  it("rejects browser_takeover with empty siteBindingIds and no host", () => {
+    const parsed = requestConfirmationPayloadSchema.safeParse({
+      version: 1,
+      prompt: "Authorize a delegated browser session?",
+      actionType: "browser_takeover",
+      hydrationReason: "FIRST_SESSION_ACTIVATION",
+      riskTier: "high",
+      profileId: "default-v1",
+      siteBindingIds: [],
+    });
+    expect(parsed.success).toBe(false);
+  });
+
   it("allows a plain request_confirmation payload with no actionType at all (unchanged behavior)", () => {
     const parsed = requestConfirmationPayloadSchema.safeParse({
       version: 1,
