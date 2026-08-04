@@ -297,6 +297,9 @@ export function buildHydrationGrant(input: {
   if (overScopedCapabilities.length > 0) {
     return { ok: false, error: "allowedCapabilities cannot exceed what was presented for approval" };
   }
+  if (request.allowedCapabilities.length === 0) {
+    return { ok: false, error: "allowedCapabilities must be non-empty (Nest run-task spend rejects empty caps)" };
+  }
 
   // Guard on the PRESENTED value, not the request's: a request carrying
   // allowedRuntimeRegion: null must not bypass this check when the

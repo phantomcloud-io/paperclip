@@ -39,9 +39,40 @@ function normalizeHydrationReason(raw: unknown): unknown {
   return BROWSER_HYDRATION_REASON_ALIASES[trimmed] ?? trimmed;
 }
 
+/**
+ * Board comment / markdown paste often HTML-escapes mint JSON
+ * (`FIRST\_SESSION`, `\["navigate"]`, `&#x20;`). Undo that at the contract
+ * boundary so agents/humans can paste from the issue thread.
+ */
+export function unescapeBrowserAccessBoardPaste(value: string): string {
+  return value
+    .replace(/&#x20;/gi, " ")
+    .replace(/&#32;/gi, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\\_/g, "_")
+    .replace(/\\\[/g, "[")
+    .replace(/\\]/g, "]");
+}
+
 function normalizeBrowserAccessBody(raw: unknown): unknown {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
   const body = { ...(raw as Record<string, unknown>) };
+  for (const key of Object.keys(body)) {
+    const value = body[key];
+    if (typeof value === "string") {
+      body[key] = unescapeBrowserAccessBoardPaste(value);
+    }
+  }
+  // Caps sometimes arrive as a board-escaped JSON string instead of an array.
+  if (typeof body.allowedCapabilities === "string") {
+    const capsRaw = unescapeBrowserAccessBoardPaste(body.allowedCapabilities).trim();
+    try {
+      const parsed = JSON.parse(capsRaw) as unknown;
+      if (Array.isArray(parsed)) body.allowedCapabilities = parsed;
+    } catch {
+      // leave for zod to reject
+    }
+  }
   if (typeof body.hydrationReason === "string") {
     const trimmed = body.hydrationReason.trim();
     const aliased = BROWSER_HYDRATION_REASON_ALIASES[trimmed];
@@ -194,13 +225,11 @@ export function buildBrowserTakeoverInteractionCreate(
       ...(host ? { host } : {}),
       ...(input.allowedRuntimeRegion ? { allowedRuntimeRegion: input.allowedRuntimeRegion } : {}),
       // WHY: Face ID → Nest run-task spend fails closed with empty caps
-      // (HYDRATION_GRANT_SCOPE_DENIED). Default navigate only when omitted —
-      // explicit [] stays presented (Nest will deny spend; do not widen).
-      ...(input.allowedCapabilities === undefined
-        ? { allowedCapabilities: [...BROWSER_ACCESS_DEFAULT_ALLOWED_CAPABILITIES] }
-        : input.allowedCapabilities.length > 0
-          ? { allowedCapabilities: input.allowedCapabilities }
-          : { allowedCapabilities: [] }),
+      // (HYDRATION_GRANT_SCOPE_DENIED). Default navigate when omitted or [].
+      allowedCapabilities:
+        input.allowedCapabilities && input.allowedCapabilities.length > 0
+          ? input.allowedCapabilities
+          : [...BROWSER_ACCESS_DEFAULT_ALLOWED_CAPABILITIES],
     },
   });
 

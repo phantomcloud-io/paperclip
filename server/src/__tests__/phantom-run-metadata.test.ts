@@ -349,6 +349,45 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
     expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
   });
 
+  it("skips empty-caps wake grant and attaches a later navigate grant (VAN-58 Gate C)", async () => {
+    const emptyGrant = fakeGrant({ allowedCapabilities: [] });
+    const navigateGrant = fakeGrant({
+      allowedCapabilities: ["navigate"],
+      host: "drive.google.com",
+    });
+    const emptyInteractionId = randomUUID();
+    const navigateInteractionId = randomUUID();
+    const issueId = randomUUID();
+    const context: Record<string, unknown> = {
+      wakeReason: "browser_takeover_grant_issued",
+      issueId,
+      interactionId: emptyInteractionId,
+      hydrationGrant: emptyGrant,
+    };
+
+    const attached = await resolveAndAttachHydrationGrantRunMetadata(
+      stubDbForIssueGrantLookup([
+        {
+          id: navigateInteractionId,
+          resolvedAt: new Date("2026-08-04T19:00:00.000Z"),
+          payload: { actionType: "browser_takeover", version: 1 },
+          result: { version: 1, outcome: "accepted", hydrationGrant: navigateGrant },
+        },
+        {
+          id: emptyInteractionId,
+          resolvedAt: new Date("2026-08-04T04:00:00.000Z"),
+          payload: { actionType: "browser_takeover", version: 1 },
+          result: { version: 1, outcome: "accepted", hydrationGrant: emptyGrant },
+        },
+      ]),
+      context,
+    );
+
+    expect(attached).toEqual(navigateGrant);
+    expect(context.interactionId).toBe(navigateInteractionId);
+    expect(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]).toEqual(navigateGrant);
+  });
+
   it("detects Nest REPLAYED and admit spend from adapter results", () => {
     expect(
       isHydrationGrantReplaySignal({

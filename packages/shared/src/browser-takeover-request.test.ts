@@ -159,14 +159,27 @@ describe("createBrowserTakeoverRequestSchema / buildBrowserTakeoverInteractionCr
     ).toBe("security_sensitive");
   });
 
-  it("preserves explicit empty allowedCapabilities (does not widen to navigate)", () => {
+  it("widens explicit empty allowedCapabilities to navigate (Nest spend requires non-empty)", () => {
     const interaction = buildBrowserTakeoverInteractionCreate(
       createBrowserTakeoverRequestSchema.parse({
         ...base,
         allowedCapabilities: [],
       }),
     );
-    expect(interaction.payload.allowedCapabilities).toEqual([]);
+    expect(interaction.payload.allowedCapabilities).toEqual(["navigate"]);
+  });
+
+  it("unescapes board/markdown paste artifacts on hydrationReason and caps string", () => {
+    const parsed = createBrowserTakeoverRequestSchema.parse({
+      siteLabel: "Google Drive",
+      host: "drive.google.com",
+      profileId: "default-v1",
+      hydrationReason: "FIRST\\_SESSION\\_ACTIVATION",
+      riskTier: "high",
+      allowedCapabilities: '\\["navigate"]',
+    });
+    expect(parsed.hydrationReason).toBe("FIRST_SESSION_ACTIVATION");
+    expect(parsed.allowedCapabilities).toEqual(["navigate"]);
   });
 
   it("preserves explicit continuationPolicy none when callers mute wake", () => {

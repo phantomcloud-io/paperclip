@@ -578,27 +578,15 @@ const plugin = definePlugin({
         const requestNonce = stringField(requestBody.nonce);
         const requestSignedAt = stringField(requestBody.signedAt);
         const requestAllowedRuntimeRegion = stringField(requestBody.allowedRuntimeRegion);
-        // allowedCapabilities is legitimately optional (a grant can request zero
-        // capabilities) -- absent defaults to [], but a PRESENT malformed value
-        // (wrong type, non-string entries) must 400, not silently coerce to [],
-        // matching stringArrayField's own "reject, don't drop" contract.
+        // PRESENT malformed caps must 400; absent/empty is filled from presented
+        // scope after the interaction is loaded (never mint [] for Nest spend).
         if (requestBody.allowedCapabilities !== undefined && stringArrayField(requestBody.allowedCapabilities) === null) {
           return { status: 400, body: { error: "request.allowedCapabilities must be an array of non-empty strings" } };
         }
-        const requestAllowedCapabilities = stringArrayField(requestBody.allowedCapabilities) ?? [];
+        const requestAllowedCapabilitiesRaw = stringArrayField(requestBody.allowedCapabilities);
         if (!requestProfileId || !requestSiteBindingIds || requestSiteBindingIds.length === 0 || !requestNonce || !requestSignedAt) {
           return { status: 400, body: { error: "request.profileId, siteBindingIds, nonce, and signedAt are required" } };
         }
-
-        const grantRequest: HydrationGrantRequest = {
-          interactionId,
-          profileId: requestProfileId,
-          siteBindingIds: requestSiteBindingIds,
-          allowedRuntimeRegion: requestAllowedRuntimeRegion,
-          allowedCapabilities: requestAllowedCapabilities,
-          nonce: requestNonce,
-          signedAt: requestSignedAt,
-        };
 
         // Revocation first: never touch key material or the interaction for a reported-lost device.
         if (await isDeviceRevoked(ctx, input.companyId, deviceId)) {
@@ -643,13 +631,30 @@ const plugin = definePlugin({
           return { status: 500, body: { error: "Interaction host must be a hostname (e.g. drive.google.com)" } };
         }
 
+        const presentedCapabilities =
+          Array.isArray(payload.allowedCapabilities) && payload.allowedCapabilities.length > 0
+            ? payload.allowedCapabilities.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+            : ["navigate"];
         const presented: PresentedHydrationScope = {
           profileId: payload.profileId,
           siteBindingIds: presentedBindings,
           allowedRuntimeRegion: payload.allowedRuntimeRegion ?? null,
-          allowedCapabilities: payload.allowedCapabilities ?? [],
+          allowedCapabilities: presentedCapabilities,
           // Gate C: Face ID grant stamps claims.host from the approved interaction.
           ...(host ? { host } : {}),
+        };
+
+        const grantRequest: HydrationGrantRequest = {
+          interactionId,
+          profileId: requestProfileId,
+          siteBindingIds: requestSiteBindingIds,
+          allowedRuntimeRegion: requestAllowedRuntimeRegion,
+          allowedCapabilities:
+            requestAllowedCapabilitiesRaw && requestAllowedCapabilitiesRaw.length > 0
+              ? requestAllowedCapabilitiesRaw
+              : presentedCapabilities,
+          nonce: requestNonce,
+          signedAt: requestSignedAt,
         };
 
         // SEC-DEC-707 freeze claims for Nest Phase 2 consume: applicationClientId

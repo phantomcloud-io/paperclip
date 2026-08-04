@@ -299,6 +299,14 @@ describe("buildHydrationGrant", () => {
     expect(result.ok).toBe(false);
   });
 
+  it("rejects empty allowedCapabilities (Nest run-task spend requires non-empty)", () => {
+    const result = build({ request: baseRequest({ allowedCapabilities: [] }) });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/non-empty/i);
+    }
+  });
+
   it("rejects an allowedRuntimeRegion that doesn't match what was presented", () => {
     const result = build({ request: baseRequest({ allowedRuntimeRegion: "eu-west-1" }) });
     expect(result.ok).toBe(false);

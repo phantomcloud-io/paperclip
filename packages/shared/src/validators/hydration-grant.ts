@@ -14,7 +14,9 @@ export const hydrationGrantSchema = z.object({
   companyId: z.string().uuid(),
   projectId: z.string().uuid().nullable(),
   allowedRuntimeRegion: z.string().trim().min(1).max(120).nullable(),
-  allowedCapabilities: z.array(z.string().trim().min(1).max(120)).max(50),
+  // WHY: Nest run-task spend fails closed on empty caps (HYDRATION_GRANT_SCOPE_DENIED).
+  // Reject at Face ID persist / attach parse so pre-#206 empty grants never reattach.
+  allowedCapabilities: z.array(z.string().trim().min(1).max(120)).min(1).max(50),
   issuedAt: z.string().datetime({ offset: true }),
   notBefore: z.string().datetime({ offset: true }),
   expiresAt: z.string().datetime({ offset: true }),

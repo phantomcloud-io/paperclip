@@ -205,6 +205,12 @@ function isHydrationGrantTimeValid(grant: HydrationGrant, nowMs = Date.now()): b
   return true;
 }
 
+/** Nest run-task spend rejects empty caps — never attach pre-#206 / malformed empty grants. */
+function isHydrationGrantAttachable(grant: HydrationGrant, nowMs = Date.now()): boolean {
+  if (!isHydrationGrantTimeValid(grant, nowMs)) return false;
+  return grant.allowedCapabilities.some((cap) => typeof cap === "string" && cap.trim().length > 0);
+}
+
 function readHydrationGrantSpend(result: unknown): HydrationGrantSpendRecord | null {
   if (!result || typeof result !== "object") return null;
   const spend = (result as Record<string, unknown>).hydrationGrantSpend;
@@ -268,7 +274,7 @@ function grantFromAcceptedInteractionResult(result: unknown): HydrationGrant | n
   // Never reattach after Nest spend / REPLAYED.
   if (isHydrationGrantMarkedSpent(record)) return null;
   const grant = parseHydrationGrant(record.hydrationGrant);
-  if (!grant || !isHydrationGrantTimeValid(grant)) return null;
+  if (!grant || !isHydrationGrantAttachable(grant)) return null;
   return grant;
 }
 
@@ -622,7 +628,7 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
     readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId);
 
   const fromCanonical = parseHydrationGrant(context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY]);
-  if (fromCanonical && isHydrationGrantTimeValid(fromCanonical)) {
+  if (fromCanonical && isHydrationGrantAttachable(fromCanonical)) {
     if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromCanonical.grantId)) {
       return clearHydrationGrantFromContext(context);
     }
@@ -630,11 +636,17 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
   }
 
   const fromWake = parseHydrationGrant(context.hydrationGrant);
-  if (fromWake && isHydrationGrantTimeValid(fromWake)) {
+  if (fromWake && isHydrationGrantAttachable(fromWake)) {
     if (issueId && await wasHydrationGrantSubmittedToNest(db, issueId, fromWake.grantId)) {
       return clearHydrationGrantFromContext(context);
     }
     return commitHydrationGrantOnContext(context, fromWake);
+  }
+
+  // Drop unattachable wake/canonical bag (empty caps or expired) so issue
+  // fallback can pick a later Face ID grant with navigate.
+  if (fromCanonical || fromWake || context.hydrationGrant != null || context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY] != null) {
+    clearHydrationGrantFromContext(context);
   }
 
   const interactionId = readNonEmptyString(context.interactionId);
@@ -656,21 +668,21 @@ export async function resolveAndAttachHydrationGrantRunMetadata(
             interactionId,
             reason: "nest_admit",
           });
-          return clearHydrationGrantFromContext(context);
+          // Fall through — this interaction's grant is spent; try a newer unspent issue grant.
+        } else {
+          return commitHydrationGrantOnContext(context, fromResult);
         }
-        return commitHydrationGrantOnContext(context, fromResult);
       }
     }
   }
 
   // Fallback: comment / reopen wakes omit interactionId + hydrationGrant even
   // when Face ID Accept already persisted an unspent grant on the issue.
+  // Also used when wake bag / interactionId pointed at an empty-caps legacy grant.
   if (issueId) {
     const fromIssue = await findAcceptedUnspentHydrationGrantForIssue(db, issueId);
     if (fromIssue) {
-      if (!readNonEmptyString(context.interactionId)) {
-        context.interactionId = fromIssue.interactionId;
-      }
+      context.interactionId = fromIssue.interactionId;
       return commitHydrationGrantOnContext(context, fromIssue.grant);
     }
   }
