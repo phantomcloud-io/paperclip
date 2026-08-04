@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { activityLog, agents, companies, createDb, issueThreadInteractions, issues } from "@paperclipai/db";
+import {
+  activityLog,
+  agents,
+  companies,
+  companyMemberships,
+  createDb,
+  issueThreadInteractions,
+  issues,
+} from "@paperclipai/db";
 import type { PluginEvent } from "@paperclipai/plugin-sdk";
 import {
   getEmbeddedPostgresTestSupport,
@@ -19,6 +27,20 @@ const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 const pluginId = "test-plugin-record-id";
 const pluginKey = "test.plugin-paperclip";
+
+async function seedActiveCompanyMember(
+  db: ReturnType<typeof createDb>,
+  companyId: string,
+  userId: string,
+) {
+  await db.insert(companyMemberships).values({
+    companyId,
+    principalType: "user",
+    principalId: userId,
+    status: "active",
+    membershipRole: "member",
+  });
+}
 
 describeEmbeddedPostgres("plugin issue interaction host services (Slice 1)", () => {
   let db!: ReturnType<typeof createDb>;
@@ -41,6 +63,7 @@ describeEmbeddedPostgres("plugin issue interaction host services (Slice 1)", () 
     await db.delete(issueThreadInteractions);
     await db.delete(issues);
     await db.delete(agents);
+    await db.delete(companyMemberships);
     await db.delete(companies);
   });
 
@@ -49,6 +72,7 @@ describeEmbeddedPostgres("plugin issue interaction host services (Slice 1)", () 
   });
 
   async function seedCompanyIssue() {
+    const boardUserId = `board-user-${randomUUID()}`;
     const company = await db
       .insert(companies)
       .values({
@@ -57,6 +81,10 @@ describeEmbeddedPostgres("plugin issue interaction host services (Slice 1)", () 
       })
       .returning()
       .then((rows) => rows[0]!);
+
+    // WHY: confirmation create hands agent-owned issues to an assignable human
+    // (createdByUserId/responsibleUserId + active company membership).
+    await seedActiveCompanyMember(db, company.id, boardUserId);
 
     const assignee = await db
       .insert(agents)
@@ -81,11 +109,13 @@ describeEmbeddedPostgres("plugin issue interaction host services (Slice 1)", () 
         workMode: "standard",
         priority: "medium",
         assigneeAgentId: assignee.id,
+        assigneeUserId: null,
+        createdByUserId: boardUserId,
       })
       .returning()
       .then((rows) => rows[0]!);
 
-    return { company, assignee, issue };
+    return { company, assignee, issue, boardUserId };
   }
 
   it("creates a request_confirmation interaction with a governed notification category, fires the mapped plugin event, and resolving it wakes the assignee via the existing continuation path", async () => {

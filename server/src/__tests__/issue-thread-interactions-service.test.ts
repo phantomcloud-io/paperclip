@@ -5,6 +5,7 @@ import {
   agentRuntimeState,
   agents,
   companies,
+  companyMemberships,
   createDb,
   documentRevisions,
   documents,
@@ -31,6 +32,20 @@ import { issueThreadInteractionService } from "../services/issue-thread-interact
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+async function seedActiveCompanyMember(
+  db: ReturnType<typeof createDb>,
+  companyId: string,
+  userId: string,
+) {
+  await db.insert(companyMemberships).values({
+    companyId,
+    principalType: "user",
+    principalId: userId,
+    status: "active",
+    membershipRole: "member",
+  });
+}
 
 describeEmbeddedPostgres("issueThreadInteractionService", () => {
   let db!: ReturnType<typeof createDb>;
@@ -63,6 +78,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     await db.delete(agentRuntimeState);
     await db.delete(agents);
     await db.delete(instanceSettings);
+    await db.delete(companyMemberships);
     await db.delete(companies);
   });
 
@@ -956,6 +972,441 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         siteBindingIds: ["binding-drive"],
         siteLabel: "Company Drive",
       },
+    });
+  });
+
+  it("hands agent-owned issue to createdByUserId when minting browser_takeover confirmation", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+    const boardUserId = "board-user-handoff-1";
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await seedActiveCompanyMember(db, companyId, boardUserId);
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Worker Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Fetch Drive file",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+      createdByUserId: boardUserId,
+      responsibleUserId: "responsible-should-not-win",
+    });
+
+    const { buildBrowserTakeoverInteractionCreate } = await import("@paperclipai/shared");
+    const createInput = buildBrowserTakeoverInteractionCreate({
+      siteLabel: "Company Drive",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+      riskTier: "high",
+      idempotencyKey: `browser-access:${issueId}:handoff-creator`,
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, createInput, {
+      agentId,
+      userId: null,
+    });
+
+    expect(created).toMatchObject({
+      kind: "request_confirmation",
+      status: "pending",
+      createdByAgentId: agentId,
+      createdByUserId: null,
+      notificationCategory: "security_sensitive",
+      payload: { actionType: "browser_takeover" },
+    });
+
+    const updatedIssue = (await db.select().from(issues)).find((row) => row.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      assigneeUserId: boardUserId,
+      assigneeAgentId: null,
+    });
+
+    const pendingForHuman = await interactionsSvc.listPendingForCompany(companyId, {
+      assigneeUserId: boardUserId,
+    });
+    expect(pendingForHuman.map((row) => row.id)).toEqual([created.id]);
+
+    const pendingForOther = await interactionsSvc.listPendingForCompany(companyId, {
+      assigneeUserId: "someone-else",
+    });
+    expect(pendingForOther).toEqual([]);
+  });
+
+  it("hands agent-owned issue to responsibleUserId when createdByUserId is absent", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+    const responsibleUserId = "responsible-user-handoff-1";
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await seedActiveCompanyMember(db, companyId, responsibleUserId);
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Worker Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Checkbox confirm",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+      createdByUserId: null,
+      responsibleUserId,
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_checkbox_confirmation",
+      continuationPolicy: "wake_assignee",
+      payload: {
+        version: 1,
+        prompt: "Pick scopes",
+        options: [
+          { id: "read", label: "Read" },
+          { id: "write", label: "Write" },
+        ],
+      },
+    }, {
+      agentId,
+      userId: null,
+    });
+
+    expect(created.createdByAgentId).toBe(agentId);
+
+    const updatedIssue = (await db.select().from(issues)).find((row) => row.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      assigneeUserId: responsibleUserId,
+      assigneeAgentId: null,
+    });
+
+    const pending = await interactionsSvc.listPendingForCompany(companyId, {
+      assigneeUserId: responsibleUserId,
+    });
+    expect(pending.map((row) => row.id)).toEqual([created.id]);
+  });
+
+  it("fails closed with 422 when agent-owned confirmation has no handoff human", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Worker Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Orphan agent work",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+      createdByUserId: null,
+      responsibleUserId: null,
+    });
+
+    const { buildBrowserTakeoverInteractionCreate } = await import("@paperclipai/shared");
+    const createInput = buildBrowserTakeoverInteractionCreate({
+      siteLabel: "Company Drive",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+      riskTier: "high",
+      idempotencyKey: `browser-access:${issueId}:no-human`,
+    });
+
+    await expect(interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, createInput, {
+      agentId,
+      userId: null,
+    })).rejects.toMatchObject({
+      status: 422,
+      details: expect.objectContaining({
+        code: "confirmation_handoff_human_unresolved",
+      }),
+    });
+
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(0);
+    const unchangedIssue = (await db.select().from(issues)).find((row) => row.id === issueId);
+    expect(unchangedIssue).toMatchObject({
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+    });
+  });
+
+  it("fails closed with 422 when handoff human is not an active company member", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+    const ghostUserId = "ghost-non-member-handoff";
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Worker Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Ghost creator work",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+      createdByUserId: ghostUserId,
+      responsibleUserId: null,
+    });
+
+    const { buildBrowserTakeoverInteractionCreate } = await import("@paperclipai/shared");
+    const createInput = buildBrowserTakeoverInteractionCreate({
+      siteLabel: "Company Drive",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+      riskTier: "high",
+      idempotencyKey: `browser-access:${issueId}:non-member`,
+    });
+
+    await expect(interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, createInput, {
+      agentId,
+      userId: null,
+    })).rejects.toMatchObject({
+      status: 422,
+      details: expect.objectContaining({
+        code: "confirmation_handoff_human_unresolved",
+        candidateUserId: ghostUserId,
+      }),
+    });
+
+    expect(await db.select().from(issueThreadInteractions)).toHaveLength(0);
+    const unchangedIssue = (await db.select().from(issues)).find((row) => row.id === issueId);
+    expect(unchangedIssue).toMatchObject({
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+    });
+  });
+
+  it("accept after create handoff still reassigns to createdByAgentId on grant accept", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const creatorAgentId = randomUUID();
+    const boardUserId = "board-user-handoff-accept";
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await seedActiveCompanyMember(db, companyId, boardUserId);
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Need access",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: creatorAgentId,
+      companyId,
+      name: "Worker Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Fetch Drive file",
+      status: "in_progress",
+      priority: "medium",
+      assigneeAgentId: creatorAgentId,
+      assigneeUserId: null,
+      createdByUserId: boardUserId,
+    });
+
+    const { buildBrowserTakeoverInteractionCreate } = await import("@paperclipai/shared");
+    const createInput = buildBrowserTakeoverInteractionCreate({
+      siteLabel: "Company Drive",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      hydrationReason: "SENSITIVE_ACTION_APPROVAL",
+      riskTier: "high",
+      idempotencyKey: `browser-access:${issueId}:handoff-then-accept`,
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, createInput, {
+      agentId: creatorAgentId,
+      userId: null,
+    });
+
+    expect(created.createdByAgentId).toBe(creatorAgentId);
+    expect((await db.select().from(issues)).find((row) => row.id === issueId)).toMatchObject({
+      assigneeUserId: boardUserId,
+      assigneeAgentId: null,
+    });
+
+    const grant = {
+      grantId: randomUUID(),
+      issuer: "paperclip" as const,
+      deviceId: "device-1",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      companyId,
+      projectId: null,
+      allowedRuntimeRegion: null,
+      allowedCapabilities: [] as string[],
+      issuedAt: "2026-07-23T00:00:00.000Z",
+      notBefore: "2026-07-23T00:00:00.000Z",
+      expiresAt: "2026-07-30T00:00:00.000Z",
+      maxActivations: null,
+      policyVersion: 1,
+      nonce: "nonce-handoff-accept",
+      signature: "c2lnbmF0dXJl",
+      applicationClientId: "app-client",
+      browserRuntimeId: "runtime-1",
+      executionId: null,
+      allowedOperation: "hydrate_profile",
+      issuerMac: "test-issuer-mac",
+    };
+
+    const accepted = await interactionsSvc.acceptInteraction({
+      id: issueId,
+      companyId,
+      goalId,
+      projectId: null,
+    }, created.id, {}, {
+      userId: boardUserId,
+    }, { hydrationGrant: grant });
+
+    expect(accepted.continuationIssue).toEqual({
+      id: issueId,
+      assigneeAgentId: creatorAgentId,
+      assigneeUserId: null,
+      status: "todo",
+    });
+    expect((await db.select().from(issues)).find((row) => row.id === issueId)).toMatchObject({
+      assigneeAgentId: creatorAgentId,
+      assigneeUserId: null,
     });
   });
 

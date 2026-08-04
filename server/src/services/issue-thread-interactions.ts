@@ -53,6 +53,7 @@ import {
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { issueService, runWorkspaceIsFinalized } from "./issues.js";
+import { isAssignableUser } from "./user-assignability.js";
 
 type InteractionActor = {
   agentId?: string | null;
@@ -110,6 +111,29 @@ function isRequestConfirmationLikeKind(kind: string): kind is RequestConfirmatio
 
 function isUserCommentSupersedableKind(kind: string): kind is UserCommentSupersedableKind {
   return (USER_COMMENT_SUPERSEDABLE_INTERACTION_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * Agent-owned for confirmation handoff: assigneeAgentId set and no human
+ * assignee (XOR). Checkout clears assigneeUserId — minting a human-gated
+ * confirmation must flip ownership back so Approvals + push see a human.
+ */
+function isAgentOwnedForConfirmationHandoff(issue: {
+  assigneeAgentId?: string | null;
+  assigneeUserId?: string | null;
+}): boolean {
+  return Boolean(issue.assigneeAgentId?.trim()) && !issue.assigneeUserId?.trim();
+}
+
+/**
+ * Same family as room-work-needs-you human resolution: prefer issue creator,
+ * else responsible user. Does not invent notify targets.
+ */
+function resolveConfirmationHandoffHumanUserId(issue: {
+  createdByUserId?: string | null;
+  responsibleUserId?: string | null;
+}): string | null {
+  return issue.createdByUserId?.trim() || issue.responsibleUserId?.trim() || null;
 }
 
 function isIssueThreadInteractionIdempotencyConflict(error: unknown): boolean {
@@ -1228,28 +1252,96 @@ export function issueThreadInteractionService(db: Db) {
       const notificationUrgency =
         notificationCategory === "security_sensitive" ? "time_sensitive" : "normal";
 
+      const insertValues = {
+        companyId: issue.companyId,
+        issueId: issue.id,
+        kind: data.kind,
+        status: "pending" as const,
+        continuationPolicy: data.continuationPolicy,
+        idempotencyKey: data.idempotencyKey ?? null,
+        sourceCommentId: data.sourceCommentId ?? null,
+        sourceRunId: data.sourceRunId ?? null,
+        title: data.title ?? null,
+        summary: data.summary ?? null,
+        notificationCategory,
+        notificationUrgency,
+        // Preserve agent creator so Face ID Accept can reassign back to Proxy
+        // via resolveAcceptedInteractionContinuationAgent (createdByAgentId).
+        createdByAgentId: actor.agentId ?? null,
+        createdByUserId: actor.userId ?? null,
+        payload: data.payload,
+      };
+
       let created: IssueThreadInteractionRow;
       try {
-        [created] = await db
-          .insert(issueThreadInteractions)
-          .values({
-            companyId: issue.companyId,
-            issueId: issue.id,
-            kind: data.kind,
-            status: "pending",
-            continuationPolicy: data.continuationPolicy,
-            idempotencyKey: data.idempotencyKey ?? null,
-            sourceCommentId: data.sourceCommentId ?? null,
-            sourceRunId: data.sourceRunId ?? null,
-            title: data.title ?? null,
-            summary: data.summary ?? null,
-            notificationCategory,
-            notificationUrgency,
-            createdByAgentId: actor.agentId ?? null,
-            createdByUserId: actor.userId ?? null,
-            payload: data.payload,
-          })
-          .returning();
+        if (isRequestConfirmationLikeKind(data.kind)) {
+          // WHY: Approvals + Expo push gate on issues.assigneeUserId; agent XOR
+          // cleared it at checkout; create never flipped to human — half of the
+          // intentional ping-pong was missing. Fail closed (422) when no human
+          // resolves or the candidate is not an active company member rather
+          // than minting a confirmation that Approvals cannot show (or shows
+          // for a ghost principal).
+          created = await db.transaction(async (tx) => {
+            const issueRow = await tx
+              .select({
+                id: issues.id,
+                companyId: issues.companyId,
+                assigneeAgentId: issues.assigneeAgentId,
+                assigneeUserId: issues.assigneeUserId,
+                createdByUserId: issues.createdByUserId,
+                responsibleUserId: issues.responsibleUserId,
+              })
+              .from(issues)
+              .where(eq(issues.id, issue.id))
+              .for("update")
+              .then((rows) => rows[0] ?? null);
+
+            if (!issueRow || issueRow.companyId !== issue.companyId) {
+              throw notFound("Issue not found");
+            }
+
+            if (isAgentOwnedForConfirmationHandoff(issueRow)) {
+              const humanUserId = resolveConfirmationHandoffHumanUserId(issueRow);
+              if (
+                !humanUserId
+                || !(await isAssignableUser(tx as unknown as Db, issueRow.companyId, humanUserId))
+              ) {
+                throw unprocessable(
+                  "Cannot create human-gated confirmation on an agent-owned issue without an assignable company member (createdByUserId or responsibleUserId)",
+                  {
+                    code: "confirmation_handoff_human_unresolved",
+                    issueId: issue.id,
+                    assigneeAgentId: issueRow.assigneeAgentId,
+                    candidateUserId: humanUserId,
+                  },
+                );
+              }
+
+              // WHY: Only flip assignee XOR here. Leave checkoutRunId /
+              // executionRunId alone until Accept — acceptContinuation still
+              // needs the run lock to reassign back to createdByAgentId.
+              await tx
+                .update(issues)
+                .set({
+                  assigneeUserId: humanUserId,
+                  assigneeAgentId: null,
+                  updatedAt: new Date(),
+                })
+                .where(eq(issues.id, issue.id));
+            }
+
+            const [row] = await tx
+              .insert(issueThreadInteractions)
+              .values(insertValues)
+              .returning();
+            return row;
+          });
+        } else {
+          [created] = await db
+            .insert(issueThreadInteractions)
+            .values(insertValues)
+            .returning();
+        }
       } catch (error) {
         if (!data.idempotencyKey || !isIssueThreadInteractionIdempotencyConflict(error)) {
           throw error;
