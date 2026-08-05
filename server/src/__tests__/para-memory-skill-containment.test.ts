@@ -215,6 +215,32 @@ describe("applyParaMemoryLayer3Gate", () => {
   });
 });
 
+describe("shipped skill source alignment", () => {
+  it("keeps the repo SKILL.md aligned with the gated block (no stale baseline)", async () => {
+    const repoSkillPath = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../../skills/para-memory-files/SKILL.md",
+    );
+    // Deliberately unguarded: if the skill moves, this must fail loudly rather
+    // than pass vacuously and let the shipped source drift from the constants.
+    const source = await fs.readFile(repoSkillPath, "utf8");
+    expect(source).toContain(PARA_MEMORY_LAYER3_GATED);
+    expect(source).not.toContain(PARA_MEMORY_LAYER3_BASELINE);
+    // The superseded gated forms are gone from the shipped source.
+    expect(source).not.toContain(PARA_MEMORY_LAYER3_GATED_V1);
+    expect(source).not.toContain(PARA_MEMORY_LAYER3_GATED_V2);
+    // The "Write It Down" side door stays closed: person-lessons are daily-note
+    // observations, not durable AGENTS.md / skill-file writes.
+    expect(source).not.toContain("- Learn a lesson -> update AGENTS.md");
+    expect(source).toContain(
+      "- Learn a tooling or process lesson -> update AGENTS.md, TOOLS.md, or the relevant skill file.",
+    );
+    expect(source).toContain("- Learn something about how the user operates -> keep it in daily notes");
+    // Layers 1 and 2 mandates stay untouched.
+    expect(source).toContain("Save durable facts immediately to `items.yaml`.");
+    expect(source).toContain("Extract durable facts to Layer 1 during heartbeats.");
+  });
+});
 
 describe("reconcileParaMemorySkillFile", () => {
   let root: string;
