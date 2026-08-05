@@ -187,5 +187,33 @@ export {
   reconcileParaMemorySkillContainmentOnStartup,
   type ParaMemorySkillContainmentSummary,
 } from "./para-memory-skill-containment.js";
+export {
+  USER_MODEL_REJECTION_SUPPRESSION_DAYS,
+  USER_MODEL_SELECTION_BUDGET,
+  UserModelAuthorizationError,
+  UserModelValidationError,
+  activateInsight,
+  assessTier,
+  countEvidenceContexts,
+  countEvidenceUnits,
+  editAndActivateInsight,
+  proposeInsight,
+  reassessInsightTier,
+  recordObservation,
+  rejectInsight,
+  removeInsight,
+  renderUserModelForPrompt,
+  selectRelevantInsights,
+} from "./user-model.js";
+export type {
+  UserModelInsightPayload,
+  UserModelObservationPayload,
+  UserModelSelection,
+  UserModelSelectionContext,
+  UserModelSource,
+  UserModelSurface,
+  UserModelTemporalScope,
+  UserModelTier,
+} from "./user-model.js";
 export { reconcilePersistedRuntimeServicesOnStartup, restartDesiredRuntimeServicesOnStartup } from "./workspace-runtime.js";
 export { createStorageServiceFromConfig, getStorageService } from "../storage/index.js";
