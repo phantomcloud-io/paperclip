@@ -1,3 +1,4 @@
+// Dead code: runFacilitatorHandoffStream has no production caller since 00907bd2a (live handoffs flow through the main facilitator route with replyToAgentMessageId); kept consistent with the live path, verified by independent review.
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents, roomMessages } from "@paperclipai/db";
@@ -45,8 +46,11 @@ import {
 } from "./conference-room-work-receipts.js";
 import { tryAcquireConferenceRoomStreamSlot } from "./conference-room-stream-limits.js";
 import { registerConferenceRoomStreamAbort } from "./conference-room-stream-abort.js";
-import { agentInstructionsService } from "./agent-instructions.js";
-import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js";
+import { composeFacilitatorPersona } from "./conference-room-facilitator-persona.js";
+import {
+  deriveFacilitatorRoomKind,
+  loadUserModelMarkdownForFacilitatorTurn,
+} from "./conference-room-user-model-context.js";
 import { loadFacilitatorProjectPromptBlocks } from "./project-memory.js";
 import { preferProjectMatchedKnowledge } from "./investigation-retrieval.js";
 import { logger } from "../middleware/logger.js";
@@ -188,28 +192,28 @@ export async function runFacilitatorHandoffStream(input: {
     .from(agents)
     .where(eq(agents.id, input.ceoAgentId))
     .then((rows) => rows[0] ?? null);
-  let instructionExcerpt: string | null = null;
-  if (ceoAgentRow) {
-    try {
-      const instructions = agentInstructionsService();
-      // Live chat intentionally consumes the conversational persona
-      // (SOUL.md), not the entry file (AGENTS.md, background-task
-      // operating instructions). If persona composition expands later
-      // (Company Supplement, Playbooks), this is the composition point.
-      const entry = await instructions.readFile(ceoAgentRow, "SOUL.md");
-      instructionExcerpt = truncateInstructionExcerpt(entry.content);
-    } catch (error) {
-      // Chat must not break if the persona file is missing, but this must
-      // not fail silently either: the acceptance bar for this change is
-      // "the facilitator's SOUL.md reached the prompt," not just "chat
-      // still works."
-      logger.warn(
-        { agentId: ceoAgentRow.id, companyId: ceoAgentRow.companyId, error },
-        "Unable to load facilitator SOUL.md; continuing without agent persona",
-      );
-      instructionExcerpt = null;
-    }
-  }
+  const instructionExcerpt = await composeFacilitatorPersona(ceoAgentRow);
+
+  // S2 user-model wiring, same shared derivation as the facilitator stream
+  // route: the audience is the room company's active human membership (room
+  // member rows cannot bound who reads a projectless room; see the shared
+  // helper). actOnBehalf is false on this path: a handoff turn replies in
+  // this room only (this function never runs processFacilitatorActOnBehalf,
+  // and the route disables act-on-behalf whenever replyToAgentMessageId is
+  // set), so the turn cannot post into other rooms. Subject identity is the
+  // acting board user who triggered the handoff (input.actor.userId).
+  const userModelRoomKind = await deriveFacilitatorRoomKind(input.db, {
+    companyId: room.companyId,
+    roomProjectId: room.projectId,
+    actorUserId: input.actor.userId,
+  });
+  const userModelMarkdown = await loadUserModelMarkdownForFacilitatorTurn(input.db, {
+    companyId: room.companyId,
+    roomId: input.roomId,
+    userId: input.actor.userId,
+    roomKind: userModelRoomKind,
+    actOnBehalf: false,
+  });
 
   const abortController = new AbortController();
   const unregisterStreamAbort = registerConferenceRoomStreamAbort(input.roomId, abortController);
@@ -250,6 +254,7 @@ export async function runFacilitatorHandoffStream(input: {
             ) || undefined,
           workingContextMarkdown: projectPromptBlocks.workingContextMarkdown,
           projectMemoryMarkdown: projectPromptBlocks.projectMemoryMarkdown,
+          userModelMarkdown,
         },
       ),
       messages: llmMessages,

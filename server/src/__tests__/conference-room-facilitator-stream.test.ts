@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
@@ -9,6 +9,27 @@ import {
   isAffirmativeUserReply,
   isSoftAckUserReply,
 } from "../services/conference-room-facilitator-stream.js";
+import { composeFacilitatorPersona } from "../services/conference-room-facilitator-persona.js";
+import {
+  ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS,
+  truncateInstructionExcerpt,
+} from "../services/conference-room-advisor-stream.js";
+import { logger } from "../middleware/logger.js";
+
+// composeFacilitatorPersona's own dependencies are faked (the instruction
+// bundle read and the logging sink); the composition under test stays real.
+const { readFileMock } = vi.hoisted(() => ({ readFileMock: vi.fn() }));
+vi.mock("../services/agent-instructions.js", () => ({
+  agentInstructionsService: () => ({ readFile: readFileMock }),
+}));
+vi.mock("../middleware/logger.js", () => ({
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  },
+}));
 
 describe("conference-room-facilitator-stream", () => {
   it("maps CEO agent messages to assistant turns", () => {
@@ -374,6 +395,36 @@ describe("conference-room-facilitator-stream", () => {
     ).toBeNull();
   });
 
+  it("injects the approved user model block into the system prompt", () => {
+    const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
+      userModelMarkdown: [
+        "## What is known about this user (approved)",
+        "",
+        "- Commits fastest against hard external deadlines. How to act: Propose a concrete date when planning work",
+      ].join("\n"),
+    });
+    expect(prompt).toContain("Approved user context (person-scoped");
+    expect(prompt).toContain("insights this user explicitly approved");
+    expect(prompt).toContain("What is known about this user (approved)");
+    expect(prompt).toContain("Commits fastest against hard external deadlines");
+  });
+
+  it("omits the user model block cleanly when absent or empty", () => {
+    const withoutOption = buildFacilitatorSystemPrompt("Proxy");
+    expect(withoutOption).not.toContain("Approved user context");
+    expect(withoutOption).not.toContain("What is known about this user");
+
+    const withEmpty = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
+      userModelMarkdown: "",
+    });
+    expect(withEmpty).not.toContain("Approved user context");
+
+    const withWhitespace = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
+      userModelMarkdown: "   \n  ",
+    });
+    expect(withWhitespace).not.toContain("Approved user context");
+  });
+
   it("instructs a short on-it reply after verbal recommendation accept", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       recommendationJustAccepted: true,
@@ -381,5 +432,81 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("it was accepted and filed this turn");
     expect(prompt).toContain("Do NOT summarize the task");
     expect(prompt).toContain("here's a task summary");
+  });
+});
+
+describe("composeFacilitatorPersona", () => {
+  const agent = {
+    id: "agent-1",
+    companyId: "company-1",
+    name: "Proxy",
+    adapterConfig: {},
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("passes a short SOUL.md through trimmed and untouched", async () => {
+    readFileMock.mockResolvedValue({ content: "  You are Proxy. Warm, direct.  \n" });
+    await expect(composeFacilitatorPersona(agent)).resolves.toBe(
+      "You are Proxy. Warm, direct.",
+    );
+    expect(readFileMock).toHaveBeenCalledWith(agent, "SOUL.md");
+  });
+
+  it("truncates oversized personas identically to the replaced inline blocks", async () => {
+    const content = "P".repeat(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS + 500);
+    readFileMock.mockResolvedValue({ content });
+    const persona = await composeFacilitatorPersona(agent);
+    // Pinned literally (not only via the helper) so a helper change cannot
+    // silently rewrite this contract.
+    expect(persona).toBe(
+      `${content.slice(0, ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS)}\n\n[truncated for advisor stream token budget]`,
+    );
+    expect(persona).toBe(truncateInstructionExcerpt(content));
+  });
+
+  it("returns null for a missing agent row without reading", async () => {
+    await expect(composeFacilitatorPersona(null)).resolves.toBeNull();
+    expect(readFileMock).not.toHaveBeenCalled();
+  });
+
+  it("warns and returns null persona when the persona file cannot be read", async () => {
+    readFileMock.mockRejectedValue(new Error("ENOENT"));
+    await expect(composeFacilitatorPersona(agent)).resolves.toBeNull();
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "agent-1", companyId: "company-1" }),
+      "Unable to load facilitator SOUL.md; continuing without agent persona",
+    );
+  });
+
+  it("emits userModelMarkdown OUTSIDE the persona excerpt truncation", async () => {
+    // Oversized persona: composed excerpt ends in the truncation marker. The
+    // user model block must still land intact in its own prompt region.
+    readFileMock.mockResolvedValue({
+      content: "persona ".repeat(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS),
+    });
+    const instructionExcerpt = await composeFacilitatorPersona(agent);
+    const truncationMarker = "[truncated for advisor stream token budget]";
+    expect(instructionExcerpt).toContain(truncationMarker);
+
+    const userModelMarkdown = [
+      "## What is known about this user (approved)",
+      "",
+      "- Commits fastest against hard external deadlines. How to act: Propose a concrete date when planning work",
+    ].join("\n");
+    const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
+      instructionExcerpt,
+      userModelMarkdown,
+    });
+
+    // The whole block survives verbatim: the persona budget never cuts it.
+    expect(prompt).toContain(userModelMarkdown);
+    // And it sits after the truncated persona region, in its own section.
+    expect(prompt.indexOf(userModelMarkdown)).toBeGreaterThan(
+      prompt.indexOf(truncationMarker),
+    );
+    expect(prompt).toContain("Approved user context (person-scoped");
   });
 });

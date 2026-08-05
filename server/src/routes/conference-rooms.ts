@@ -65,6 +65,11 @@ import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-
 import { tryAcquireConferenceRoomFloor } from "../services/conference-room-floor.js";
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
+import { composeFacilitatorPersona } from "../services/conference-room-facilitator-persona.js";
+import {
+  deriveFacilitatorRoomKind,
+  loadUserModelMarkdownForFacilitatorTurn,
+} from "../services/conference-room-user-model-context.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
 import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
@@ -784,7 +789,8 @@ export function conferenceRoomRoutes(
     }
 
     const history = await service.listMessages(roomId, actor, 40);
-    const ceoAgentId = (await service.getRoom(roomId, actor)).participants.find(
+    const roomDetail = await service.getRoom(roomId, actor);
+    const ceoAgentId = roomDetail.participants.find(
       (participant) => participant.role === "facilitator" && participant.agentId,
     )?.agentId;
     if (!ceoAgentId) {
@@ -1208,28 +1214,7 @@ export function conferenceRoomRoutes(
       }
     };
 
-    let instructionExcerpt: string | null = null;
-    if (ceoAgentRow) {
-      try {
-        const instructions = agentInstructionsService();
-        // Live chat intentionally consumes the conversational persona
-        // (SOUL.md), not the entry file (AGENTS.md, background-task
-        // operating instructions). If persona composition expands later
-        // (Company Supplement, Playbooks), this is the composition point.
-        const entry = await instructions.readFile(ceoAgentRow, "SOUL.md");
-        instructionExcerpt = truncateInstructionExcerpt(entry.content);
-      } catch (error) {
-        // Chat must not break if the persona file is missing, but this must
-        // not fail silently either: the acceptance bar for this change is
-        // "the facilitator's SOUL.md reached the prompt," not just "chat
-        // still works."
-        logger.warn(
-          { agentId: ceoAgentRow.id, companyId: ceoAgentRow.companyId, error },
-          "Unable to load facilitator SOUL.md; continuing without agent persona",
-        );
-        instructionExcerpt = null;
-      }
-    }
+    const instructionExcerpt = await composeFacilitatorPersona(ceoAgentRow);
 
     const actOnBehalfEnabled =
       room.projectId == null &&
@@ -1239,6 +1224,31 @@ export function conferenceRoomRoutes(
     const accessibleRooms = actOnBehalfEnabled
       ? await listAccessibleRoomsForActor(service, room.companyId, actor)
       : [];
+
+    // S2 user-model wiring. roomKind derives from the COMPANY audience, not
+    // room membership: owners/admins read projectless rooms with no member
+    // row (assertRoomAccess short-circuits before auto-join) and any eligible
+    // company member auto-joins on first access, so member rows cannot bound
+    // who reads this room. The shared helper classifies a projectless room
+    // private only when this company has exactly one active human member and
+    // it is this actor; project-bound rooms are multi_human outright.
+    // actOnBehalf: this turn can post into other rooms exactly when
+    // actOnBehalfEnabled is true (the same flag that just loaded the
+    // act-on-behalf room catalog above), so the compile boundary follows it.
+    // Subject identity is actor.userId: resolveBoardActorForRoom only ever
+    // returns board users, so the acting human is always attributable here.
+    const userModelRoomKind = await deriveFacilitatorRoomKind(db, {
+      companyId: room.companyId,
+      roomProjectId: room.projectId,
+      actorUserId: actor.userId,
+    });
+    const userModelMarkdown = await loadUserModelMarkdownForFacilitatorTurn(db, {
+      companyId: room.companyId,
+      roomId,
+      userId: actor.userId,
+      roomKind: userModelRoomKind,
+      actOnBehalf: actOnBehalfEnabled,
+    });
 
     const recentWorkReceiptsMarkdown = formatWorkReceiptsForPrompt(
       collectWorkReceiptsFromMessages(
@@ -1269,6 +1279,7 @@ export function conferenceRoomRoutes(
         recentWorkReceiptsMarkdown: recentWorkReceiptsMarkdown || undefined,
         workingContextMarkdown,
         projectMemoryMarkdown,
+        userModelMarkdown,
         recommendationJustAccepted,
         instructionExcerpt,
         actOnBehalfEnabled,
