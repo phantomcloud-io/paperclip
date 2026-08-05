@@ -29,8 +29,9 @@ Face ID Accept
 ```
 
 1. Confirm Nest already handled spend/hydrate on this continuation (do not re-mint or re-spend). Spend is automatic on grant-bearing `POST /v1/execute/run-task` admit — you never invoke a spend tool.
-2. Call MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` set to a **host-first** HTTPS URL (e.g. `https://drive.google.com/`).
-3. Report the tool's `title` (and origin if present). That is Gate C proof.
+2. **In this same grant-wake heartbeat**, call MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` set to a **host-first** HTTPS URL (e.g. `https://docs.google.com/...` or `https://drive.google.com/`). If the task needs authenticated doc body and grant caps include `observe`, also call `browser_navigate_read_content` now.
+3. Report the tool result(s). That is Gate C / Slice 3 proof.
+4. Do **not** finish/dispose first or wait for `finish_successful_run_handoff` — the grant is already spent on this Nest execution; later wakes get `NO_SPEND` / upstream 403. Do not claim missing skill or grant token on this wake.
 
 ## Forbidden
 

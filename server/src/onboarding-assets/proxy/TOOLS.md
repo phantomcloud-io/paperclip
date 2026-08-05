@@ -41,6 +41,7 @@ When a task needs an auth-walled site session, mint access with `POST /api/issue
 2. **`hydration_grant_run_task_spent` is a Nest LOG/event name** (written when admit spends the grant). It is **not** an MCP tool. Never invent or call it — capability boundaries correctly deny it.
 3. **Never** `POST /api/browser-sessions` with the grant. That route is **board-only** Connected Accounts upsert (`assertBoard`); agents get `403 Board access required`. It does not hydrate.
 4. **Never** put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (dispatcher session JWT ≠ Capability MCP inbound auth).
-5. The **only** tool to call is injected MCP `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS URL). Report the page title.
+5. **In this same heartbeat** call injected MCP `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS URL). If the task needs doc body and the grant includes `observe`, also call `browser_navigate_read_content`. Report the tool result(s).
+6. Do **not** end the heartbeat first, wait for handoff, or claim “no skill / no grant token.” The grant is single-use on **this** Nest execution; later wakes get `NO_SPEND` / upstream 403.
 
-Gate C title proof = that Nest-terminating tool result — not Access Browser chrome title, not Paperclip browser-sessions, not inventing Nest log names as tools.
+Gate C / Slice 3 proof = those Nest-terminating tool results — not Access Browser chrome title, not Paperclip browser-sessions, not inventing Nest log names as tools.

@@ -650,11 +650,18 @@ describe("renderPaperclipWakePrompt", () => {
     expect(prompt).toContain("Do NOT POST /api/browser-sessions");
     expect(prompt).toContain("PHANTOM_CAPABILITY_SESSION_JWT");
     expect(prompt).toContain("browser_navigate_read_title");
+    expect(prompt).toContain("MANDATORY in THIS heartbeat");
+    expect(prompt).toContain("browser_navigate_read_content");
+    expect(prompt).toContain("finish_successful_run_handoff");
+    expect(prompt).toContain("NO_SPEND");
     expect(prompt).toContain("Never invent google-web");
     expect(prompt).toContain("hydration_grant_run_task_spent");
     expect(prompt).toContain("NOT an MCP tool");
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain(
       "hydration_grant_run_task_spent` — that is NOT an MCP/agent tool",
+    );
+    expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain(
+      "same grant wake heartbeat",
     );
   });
 
