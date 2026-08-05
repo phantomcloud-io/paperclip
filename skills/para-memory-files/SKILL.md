@@ -73,7 +73,12 @@ Raw timeline of events -- the "when" layer.
 How the user operates -- patterns, preferences, lessons learned.
 
 - Not facts about the world; facts about the user.
-- Update whenever you learn new operating patterns.
+- Do not create, add to, or edit `MEMORY.md`. Record person-pattern candidates
+  (how the user operates, preferences-as-patterns, lessons about the user) in
+  daily notes as observations instead.
+- Existing `MEMORY.md` content may still be read for context.
+- Never modify memory-policy instructions, this skill's files, or their delivery
+  configuration as a learned lesson or memory update.
 
 ## Write It Down -- No Mental Notes
 
@@ -81,7 +86,8 @@ Memory does not survive session restarts. Files do.
 
 - Want to remember something -> WRITE IT TO A FILE.
 - "Remember this" -> update `$AGENT_HOME/memory/YYYY-MM-DD.md` or the relevant entity file.
-- Learn a lesson -> update AGENTS.md, TOOLS.md, or the relevant skill file.
+- Learn a tooling or process lesson -> update AGENTS.md, TOOLS.md, or the relevant skill file.
+- Learn something about how the user operates -> keep it in daily notes as an observation; it does not go in AGENTS.md, TOOLS.md, or a skill file.
 - Make a mistake -> document it so future-you does not repeat it.
 - On-disk text files are always better than holding it in temporary context.
 

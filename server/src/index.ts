@@ -46,6 +46,7 @@ import {
   instanceSettingsService,
   reconcileCloudUpstreamRunsOnStartup,
   reconcileCodexLocalManagedHomesOnStartup,
+  reconcileParaMemorySkillContainmentOnStartup,
   reconcilePersistedRuntimeServicesOnStartup,
   resolveHeartbeatSchedulingSuppression,
   routineService,
@@ -805,6 +806,51 @@ export async function startServer(): Promise<StartedServer> {
     })
     .catch((err) => {
       logger.error({ err }, "startup reconciliation of codex_local managed homes failed");
+    });
+
+  // S0.5 containment (Proxy User Model): carry the Layer-3 person-pattern gate
+  // in the para-memory-files skill onto existing installs, whose companySkills
+  // rows froze the old autonomous MEMORY.md mandate at install time. Bundled
+  // rows share one shipped skills directory rather than owning a per-company
+  // copy, so the file half rewrites that shared SKILL.md (on a dev checkout,
+  // the repo source tree itself); the DB markdown snapshot is gated per row.
+  // Drift-aware (customized copies are skipped with a warning) and idempotent.
+  void reconcileParaMemorySkillContainmentOnStartup(db)
+    .then((result) => {
+      if (result.fileUpdated > 0 || result.markdownUpdated > 0) {
+        logger.info(
+          {
+            scanned: result.scanned,
+            fileUpdated: result.fileUpdated,
+            markdownUpdated: result.markdownUpdated,
+          },
+          "reconciled para-memory-files copies (gated Layer-3 person-pattern mandate)",
+        );
+      }
+      // Warn only on real problems: customized copies we refuse to clobber,
+      // local copies whose SKILL.md is unreadable, and write failures. Rows
+      // with no local copy (github/url-sourced) are normal and stay quiet, so
+      // this does not become a permanent per-boot warning.
+      if (
+        result.fileDrifted > 0 ||
+        result.markdownDrifted > 0 ||
+        result.fileMissing > 0 ||
+        result.failed > 0
+      ) {
+        logger.warn(
+          {
+            scanned: result.scanned,
+            fileDrifted: result.fileDrifted,
+            markdownDrifted: result.markdownDrifted,
+            fileMissing: result.fileMissing,
+            failed: result.failed,
+          },
+          "para-memory-files copies skipped by the Layer-3 gate (customized, unreadable, or failed to write); review manually",
+        );
+      }
+    })
+    .catch((err) => {
+      logger.error({ err }, "startup reconciliation of para-memory-files skill copies failed");
     });
 
   // Force the instance onto the Kubernetes sandbox provider when configured via
