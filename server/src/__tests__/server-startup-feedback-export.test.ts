@@ -20,6 +20,8 @@ const {
   heartbeatServiceFactoryMock,
   heartbeatServiceMock,
   loadConfigMock,
+  loggerWarnMock,
+  paraMemoryContainmentMock,
   resolveHeartbeatSchedulingSuppressionMock,
   routineServiceFactoryMock,
   routineServiceMock,
@@ -80,6 +82,8 @@ const {
     close: vi.fn(),
   };
   const loadConfigMock = vi.fn();
+  const loggerWarnMock = vi.fn();
+  const paraMemoryContainmentMock = vi.fn(async () => buildParaMemorySummary());
 
   return {
     createAppMock,
@@ -95,11 +99,36 @@ const {
     heartbeatServiceFactoryMock,
     heartbeatServiceMock,
     loadConfigMock,
+    loggerWarnMock,
+    paraMemoryContainmentMock,
     resolveHeartbeatSchedulingSuppressionMock,
     routineServiceFactoryMock,
     routineServiceMock,
   };
 });
+
+/**
+ * A para-memory containment summary with every counter zeroed. Declared as a
+ * function so the hoisted mock factory can call it.
+ */
+function buildParaMemorySummary(overrides: Record<string, unknown> = {}) {
+  return {
+    scanned: 0,
+    fileUpdated: 0,
+    fileAlreadyGated: 0,
+    fileDrifted: 0,
+    fileNotApplicable: 0,
+    fileUnresolvable: 0,
+    fileMissing: 0,
+    markdownUpdated: 0,
+    markdownAlreadyGated: 0,
+    markdownDrifted: 0,
+    markdownNotApplicable: 0,
+    failed: 0,
+    updatedSkillIds: [] as string[],
+    ...overrides,
+  };
+}
 
 function buildTestConfig(overrides: Record<string, unknown> = {}) {
   return {
@@ -179,7 +208,7 @@ vi.mock("../middleware/logger.js", () => ({
       return this;
     }),
     info: vi.fn(),
-    warn: vi.fn(),
+    warn: loggerWarnMock,
     error: vi.fn(),
   },
 }));
@@ -225,6 +254,7 @@ vi.mock("../services/index.js", () => ({
     failed: 0,
     seededAgentIds: [],
   })),
+  reconcileParaMemorySkillContainmentOnStartup: paraMemoryContainmentMock,
   reconcilePersistedRuntimeServicesOnStartup: vi.fn(async () => ({ reconciled: 0 })),
   resolveHeartbeatSchedulingSuppression: resolveHeartbeatSchedulingSuppressionMock,
   routineService: routineServiceFactoryMock,
@@ -366,6 +396,85 @@ describe("startServer feedback export wiring", () => {
       "authenticated public deployments require DATABASE_URL to be a postgres/postgresql connection string",
     );
     expect(createDbMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("startServer para-memory containment boot logging", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    loadConfigMock.mockReturnValue(buildTestConfig());
+    resolveHeartbeatSchedulingSuppressionMock.mockReturnValue({
+      suppressed: false,
+      reason: null,
+    });
+    createBetterAuthInstanceMock.mockReturnValue({});
+    deriveAuthTrustedOriginsMock.mockReturnValue([]);
+    process.env.BETTER_AUTH_SECRET = "test-secret";
+  });
+
+  /** The reconcile is fire-and-forget, so let its .then callback run. */
+  async function flushStartupReconciles() {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  function paraMemoryWarnCalls() {
+    return loggerWarnMock.mock.calls.filter(
+      (args) => typeof args[1] === "string" && args[1].includes("para-memory-files"),
+    );
+  }
+
+  it("does not warn when nothing drifted, went missing, or failed", async () => {
+    // Rows with no local copy, nothing to gate, or an already-gated copy are
+    // the steady state after the first successful pass. Warning on these would
+    // make the reconcile a permanent per-boot warning.
+    paraMemoryContainmentMock.mockResolvedValueOnce(buildParaMemorySummary({
+      scanned: 4,
+      fileUnresolvable: 1,
+      fileNotApplicable: 1,
+      fileAlreadyGated: 2,
+      markdownNotApplicable: 1,
+      markdownAlreadyGated: 3,
+    }));
+
+    await startServer();
+    await flushStartupReconciles();
+
+    expect(paraMemoryContainmentMock).toHaveBeenCalledTimes(1);
+    expect(paraMemoryWarnCalls()).toHaveLength(0);
+  });
+
+  it("warns when a copy drifted", async () => {
+    paraMemoryContainmentMock.mockResolvedValueOnce(buildParaMemorySummary({
+      scanned: 2,
+      fileDrifted: 1,
+      markdownDrifted: 1,
+      fileAlreadyGated: 1,
+      markdownAlreadyGated: 1,
+    }));
+
+    await startServer();
+    await flushStartupReconciles();
+
+    const warned = paraMemoryWarnCalls();
+    expect(warned).toHaveLength(1);
+    expect(warned[0]?.[0]).toMatchObject({ fileDrifted: 1, markdownDrifted: 1 });
+  });
+
+  it("warns when a local copy was unreadable or a write failed", async () => {
+    paraMemoryContainmentMock.mockResolvedValueOnce(buildParaMemorySummary({
+      scanned: 2,
+      fileMissing: 1,
+      failed: 1,
+    }));
+
+    await startServer();
+    await flushStartupReconciles();
+
+    const warned = paraMemoryWarnCalls();
+    expect(warned).toHaveLength(1);
+    expect(warned[0]?.[0]).toMatchObject({ fileMissing: 1, failed: 1 });
   });
 });
 

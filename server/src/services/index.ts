@@ -183,5 +183,9 @@ export {
   reconcileCodexLocalManagedHomesOnStartup,
   type CodexAuthReconciliationSummary,
 } from "./codex-auth-reconciliation.js";
+export {
+  reconcileParaMemorySkillContainmentOnStartup,
+  type ParaMemorySkillContainmentSummary,
+} from "./para-memory-skill-containment.js";
 export { reconcilePersistedRuntimeServicesOnStartup, restartDesiredRuntimeServicesOnStartup } from "./workspace-runtime.js";
 export { createStorageServiceFromConfig, getStorageService } from "../storage/index.js";
