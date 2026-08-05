@@ -83,13 +83,35 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("False completion destroys trust");
     expect(prompt).toContain("Delegate before you escalate");
     expect(prompt).toContain("Ask permission ONLY for");
+    expect(prompt).toContain("Mid-meeting conduct");
+    expect(prompt).toContain("exactly ONE forward question");
+    expect(prompt).toContain("Q→A→silence");
+    expect(prompt).toContain("Fail closed when signals are thin");
+    expect(prompt).toContain("Founder override wins");
+    expect(prompt).toContain("Founder intent → Company state");
+    expect(prompt).toContain("Optimize for progress, not demonstrating intelligence");
     expect(prompt).toContain("Organizational structure");
     expect(prompt).toContain("organization_change");
     expect(prompt).toContain("Minimum useful structure");
     expect(prompt).toContain("Would you like me to create/rename/archive a project?");
     expect(prompt).toContain("rename_project");
     expect(prompt).toContain("archive_project");
+    expect(prompt).toContain("Capability refuse");
+    expect(prompt).toContain("never turn the founder into ops");
+    expect(prompt).toContain("Never give terminal, shell, bash, PowerShell, curl, npm, or CLI tutorials");
+    expect(prompt).toContain("Access Browser (login/session only — not a curl substitute)");
     expect(prompt).not.toContain("Paperclip");
+  });
+
+  it("mid-meeting follow-up rules stay fail-closed and single-ask", () => {
+    const prompt = buildFacilitatorSystemPrompt("Proxy");
+    expect(prompt).toContain("At most one clarifying or forward ask per turn");
+    expect(prompt).toContain("Soft acks and \"on it\" lines after Accept are not substantive answers");
+    expect(prompt).toContain("do not re-raise the same beat");
+    expect(prompt).toContain("never invent");
+    // Week 2 redirect engine stays out of this always-on block
+    expect(prompt).not.toContain("once per topic / session");
+    expect(prompt).not.toContain("priority-mismatch redirect");
   });
 
   it("keeps operating principles when a SOUL excerpt is present", () => {
@@ -245,12 +267,21 @@ describe("conference-room-facilitator-stream", () => {
     });
   });
 
-  it("forbids curl instructions in the system prompt", () => {
+  it("forbids founder terminal/curl tutorials and offers owned refuse paths (Pass C)", () => {
     const prompt = buildFacilitatorSystemPrompt("Conference Room", undefined, undefined, {
       completedIssueContext: "Identifier: PHA-1105\nTitle: Investigate orphaned instance",
     });
     expect(prompt).toContain("Never tell humans to run curl");
+    expect(prompt).toContain("shell/terminal commands");
+    expect(prompt).toContain("bash, PowerShell");
+    expect(prompt).toContain("npm/CLI");
+    expect(prompt).toContain("refuse calmly");
+    expect(prompt).toContain("no terminal tutorials");
+    expect(prompt).toContain("investigate / Access Browser / recommend Accept");
+    expect(prompt).toContain("When asked to run curl, shell, terminal");
+    expect(prompt).toContain("Do not suggest curl, terminal/CLI steps");
     expect(prompt).toContain("The human affirmed your offer");
+    expect(prompt).not.toContain("Paperclip");
   });
 
   it("detects verbal yes against a pending recommendation", () => {

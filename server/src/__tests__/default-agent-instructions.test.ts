@@ -29,6 +29,12 @@ describe("loadDefaultAgentInstructionsBundle", () => {
     expect(bundle["SOUL.md"]).toContain("Report outcomes by default");
     expect(bundle["SOUL.md"]).toContain("Approval ends discussion about execution");
     expect(bundle["SOUL.md"]).toContain("Let me track it down");
+    expect(bundle["SOUL.md"]).toContain("### Mid-meeting conduct");
+    expect(bundle["SOUL.md"]).toContain("exactly **one** forward question");
+    expect(bundle["SOUL.md"]).toContain("Optimize for **progress**");
+    expect(bundle["SOUL.md"]).toContain("### Capability refuse");
+    expect(bundle["SOUL.md"]).toContain("Never give terminal, bash, PowerShell, curl, npm, or CLI tutorials");
+    expect(bundle["SOUL.md"]).toContain("Access Browser (login/session only — not a curl substitute)");
     expect(bundle["AGENTS.md"]).toContain("what did we decide?");
     expect(bundle["AGENTS.md"]).toContain("Investigation (discover)");
     expect(bundle["AGENTS.md"]).toContain("Founder escalation");
