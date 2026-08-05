@@ -1072,6 +1072,13 @@
       "when": 1785200000000,
       "tag": "0154_projects_memory",
       "breakpoints": true
+    },
+    {
+      "idx": 155,
+      "version": "7",
+      "when": 1785888000000,
+      "tag": "0155_user_model_items",
+      "breakpoints": true
     }
   ]
 }
