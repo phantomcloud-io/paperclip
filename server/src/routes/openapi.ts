@@ -3116,6 +3116,65 @@ registry.registerPath({
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
 });
 
+// ─── User Model (subject-only approval surface) ───────────────────────────────
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/user-model/proposals",
+  tags: ["user-model"],
+  summary: "List the caller's pending user-model insight proposals",
+  request: { params: z.object({ companyId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/user-model/insights",
+  tags: ["user-model"],
+  summary: "List the caller's active user-model insights",
+  request: { params: z.object({ companyId: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/user-model/insights/{id}/keep",
+  tags: ["user-model"],
+  summary: "Approve (activate) a proposed insight about the caller",
+  request: { params: z.object({ companyId: z.string().uuid(), id: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/user-model/insights/{id}/edit",
+  tags: ["user-model"],
+  summary: "Edit a proposed insight's statement and activate the revision",
+  request: {
+    params: z.object({ companyId: z.string().uuid(), id: z.string().uuid() }),
+    body: jsonBody(z.object({ statement: z.string().trim().min(1) })),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/user-model/insights/{id}/dismiss",
+  tags: ["user-model"],
+  summary: "Reject a proposed insight about the caller",
+  request: { params: z.object({ companyId: z.string().uuid(), id: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
+  method: "delete",
+  path: "/api/companies/{companyId}/user-model/insights/{id}",
+  tags: ["user-model"],
+  summary: "Remove an insight about the caller, including its superseded lineage",
+  request: { params: z.object({ companyId: z.string().uuid(), id: z.string().uuid() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
 // ─── Access / invites / members ───────────────────────────────────────────────
 
 registry.registerPath({
