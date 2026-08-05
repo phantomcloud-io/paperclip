@@ -1,10 +1,18 @@
 /**
  * Conversation Leadership — session-open brief.
  * Pure builder (+ thin signal loaders) for store-backed CoS openings.
+ *
+ * Soul: translate work → meaning → founder. Never lead with internal IDs.
  */
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { authUsers, issueThreadInteractions, ownedWorkJobs, projects } from "@paperclipai/db";
+import {
+  authUsers,
+  issueThreadInteractions,
+  issues,
+  ownedWorkJobs,
+  projects,
+} from "@paperclipai/db";
 import {
   isWorkingContextFresh,
   readWorkingContext,
@@ -12,11 +20,24 @@ import {
 
 export type SessionOpenChannel = "voice" | "text";
 
+/** Conduct modes — first intro, meaning brief, or short remic after unanswered greet. */
+export type GreetingKind = "first_use" | "session_open" | "soft_reopen";
+
 export type SessionOpenBriefSignals = {
   founderDisplayName?: string | null;
   workingContextProjectName?: string | null;
   /** Speakable investigation titles/queries already in flight — never fabricated. */
   openInvestigationTitles?: readonly string[];
+  /**
+   * Recently finished investigations (store-backed) for honest “while you were away.”
+   * Never fabricated.
+   */
+  recentlyCompletedInvestigationTitles?: readonly string[];
+  /**
+   * Speakable open task titles from the company board (not plugin/routine noise).
+   * Never fabricated.
+   */
+  openTaskTitles?: readonly string[];
   /**
    * Real pending-approval count when known.
    * `null` / `undefined` = unknown (omit from copy); never invent a number.
@@ -29,15 +50,60 @@ export type SessionOpenBriefSignals = {
 export type SessionOpenBrief = {
   body: string;
   voiceDisposition: "listen";
+  greetingKind: GreetingKind;
+  /** Greetings are conduct, not transcript — clients hide these bubbles. */
+  hideInTranscript: true;
   usedSignals: {
     hasName: boolean;
     hasWorkingContext: boolean;
     openInvestigationCount: number;
+    recentlyCompletedInvestigationCount: number;
+    openTaskCount: number;
     pendingApprovalsCount: number | null;
   };
 };
 
+/**
+ * Pick greeting mode from client first-use flag + whether the latest room
+ * line is still an unanswered session greeting.
+ */
+export function resolveGreetingKind(input: {
+  firstUseIntroDelivered: boolean;
+  unansweredGreeting: boolean;
+}): GreetingKind {
+  if (!input.firstUseIntroDelivered) return "first_use";
+  if (input.unansweredGreeting) return "soft_reopen";
+  return "session_open";
+}
+
+export function isSessionOpenGreetingMessage(
+  message:
+    | {
+        metadata?: Record<string, unknown> | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  const meta = message?.metadata;
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
+  return meta.sessionOpen === true;
+}
+
+
 const FORBIDDEN_USER_FACING = /\b(paperclip|board|issue)\b/i;
+
+/** Ticket / PR / hash IDs — never lead with these in spoken openings. */
+const INTERNAL_ID_TOKEN =
+  /\b(?:[A-Z]{2,12}-\d+|PR\s*#?\d+|#\d+)\b/gi;
+
+const LEAD_ID_CLAUSE =
+  /^(?:unblock|fix|close|reopen|ship|complete|resolve)\s+[A-Z]{2,12}-\d+\s*[:\-—–]\s*/i;
+
+const LOOK_INTO_PREFIX =
+  /^(?:please\s+)?(?:look(?:ing)?\s+into|investigate|find\s+out(?:\s+about)?)\s+/i;
+
+const OWNERSHIP_TAIL =
+  /\b(?:get\s+back\s+to\s+me|(?:don[''\u2019]?t|do\s+not)\s+create)\b[\s\S]*$/i;
 
 /** First word of a display name when it looks human (not an email). */
 export function founderFirstName(displayName: string | null | undefined): string | null {
@@ -55,25 +121,68 @@ function timeOfDayGreeting(now: Date): "Morning" | "Afternoon" | "Evening" {
   return "Evening";
 }
 
-function sanitizeSpeakable(text: string): string {
+function sanitizeSpeakable(text: string, maxLen = 90): string {
   return text
     .replace(/\s+/g, " ")
     .replace(/[?!.]+$/g, "")
     .trim()
-    .slice(0, 80);
+    .slice(0, maxLen);
 }
 
-/** Prefer a short spoken label for an investigation query/title (no leading article). */
-export function formatOpenInvestigationLabel(title: string): string | null {
-  let cleaned = sanitizeSpeakable(title).replace(/^(the|an|a)\s+/i, "");
+/**
+ * Strip machinery and lead with meaning.
+ * Returns a short human concept phrase, or null if nothing safe remains.
+ */
+export function formatHumanWorkLabel(raw: string): string | null {
+  let cleaned = sanitizeSpeakable(raw, 100);
+  cleaned = cleaned.replace(LEAD_ID_CLAUSE, "");
+  cleaned = cleaned.replace(INTERNAL_ID_TOKEN, " ");
+  cleaned = cleaned.replace(LOOK_INTO_PREFIX, "");
+  cleaned = cleaned.replace(OWNERSHIP_TAIL, "");
+  cleaned = cleaned
+    .replace(/\s+/g, " ")
+    .replace(/^[:\-—–,]+\s*|\s*[:\-—–,]+$/g, "")
+    .replace(/[.\s]+$/g, "")
+    .trim();
+  cleaned = cleaned.replace(/^(the|an|a)\s+/i, "").trim();
   if (!cleaned || FORBIDDEN_USER_FACING.test(cleaned)) return null;
+  // Reject if still identifier-led or identifier-only (non-global checks — avoid lastIndex bugs)
+  if (/^[A-Z]{2,12}-\d+\b/.test(cleaned)) return null;
+  if (/\b(?:[A-Z]{2,12}-\d+|PR\s*#?\d+|#\d+)\b/i.test(cleaned)) return null;
+  if (cleaned.length < 3) return null;
+  return cleaned;
+}
+
+/** Prefer a short spoken noun phrase for an in-flight investigation. */
+export function formatOpenInvestigationLabel(title: string): string | null {
+  const cleaned = formatHumanWorkLabel(title);
+  if (!cleaned) return null;
   if (/\binvestigation\b/i.test(cleaned)) return cleaned;
   return `${cleaned} investigation`;
+}
+
+/** Speakable open-task meaning — never IDs or system jargon. */
+export function formatOpenTaskLabel(title: string): string | null {
+  return formatHumanWorkLabel(title);
+}
+
+function asTheWork(label: string): string {
+  if (/^(the|an|a)\s+/i.test(label)) return label;
+  if (/\b(work|plan|discussion|review|investigation)\b/i.test(label)) {
+    return `the ${label}`;
+  }
+  return `the ${label} work`;
 }
 
 function hasSituationalSignal(signals: SessionOpenBriefSignals): boolean {
   const investigations = (signals.openInvestigationTitles ?? []).filter((t) => t.trim().length > 0);
   if (investigations.length > 0) return true;
+  const completed = (signals.recentlyCompletedInvestigationTitles ?? []).filter(
+    (t) => t.trim().length > 0,
+  );
+  if (completed.length > 0) return true;
+  const tasks = (signals.openTaskTitles ?? []).filter((t) => t.trim().length > 0);
+  if (tasks.length > 0) return true;
   if (
     typeof signals.pendingApprovalsCount === "number" &&
     Number.isFinite(signals.pendingApprovalsCount) &&
@@ -93,8 +202,13 @@ function approvalsClause(count: number): string {
 /**
  * Build a short CoS opening paragraph from real signals only.
  * Fail closed to a calm generic ask when situational context is thin.
+ * Lead with meaning — never ticket IDs.
  */
-export function buildSessionOpenBrief(signals: SessionOpenBriefSignals = {}): SessionOpenBrief {
+export function buildSessionOpenBrief(
+  signals: SessionOpenBriefSignals = {},
+  options?: { greetingKind?: GreetingKind },
+): SessionOpenBrief {
+  const kind = options?.greetingKind ?? "session_open";
   const now = signals.now ?? new Date();
   const name = founderFirstName(signals.founderDisplayName);
   const greetingWord = timeOfDayGreeting(now);
@@ -102,6 +216,12 @@ export function buildSessionOpenBrief(signals: SessionOpenBriefSignals = {}): Se
 
   const openTitles = (signals.openInvestigationTitles ?? [])
     .map((t) => formatOpenInvestigationLabel(t))
+    .filter((t): t is string => Boolean(t));
+  const completedTitles = (signals.recentlyCompletedInvestigationTitles ?? [])
+    .map((t) => formatOpenInvestigationLabel(t))
+    .filter((t): t is string => Boolean(t));
+  const openTasks = (signals.openTaskTitles ?? [])
+    .map((t) => formatOpenTaskLabel(t))
     .filter((t): t is string => Boolean(t));
   const approvals =
     typeof signals.pendingApprovalsCount === "number" &&
@@ -115,24 +235,71 @@ export function buildSessionOpenBrief(signals: SessionOpenBriefSignals = {}): Se
     hasName: Boolean(name),
     hasWorkingContext: Boolean(projectName),
     openInvestigationCount: openTitles.length,
+    recentlyCompletedInvestigationCount: completedTitles.length,
+    openTaskCount: openTasks.length,
     pendingApprovalsCount: approvals,
   };
+
+  if (kind === "first_use") {
+    const intro = name
+      ? `Hey ${name} — I'm Proxy. My job is to help you build and run your company. Let's start with what you're trying to accomplish.`
+      : `Hey — I'm Proxy. My job is to help you build and run your company. Let's start with what you're trying to accomplish.`;
+    return {
+      body: intro,
+      voiceDisposition: "listen",
+      greetingKind: "first_use",
+      hideInTranscript: true,
+      usedSignals,
+    };
+  }
+
+  if (kind === "soft_reopen") {
+    let body: string;
+    if (openTasks.length > 0) {
+      body = `Still here. Want to keep going on ${asTheWork(openTasks[0])}?`;
+    } else if (openTitles.length > 0) {
+      body = `Still here. Want to pick up the ${openTitles[0]}?`;
+    } else {
+      body = name
+        ? `Still here, ${name}. Want to keep going?`
+        : `Still here. Want to keep going?`;
+    }
+    return {
+      body,
+      voiceDisposition: "listen",
+      greetingKind: "soft_reopen",
+      hideInTranscript: true,
+      usedSignals,
+    };
+  }
 
   if (!hasSituationalSignal(signals)) {
     return {
       body: `${greeting} What are we working on today?`,
       voiceDisposition: "listen",
+      greetingKind: "session_open",
+      hideInTranscript: true,
       usedSignals,
     };
   }
 
   const parts: string[] = [greeting];
 
+  if (completedTitles.length > 0 && openTitles.length === 0) {
+    parts.push(`While you were away, I finished looking into the ${completedTitles[0]}.`);
+  }
+
   if (openTitles.length === 1) {
-    parts.push(`We're still waiting on the ${openTitles[0]}.`);
+    parts.push(`I'm still looking into the ${openTitles[0]}.`);
   } else if (openTitles.length > 1) {
     parts.push(
-      `We're still waiting on ${openTitles.length} investigations, including the ${openTitles[0]}.`,
+      `I'm still looking into a few things, including the ${openTitles[0]}.`,
+    );
+  } else if (openTasks.length === 1) {
+    parts.push(`The biggest thing still open is ${asTheWork(openTasks[0])}.`);
+  } else if (openTasks.length > 1) {
+    parts.push(
+      `A few things are still open — starting with ${asTheWork(openTasks[0])}.`,
     );
   }
 
@@ -140,14 +307,23 @@ export function buildSessionOpenBrief(signals: SessionOpenBriefSignals = {}): Se
     parts.push(`${approvalsClause(approvals)}.`);
   }
 
-  if (projectName && openTitles.length === 0) {
-    parts.push(`We're focused on ${projectName}.`);
+  if (
+    projectName &&
+    openTitles.length === 0 &&
+    openTasks.length === 0 &&
+    completedTitles.length === 0
+  ) {
+    parts.push(`We've been focused on ${projectName}.`);
   }
 
   if (openTitles.length > 0) {
     parts.push("What would you like to tackle while that's running?");
+  } else if (openTasks.length > 0) {
+    parts.push("Is that still today's priority?");
   } else if (approvals != null && approvals > 0) {
     parts.push("What's most important today?");
+  } else if (completedTitles.length > 0) {
+    parts.push("Where would you like to go next?");
   } else {
     parts.push("What are we working on today?");
   }
@@ -156,6 +332,8 @@ export function buildSessionOpenBrief(signals: SessionOpenBriefSignals = {}): Se
   return {
     body,
     voiceDisposition: "listen",
+    greetingKind: "session_open",
+    hideInTranscript: true,
     usedSignals,
   };
 }
@@ -176,19 +354,29 @@ export async function loadSessionOpenSignals(
 ): Promise<LoadedSessionOpenSignals> {
   const founderDisplayName = await loadFounderDisplayName(db, input.userId);
   const working = await loadFreshWorkingContextProject(db, input.roomMetadata);
-  const openInvestigationTitles = await loadOpenInvestigationTitles(db, {
-    companyId: input.companyId,
-    roomId: input.roomId,
-  });
-  const pendingApprovalsCount = await loadPendingApprovalsCount(db, {
-    companyId: input.companyId,
-  });
+  const [openInvestigationTitles, recentlyCompletedInvestigationTitles, openTaskTitles, pendingApprovalsCount] =
+    await Promise.all([
+      loadOpenInvestigationTitles(db, {
+        companyId: input.companyId,
+        roomId: input.roomId,
+      }),
+      loadRecentlyCompletedInvestigationTitles(db, {
+        companyId: input.companyId,
+        roomId: input.roomId,
+      }),
+      loadOpenTaskTitles(db, { companyId: input.companyId }),
+      loadPendingApprovalsCount(db, {
+        companyId: input.companyId,
+      }),
+    ]);
 
   return {
     founderDisplayName,
     workingContextProjectName: working?.name ?? null,
     workingContextProjectId: working?.id ?? null,
     openInvestigationTitles,
+    recentlyCompletedInvestigationTitles,
+    openTaskTitles,
     pendingApprovalsCount,
   };
 }
@@ -253,6 +441,95 @@ async function loadOpenInvestigationTitles(
   }
 }
 
+/** Succeeded investigations in this room within ~36h — honest return signal. */
+async function loadRecentlyCompletedInvestigationTitles(
+  db: Db,
+  input: { companyId: string; roomId: string },
+): Promise<string[]> {
+  try {
+    const since = new Date(Date.now() - 36 * 60 * 60 * 1000);
+    const rows = await db
+      .select({ query: ownedWorkJobs.query })
+      .from(ownedWorkJobs)
+      .where(
+        and(
+          eq(ownedWorkJobs.companyId, input.companyId),
+          eq(ownedWorkJobs.roomId, input.roomId),
+          eq(ownedWorkJobs.status, "succeeded"),
+          gte(ownedWorkJobs.updatedAt, since),
+        ),
+      )
+      .orderBy(desc(ownedWorkJobs.updatedAt))
+      .limit(3);
+    return rows.map((r) => r.query.trim()).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Real open company work for session-open (not plugin/routine churn).
+ * Prefer in-flight + founder-blocked; include assigned todo.
+ */
+async function loadOpenTaskTitles(
+  db: Db,
+  input: { companyId: string },
+): Promise<string[]> {
+  try {
+    const rows = await db
+      .select({
+        title: issues.title,
+        status: issues.status,
+        blockedReasonType: issues.blockedReasonType,
+        updatedAt: issues.updatedAt,
+      })
+      .from(issues)
+      .where(
+        and(
+          eq(issues.companyId, input.companyId),
+          inArray(issues.status, ["todo", "in_progress", "in_review", "blocked"]),
+          sql`coalesce(${issues.originKind}, 'manual') not like 'plugin:%'`,
+          sql`coalesce(${issues.originKind}, 'manual') <> 'routine_execution'`,
+          or(
+            inArray(issues.status, ["in_progress", "in_review"]),
+            eq(issues.blockedReasonType, "founder_input"),
+            and(
+              eq(issues.status, "todo"),
+              or(isNotNull(issues.assigneeAgentId), isNotNull(issues.assigneeUserId)),
+            ),
+          ),
+        ),
+      )
+      .orderBy(
+        sql`case ${issues.status}
+          when 'in_progress' then 0
+          when 'in_review' then 1
+          when 'blocked' then 2
+          else 3
+        end`,
+        desc(issues.updatedAt),
+      )
+      .limit(20);
+
+    const seen = new Set<string>();
+    const titles: string[] = [];
+    for (const row of rows) {
+      const title = row.title?.trim();
+      if (!title) continue;
+      // Skip titles that cannot be humanized — don't fall back to IDs
+      if (!formatHumanWorkLabel(title)) continue;
+      const key = title.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      titles.push(title);
+      if (titles.length >= 5) break;
+    }
+    return titles;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Cheap pending-approval count for the company (optionally assignee-scoped).
  * Returns null when the query fails so copy never invents a count.
@@ -281,11 +558,29 @@ async function loadPendingApprovalsCount(
   }
 }
 
-export function sessionOpenMessageMetadata(channel: SessionOpenChannel): Record<string, unknown> {
+export function sessionOpenMessageMetadata(
+  channel: SessionOpenChannel,
+  greetingKind: GreetingKind = "session_open",
+): Record<string, unknown> {
   return {
     channel,
     voiceDisposition: "listen" as const,
     sessionOpen: true,
     sessionOpenChannel: channel,
+    greetingKind,
+    hideInTranscript: true,
   };
 }
+
+/** @deprecated prefer isSessionOpenGreetingMessage — kept for call-site compatibility */
+export function isReusableSessionOpenMessage(
+  message:
+    | {
+        metadata?: Record<string, unknown> | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  return isSessionOpenGreetingMessage(message);
+}
+

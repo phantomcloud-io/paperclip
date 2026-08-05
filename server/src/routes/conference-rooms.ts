@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
-import { eq, inArray, and } from "drizzle-orm";
+import { eq, inArray, and, desc } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   authUsers,
@@ -71,7 +71,9 @@ import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
   buildSessionOpenBrief,
+  isSessionOpenGreetingMessage,
   loadSessionOpenSignals,
+  resolveGreetingKind,
   sessionOpenMessageMetadata,
 } from "../services/conference-room-session-open.js";
 import {
@@ -383,6 +385,7 @@ export function conferenceRoomRoutes(
   /**
    * Conversation Leadership — session / mic open.
    * Writes a store-backed CoS brief (one truth for TTS) and returns the message.
+   * Modes: first_use | session_open | soft_reopen (all hideInTranscript).
    */
   router.post(
     "/companies/:companyId/conference-rooms/:roomId/session-open",
@@ -396,18 +399,28 @@ export function conferenceRoomRoutes(
         throw notFound("Conference room not found");
       }
       const actor = await resolveBoardActorForRoom(req, room, db);
+      const [latest] = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, room.id))
+        .orderBy(desc(roomMessages.createdAt))
+        .limit(1);
+      const greetingKind = resolveGreetingKind({
+        firstUseIntroDelivered: body.firstUseIntroDelivered === true,
+        unansweredGreeting: isSessionOpenGreetingMessage(latest),
+      });
       const signals = await loadSessionOpenSignals(db, {
         companyId: room.companyId,
         roomId: room.id,
         roomMetadata: room.metadata as Record<string, unknown> | null,
         userId: actor.userId,
       });
-      const brief = buildSessionOpenBrief(signals);
+      const brief = buildSessionOpenBrief(signals, { greetingKind });
       const message = await service.postSessionOpenBrief(
         roomId,
         {
           body: brief.body,
-          extraMetadata: sessionOpenMessageMetadata(body.channel),
+          extraMetadata: sessionOpenMessageMetadata(body.channel, brief.greetingKind),
         },
         actor,
       );

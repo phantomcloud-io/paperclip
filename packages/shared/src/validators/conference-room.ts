@@ -16,6 +16,8 @@ export const createConferenceRoomSchema = z
 export const sessionOpenSchema = z
   .object({
     channel: z.enum(["voice", "text"]).optional().default("voice"),
+    /** Client: verbose Proxy intro already delivered for this company. */
+    firstUseIntroDelivered: z.boolean().optional().default(false),
   })
   .strict();
 

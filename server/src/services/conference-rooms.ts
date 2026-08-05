@@ -2118,6 +2118,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     /**
      * Conversation Leadership session-open: persist a store-backed CoS brief
      * with voiceDisposition listen so clients can TTS then open Listening.
+     * Soft reopen / first-use always insert a new (usually hidden) row so TTS
+     * can fire; clients hide greetings from the transcript.
      */
     postSessionOpenBrief: async (
       roomId: string,
