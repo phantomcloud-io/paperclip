@@ -32,6 +32,7 @@ Face ID Accept
 2. **In this same grant-wake heartbeat**, call MCP tool `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` set to a **host-first** HTTPS URL (e.g. `https://docs.google.com/...` or `https://drive.google.com/`). If the task needs authenticated doc body and grant caps include `observe`, also call `browser_navigate_read_content` now.
 3. Report the tool result(s). That is Gate C / Slice 3 proof.
 4. Do **not** finish/dispose first or wait for `finish_successful_run_handoff` — the grant is already spent on this Nest execution; later wakes get `NO_SPEND` / upstream 403. Do not claim missing skill or grant token on this wake.
+5. Do **not** shell/curl/wget/fetch browser HTTP — Nest MCP only.
 
 ## Forbidden
 

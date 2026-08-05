@@ -124,7 +124,7 @@ export const DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE = [
   "- Create child issues directly when you know what needs to be done; use issue-thread interactions when the board/user must choose suggested tasks, answer structured questions, or confirm a proposal.",
   "- To ask for that input, create an interaction on the current issue with POST /api/issues/{issueId}/interactions using kind suggest_tasks, ask_user_questions, or request_confirmation. Use continuationPolicy wake_assignee when you need to resume after a response; for request_confirmation this resumes only after acceptance.",
   "- When you cannot continue because interactive site login is required (auth wall / Drive or other site access in Access Browser), call POST /api/issues/{issueId}/browser-access with siteLabel, host (hostname e.g. drive.google.com), profileId, hydrationReason, riskTier, and allowedCapabilities. Always send host (Gate C). siteBindingIds are optional when host is set — do not invent google-web or other opaque application ids. Use only these hydrationReason values: NEW_SITE_BINDING, FIRST_SESSION_ACTIVATION, REAUTHENTICATION_REQUIRED, MFA_REQUIRED, NEW_RUNTIME_REGION, SENSITIVE_ACTION_APPROVAL, PROFILE_UNLOCK_REQUIRED, SESSION_ANOMALY. For first use of a stored delegated identity prefer hydrationReason=FIRST_SESSION_ACTIVATION, riskTier=high, allowedCapabilities=[\"navigate\"]. Use REAUTHENTICATION_REQUIRED only when login must be re-entered; NEW_SITE_BINDING only for a new site/profile binding. Never invent reasons like task_needs_site_session. That creates a browser_takeover confirmation and notifies the board assignee; do not invent Settings OAuth or claim readyForRealSite.",
-  "- After Face ID Accept wakes you with a HydrationGrant (`browser_takeover_grant_issued` / Nest `metadata.hydrationGrant`): Nest run-task admit already spends the grant and hydrates the profile (control-plane log event name `hydration_grant_run_task_spent` — that is NOT an MCP/agent tool; never invent or call it). Do NOT POST `/api/browser-sessions` with the grant — that route is board-only Connected Accounts upsert (`assertBoard`; agents get 403 Board access required) and does not spend or hydrate. Do NOT put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (SEC-DEC-205 dispatcher session JWT ≠ Capability MCP inbound auth). In **this same grant wake heartbeat**, call the injected Nest-terminating MCP tool(s) on `tool:phantom.browser` / `phantom.browser` — at least `browser_navigate_read_title` with `arguments.url` (host-first HTTPS URL); also `browser_navigate_read_content` when the task needs doc body and the grant includes observe. Report the tool result. Do not end the heartbeat, claim missing skill/grant/token, or wait for a later handoff first — the grant is single-use and already bound to this Nest execution; later wakes get `NO_SPEND` / upstream 403. Never invent `google-web`.",
+  "- After Face ID Accept wakes you with a HydrationGrant (`browser_takeover_grant_issued` / Nest `metadata.hydrationGrant`): Nest run-task admit already spends the grant and hydrates the profile (control-plane log event name `hydration_grant_run_task_spent` — that is NOT an MCP/agent tool; never invent or call it). Do NOT POST `/api/browser-sessions` with the grant — that route is board-only Connected Accounts upsert (`assertBoard`; agents get 403 Board access required) and does not spend or hydrate. Do NOT put `PHANTOM_CAPABILITY_SESSION_JWT` as an MCP Bearer (SEC-DEC-205 dispatcher session JWT ≠ Capability MCP inbound auth). Do NOT shell/curl/wget/fetch browser-capability, supervisor, or cluster HTTP for navigate — only Nest MCP. In **this same grant wake heartbeat**, call injected Nest MCP on `tool:phantom.browser` / `phantom.browser`: at least `browser_navigate_read_title` with `arguments.url` (host-first HTTPS URL); also `browser_navigate_read_content` when the task needs doc body and grant caps include observe. Report the tool JSON. Do not end the heartbeat, claim missing skill/grant/token/PAPERCLIP_* env, or wait for handoff first — the grant is single-use and already bound to this Nest execution; later wakes get `NO_SPEND` / upstream 403. Never invent `google-web`.",
   "- When you intentionally restart follow-up work on a completed assigned issue, include structured `resume: true` with the POST /api/issues/{issueId}/comments or PATCH /api/issues/{issueId} comment payload. Generic agent comments on closed issues are inert by default.",
   "- For plan approval, update the plan document first, then create request_confirmation targeting the latest plan revision with idempotencyKey confirmation:{issueId}:plan:{revisionId}. Wait for acceptance before creating implementation subtasks, and create a fresh confirmation after superseding board/user comments if approval is still needed.",
   "- If blocked, mark the issue blocked and name the unblock owner and action.",
@@ -1213,6 +1213,73 @@ export function readPaperclipIssueWorkModeFromContext(value: unknown): string | 
   return wake?.issue?.workMode ?? null;
 }
 
+/** HTTPS URLs from wake text — preferred arguments.url after Face ID grant spend. */
+export function extractHttpsUrlsFromWakeText(texts: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const re = /https:\/\/[^\s<>"'`)\]]+/gi;
+  for (const text of texts) {
+    if (!text) continue;
+    for (const match of text.match(re) ?? []) {
+      const cleaned = match.replace(/[.,;:]+$/, "");
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      out.push(cleaned);
+      if (out.length >= 5) return out;
+    }
+  }
+  return out;
+}
+
+/**
+ * WHY (VAN-114): hosted Phantom facade npm `@paperclipai/adapter-utils` lagged
+ * paperclip#211, so renderPaperclipWakePrompt grant steer never reached the Nest
+ * goal. Paperclip server injects this markdown via session-handoff (forcing
+ * omitSessionHandoff=false on grant wakes) using workspace adapter-utils that
+ * ship with the Paperclip image.
+ */
+export function renderHydrationGrantWakeCriticalMarkdown(input: {
+  preferredUrls?: string[];
+} = {}): string {
+  const preferredUrls = (input.preferredUrls ?? []).filter((u) => typeof u === "string" && u.trim());
+  const urlHint =
+    preferredUrls.length > 0
+      ? `Preferred arguments.url from this wake: ${preferredUrls.join(" | ")}`
+      : "Use the issue Doc URL or https://<allowed-host>/ (host-first; never invent google-web).";
+  return [
+    "## CRITICAL FIRST ACTION — HydrationGrant wake (do before any other work)",
+    "",
+    "Nest already spent this Face ID grant and hydrated the profile on THIS Nest execution.",
+    "`tool:phantom.browser` is injected. Call Nest MCP tools now — do not invent HTTP/curl paths.",
+    "",
+    "1. Call MCP `browser_navigate_read_title` on `tool:phantom.browser` / `phantom.browser` with `arguments.url` (host-first HTTPS).",
+    `   ${urlHint}`,
+    "2. If the task needs authenticated doc body and grant caps include observe, also call MCP `browser_navigate_read_content` with the same url in THIS heartbeat.",
+    "3. Report the tool JSON (title/text/origin). That is Gate C / Slice 3 proof.",
+    "",
+    "Forbidden on this wake:",
+    "- shell/curl/wget/fetch against browser-capability, supervisor, cluster IPs, or Paperclip HTTP for navigate/title/content",
+    "- POST /api/browser-sessions; Bearer=PHANTOM_CAPABILITY_SESSION_JWT; inventing `hydration_grant_run_task_spent` as a tool",
+    "- ending / disposition / finish_successful_run_handoff before those Nest MCP calls (later wakes → policy_denied NO_SPEND / upstream 403)",
+    "- claiming missing Paperclip skill / grant token / PAPERCLIP_* env (Face ID already minted; Nest already spent)",
+    "",
+  ].join("\n");
+}
+
+/**
+ * WHY (VAN-114): spend+hydrate+tool:phantom.browser inject were green, but codex
+ * finished with 0 MCP calls after curl'ing browser HTTP / claiming missing skill.
+ * Lead the wake with the Nest MCP path before boilerplate so the model cannot
+ * bury the one-shot grant under generic heartbeat prose.
+ */
+function buildGrantIssuedCriticalFirstAction(normalized: PaperclipWakePayload): string[] {
+  const preferredUrls = extractHttpsUrlsFromWakeText([
+    normalized.issue?.title,
+    ...normalized.comments.map((comment) => comment.body),
+  ]);
+  return renderHydrationGrantWakeCriticalMarkdown({ preferredUrls }).split("\n");
+}
+
 export function renderPaperclipWakePrompt(
   value: unknown,
   options: { resumedSession?: boolean } = {},
@@ -1246,7 +1313,15 @@ export function renderPaperclipWakePrompt(
     }
   };
 
-  const lines = resumedSession
+  // WHY: VAN-114 — put grant MCP first so generic wake boilerplate cannot bury it.
+  const grantCriticalPrefix =
+    normalized.reason === "browser_takeover_grant_issued"
+      ? buildGrantIssuedCriticalFirstAction(normalized)
+      : [];
+
+  const lines = [
+    ...grantCriticalPrefix,
+    ...(resumedSession
       ? [
         "## Paperclip Resume Delta",
         "",
@@ -1263,7 +1338,7 @@ export function renderPaperclipWakePrompt(
         `- latest comment id: ${normalized.latestCommentId ?? "unknown"}`,
         `- fallback fetch needed: ${normalized.fallbackFetchNeeded ? "yes" : "no"}`,
       ]
-    : [
+      : [
         "## Paperclip Wake Payload",
         "",
         "Treat this wake payload as the highest-priority change for the current heartbeat.",
@@ -1279,22 +1354,24 @@ export function renderPaperclipWakePrompt(
         `- pending comments: ${normalized.includedCount}/${normalized.requestedCount}`,
         `- latest comment id: ${normalized.latestCommentId ?? "unknown"}`,
         `- fallback fetch needed: ${normalized.fallbackFetchNeeded ? "yes" : "no"}`,
-      ];
+      ]),
+  ];
 
   // WHY: VAN-58 Gate C — grant wake spent Nest-side, then agents invent Nest log
   // event names as MCP tools, POST Paperclip /api/browser-sessions (board-only),
-  // and/or Bearer=PHANTOM_CAPABILITY_SESSION_JWT.
+  // and/or Bearer=PHANTOM_CAPABILITY_SESSION_JWT. VAN-114: also curl browser HTTP.
   if (normalized.reason === "browser_takeover_grant_issued") {
     lines.push(
       "",
-      "HydrationGrant wake (post-Face ID):",
+      "HydrationGrant wake (reminder — Nest MCP already required above):",
       "- Nest run-task admit already spends the grant and hydrates the profile on this continuation.",
       "- `hydration_grant_run_task_spent` is a Nest control-plane LOG event when spend succeeds — NOT an MCP tool. Never call or invent it.",
       "- Do NOT POST /api/browser-sessions with the HydrationGrant (board Connected Accounts only; agents get 403).",
       "- Do NOT set PHANTOM_CAPABILITY_SESSION_JWT as an MCP Bearer.",
+      "- Do NOT shell/curl/wget/fetch browser HTTP — only browser_navigate_read_title / browser_navigate_read_content on tool:phantom.browser.",
       "- MANDATORY in THIS heartbeat before any disposition/handoff: call browser_navigate_read_title on tool:phantom.browser / phantom.browser with arguments.url (host-first HTTPS URL) and report the page title.",
       "- If the task needs authenticated doc body and grant caps include observe, also call browser_navigate_read_content in THIS heartbeat.",
-      "- Do not claim “no Paperclip skill / no grant token / cannot bypass Face ID” on this wake — Face ID already minted the grant; Nest already spent it on this execution.",
+      "- Do not claim missing skill / grant token / PAPERCLIP_* env / cannot bypass Face ID on this wake — Face ID already minted the grant; Nest already spent it on this execution.",
       "- Ending without those Nest MCP calls burns the one-shot grant. finish_successful_run_handoff and other later wakes cannot navigate (policy_denied NO_SPEND / upstream 403).",
       "- Never invent google-web; prefer host hostnames (e.g. docs.google.com / drive.google.com).",
     );

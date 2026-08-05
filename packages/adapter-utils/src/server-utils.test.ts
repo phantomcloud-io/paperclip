@@ -10,8 +10,10 @@ import {
   buildRuntimeMountedSkillSnapshot,
   buildInvocationEnvForLogs,
   DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE,
+  extractHttpsUrlsFromWakeText,
   materializePaperclipSkillCopy,
   refreshPaperclipWorkspaceEnvForExecution,
+  renderHydrationGrantWakeCriticalMarkdown,
   renderPaperclipWakePrompt,
   runningProcesses,
   runChildProcess,
@@ -646,13 +648,15 @@ describe("renderPaperclipWakePrompt", () => {
       comments: [],
       fallbackFetchNeeded: false,
     });
-    expect(prompt).toContain("HydrationGrant wake (post-Face ID)");
+    expect(prompt.indexOf("CRITICAL FIRST ACTION")).toBeLessThan(prompt.indexOf("## Paperclip Wake Payload"));
+    expect(prompt).toContain("HydrationGrant wake");
     expect(prompt).toContain("Do NOT POST /api/browser-sessions");
     expect(prompt).toContain("PHANTOM_CAPABILITY_SESSION_JWT");
     expect(prompt).toContain("browser_navigate_read_title");
     expect(prompt).toContain("MANDATORY in THIS heartbeat");
     expect(prompt).toContain("browser_navigate_read_content");
     expect(prompt).toContain("finish_successful_run_handoff");
+    expect(prompt).toContain("shell/curl/wget/fetch");
     expect(prompt).toContain("NO_SPEND");
     expect(prompt).toContain("Never invent google-web");
     expect(prompt).toContain("hydration_grant_run_task_spent");
@@ -663,6 +667,22 @@ describe("renderPaperclipWakePrompt", () => {
     expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain(
       "same grant wake heartbeat",
     );
+    expect(DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE).toContain("shell/curl/wget/fetch");
+  });
+
+  it("embeds preferred Doc URLs in grant-critical markdown", () => {
+    const markdown = renderHydrationGrantWakeCriticalMarkdown({
+      preferredUrls: [
+        "https://docs.google.com/document/d/1Led797IumMzPjls3rH4ge09Fd6tWbVW3Bc3BEisbsOY/edit",
+      ],
+    });
+    expect(markdown).toContain("CRITICAL FIRST ACTION");
+    expect(markdown).toContain(
+      "https://docs.google.com/document/d/1Led797IumMzPjls3rH4ge09Fd6tWbVW3Bc3BEisbsOY/edit",
+    );
+    expect(extractHttpsUrlsFromWakeText(["see https://docs.google.com/document/d/abc/edit now"])).toEqual([
+      "https://docs.google.com/document/d/abc/edit",
+    ]);
   });
 
   it("adds the execution contract to scoped wake prompts", () => {

@@ -232,6 +232,8 @@ import {
 import {
   readPaperclipSkillSyncPreference,
   writePaperclipSkillSyncPreference,
+  extractHttpsUrlsFromWakeText,
+  renderHydrationGrantWakeCriticalMarkdown,
 } from "@paperclipai/adapter-utils/server-utils";
 import { extractSkillMentionIds, isUuidLike } from "@paperclipai/shared";
 import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";
@@ -10600,6 +10602,27 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     } else {
       delete context.paperclipTaskMarkdown;
     }
+    // WHY (VAN-114): Phantom facade npm-installed adapter-utils lagged #211 grant
+    // steer. Force session-handoff into the Nest goal (facade omitSessionHandoff
+    // defaults true) using workspace adapter-utils that ship with this image.
+    if (readNonEmptyString(context.wakeReason) === "browser_takeover_grant_issued") {
+      const preferredUrls = extractHttpsUrlsFromWakeText([
+        taskMarkdown,
+        issueRef?.title,
+        typeof issueRef?.description === "string" ? issueRef.description : null,
+      ]);
+      const grantCritical = renderHydrationGrantWakeCriticalMarkdown({ preferredUrls });
+      const existingHandoff =
+        typeof context.paperclipSessionHandoffMarkdown === "string"
+          ? context.paperclipSessionHandoffMarkdown.trim()
+          : "";
+      context.paperclipSessionHandoffMarkdown = existingHandoff
+        ? `${grantCritical}\n${existingHandoff}`
+        : grantCritical;
+      context.paperclipForceGrantWakeHandoff = true;
+    } else {
+      delete context.paperclipForceGrantWakeHandoff;
+    }
     const requestedExecutionWorkspaceId = readNonEmptyString(issueRef?.executionWorkspaceId);
     const existingExecutionWorkspace =
       requestedExecutionWorkspaceId ? await executionWorkspacesSvc.getById(requestedExecutionWorkspaceId) : null;
@@ -11799,6 +11822,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         adapter,
         runtimeConfig,
       );
+      // WHY (VAN-114): include grant-critical handoff markdown in Nest goal.
+      if (context.paperclipForceGrantWakeHandoff === true) {
+        adapterRuntimeConfig.omitSessionHandoff = false;
+      }
       let adapterFinalizeOutcome: "succeeded" | "failed" | null = null;
       const inspectFinalizeWorkspaceBranch = async () => {
         const workspaceRecord = persistedExecutionWorkspace?.id
