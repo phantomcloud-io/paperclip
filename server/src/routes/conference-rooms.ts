@@ -1131,6 +1131,7 @@ export function conferenceRoomRoutes(
             roomId,
             userMessageId: userMessage.id,
             marker: commitmentLint.marker,
+            promiseClass: commitmentLint.promiseClass,
             surface: "facilitator_stream",
           },
           "conference room unbacked execution promise",

@@ -376,6 +376,7 @@ export async function runFacilitatorHandoffStream(input: {
         companyId: room.companyId,
         roomId: input.roomId,
         marker: commitmentLint.marker,
+        promiseClass: commitmentLint.promiseClass,
         surface: "facilitator_handoff",
       },
       "conference room unbacked execution promise",

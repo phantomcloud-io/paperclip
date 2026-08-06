@@ -41,14 +41,6 @@ describe("unbacked execution promise lint", () => {
 
   it.each([
     [
-      "owned retrieval (doctrine-approved)",
-      "I don't have a recorded answer for that yet. Let me track it down, and I'll notify you when I have a definitive answer.",
-    ],
-    [
-      "owned investigation",
-      "I'll look into the payments vendor decision and get back to you.",
-    ],
-    [
       "honest cannot",
       "I can't create that project from chat without your Accept. The card is above.",
     ],
@@ -73,6 +65,7 @@ describe("unbacked execution promise lint", () => {
     ["I'll open a ticket for that."],
     ["I'll build the new repo integration."],
     ["I'll get that set up."],
+    ["I'll spin up an agent for that."],
   ])("flags unbacked promise %s", (assistantText) => {
     const result = detectUnbackedExecutionPromise({
       assistantText,
@@ -113,7 +106,10 @@ describe("honest-commitment contract ships in the prompt assets", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy");
     expect(prompt).toContain("Commitment honesty");
     expect(prompt).toContain("awaiting-accept");
-    expect(prompt).toContain("A promise with no card behind it");
+    expect(prompt).toContain("A promise with no record behind it");
+    // The umbrella: deferral promises are the same contract as execution ones.
+    expect(prompt).toContain("I'll look into that");
+    expect(prompt).toContain("blocked");
   });
 
   it("the Proxy persona asset carries the four resolution states", () => {
@@ -122,8 +118,72 @@ describe("honest-commitment contract ships in the prompt assets", () => {
     );
     const soul = readFileSync(soulPath, "utf8");
     expect(soul).toContain("### Commitment honesty");
-    for (const state of ["**done**", "**tracked**", "**awaiting-accept**", "**cannot**"]) {
+    for (const state of [
+      "**done**",
+      "**awaiting-accept**",
+      "**tracked**",
+      "**blocked**",
+      "**cannot**",
+    ]) {
       expect(soul).toContain(state);
     }
+  });
+});
+
+// Founder rule 2026-08-06 (commitment umbrella): a deferral promise is the same
+// contract as an execution promise. "I'll look into that" is honest only when a
+// durable job exists in that turn; the doctrine-approved phrasing does not earn
+// an exemption on its own.
+describe("deferral promises are the same contract", () => {
+  const DEFERRALS: Array<[string]> = [
+    ["I don't have a recorded answer for that yet. Let me track it down, and I'll notify you when I have a definitive answer."],
+    ["I'll look into the payments vendor decision and get back to you."],
+    ["I'll check on that and report back."],
+    ["I'll have the engineer review it."],
+    ["I'll get someone to take a look."],
+    ["I'll take care of it."],
+    ["I'll keep you posted."],
+    ["Let me investigate and come back to you."],
+  ];
+
+  it.each(DEFERRALS)("flags %s when nothing durable backs it", (assistantText) => {
+    const result = detectUnbackedExecutionPromise({
+      assistantText,
+      hasRecommendation: false,
+      hasActionRecord: false,
+    });
+    expect(result.flagged).toBe(true);
+    expect(result.promiseClass).toBe("deferral");
+  });
+
+  it.each(DEFERRALS)("does not flag %s once a durable job exists", (assistantText) => {
+    expect(
+      detectUnbackedExecutionPromise({
+        assistantText,
+        hasRecommendation: false,
+        // An enqueued owned-work job is the "tracked" outcome.
+        hasActionRecord: true,
+      }).flagged,
+    ).toBe(false);
+  });
+
+  it("labels the two promise classes distinctly for the counter", () => {
+    expect(
+      detectUnbackedExecutionPromise({
+        assistantText: "I'll create the Phantom Agent project.",
+        hasRecommendation: false,
+        hasActionRecord: false,
+      }).promiseClass,
+    ).toBe("execution");
+  });
+
+  it("still exempts an explicit cannot even in the deferral class", () => {
+    expect(
+      detectUnbackedExecutionPromise({
+        assistantText: "I can't create that without your Accept, so I'll look into alternatives.",
+        hasRecommendation: false,
+        hasActionRecord: false,
+      }).flagged,
+    ).toBe(false);
   });
 });

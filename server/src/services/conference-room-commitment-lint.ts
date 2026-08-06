@@ -6,9 +6,14 @@
  * and without an action record on the same turn is a promise nothing will keep.
  * This detector flags that shape so it can be counted before anything enforces it.
  *
- * Deliberately narrow: it matches STRUCTURAL execution verbs only. Owned
- * retrieval language ("let me track it down", "I'll notify you when I have it")
- * is doctrine-approved and must never be flagged.
+ * Two promise classes, one contract (founder rule 2026-08-06):
+ * - execution: "I'll create the project" -> needs a card or an execution record.
+ * - deferral:  "I'll look into that", "I'll get back to you", "I'll have
+ *   someone review it" -> needs a durable job/task in the same turn.
+ *
+ * Both are honest only if something durable exists behind the sentence, so both
+ * short circuit on `hasRecommendation` / `hasActionRecord` before matching. What
+ * is exempt is not a phrasing but an OUTCOME: an explicit cannot-do statement.
  */
 
 /** First-person future-tense promise openers. */
@@ -36,6 +41,34 @@ const STRUCTURAL_OBJECT =
 
 /** Determiners that mark a real direct object, so "make sure ..." cannot match. */
 const DETERMINER = "(?:a|an|the|this|that|these|those|our|your|my|new|another|its)";
+
+/**
+ * The deferral class: a promise to do work later. Founder rule 2026-08-06, the
+ * commitment umbrella: "I'll look into that" is the same contract as "I'll
+ * create that". Both are only honest if something durable exists in the same
+ * turn, which for investigations is an owned-work job (`ownedWorkJobId`) and for
+ * structural work is a recommendation card.
+ *
+ * These are deliberately NOT exempt. Doctrine prefers this phrasing, and when
+ * the system works an owned-work job is enqueued and `hasActionRecord` short
+ * circuits before we get here. Reaching this point means the words were spoken
+ * and nothing was created, which is the exact failure worth counting.
+ */
+const DEFERRAL_RES: RegExp[] = [
+  new RegExp(
+    `\\b${PROMISE_PREFIX}(?:look\\s+into|look\\s+at|check\\s+on|check|investigate|dig\\s+into|find\\s+out|research|track\\s+(?:it|that|this)\\s+down)\\b`,
+    "i",
+  ),
+  /\bi(?:'|’)?ll\s+(?:get\s+back\s+to\s+you|circle\s+back|follow\s+up|report\s+back|notify\s+you|let\s+you\s+know|update\s+you|come\s+back\s+to\s+you)\b/i,
+  /\bi(?:'|’)?ll\s+keep\s+you\s+(?:posted|updated)\b/i,
+  // Delegation promises: "I'll have someone review it", "I'll get engineering to look".
+  new RegExp(
+    `\\bi(?:'|’)?ll\\s+(?:have|ask|get|assign|hand\\s+(?:this|that|it)\\s+to)\\s+(?:\\w+\\s+){0,4}?(?:review|look|check|investigate|handle|pick\\s+(?:this|that|it)\\s+up|take\\s+a\\s+look)\\b`,
+    "i",
+  ),
+  /\bi(?:'|’)?ll\s+(?:take\s+care\s+of|handle|own|sort\s+out)\s+(?:it|that|this)\b/i,
+  new RegExp(`\\b${PROMISE_PREFIX}(?:kick\\s+off|dispatch)\\b`, "i"),
+];
 
 const PROMISE_RES: RegExp[] = [
   new RegExp(`\\b${PROMISE_PREFIX}${STRUCTURAL_VERB}\\b`, "i"),
@@ -68,9 +101,14 @@ const EXEMPT_RES: RegExp[] = [
   /\baccept\s+(?:the\s+card|above|it)\b/i,
 ];
 
+/** Which half of the commitment contract was broken. */
+export type CommitmentPromiseClass = "execution" | "deferral";
+
 export type CommitmentLintResult = {
-  /** True when the turn promised structural execution with nothing backing it. */
+  /** True when the turn made a commitment with nothing backing it. */
   flagged: boolean;
+  /** Distinguishes "I'll create it" from "I'll look into it" in the counter. */
+  promiseClass?: CommitmentPromiseClass;
   /**
    * The matched promise marker, normalized and bounded. Safe to log: it is the
    * lexical trigger, not the surrounding conversation.
@@ -91,10 +129,18 @@ export function detectUnbackedExecutionPromise(input: {
   if (input.hasRecommendation || input.hasActionRecord) return { flagged: false };
   if (EXEMPT_RES.some((re) => re.test(text))) return { flagged: false };
 
+  const marker = (raw: string) => raw.toLowerCase().replace(/\s+/g, " ").slice(0, 60);
+
   for (const re of PROMISE_RES) {
     const match = re.exec(text);
     if (match?.[0]) {
-      return { flagged: true, marker: match[0].toLowerCase().replace(/\s+/g, " ").slice(0, 60) };
+      return { flagged: true, promiseClass: "execution", marker: marker(match[0]) };
+    }
+  }
+  for (const re of DEFERRAL_RES) {
+    const match = re.exec(text);
+    if (match?.[0]) {
+      return { flagged: true, promiseClass: "deferral", marker: marker(match[0]) };
     }
   }
   return { flagged: false };

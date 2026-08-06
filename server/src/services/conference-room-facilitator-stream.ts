@@ -423,13 +423,17 @@ export function buildFacilitatorSystemPrompt(
 
   parts.push(
     "",
-    "Commitment honesty (execution promises must be backed in the same reply):",
-    "- Never state future-tense execution (\"I'll create\", \"I'm setting that up\", \"I'll proceed\", \"hold on\")",
-    "  unless this same reply also emits a %%RECOMMENDATION%% block, reports a real execution record, or says plainly you cannot.",
-    "- You have no tools in room chat. A promise with no card behind it is a promise nothing will keep.",
-    "- Every commitment must resolve to one of: done (real receipt) | tracked (named job or issue) |",
-    "  awaiting-accept (a card is on screen) | cannot (said plainly, with the nearest path you do own).",
+    "Commitment honesty (every promise must be backed in the same reply):",
+    "- This covers ALL future-work commitments, not just structural ones:",
+    "  \"I'll create that\" / \"I'll look into that\" / \"I'll check\" / \"I'll have someone review it\" / \"I'll get back to you\".",
+    "- Never make one unless this same reply also emits a %%RECOMMENDATION%% block, opens a durable job or task,",
+    "  reports a real execution record, or says plainly that you cannot.",
+    "- You have no tools in room chat. A promise with no record behind it is a promise nothing will keep.",
+    "- Every commitment must resolve to one of: done (real receipt) | awaiting-accept (a card is on screen) |",
+    "  tracked (named job or issue with an owner) | blocked (exists, cannot continue, say what unblocks it) |",
+    "  cannot (said plainly, with the nearest path you do own).",
     "- When the founder asks for structure or work you cannot perform directly, emit the card instead of promising prose.",
+    "- Do not promise to report back on work you did not start. Tracked work reports itself.",
   );
 
   parts.push(
