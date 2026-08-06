@@ -204,6 +204,10 @@ import {
 } from "./recovery/index.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
 import {
+  classifyPhantomFailure,
+  decideDelegatedRunFinalization,
+} from "./recovery/delegated-run-finalizer.js";
+import {
   recoveryAssigneeAdapterOverrides,
   withRecoveryModelProfileHint,
 } from "./recovery/model-profile-hint.js";
@@ -12384,6 +12388,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           },
         });
         const livenessRun = finalizedRun;
+        let delegatedTransientRetryQueued = false;
         await refreshContinuationSummaryForRun(livenessRun, agent);
         const skipRunIssueComment = parseObject(livenessRun.contextSnapshot).skipIssueComment === true;
         if (issueId && outcome === "succeeded" && !skipRunIssueComment) {
@@ -12430,6 +12435,96 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           }
         } else if (outcome === "failed" && readTransientRecoveryContractFromRun(livenessRun)) {
           await scheduleBoundedRetryForRun(livenessRun, agent);
+          delegatedTransientRetryQueued = true;
+        } else if (
+          outcome === "failed" &&
+          isPhantomAgentAdapter(agent.adapterType) &&
+          classifyPhantomFailure({
+            errorCode: runErrorCode,
+            errorMessage: runErrorMessage,
+          }) === "transient"
+        ) {
+          // Founder decision 5A: phantom failures carried no error family, so
+          // the transient contract above never matched and they never retried.
+          await scheduleBoundedRetryForRun(livenessRun, agent);
+          delegatedTransientRetryQueued = true;
+        }
+        // Founder decision 5A: finalize delegated phantom runs on the Paperclip
+        // side. Runs before handleSuccessfulRunHandoff on purpose: setting a
+        // disposition here makes the corrective AGENT wake correctly skip, and
+        // that agent is exactly the one that cannot self-report.
+        if (issueId && isPhantomAgentAdapter(agent.adapterType)) {
+          try {
+            const finalizerIssue = await db
+              .select({
+                id: issues.id,
+                companyId: issues.companyId,
+                status: issues.status,
+                assigneeAgentId: issues.assigneeAgentId,
+                assigneeUserId: issues.assigneeUserId,
+                executionState: issues.executionState,
+              })
+              .from(issues)
+              .where(eq(issues.id, issueId))
+              .limit(1)
+              .then((rows) => rows[0] ?? null);
+            const existingFinalizerComment = await findRunIssueComment(
+              livenessRun.id,
+              livenessRun.companyId,
+              issueId,
+            );
+            const finalizerDecision = decideDelegatedRunFinalization({
+              run: {
+                id: livenessRun.id,
+                companyId: livenessRun.companyId,
+                agentId: agent.id,
+              },
+              issue: finalizerIssue,
+              outcome:
+                outcome === "succeeded"
+                  ? "succeeded"
+                  : outcome === "cancelled"
+                    ? "cancelled"
+                    : "failed",
+              isPhantomRouted: true,
+              transientRetryQueued: delegatedTransientRetryQueued,
+              runSummaryCommentExists: existingFinalizerComment != null,
+            });
+            if (finalizerDecision.kind !== "skip") {
+              if (!existingFinalizerComment && !skipRunIssueComment) {
+                const finalizerComment = sanitizeRunSummaryForIssueComment(persistedResultJson, {
+                  status,
+                  runId: livenessRun.id,
+                  agentId: agent.id,
+                  issueIdentifier: issueRef?.identifier ?? null,
+                });
+                if (finalizerComment) {
+                  await issuesSvc.addComment(issueId, finalizerComment, {
+                    agentId: agent.id,
+                    runId: livenessRun.id,
+                  });
+                }
+              }
+              if (finalizerDecision.kind === "finalize_for_review") {
+                await issuesSvc.update(issueId, { status: finalizerDecision.issueStatus });
+              }
+              await appendRunEvent(livenessRun, await nextRunEventSeq(livenessRun.id), {
+                eventType: "lifecycle",
+                stream: "system",
+                level: "info",
+                message: "delegated run terminal finalizer applied",
+                payload: {
+                  decision: finalizerDecision.kind,
+                  reason: finalizerDecision.reason,
+                },
+              });
+            }
+          } catch (err) {
+            logger.warn(
+              { runId: livenessRun.id, agentId: agent.id, issueId, err },
+              "delegated run terminal finalizer failed",
+            );
+          }
         }
         const issueCommentPolicyResult = await finalizeIssueCommentPolicy(livenessRun, agent);
         await releaseIssueExecutionAndPromote(livenessRun);
