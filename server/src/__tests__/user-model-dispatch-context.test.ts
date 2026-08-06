@@ -264,6 +264,91 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
     });
   });
 
+  it("compiles nothing when the lone active human is not the subject (subject_mismatch)", async () => {
+    const state: FakeDbState = {
+      // One active human member, but a different person from the issue's
+      // creator: the model belongs to the subject, the audience does not.
+      selectResults: [
+        [{ principalId: "user-other" }],
+        [activeInsightRow("insight-1", "Statement", "Implication")],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(makeDb(state), dispatchInput());
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted[0]).toMatchObject({
+      kind: "receipt",
+      userId: SUBJECT,
+      payload: {
+        surface: "dispatch",
+        includedIds: [],
+        omissions: [{ id: "insight-1", rule: "subject_mismatch" }],
+        context: { dispatchAudience: "subject_mismatch" },
+      },
+    });
+
+    const empty = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "user-model: empty");
+    expect(empty).toBeDefined();
+    expect(empty![0]).toMatchObject({
+      includedIds: [],
+      omissionRuleCounts: { subject_mismatch: 1 },
+      dispatchAudience: "subject_mismatch",
+    });
+  });
+
+  it("compiles nothing when the company has zero active humans (contradictory data fails closed)", async () => {
+    const state: FakeDbState = {
+      // A human subject exists on the issue, so an empty active-human
+      // membership set is contradictory, not a solo company.
+      selectResults: [[], [activeInsightRow("insight-1", "Statement", "Implication")]],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(makeDb(state), dispatchInput());
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted[0]).toMatchObject({
+      payload: {
+        includedIds: [],
+        omissions: [{ id: "insight-1", rule: "membership_unresolved" }],
+        context: { dispatchAudience: "membership_unresolved" },
+      },
+    });
+  });
+
+  it("resolves the subject from responsibleUserId when the creator is absent", async () => {
+    const RESPONSIBLE = "user-responsible";
+    const state: FakeDbState = {
+      selectResults: [
+        [{ principalId: RESPONSIBLE }],
+        [activeInsightRow("insight-1", "Prefers written briefs", "Send a brief before dispatch")],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(
+      makeDb(state),
+      dispatchInput({ createdByUserId: null, responsibleUserId: RESPONSIBLE }),
+    );
+
+    expect(markdown).toContain("Prefers written briefs");
+    // The receipt is written into the responsible user's Person-Private scope,
+    // because that is whose model was consulted.
+    expect(state.inserted[0]).toMatchObject({
+      kind: "receipt",
+      userId: RESPONSIBLE,
+      payload: { context: { dispatchAudience: "sole_human_subject" } },
+    });
+  });
+
   it("compiles nothing with identity_missing when the issue has no creator or responsible user", async () => {
     const state: FakeDbState = {
       selectResults: [],
