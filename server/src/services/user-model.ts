@@ -605,9 +605,31 @@ export async function reassessInsightTier(
 
 export type UserModelSurface = "facilitator" | "dispatch";
 
+/**
+ * Dispatch audience states, derived from company_memberships by
+ * deriveCompanyHumanAudience (services/user-model-audience.ts) against the
+ * dispatch subject (issue creator, falling back to the responsible user).
+ *
+ * v1 rule (founder decision, 2026-08-06): dispatched agents receive person
+ * context ONLY when the company has exactly one active human member and that
+ * member is the subject. Dispatch output persists verbatim on
+ * company-member-readable surfaces (heartbeat_runs.contextSnapshot,
+ * heartbeat_run_events payloads, the company live-events WebSocket), so the
+ * only audience bound dispatch can promise is the company's active human
+ * membership. Anything unproven fails closed.
+ */
+export type UserModelDispatchAudience =
+  | "sole_human_subject"
+  | "multi_human_company"
+  | "subject_mismatch"
+  | "membership_unresolved"
+  | "identity_missing";
+
 export type UserModelSelectionContext = {
   roomKind?: "private" | "multi_human";
   actOnBehalf?: boolean;
+  /** Dispatch surface only: the derived company-audience state for the subject. */
+  dispatchAudience?: UserModelDispatchAudience;
   taskHint?: string;
 };
 
@@ -656,18 +678,33 @@ function categoryPriority(category: string): number {
  * unknown room kind on the facilitator surface also compiles to nothing
  * (presence fails closed; absence-fails-open belongs at the caller).
  *
- * The dispatch surface fails closed entirely for now (plan decision 12: S5's
- * dispatch output-surface visibility analysis is a hard precondition of wiring
- * dispatch). Until that analysis lands there is no rule that can say where a
- * dispatch turn's output will surface, so no roomKind can open it. Default
- * down: every active insight is omitted under "dispatch_not_wired", and the
- * selection receipt still records the refusal like every other boundary path.
+ * Dispatch (S5, v1): a dispatched task's output persists on company-readable
+ * surfaces (see UserModelDispatchAudience), so the dispatch surface compiles
+ * ONLY when the derived audience proves the company's one active human member
+ * is the subject ("sole_human_subject"). Every other state is a named refusal:
+ * a second active human ("multi_human_company"), a lone active human who is
+ * not the subject ("subject_mismatch"), no derivable subject identity
+ * ("identity_missing"); everything else, including a missing or failed
+ * derivation, defaults down to "membership_unresolved". No roomKind ever opens
+ * dispatch, and the selection receipt records every refusal like every other
+ * boundary path.
  */
 function boundaryOmissionRule(
   surface: UserModelSurface,
   context: UserModelSelectionContext,
 ): string | null {
-  if (surface === "dispatch") return "dispatch_not_wired";
+  if (surface === "dispatch") {
+    const audience = context.dispatchAudience;
+    if (audience === "sole_human_subject") return null;
+    if (
+      audience === "multi_human_company"
+      || audience === "subject_mismatch"
+      || audience === "identity_missing"
+    ) {
+      return audience;
+    }
+    return "membership_unresolved";
+  }
   if (surface === "facilitator" && context.roomKind === "multi_human") return "room_boundary";
   if (context.actOnBehalf === true) return "act_on_behalf";
   if (surface === "facilitator" && context.roomKind !== "private") return "room_kind_unknown";
@@ -682,10 +719,11 @@ function boundaryOmissionRule(
  * predicate, not post-hoc). Exclusion is upstream and structural: consumers
  * receive the selection, never the whole model.
  *
- * The dispatch surface fails closed: every dispatch selection compiles to
- * nothing (omission rule "dispatch_not_wired") until S5 lands its output-surface
- * visibility analysis. taskHint is accepted and recorded in the receipt so the
- * seam is stable for S5.
+ * The dispatch surface compiles only under a proven "sole_human_subject"
+ * audience (see boundaryOmissionRule); callers derive that audience with
+ * deriveCompanyHumanAudience and pass it as context.dispatchAudience. taskHint
+ * is recorded in the receipt (audit linkage to the dispatched task), never
+ * used for ranking.
  */
 export async function selectRelevantInsights(
   db: Db,
@@ -777,6 +815,9 @@ export async function selectRelevantInsights(
           ...(input.context.roomKind ? { roomKind: input.context.roomKind } : {}),
           ...(input.context.actOnBehalf !== undefined
             ? { actOnBehalf: input.context.actOnBehalf }
+            : {}),
+          ...(input.context.dispatchAudience
+            ? { dispatchAudience: input.context.dispatchAudience }
             : {}),
           ...(input.context.taskHint ? { taskHint: input.context.taskHint } : {}),
         },
