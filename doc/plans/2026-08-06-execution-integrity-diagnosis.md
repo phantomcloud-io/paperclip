@@ -74,3 +74,30 @@ Both branches require the same fix, and (a) is the more likely given the block i
 - **The lint is log-only by instruction.** It changes nothing a user sees, and will under-report if promise phrasing drifts away from its patterns.
 - **No classification receipt.** Even after this change, the responsibility classification and any card drop are not persisted per message. The lint logs the symptom, not the decision. A per-turn execution receipt is the durable fix and is not in this branch.
 - **Deploy lag.** Production trails main; the fix is inert until merged and deployed, and merge is held behind the User Model proof window.
+
+---
+
+## Delegated-run terminal finalizer (founder decision 5 = 5A)
+
+Same failure family, other end of the loop: a delegated run reaches a terminal state and the issue never moves. S2.5 traced the cause: success finalization clears execution-lock columns only, so correctness depended on the agent self-reporting mid-run, and phantom-routed executors did not receive the runtime env/skills to do that. The existing corrective path (`recovery/successful-run-handoff.ts`) enqueues a wake asking **the agent** to set a disposition, which is precisely the actor that cannot answer.
+
+5A moves finalization to the Paperclip side, in `services/recovery/delegated-run-finalizer.ts` (pure decision) plus one wiring block in `services/heartbeat.ts`:
+
+- **Terminal SUCCESS with no self-report** (issue still `in_progress`, no execution state, still assigned to the run agent): post the run summary as an issue comment and move the issue to `in_review`, the existing status vocabulary. Never silently done, never silently untouched.
+- **FAILURE or CANCEL**: post the run-summary comment. Previously only success produced one, so terminal failures were invisible on the issue.
+- **Transient vs terminal classification**: phantom failures carried no error family, so the existing transient-retry contract never matched and they never retried. `classifyPhantomFailure` maps known infrastructure and upstream-capacity failures to a retry, and defaults everything unknown to terminal so nothing loops.
+
+The finalizer runs **before** `handleSuccessfulRunHandoff` on purpose: recording a disposition makes the futile corrective agent wake skip on its own existing rule.
+
+Proven end to end (real heartbeat service, real issues service, embedded postgres, adapter mocked as a dependency): with the wiring disabled, an unreported successful phantom run leaves the issue at `in_progress` and a terminal failure posts zero comments; with it enabled, the issue reaches `in_review` with a summary comment, and a non-phantom run is untouched.
+
+### Documented gaps, deliberately not fixed here
+
+These are recorded, not addressed. Each needs its own lane and its own proof:
+
+| Gap | Why it is out of scope here |
+|---|---|
+| Cancel never propagates to Phantom (Nest keeps running and billing) | Requires a Phantom-side API call and its own failure semantics; 5A only makes the Paperclip-side record honest. |
+| `heartbeat_runs.external_run_id` is read but never written | Backfill plus a write path at submit time; unrelated to terminal handling. |
+| Silence watchdog blind to stuck Phantom runs (the 3s poll log keeps `lastOutputAt` fresh) | Needs a liveness signal distinct from log output; a detection change, not a finalization change. |
+| Server restart orphans in-flight Phantom runs as `process_lost` with no retry | Restart recovery owns run adoption; `process_lost` is classified transient here, but adoption itself is unbuilt. |
