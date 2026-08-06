@@ -1,35 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   classifyPhantomFailure,
-  decideDelegatedRunFinalization,
+  decideDelegatedFailureReport,
+  decideDelegatedSuccessFinalization,
   DELEGATED_RUN_REVIEW_STATUS,
 } from "./delegated-run-finalizer.js";
-
-const RUN = { id: "run-1", companyId: "co-1", agentId: "agent-1" };
-
-function issue(overrides: Partial<Parameters<typeof decideDelegatedRunFinalization>[0]["issue"]> = {}) {
-  return {
-    id: "issue-1",
-    companyId: "co-1",
-    status: "in_progress",
-    assigneeAgentId: "agent-1",
-    assigneeUserId: null,
-    executionState: null,
-    ...overrides,
-  } as NonNullable<Parameters<typeof decideDelegatedRunFinalization>[0]["issue"]>;
-}
-
-function decide(overrides: Partial<Parameters<typeof decideDelegatedRunFinalization>[0]> = {}) {
-  return decideDelegatedRunFinalization({
-    run: RUN,
-    issue: issue(),
-    outcome: "succeeded",
-    isPhantomRouted: true,
-    transientRetryQueued: false,
-    runSummaryCommentExists: false,
-    ...overrides,
-  });
-}
 
 describe("classifyPhantomFailure", () => {
   it.each([
@@ -46,19 +21,39 @@ describe("classifyPhantomFailure", () => {
     "phantom_runtime_credential_missing",
     "hydration_grant_replayed",
     "workspace_validation_failed",
+    "responsible_user_denied",
   ])("classifies %s as terminal", (errorCode) => {
     expect(classifyPhantomFailure({ errorCode })).toBe("terminal");
   });
 
-  it("falls back to the message when no code is present", () => {
-    expect(classifyPhantomFailure({ errorMessage: "socket hang up" })).toBe("transient");
-    expect(classifyPhantomFailure({ errorMessage: "503 Service Unavailable" })).toBe("transient");
-    expect(classifyPhantomFailure({ errorMessage: "401 Unauthorized" })).toBe("terminal");
+  it("falls back to the message when the code is the generic adapter failure", () => {
+    expect(
+      classifyPhantomFailure({ errorCode: "adapter_failed", errorMessage: "socket hang up" }),
+    ).toBe("transient");
+    expect(
+      classifyPhantomFailure({ errorCode: "adapter_failed", errorMessage: "status 503" }),
+    ).toBe("transient");
+    expect(
+      classifyPhantomFailure({ errorCode: "adapter_failed", errorMessage: "HTTP 401" }),
+    ).toBe("terminal");
+  });
+
+  it("does not treat an incidental number as an HTTP status", () => {
+    // Regression: a bare 502 inside unrelated prose must not buy a retry.
+    expect(classifyPhantomFailure({ errorMessage: "failed at step 502 of the plan" })).toBe(
+      "terminal",
+    );
+    expect(classifyPhantomFailure({ errorMessage: "processed 429 records then aborted" })).toBe(
+      "terminal",
+    );
   });
 
   it("prefers the authorization signal when a message carries both", () => {
     expect(
       classifyPhantomFailure({ errorMessage: "request timed out: invalid credentials" }),
+    ).toBe("terminal");
+    expect(
+      classifyPhantomFailure({ errorMessage: "responsible user denied the run after a timeout" }),
     ).toBe("terminal");
   });
 
@@ -75,63 +70,75 @@ describe("classifyPhantomFailure", () => {
   });
 });
 
-describe("decideDelegatedRunFinalization", () => {
-  it("hands an unreported successful run to a human for review", () => {
-    const decision = decide();
-    expect(decision.kind).toBe("finalize_for_review");
-    if (decision.kind !== "finalize_for_review") throw new Error("unreachable");
+describe("decideDelegatedSuccessFinalization", () => {
+  it("hands the issue to the responsible human with a real reviewer path", () => {
+    const decision = decideDelegatedSuccessFinalization({
+      isPhantomRouted: true,
+      humanReviewOwnerUserId: "user-7",
+    });
+    expect(decision.kind).toBe("handoff_to_human");
+    if (decision.kind !== "handoff_to_human") throw new Error("unreachable");
     expect(decision.issueStatus).toBe(DELEGATED_RUN_REVIEW_STATUS);
-    expect(decision.postRunSummaryComment).toBe(true);
+    expect(decision.ownerUserId).toBe("user-7");
   });
 
-  it.each([["failed"], ["cancelled"]] as const)(
-    "posts a run summary comment on a terminal %s run",
+  it("leaves a non-phantom run to the corrective agent wake", () => {
+    expect(
+      decideDelegatedSuccessFinalization({
+        isPhantomRouted: false,
+        humanReviewOwnerUserId: "user-7",
+      }).kind,
+    ).toBe("skip");
+  });
+
+  it.each([[null], [""], ["   "]])(
+    "fails closed rather than manufacture a review state with no reviewer (%p)",
+    (owner) => {
+      const decision = decideDelegatedSuccessFinalization({
+        isPhantomRouted: true,
+        humanReviewOwnerUserId: owner,
+      });
+      expect(decision.kind).toBe("skip");
+      if (decision.kind !== "skip") throw new Error("unreachable");
+      expect(decision.reason).toContain("no human review owner");
+    },
+  );
+});
+
+describe("decideDelegatedFailureReport", () => {
+  function report(overrides: Partial<Parameters<typeof decideDelegatedFailureReport>[0]> = {}) {
+    return decideDelegatedFailureReport({
+      isPhantomRouted: true,
+      outcome: "failed",
+      transientRetryQueued: false,
+      runSummaryCommentExists: false,
+      issueCommentsSuppressed: false,
+      ...overrides,
+    });
+  }
+
+  it.each([["failed"], ["cancelled"], ["timed_out"]] as const)(
+    "reports a terminal %s run on the issue",
     (outcome) => {
-      const decision = decide({ outcome });
-      expect(decision.kind).toBe("comment_only");
-      if (decision.kind !== "comment_only") throw new Error("unreachable");
-      expect(decision.postRunSummaryComment).toBe(true);
+      expect(report({ outcome }).kind).toBe("comment");
     },
   );
 
-  it("does not double-post a failure comment that already exists", () => {
-    expect(decide({ outcome: "failed", runSummaryCommentExists: true }).kind).toBe("skip");
+  it("skips non-phantom runs", () => {
+    expect(report({ isPhantomRouted: false }).kind).toBe("skip");
   });
 
-  it("skips while a transient retry owns the next action", () => {
-    expect(decide({ outcome: "failed", transientRetryQueued: true }).kind).toBe("skip");
+  it("respects an explicit comment suppression policy", () => {
+    expect(report({ issueCommentsSuppressed: true }).kind).toBe("skip");
   });
 
-  it("skips non-phantom runs entirely", () => {
-    expect(decide({ isPhantomRouted: false }).kind).toBe("skip");
+  it("skips only while a retry was actually queued", () => {
+    expect(report({ transientRetryQueued: true }).kind).toBe("skip");
+    // An exhausted or unschedulable retry must still be reported.
+    expect(report({ transientRetryQueued: false }).kind).toBe("comment");
   });
 
-  it("skips when the run has no issue", () => {
-    expect(decide({ issue: null }).kind).toBe("skip");
-  });
-
-  it("skips on company scope mismatch", () => {
-    expect(decide({ issue: issue({ companyId: "other-co" }) }).kind).toBe("skip");
-  });
-
-  it.each([["done"], ["cancelled"], ["in_review"], ["blocked"]])(
-    "treats issue status %s as the agent's self-report",
-    (status) => {
-      expect(decide({ issue: issue({ status }) }).kind).toBe("skip");
-    },
-  );
-
-  it("treats execution policy state as a self-report", () => {
-    expect(decide({ issue: issue({ executionState: { currentParticipant: "u1" } }) }).kind).toBe(
-      "skip",
-    );
-  });
-
-  it("skips human-owned issues", () => {
-    expect(decide({ issue: issue({ assigneeUserId: "user-9" }) }).kind).toBe("skip");
-  });
-
-  it("skips when the issue was reassigned away from the run agent", () => {
-    expect(decide({ issue: issue({ assigneeAgentId: "agent-other" }) }).kind).toBe("skip");
+  it("does not double-post", () => {
+    expect(report({ runSummaryCommentExists: true }).kind).toBe("skip");
   });
 });

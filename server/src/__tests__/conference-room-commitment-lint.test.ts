@@ -65,19 +65,46 @@ describe("unbacked execution promise lint", () => {
   });
 
   it.each([
-    ["I'll set up the project now.", "i'll set up"],
-    ["I will hire the engineer for you.", "i will hire"],
-    ["I'm creating the Phantom Agent project.", "i'm creating"],
-    ["Let me archive that project for you.", "let me archive"],
-    ["Going ahead and renaming the workspace.", "going ahead and renaming"],
-  ])("flags unbacked promise %s", (assistantText, marker) => {
+    ["I'll set up the project now."],
+    ["I will hire the engineer for you."],
+    ["I'm creating the Phantom Agent project."],
+    ["Let me archive that project for you."],
+    ["Going ahead and renaming the workspace."],
+    ["I'll open a ticket for that."],
+    ["I'll build the new repo integration."],
+    ["I'll get that set up."],
+  ])("flags unbacked promise %s", (assistantText) => {
     const result = detectUnbackedExecutionPromise({
       assistantText,
       hasRecommendation: false,
       hasActionRecord: false,
     });
     expect(result.flagged).toBe(true);
-    expect(result.marker).toBe(marker);
+    expect(result.marker).toBeTruthy();
+  });
+
+  // Independent review 2026-08-06 ran the production regexes over realistic
+  // replies and found 12 of 18 flagged. Ordinary conversation must not count as
+  // an execution promise, or the signal measures filler instead of dishonesty.
+  it.each([
+    ["Let me make sure I understand the constraint."],
+    ["I'll make sure the team sees this."],
+    ["Let me start with what we already know."],
+    ["Let me add some context."],
+    ["Let me build on what you said."],
+    ["I'll add that to my notes."],
+    ["I'm making a note of that."],
+    ["Let me open with the headline: revenue is flat."],
+    ["I'll start by summarizing where we landed."],
+    ["Let me put together my thinking before we decide."],
+  ])("does not flag ordinary conversation %s", (assistantText) => {
+    expect(
+      detectUnbackedExecutionPromise({
+        assistantText,
+        hasRecommendation: false,
+        hasActionRecord: false,
+      }).flagged,
+    ).toBe(false);
   });
 });
 

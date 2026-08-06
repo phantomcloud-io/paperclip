@@ -3,7 +3,9 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   agents,
+  authUsers,
   companies,
+  companyMemberships,
   createDb,
   heartbeatRuns,
   issueComments,
@@ -80,10 +82,23 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     }));
   });
 
-  async function seedFixture(input?: { adapterType?: string; issueStatus?: string }) {
+  async function seedFixture(input?: {
+    adapterType?: string;
+    issueStatus?: string;
+    responsibleUserId?: string | null;
+  }) {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const issueId = randomUUID();
+    const humanUserId = `human-${randomUUID()}`;
+    await db.insert(authUsers).values({
+      id: humanUserId,
+      name: "Responsible Human",
+      email: `${humanUserId}@example.test`,
+      emailVerified: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
     const issuePrefix = `D${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
 
     await db.insert(companies).values({
@@ -92,6 +107,13 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
       issuePrefix,
       defaultResponsibleUserId: "responsible-user",
       requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(companyMemberships).values({
+      companyId,
+      principalType: "user",
+      principalId: humanUserId,
+      status: "active",
+      membershipRole: "owner",
     });
     await db.insert(agents).values({
       id: agentId,
@@ -111,11 +133,12 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
       status: input?.issueStatus ?? "todo",
       priority: "medium",
       assigneeAgentId: agentId,
-      responsibleUserId: "responsible-user",
+      responsibleUserId:
+        input?.responsibleUserId === undefined ? humanUserId : input.responsibleUserId,
       issueNumber: 1,
       identifier: `${issuePrefix}-1`,
     });
-    return { companyId, agentId, issueId };
+    return { companyId, agentId, issueId, humanUserId };
   }
 
   async function driveRun(agentId: string, issueId: string) {
@@ -166,7 +189,7 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
   }
 
   it("marks an unreported successful phantom run for human review and comments the summary", async () => {
-    const { agentId, issueId } = await seedFixture();
+    const { agentId, issueId, humanUserId } = await seedFixture();
     await driveRun(agentId, issueId);
     const terminalRun = await waitForTerminalRun(agentId);
     expect(terminalRun?.status).toBe("succeeded");
@@ -174,8 +197,27 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     const issue = await readIssue(issueId);
     // Never silently done, never silently untouched.
     expect(issue?.status).toBe("in_review");
+    // A real reviewer path: in_review with an agent assignee and no user owner
+    // is in_review_without_action_path in issue-graph-liveness, which would
+    // just launder the stall into a different queue.
+    expect(issue?.assigneeUserId).toBe(humanUserId);
+    // Single-assignee invariant: ownership genuinely moved to the human.
+    expect(issue?.assigneeAgentId).toBeNull();
     const comments = await readIssueComments(issueId);
     expect(comments.length).toBeGreaterThan(0);
+  });
+
+  it("refuses to move the issue when there is no human to review it", async () => {
+    const { agentId, issueId } = await seedFixture({ responsibleUserId: null });
+    await driveRun(agentId, issueId);
+    const terminalRun = await waitForTerminalRun(agentId);
+    expect(terminalRun?.status).toBe("succeeded");
+
+    // Fails closed: better an honest in_progress than a review state with no
+    // reviewer, which the liveness detector classifies as a defect.
+    const issue = await readIssue(issueId);
+    expect(issue?.status).not.toBe("in_review");
+    expect(issue?.assigneeUserId).toBeNull();
   });
 
   it("comments the run summary on a terminal failure without marking it for review", async () => {
@@ -208,5 +250,6 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
 
     const issue = await readIssue(issueId);
     expect(issue?.status).not.toBe("in_review");
+    expect(issue?.assigneeUserId).toBeNull();
   });
 });

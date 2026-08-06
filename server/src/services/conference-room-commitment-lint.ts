@@ -11,19 +11,46 @@
  * is doctrine-approved and must never be flagged.
  */
 
-/** Structural verbs Proxy cannot perform from chat without an Accept. */
-const EXECUTION_VERB =
-  "(?:create|creating|build|building|make|making|set\\s?up|setting\\s?up|open|opening|file|filing|hire|hiring|staff|staffing|rename|renaming|archive|archiving|delete|deleting|deploy|deploying|ship|shipping|implement|implementing|launch|launching|add|adding|start|starting|spin\\s?up|put\\s?together)";
+/** First-person future-tense promise openers. */
+const PROMISE_PREFIX =
+  "(?:i(?:'|’)?ll|i\\s+will|i(?:'|’)?m|let\\s+me|allow\\s+me\\s+to)\\s+(?:go\\s+ahead\\s+and\\s+|going\\s+to\\s+|about\\s+to\\s+|now\\s+|just\\s+)?";
+
+/**
+ * Verbs that are structural on their own: Proxy cannot do any of these from
+ * chat without an Accept, whatever the object is.
+ */
+const STRUCTURAL_VERB =
+  "(?:create|creating|hire|hiring|staff|staffing|rename|renaming|archive|archiving|deploy|deploying|ship|shipping|implement|implementing|launch|launching|file|filing|spin\\s?up|provision|provisioning)";
+
+/**
+ * Verbs that are structural ONLY with a structural object. "Let me make sure I
+ * understand" and "I'll add that to my notes" are ordinary conversation, and
+ * flagging them turns the counter into a measure of filler.
+ */
+const AMBIGUOUS_VERB =
+  "(?:make|making|build|building|open|opening|add|adding|start|starting|set\\s?up|setting\\s?up|put\\s+together)";
+
+/** What those ambiguous verbs must be acting ON to count as execution. */
+const STRUCTURAL_OBJECT =
+  "(?:project|projects|task|tasks|issue|issues|ticket|tickets|team|pod|agent|agents|seat|seats|epic|milestone|repo|repository|workspace|branch|pull\\s+request|pr)";
+
+/** Determiners that mark a real direct object, so "make sure ..." cannot match. */
+const DETERMINER = "(?:a|an|the|this|that|these|those|our|your|my|new|another|its)";
 
 const PROMISE_RES: RegExp[] = [
-  new RegExp(`\\bi(?:'|’)?ll\\s+(?:go\\s+ahead\\s+and\\s+|now\\s+|just\\s+)?${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bi\\s+will\\s+(?:go\\s+ahead\\s+and\\s+|now\\s+|just\\s+)?${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bi(?:'|’)?m\\s+(?:going\\s+to\\s+|about\\s+to\\s+|now\\s+)?${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bi(?:'|’)?ll\\s+proceed\\s+to\\s+${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\b(?:let\\s+me|allow\\s+me\\s+to)\\s+${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bproceed(?:ing)?\\s+(?:to|with)\\s+${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bgoing\\s+ahead\\s+(?:and\\s+)?${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bi(?:'|’)?ll\\s+(?:get|have)\\s+(?:that|this|it)\\s+(?:set\\s?up|created|built|done)\\b`, "i"),
+  new RegExp(`\\b${PROMISE_PREFIX}${STRUCTURAL_VERB}\\b`, "i"),
+  // Ambiguous verb with a direct structural object: "I'll set up the project".
+  new RegExp(
+    `\\b${PROMISE_PREFIX}${AMBIGUOUS_VERB}\\s+(?:${DETERMINER}\\s+)(?:\\w+\\s+){0,2}?${STRUCTURAL_OBJECT}\\b`,
+    "i",
+  ),
+  new RegExp(`\\b${PROMISE_PREFIX}${AMBIGUOUS_VERB}\\s+${STRUCTURAL_OBJECT}\\b`, "i"),
+  new RegExp(`\\bproceed(?:ing)?\\s+(?:to|with)\\s+${STRUCTURAL_VERB}\\b`, "i"),
+  new RegExp(`\\bgoing\\s+ahead\\s+(?:and\\s+)?${STRUCTURAL_VERB}\\b`, "i"),
+  new RegExp(
+    `\\bi(?:'|’)?ll\\s+(?:get|have)\\s+(?:that|this|it)\\s+(?:set\\s?up|created|built|filed|opened)\\b`,
+    "i",
+  ),
 ];
 
 /**
@@ -31,11 +58,14 @@ const PROMISE_RES: RegExp[] = [
  * an execution verb appears nearby (e.g. "I can't create that without your Accept").
  */
 const EXEMPT_RES: RegExp[] = [
-  new RegExp(`\\bi\\s+(?:can(?:'|’)?t|cannot|can\\s+not)\\s+(?:\\w+\\s+){0,3}?${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bi\\s+(?:don(?:'|’)?t|do\\s+not)\\s+${EXECUTION_VERB}\\b`, "i"),
-  new RegExp(`\\bwithout\\s+(?:your|an|explicit)\\s+accept\\b`, "i"),
-  new RegExp(`\\bneeds?\\s+your\\s+accept\\b`, "i"),
-  new RegExp(`\\baccept\\s+(?:the\\s+card|above|it)\\b`, "i"),
+  new RegExp(
+    `\\bi\\s+(?:can(?:'|’)?t|cannot|can\\s+not)\\s+(?:\\w+\\s+){0,3}?(?:${STRUCTURAL_VERB}|${AMBIGUOUS_VERB})\\b`,
+    "i",
+  ),
+  new RegExp(`\\bi\\s+(?:don(?:'|’)?t|do\\s+not)\\s+${STRUCTURAL_VERB}\\b`, "i"),
+  /\bwithout\s+(?:your|an|explicit)\s+accept\b/i,
+  /\bneeds?\s+your\s+accept\b/i,
+  /\baccept\s+(?:the\s+card|above|it)\b/i,
 ];
 
 export type CommitmentLintResult = {

@@ -1,21 +1,20 @@
 /**
  * Delegated-run terminal finalizer (founder decision packet item 5 = 5A).
  *
- * S2.5 found the blocking link in the delegation loop: a phantom-routed run can
- * reach a terminal state without the agent ever self-reporting, because those
- * executors did not receive the runtime env/skills needed to set a disposition.
- * The existing corrective-handoff path asks the AGENT to fix it, which is
- * exactly the actor that cannot respond, so the issue sits in `in_progress`
- * forever: silently untouched.
+ * S2.5 found the blocking link: a phantom-routed run can reach a terminal state
+ * without the agent ever self-reporting, because those executors did not receive
+ * the runtime env/skills needed to set a disposition. The existing corrective
+ * path (`successful-run-handoff.ts`) enqueues a wake asking THE AGENT to fix it,
+ * which is exactly the actor that cannot answer, so the issue sits in
+ * `in_progress` forever: silently untouched.
  *
- * 5A makes Paperclip finalize instead of the agent:
- * - terminal SUCCESS with no self-report -> post the run summary and hand the
- *   issue to a human via `in_review` (never silently done, never silently
- *   untouched).
- * - FAILURE or CANCEL -> post the run summary comment (previously only success
- *   produced one, so failures were invisible on the issue).
- * - transient phantom failures are classified so the existing bounded-retry
- *   path picks them up instead of burning the run.
+ * 5A substitutes a human handoff for that futile agent wake. Critically it does
+ * so AT the enqueue branch of `decideSuccessfulRunHandoff`, after every one of
+ * that decision's guards has already passed (active execution path, queued wake,
+ * pending interaction/approval, explicit blocker, open recovery issue, pause
+ * hold, routine continuation, budget block, agent invokability, productive
+ * progress). This module must never be used to bypass those guards: it decides
+ * only WHO finalizes, never WHETHER the issue may be touched.
  *
  * Pure decision module: it reads state and returns an intent. All writes stay in
  * the heartbeat caller, which owns transactions and idempotency.
@@ -29,10 +28,15 @@ export const DELEGATED_RUN_REVIEW_STATUS = "in_review" as const;
 export type PhantomFailureClass = "transient" | "terminal";
 
 /**
- * Phantom/Nest failures that are worth retrying: infrastructure and upstream
- * capacity, never authorization or configuration. Anything unrecognized is
- * treated as terminal (fail closed: a wrong retry burns budget and can
- * duplicate side effects).
+ * Phantom/Nest failures worth retrying: infrastructure and upstream capacity,
+ * never authorization or configuration.
+ *
+ * Note on reach: at the heartbeat terminal seam `errorCode` is
+ * `adapterResult.errorCode ?? <denial code> ?? "adapter_failed"`, so these codes
+ * are a forward-looking contract for adapters that do set them, and today most
+ * decisions fall through to the message matcher below. That is why the message
+ * matcher is anchored rather than substring-happy, and why the default is
+ * terminal.
  */
 const TRANSIENT_PHANTOM_ERROR_CODES = new Set([
   "phantom_submit_timeout",
@@ -56,13 +60,31 @@ const TERMINAL_PHANTOM_ERROR_CODES = new Set([
   "configuration_incomplete",
   "issue_cancelled",
   "issue_terminal_status",
+  "responsible_user_denied",
 ]);
 
-const TRANSIENT_MESSAGE_RE =
-  /\b(?:etimedout|econnreset|econnrefused|enotfound|eai_again|socket hang up|timed? out|timeout|temporarily unavailable|service unavailable|bad gateway|gateway timeout|rate limit|too many requests|429|50[0234])\b/i;
+/** Node/socket level faults, and HTTP status only when it reads as a status. */
+const TRANSIENT_MESSAGE_RES: RegExp[] = [
+  /\b(?:etimedout|econnreset|econnrefused|enotfound|eai_again|epipe)\b/i,
+  /\bsocket hang up\b/i,
+  /\b(?:request |connection )?time[d]? ?out\b/i,
+  /\b(?:service|server) (?:temporarily )?unavailable\b/i,
+  /\bbad gateway\b/i,
+  /\bgateway time ?out\b/i,
+  /\b(?:rate[- ]limit(?:ed|ing)?|too many requests)\b/i,
+  // Only count a status code when it is presented as one.
+  /\b(?:http|status|status code|code)\s*[:=]?\s*(?:429|500|502|503|504)\b/i,
+];
 
-const TERMINAL_MESSAGE_RE =
-  /\b(?:unauthorized|forbidden|invalid credentials|authentication failed|permission denied|not entitled|quota exceeded permanently|40[13])\b/i;
+/**
+ * Authorization, entitlement, and policy denials. Checked BEFORE the transient
+ * matcher so a denial that merely mentions a timeout cannot buy a retry.
+ */
+const TERMINAL_MESSAGE_RES: RegExp[] = [
+  /\b(?:unauthorized|forbidden|invalid credentials|authentication failed|permission denied|not entitled|denied by)\b/i,
+  /\b(?:http|status|status code|code)\s*[:=]?\s*(?:400|401|403|404|422)\b/i,
+  /\bresponsible user\b/i,
+];
 
 /**
  * Classify a phantom-routed failure so transient ones can retry.
@@ -78,103 +100,88 @@ export function classifyPhantomFailure(input: {
 
   const message = input.errorMessage?.trim() ?? "";
   if (!message) return "terminal";
-  // Authorization wins over a transient-looking substring in the same message.
-  if (TERMINAL_MESSAGE_RE.test(message)) return "terminal";
-  if (TRANSIENT_MESSAGE_RE.test(message)) return "transient";
+  if (TERMINAL_MESSAGE_RES.some((re) => re.test(message))) return "terminal";
+  if (TRANSIENT_MESSAGE_RES.some((re) => re.test(message))) return "transient";
   return "terminal";
 }
 
-export type DelegatedRunOutcome = "succeeded" | "failed" | "cancelled";
-
-export type DelegatedRunFinalizationDecision =
+/**
+ * Who finalizes a successful delegated run.
+ *
+ * PRECONDITION, enforced by the call site: every `decideSuccessfulRunHandoff`
+ * guard has already passed and the system was about to enqueue a corrective
+ * AGENT wake. This decision only redirects that action to a human.
+ */
+export type DelegatedSuccessFinalizationDecision =
   | {
-      /** Post the run summary AND move the issue to human review. */
-      kind: "finalize_for_review";
+      kind: "handoff_to_human";
       issueStatus: typeof DELEGATED_RUN_REVIEW_STATUS;
-      postRunSummaryComment: true;
-      reason: string;
-    }
-  | {
-      /** Post the run summary only; the issue disposition is already owned. */
-      kind: "comment_only";
-      postRunSummaryComment: true;
+      /**
+       * Real reviewer path. `in_review` with an agent assignee and no user owner
+       * is `in_review_without_action_path` in issue-graph-liveness, so the caller
+       * moves ownership to this human and clears the agent assignee (the
+       * single-assignee invariant forbids holding both).
+       */
+      ownerUserId: string;
       reason: string;
     }
   | { kind: "skip"; reason: string };
 
-type FinalizerIssue = {
-  id: string;
-  companyId: string;
-  status: string;
-  assigneeAgentId: string | null;
-  assigneeUserId: string | null;
-  executionState: unknown;
-};
-
-type FinalizerRun = {
-  id: string;
-  companyId: string;
-  agentId: string;
-};
-
-export function decideDelegatedRunFinalization(input: {
-  run: FinalizerRun;
-  issue: FinalizerIssue | null;
-  outcome: DelegatedRunOutcome;
+export function decideDelegatedSuccessFinalization(input: {
   /** True when the run executed through a Phantom-routed adapter. */
   isPhantomRouted: boolean;
-  /** True when this failure was classified transient and a retry is queued. */
+  /**
+   * Human who owns the review. `in_review` with an agent assignee and no user
+   * owner is exactly `in_review_without_action_path` in issue-graph-liveness,
+   * so without a human this must not transition at all.
+   */
+  humanReviewOwnerUserId: string | null;
+}): DelegatedSuccessFinalizationDecision {
+  if (!input.isPhantomRouted) {
+    // A local agent can self-report; the corrective agent wake still applies.
+    return { kind: "skip", reason: "run is not phantom routed" };
+  }
+  const ownerUserId = input.humanReviewOwnerUserId?.trim() ?? "";
+  if (!ownerUserId) {
+    // Fail closed: never manufacture a review state with no reviewer.
+    return { kind: "skip", reason: "no human review owner available" };
+  }
+  return {
+    kind: "handoff_to_human",
+    issueStatus: DELEGATED_RUN_REVIEW_STATUS,
+    ownerUserId,
+    reason: "terminal success with no agent self-report and no way for the agent to report",
+  };
+}
+
+export type DelegatedFailureReportDecision =
+  | { kind: "comment"; reason: string }
+  | { kind: "skip"; reason: string };
+
+/**
+ * Terminal failure/cancel reporting. Before 5A only successful runs produced a
+ * run-summary comment, so a terminal phantom failure left no trace on the issue.
+ * This never changes issue status: existing recovery paths own that.
+ */
+export function decideDelegatedFailureReport(input: {
+  isPhantomRouted: boolean;
+  outcome: "failed" | "cancelled" | "timed_out";
+  /** True when a bounded retry was actually queued for this run. */
   transientRetryQueued: boolean;
   /** True when a run-summary comment already exists for this run. */
   runSummaryCommentExists: boolean;
-}): DelegatedRunFinalizationDecision {
-  const { run, issue, outcome } = input;
-
-  if (!input.isPhantomRouted) {
-    return { kind: "skip", reason: "run is not phantom routed" };
+  /** True when run policy suppressed issue comments for this run. */
+  issueCommentsSuppressed: boolean;
+}): DelegatedFailureReportDecision {
+  if (!input.isPhantomRouted) return { kind: "skip", reason: "run is not phantom routed" };
+  if (input.issueCommentsSuppressed) {
+    return { kind: "skip", reason: "run policy suppressed issue comments" };
   }
-  if (!issue) return { kind: "skip", reason: "run has no issue" };
-  if (issue.companyId !== run.companyId) {
-    return { kind: "skip", reason: "company scope mismatch" };
-  }
-  // A queued retry owns the next action; finalizing now would race it.
   if (input.transientRetryQueued) {
-    return { kind: "skip", reason: "transient retry owns the next action" };
+    return { kind: "skip", reason: "queued retry owns the next action" };
   }
-
-  if (outcome === "failed" || outcome === "cancelled") {
-    if (input.runSummaryCommentExists) {
-      return { kind: "skip", reason: "run summary comment already posted" };
-    }
-    // The issue disposition on failure/cancel stays with the existing recovery
-    // paths; 5A only guarantees the run is not silent on the issue.
-    return {
-      kind: "comment_only",
-      postRunSummaryComment: true,
-      reason: `terminal ${outcome} run reported on the issue`,
-    };
+  if (input.runSummaryCommentExists) {
+    return { kind: "skip", reason: "run summary comment already posted" };
   }
-
-  // Terminal success from here.
-  if (issue.assigneeUserId) {
-    return { kind: "skip", reason: "issue is human-owned" };
-  }
-  if (issue.assigneeAgentId !== run.agentId) {
-    return { kind: "skip", reason: "issue is no longer assigned to the source run agent" };
-  }
-  // Any status other than in_progress IS the agent's self-report.
-  if (issue.status !== "in_progress") {
-    return { kind: "skip", reason: `issue status ${issue.status} is a valid disposition` };
-  }
-  // An execution path (review participant, approval) is also a self-report.
-  if (issue.executionState) {
-    return { kind: "skip", reason: "issue has execution policy state" };
-  }
-
-  return {
-    kind: "finalize_for_review",
-    issueStatus: DELEGATED_RUN_REVIEW_STATUS,
-    postRunSummaryComment: true,
-    reason: "terminal success with no agent self-report",
-  };
+  return { kind: "comment", reason: `terminal ${input.outcome} run reported on the issue` };
 }
