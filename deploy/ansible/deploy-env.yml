@@ -1,0 +1,35 @@
+---
+# Env-only apply: regenerate /opt/paperclip/paperclip.env from vault + template.
+# Does NOT rebuild Docker / re-clone (safe for ACR-hosted production).
+#
+#   cd deploy/ansible
+#   ansible-playbook deploy-env.yml --ask-vault-pass
+#
+- name: Deploy Paperclip env from vault
+  hosts: paperclip
+  gather_facts: false
+  become: true
+  vars_files:
+    - group_vars/paperclip/vars.yml
+    - group_vars/paperclip/vault.yml
+  tasks:
+    - name: Deploy env file
+      ansible.builtin.template:
+        src: roles/paperclip_host/templates/paperclip.env.j2
+        dest: /opt/paperclip/paperclip.env
+        mode: "0600"
+
+    - name: Show Stripe price keys present (suffix only)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        grep -E '^STRIPE_PRICE_' /opt/paperclip/paperclip.env \
+          | sed -E 's/=(price_.+)/=…\1/' \
+          | sed -E 's/(price_.{6}).*/\1…/'
+      args:
+        executable: /bin/bash
+      changed_when: false
+      register: stripe_keys
+
+    - name: Print Stripe key suffixes
+      ansible.builtin.debug:
+        var: stripe_keys.stdout_lines

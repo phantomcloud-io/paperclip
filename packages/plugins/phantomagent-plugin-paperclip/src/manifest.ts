@@ -201,6 +201,15 @@ const manifest: PaperclipPluginManifestV1 = {
       companyResolution: { from: "query", key: "companyId" },
     },
     {
+      routeKey: "billing-catalog",
+      method: "GET",
+      path: "/billing/catalog",
+      auth: "proxy",
+      capability: "api.routes.register",
+      // Payload is company-agnostic; companyId only satisfies proxy membership auth.
+      companyResolution: { from: "query", key: "companyId" },
+    },
+    {
       routeKey: "billing-checkout",
       method: "POST",
       path: "/billing/checkout",

@@ -13,14 +13,20 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginWebhookInput } from "@paperclipai/plugin-sdk";
+import {
+  catalogPlan,
+  resolveBillingCatalog,
+  type CatalogPlanId,
+} from "./billing-catalog.js";
 
 export type SubscriptionTier = "trial" | "basic" | "pro" | "power";
 
 export const TRIAL_PERIOD_DAYS = 7;
 
+/** Governance caps — keep aligned with billing-catalog embedded defaults. */
 export const TIER_BUDGETS: Record<SubscriptionTier, { companyBudgetMonthlyCents: number; aiMonthlyLimitUsd: number }> = {
   trial: { companyBudgetMonthlyCents: 500, aiMonthlyLimitUsd: 5 },
-  basic: { companyBudgetMonthlyCents: 1000, aiMonthlyLimitUsd: 10 },
+  basic: { companyBudgetMonthlyCents: 1500, aiMonthlyLimitUsd: 15 },
   pro: { companyBudgetMonthlyCents: 2500, aiMonthlyLimitUsd: 25 },
   power: { companyBudgetMonthlyCents: 5000, aiMonthlyLimitUsd: 50 },
 };
@@ -95,6 +101,10 @@ export const EXEMPT_GATE_TIER: SubscriptionTier = "power";
 
 /** Stable code for Proxy clients when create-share is denied. */
 export const COLLABORATION_REQUIRED_CODE = "collaboration_required";
+
+/** Stable code for Proxy clients — surface Upgrade CTA; never name the host product. */
+export const COLLABORATION_REQUIRED_MESSAGE =
+  "Sharing projects requires Builder or Operator. Upgrade to invite others.";
 
 const CANCELED_STRIPE_STATUSES = new Set(["canceled", "unpaid", "incomplete_expired"]);
 
@@ -247,16 +257,20 @@ function readStripeEnv(): StripeEnv | { error: string } {
 }
 
 function priceIdForTier(env: StripeEnv, tier: "basic" | "pro" | "power"): string | { error: string } {
+  const fromCatalog = catalogPlan(resolveBillingCatalog(), tier)?.stripePriceId?.trim();
+  if (fromCatalog) return fromCatalog;
   if (tier === "basic") return env.priceBasic;
   if (tier === "pro") {
-    if (!env.pricePro) return { error: "STRIPE_PRICE_PRO is required for the Pro plan" };
+    if (!env.pricePro) return { error: "STRIPE_PRICE_PRO is required for the Builder plan" };
     return env.pricePro;
   }
   return env.pricePower;
 }
 
-/** Metered Linux price for Checkout line_items[1] — Basic/Pro share one band. */
+/** Metered Linux price for Checkout line_items[1] — Personal/Builder share one band. */
 function meteredPriceIdForTier(env: StripeEnv, tier: "basic" | "pro" | "power"): string | { error: string } {
+  const fromCatalog = catalogPlan(resolveBillingCatalog(), tier)?.stripeMeteredPriceId?.trim();
+  if (fromCatalog) return fromCatalog;
   if (tier === "power") {
     if (!env.priceExecLinuxPower) {
       return { error: "STRIPE_PRICE_EXEC_LINUX_POWER is required for Checkout" };
@@ -634,7 +648,11 @@ export async function applyTier(
   stripe: ApplyTierStripe,
   updateIdentityMap: IdentityMapUpdater,
 ): Promise<CompanyBillingState> {
-  const budget = TIER_BUDGETS[tier];
+  const paidPlan =
+    tier === "basic" || tier === "pro" || tier === "power"
+      ? catalogPlan(resolveBillingCatalog(), tier as CatalogPlanId)
+      : null;
+  const budget = paidPlan?.budgets ?? TIER_BUDGETS[tier];
   const prev = await readBillingState(ctx, companyId);
   const nowIso = new Date().toISOString();
   const stripeStatus = stripe.status !== undefined ? (stripe.status ?? null) : (prev?.stripeStatus ?? null);
@@ -814,6 +832,14 @@ export async function handleBillingStatus(
     updateIdentityMap,
   );
   return { body: await billingStatusBody(ctx, input.companyId, state) };
+}
+
+/** Company-agnostic Subscription catalog (labels, prices, bullets, Stripe price ids). */
+export async function handleBillingCatalog(
+  _ctx: PluginContext,
+  _input: PluginApiRequestInput,
+): Promise<PluginApiResponse> {
+  return { body: resolveBillingCatalog() };
 }
 
 function exemptLocalPlanResponse(tier: SubscriptionTier = EXEMPT_GATE_TIER): PluginApiResponse {

@@ -24,7 +24,7 @@ export const PROXY_BILLING_STATE_KEY = "subscription";
 export const COLLABORATION_REQUIRED_CODE = "collaboration_required";
 
 export const COLLABORATION_REQUIRED_MESSAGE =
-  "Sharing projects requires a paid plan. Upgrade to invite others.";
+  "Sharing projects requires Builder or Operator. Upgrade to invite others.";
 
 /** Stable code when Enhanced Memory (LLM wiki) is denied — matches Proxy mobile. */
 export const ENHANCED_MEMORY_REQUIRED_CODE = "enhanced_memory_required";
