@@ -231,12 +231,26 @@ export async function planPushMessages(
 
   const userId = await deps.resolveAssigneeUserId(issueId, companyId);
   if (!userId) {
-    // Agent-only assignment — mobile board-user approvals don't apply.
+    // Agent-only assignment — mobile board-user Approvals + Expo push both skip
+    // (XOR: assigneeAgentId clears assigneeUserId). Same gate as listPending.
+    deps.logWarn("push-send: skipping — issue has no assigneeUserId", {
+      companyId,
+      issueId,
+      interactionId,
+      category,
+    });
     return null;
   }
 
   const preferences = await deps.readPreferences(companyId, userId);
   if (!preferences[category]) {
+    deps.logWarn("push-send: skipping — category disabled in preferences", {
+      companyId,
+      issueId,
+      userId,
+      interactionId,
+      category,
+    });
     return null;
   }
 
