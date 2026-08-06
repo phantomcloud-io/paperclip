@@ -347,6 +347,26 @@ async function defaultTokenProvider(
   return defaultLegacyPatTokenProvider(db, companyId, secretNames);
 }
 
+/**
+ * Resolve a GitHub token for company-scoped git operations using the same
+ * precedence as external-object reads: prefer the connected GitHub App
+ * installation token, then fall back to legacy PAT secrets. Returns null when
+ * nothing is connected so callers can fail closed. Never returns PEM / secrets.
+ */
+export function resolveGitHubTokenForCompany(
+  db: Db,
+  companyId: string,
+  opts: {
+    secretNames?: readonly string[];
+    installationTokenProvider?: (companyId: string) => Promise<string | null> | string | null;
+  } = {},
+): Promise<string | null> {
+  const secretNames = opts.secretNames ?? DEFAULT_GITHUB_TOKEN_SECRET_NAMES;
+  const installationTokenProvider =
+    opts.installationTokenProvider ?? ((id: string) => defaultInstallationTokenProvider(db, id));
+  return defaultTokenProvider(db, companyId, secretNames, installationTokenProvider);
+}
+
 export function createGitHubExternalObjectProvider(
   db: Db,
   opts: GitHubExternalObjectProviderOptions = {},

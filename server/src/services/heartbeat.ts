@@ -101,6 +101,12 @@ import { getTelemetryClient } from "../telemetry.js";
 import { companySkillService } from "./company-skills.js";
 import { budgetService, type BudgetEnforcementScope } from "./budgets.js";
 import { secretService, type MissingRuntimeBinding } from "./secrets.js";
+import { resolveGitHubTokenForCompany } from "./github-external-object-provider.js";
+import {
+  ManagedCheckoutError,
+  isGitHubHttpsUrl,
+  prepareManagedGitCheckout,
+} from "./github-managed-checkout.js";
 import { resolveDefaultAgentWorkspaceDir, resolveManagedProjectWorkspaceDir } from "../home-paths.js";
 import {
   HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS,
@@ -1288,10 +1294,20 @@ function deriveRepoNameFromRepoUrl(repoUrl: string | null): string | null {
   }
 }
 
-async function ensureManagedProjectWorkspace(input: {
+export async function ensureManagedProjectWorkspace(input: {
   companyId: string;
   projectId: string;
   repoUrl: string | null;
+  repoRef?: string | null;
+  /**
+   * Resolves a GitHub token for the company (installation token, then legacy
+   * PAT). Injected so this stays unit-testable without db/network. When omitted,
+   * a github.com HTTPS clone is attempted unauthenticated and fails closed if
+   * the repo is private.
+   */
+  resolveToken?: (companyId: string) => Promise<string | null>;
+  /** Test seam: override the git clone/checkout implementation. */
+  prepareCheckout?: typeof prepareManagedGitCheckout;
 }): Promise<{ cwd: string; warning: string | null }> {
   const cwd = resolveManagedProjectWorkspaceDir({
     companyId: input.companyId,
@@ -1313,6 +1329,8 @@ async function ensureManagedProjectWorkspace(input: {
     .then((entry) => entry.isDirectory())
     .catch(() => false);
   if (gitDirExists) {
+    // Already materialized. Ref refresh / re-fetch on an existing checkout is a
+    // separate concern (see follow-up in the managed-checkout PR).
     return { cwd, warning: null };
   }
 
@@ -1327,15 +1345,60 @@ async function ensureManagedProjectWorkspace(input: {
     await fs.rm(cwd, { recursive: true, force: true });
   }
 
+  // Resolve credentials for private github.com repos. Only github.com HTTPS URLs
+  // can use the installation token; other hosts clone with the ambient env.
+  let token: string | null = null;
+  if (input.resolveToken && isGitHubHttpsUrl(input.repoUrl)) {
+    token = await input.resolveToken(input.companyId).catch(() => null);
+  }
+
   try {
-    await execFile("git", ["clone", input.repoUrl, cwd], {
-      env: sanitizeRuntimeServiceBaseEnv(process.env),
-      timeout: MANAGED_WORKSPACE_GIT_CLONE_TIMEOUT_MS,
+    const prepareCheckout = input.prepareCheckout ?? prepareManagedGitCheckout;
+    await prepareCheckout({
+      repoUrl: input.repoUrl,
+      repoRef: input.repoRef ?? null,
+      cwd,
+      token,
+      baseEnv: sanitizeRuntimeServiceBaseEnv(process.env),
+      timeoutMs: MANAGED_WORKSPACE_GIT_CLONE_TIMEOUT_MS,
     });
     return { cwd, warning: null };
   } catch (error) {
+    // Remove any partial checkout so a subsequent run cannot mistake it for a
+    // valid materialized workspace.
+    await fs.rm(cwd, { recursive: true, force: true }).catch(() => {});
+
+    if (error instanceof ManagedCheckoutError) {
+      const resultJson = {
+        managedCheckout: {
+          reason: error.kind,
+          companyId: input.companyId,
+          projectId: input.projectId,
+          ...error.details,
+        },
+      };
+      // Missing/insufficient credentials is a configuration blocker routed to a
+      // human; other clone/ref failures are workspace-validation blockers. Both
+      // are fail-closed — the run is marked failed, never quietly downgraded to
+      // the empty fallback workspace.
+      if (error.kind === "credentials_required") {
+        throw new ConfigurationIncompleteFailure(error.message, resultJson);
+      }
+      throw new WorkspaceValidationFailure(error.message, resultJson);
+    }
+
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to prepare managed checkout for "${input.repoUrl}" at "${cwd}": ${reason}`);
+    throw new WorkspaceValidationFailure(
+      `Failed to prepare managed checkout for "${input.repoUrl}" at "${cwd}": ${reason}`,
+      {
+        managedCheckout: {
+          reason: "clone_failed",
+          companyId: input.companyId,
+          projectId: input.projectId,
+          repoUrl: input.repoUrl,
+        },
+      },
+    );
   }
 }
 
@@ -6439,6 +6502,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const missingProjectCwds: string[] = [];
       let hasConfiguredProjectCwd = false;
       let preferredWorkspaceWarning: string | null = null;
+      // A connected repo that could not be materialized. Held so we can still try
+      // sibling workspaces, then fail closed after the loop instead of returning
+      // the empty fallback workspace (which would report a dishonest SUCCEEDED).
+      let requiredWorkspaceFailure: Error | null = null;
       if (preferredProjectWorkspaceId && !preferredWorkspace) {
         preferredWorkspaceWarning =
           `Selected project workspace "${preferredProjectWorkspaceId}" is not available on this project.`;
@@ -6452,10 +6519,36 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               companyId: agent.companyId,
               projectId: workspaceProjectId ?? resolvedProjectId ?? workspace.projectId,
               repoUrl: readNonEmptyString(workspace.repoUrl),
+              repoRef: readNonEmptyString(workspace.repoRef),
+              resolveToken: (companyId) => resolveGitHubTokenForCompany(db, companyId),
             });
             projectCwd = managedWorkspace.cwd;
             managedWorkspaceWarning = managedWorkspace.warning;
           } catch (error) {
+            // Fail closed: a connected repo that cannot be materialized (missing
+            // credentials, clone failure, unreachable ref) must block the run so
+            // it is routed to a human — never silently fall back to the empty
+            // workspace, which is what previously produced a dishonest SUCCEEDED.
+            // Record it and keep trying sibling workspaces; if none materialize we
+            // throw this after the loop rather than using the empty fallback.
+            if (!requiredWorkspaceFailure) {
+              requiredWorkspaceFailure =
+                isWorkspaceValidationFailure(error) || isConfigurationIncompleteFailure(error)
+                  ? (error as Error)
+                  : new WorkspaceValidationFailure(
+                      `Failed to prepare managed checkout for workspace "${workspace.id}": ${
+                        error instanceof Error ? error.message : String(error)
+                      }`,
+                      {
+                        managedCheckout: {
+                          reason: "clone_failed",
+                          companyId: agent.companyId,
+                          projectId: workspaceProjectId ?? resolvedProjectId ?? workspace.projectId,
+                          workspaceId: workspace.id,
+                        },
+                      },
+                    );
+            }
             if (preferredWorkspace?.id === workspace.id) {
               preferredWorkspaceWarning = error instanceof Error ? error.message : String(error);
             }
@@ -6486,6 +6579,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             `Selected project workspace path "${projectCwd}" is not available yet.`;
         }
         missingProjectCwds.push(projectCwd);
+      }
+
+      // No configured workspace materialized. If any of them was a connected repo
+      // that failed to clone/check out, fail closed (blocked run routed to a human)
+      // rather than silently degrading to the empty fallback workspace.
+      if (requiredWorkspaceFailure) {
+        throw requiredWorkspaceFailure;
       }
 
       const fallbackCwd = resolveDefaultAgentWorkspaceDir(agent.id);
