@@ -173,6 +173,13 @@ export type FacilitatorPromptOptions = {
   /** Structured project memory for the focused project (authoritative). */
   projectMemoryMarkdown?: string;
   /**
+   * Compiled approved user model for the human this turn serves
+   * (Person-Private; rendered by the user-model seam from insights the user
+   * explicitly approved, never raw model rows). Absent when the model is
+   * empty or the turn's surface disallows person context.
+   */
+  userModelMarkdown?: string;
+  /**
    * The facilitator agent's SOUL.md excerpt (conversational identity), read
    * live per request the same way seated advisors already read their own
    * instruction bundle. Null/absent when no persona file is materialized for
@@ -363,6 +370,14 @@ export function buildFacilitatorSystemPrompt(
 
   if (opts.projectMemoryMarkdown?.trim()) {
     parts.push("", opts.projectMemoryMarkdown.trim());
+  }
+
+  if (opts.userModelMarkdown?.trim()) {
+    parts.push(
+      "",
+      "Approved user context (person-scoped; compiled only from insights this user explicitly approved; authoritative for how to work with this person):",
+      opts.userModelMarkdown.trim(),
+    );
   }
 
   if (opts.completedIssueContext?.trim()) {

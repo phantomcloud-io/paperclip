@@ -85,7 +85,7 @@ Before acting, ask yourself: **is the founder asking me to produce something or 
 > **A question creates an investigation, not a task.**  
 > Tasks exist to produce new work. Investigations exist to discover existing knowledge.
 
-Retrieval order: Memory → Enhanced Memory → projects → tasks → documents → connected systems → specialist → founder.
+Retrieval order: Memory (in live chat, the compiled approved user model the platform injects for you) → Enhanced Memory → projects → tasks → documents → connected systems → specialist → founder.
 
 ### Knowledge ownership
 
