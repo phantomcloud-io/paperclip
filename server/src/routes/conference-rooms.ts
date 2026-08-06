@@ -69,6 +69,7 @@ import { composeFacilitatorPersona } from "../services/conference-room-facilitat
 import {
   deriveFacilitatorRoomKind,
   loadUserModelMarkdownForFacilitatorTurn,
+  resolveFacilitatorActOnBehalfForCompile,
 } from "../services/conference-room-user-model-context.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
@@ -1242,12 +1243,21 @@ export function conferenceRoomRoutes(
       roomProjectId: room.projectId,
       actorUserId: actor.userId,
     });
+    // Compile boundary vs capability: actOnBehalfEnabled means Proxy *may*
+    // post into other rooms this turn. Doctrine omit act_on_behalf is for
+    // turns whose output can leave the private sole-human surface toward
+    // other humans — not for "capability available." When roomKind is
+    // already private (sole active human + actor + no projectId), every
+    // reachable act-on-behalf surface is still single-subject, so compile.
     const userModelMarkdown = await loadUserModelMarkdownForFacilitatorTurn(db, {
       companyId: room.companyId,
       roomId,
       userId: actor.userId,
       roomKind: userModelRoomKind,
-      actOnBehalf: actOnBehalfEnabled,
+      actOnBehalf: resolveFacilitatorActOnBehalfForCompile({
+        roomKind: userModelRoomKind,
+        actOnBehalfEnabled,
+      }),
     });
 
     const recentWorkReceiptsMarkdown = formatWorkReceiptsForPrompt(

@@ -30,6 +30,8 @@ import { renderUserModelForPrompt, selectRelevantInsights } from "./user-model.j
 import { logger } from "../middleware/logger.js";
 
 export type FacilitatorRoomKind = "private" | "multi_human";
+export { resolveFacilitatorActOnBehalfForCompile } from "./user-model-actbehalf-compile.js";
+
 
 /**
  * Derive whether this facilitator turn may treat the room as a private Proxy
