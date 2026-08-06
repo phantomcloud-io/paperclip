@@ -18,6 +18,7 @@ import {
   removeInsight,
   renderUserModelForPrompt,
   selectRelevantInsights,
+  type UserModelDispatchAudience,
   type UserModelSelection,
   type UserModelSource,
 } from "../services/user-model.js";
@@ -592,6 +593,21 @@ function activeInsight(id: string, category: string, createdAt: string, tier = "
   );
 }
 
+/** Recorded in the dispatch receipt as audit linkage to the dispatched task. */
+const DISPATCH_TASK_HINT = "33333333-3333-3333-3333-333333333333";
+
+/**
+ * Every dispatch audience except the one that opens the surface. Each must
+ * refuse under its own named rule so a receipt reader can tell WHY dispatch
+ * compiled nothing, not merely that it did.
+ */
+const DISPATCH_REFUSAL_AUDIENCES: Array<Exclude<UserModelDispatchAudience, "sole_human_subject">> = [
+  "multi_human_company",
+  "subject_mismatch",
+  "identity_missing",
+  "membership_unresolved",
+];
+
 describe("selectRelevantInsights", () => {
   it("queries only active insights for the scoped subject", async () => {
     const state = makeState([[activeInsight("a", "preference", "2026-08-01T00:00:00.000Z")]]);
@@ -659,15 +675,15 @@ describe("selectRelevantInsights", () => {
     expect(selection.omissions).toEqual([{ id: "a", rule: "room_kind_unknown" }]);
   });
 
-  it("fails closed on the dispatch surface until S5 wires visibility analysis", async () => {
+  it("defaults down on the dispatch surface when no audience was derived", async () => {
     const state = makeState([
       [
         activeInsight("a", "identity", "2026-08-01T00:00:00.000Z"),
         activeInsight("b", "preference", "2026-08-02T00:00:00.000Z"),
       ],
     ]);
-    // Even a private room kind does not open dispatch: the surface itself is
-    // unwired (plan decision 12) and must default down.
+    // No roomKind ever opens dispatch: only a derived dispatchAudience can, and
+    // a caller supplying none is uncertainty, so presence fails closed.
     const selection = await selectRelevantInsights(makeDb(state), {
       companyId: COMPANY_ID,
       userId: SUBJECT,
@@ -676,8 +692,8 @@ describe("selectRelevantInsights", () => {
     });
     expect(selection.included).toEqual([]);
     expect(selection.omissions).toEqual([
-      { id: "a", rule: "dispatch_not_wired" },
-      { id: "b", rule: "dispatch_not_wired" },
+      { id: "a", rule: "membership_unresolved" },
+      { id: "b", rule: "membership_unresolved" },
     ]);
     // The refusal is still receipted, same as every other boundary path.
     expect(state.inserted).toHaveLength(1);
@@ -691,11 +707,104 @@ describe("selectRelevantInsights", () => {
       surface: "dispatch",
       includedIds: [],
       omissions: [
-        { id: "a", rule: "dispatch_not_wired" },
-        { id: "b", rule: "dispatch_not_wired" },
+        { id: "a", rule: "membership_unresolved" },
+        { id: "b", rule: "membership_unresolved" },
       ],
       context: { roomKind: "private", taskHint: "plan the quarter" },
     });
+  });
+
+  it("compiles on the dispatch surface only under a proven sole_human_subject audience", async () => {
+    const state = makeState([
+      [
+        activeInsight("a", "identity", "2026-08-01T00:00:00.000Z"),
+        activeInsight("b", "preference", "2026-08-02T00:00:00.000Z"),
+      ],
+    ]);
+    const selection = await selectRelevantInsights(makeDb(state), {
+      companyId: COMPANY_ID,
+      userId: SUBJECT,
+      surface: "dispatch",
+      context: { dispatchAudience: "sole_human_subject", taskHint: DISPATCH_TASK_HINT },
+    });
+    expect(selection.included.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(selection.omissions).toEqual([]);
+    // taskHint is audit linkage in the receipt, never a ranking input.
+    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted[0]!.values.payload).toEqual({
+      surface: "dispatch",
+      includedIds: ["a", "b"],
+      omissions: [],
+      context: { dispatchAudience: "sole_human_subject", taskHint: DISPATCH_TASK_HINT },
+    });
+  });
+
+  it.each(DISPATCH_REFUSAL_AUDIENCES)(
+    "refuses the dispatch surface under a %s audience, receipting that named rule",
+    async (dispatchAudience) => {
+      const state = makeState([[activeInsight("a", "identity", "2026-08-01T00:00:00.000Z")]]);
+      const selection = await selectRelevantInsights(makeDb(state), {
+        companyId: COMPANY_ID,
+        userId: SUBJECT,
+        surface: "dispatch",
+        context: { dispatchAudience, taskHint: DISPATCH_TASK_HINT },
+      });
+      expect(selection.included).toEqual([]);
+      expect(selection.omissions).toEqual([{ id: "a", rule: dispatchAudience }]);
+      expect(state.inserted).toHaveLength(1);
+      expect(state.inserted[0]!.values.payload).toEqual({
+        surface: "dispatch",
+        includedIds: [],
+        omissions: [{ id: "a", rule: dispatchAudience }],
+        context: { dispatchAudience, taskHint: DISPATCH_TASK_HINT },
+      });
+    },
+  );
+
+  it("refuses an act-on-behalf dispatch turn even under a sole_human_subject audience", async () => {
+    const state = makeState([[activeInsight("a", "identity", "2026-08-01T00:00:00.000Z")]]);
+    // Act-on-behalf narrows every surface (doctrine: act-on-behalf turns compile
+    // nothing). Dispatch callers do not set it today; this is defense in depth
+    // at the seam, so a future caller cannot open the surface by accident.
+    const selection = await selectRelevantInsights(makeDb(state), {
+      companyId: COMPANY_ID,
+      userId: SUBJECT,
+      surface: "dispatch",
+      context: { dispatchAudience: "sole_human_subject", actOnBehalf: true },
+    });
+    expect(selection.included).toEqual([]);
+    expect(selection.omissions).toEqual([{ id: "a", rule: "act_on_behalf" }]);
+    expect(state.inserted[0]!.values.payload).toEqual({
+      surface: "dispatch",
+      includedIds: [],
+      omissions: [{ id: "a", rule: "act_on_behalf" }],
+      context: { actOnBehalf: true, dispatchAudience: "sole_human_subject" },
+    });
+  });
+
+  it("keeps the structural audience rule over act_on_behalf when both would refuse", async () => {
+    const state = makeState([[activeInsight("a", "identity", "2026-08-01T00:00:00.000Z")]]);
+    // Mirrors the facilitator surface, where room_boundary outranks act_on_behalf:
+    // the receipt names the structural reason, which is the stronger refusal.
+    const selection = await selectRelevantInsights(makeDb(state), {
+      companyId: COMPANY_ID,
+      userId: SUBJECT,
+      surface: "dispatch",
+      context: { dispatchAudience: "multi_human_company", actOnBehalf: true },
+    });
+    expect(selection.omissions).toEqual([{ id: "a", rule: "multi_human_company" }]);
+  });
+
+  it("still compiles for a sole_human_subject when act-on-behalf is explicitly false", async () => {
+    const state = makeState([[activeInsight("a", "identity", "2026-08-01T00:00:00.000Z")]]);
+    const selection = await selectRelevantInsights(makeDb(state), {
+      companyId: COMPANY_ID,
+      userId: SUBJECT,
+      surface: "dispatch",
+      context: { dispatchAudience: "sole_human_subject", actOnBehalf: false },
+    });
+    expect(selection.included.map((item) => item.id)).toEqual(["a"]);
+    expect(selection.omissions).toEqual([]);
   });
 
   it("orders by category priority and omits beyond the budget with a budget rule", async () => {

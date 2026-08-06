@@ -688,6 +688,13 @@ function categoryPriority(category: string): number {
  * derivation, defaults down to "membership_unresolved". No roomKind ever opens
  * dispatch, and the selection receipt records every refusal like every other
  * boundary path.
+ *
+ * Act-on-behalf narrows every surface (doctrine: act-on-behalf turns compile
+ * nothing), so even a proven sole-human audience refuses when the caller marks
+ * the turn act-on-behalf. Dispatch callers do not set it today; this is
+ * seam-level defense in depth. Structural audience refusals keep their own
+ * rule names, mirroring how room_boundary outranks act_on_behalf on the
+ * facilitator surface.
  */
 function boundaryOmissionRule(
   surface: UserModelSurface,
@@ -695,7 +702,9 @@ function boundaryOmissionRule(
 ): string | null {
   if (surface === "dispatch") {
     const audience = context.dispatchAudience;
-    if (audience === "sole_human_subject") return null;
+    if (audience === "sole_human_subject") {
+      return context.actOnBehalf === true ? "act_on_behalf" : null;
+    }
     if (
       audience === "multi_human_company"
       || audience === "subject_mismatch"
