@@ -258,6 +258,28 @@ describeEmbeddedPostgres("recommendation survival across responsibility turns", 
     expect(recommendation?.title).toBe("Draft launch checklist");
   });
 
+  it("posts an unbacked promise reply unchanged: the commitment lint observes, never blocks", async () => {
+    const { app, room } = await seedRoomFixture("lint-log-only");
+    const promise =
+      "Absolutely. I'll create the new project titled Phantom Agent. Please hold on for a moment.";
+    await streamTurn(
+      app,
+      room.id,
+      "So first we need to create a new project called Phantom Agent.",
+      promise,
+    );
+
+    const rows = await db.select().from(roomMessages).where(eq(roomMessages.roomId, room.id));
+    const agentRows = rows
+      .filter((row) => row.authorType === "agent")
+      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    const latest = agentRows[agentRows.length - 1];
+    // Log-only: the reply reaches the human byte-for-byte, nothing is rewritten
+    // or withheld. The lint's only output is a log line.
+    expect(latest?.body).toBe(promise);
+    expect(await readLatestRecommendation(room.id)).toBeNull();
+  });
+
   it("still suppresses cards on an ungrounded knowledge_retrieval responsibility turn", async () => {
     const { app, room } = await seedRoomFixture("knowledge-suppressed");
     await streamTurn(

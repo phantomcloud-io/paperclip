@@ -36,6 +36,7 @@ import {
   applyInvestigationQuietCompetenceGate,
   resolveLatestHumanMessage,
 } from "./conference-room-investigation-gate.js";
+import { detectUnbackedExecutionPromise } from "./conference-room-commitment-lint.js";
 import { resolveTreatAsInvestigationWithFinalize } from "./conference-room-responsibility-policy.js";
 import { applyApprovalExecutionGates, detectPriorOwnedInvestigationAck } from "./conference-room-approval-gate.js";
 import { isAffirmativeUserReply, isSoftAckUserReply } from "./conference-room-facilitator-stream.js";
@@ -361,6 +362,23 @@ export async function runFacilitatorHandoffStream(input: {
       };
   const cleanedResponse = ownedWorkGated.assistantText;
   const postRecommendation = ownedWorkGated.recommendation;
+  // Observability only: same contract as the stream route, advisor-handoff surface.
+  const commitmentLint = detectUnbackedExecutionPromise({
+    assistantText: cleanedResponse,
+    hasRecommendation: postRecommendation != null,
+    hasActionRecord: ownedWorkGated.ownedWorkJobId != null,
+  });
+  if (commitmentLint.flagged) {
+    logger.info(
+      {
+        companyId: room.companyId,
+        roomId: input.roomId,
+        marker: commitmentLint.marker,
+        surface: "facilitator_handoff",
+      },
+      "conference room unbacked execution promise",
+    );
+  }
   const knowledgeReceipt = buildKnowledgeReceipt({
     companyId: room.companyId,
     query: knowledgeQuery,

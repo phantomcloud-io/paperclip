@@ -73,6 +73,7 @@ import {
 } from "../services/conference-room-user-model-context.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
+import { detectUnbackedExecutionPromise } from "../services/conference-room-commitment-lint.js";
 import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
@@ -1116,6 +1117,25 @@ export function conferenceRoomRoutes(
       });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
+      // Observability only: count turns that promise execution with nothing
+      // backing them. Never blocks and never rewrites the reply.
+      const commitmentLint = detectUnbackedExecutionPromise({
+        assistantText: cleanedResponse,
+        hasRecommendation: postRecommendation != null,
+        hasActionRecord: ownedWorkGated.ownedWorkJobId != null || recommendationJustAccepted,
+      });
+      if (commitmentLint.flagged) {
+        logger.info(
+          {
+            companyId: room.companyId,
+            roomId,
+            userMessageId: userMessage.id,
+            marker: commitmentLint.marker,
+            surface: "facilitator_stream",
+          },
+          "conference room unbacked execution promise",
+        );
+      }
       const knowledgeReceipt = buildKnowledgeReceipt({
         companyId: room.companyId,
         query: knowledgeQuery,
