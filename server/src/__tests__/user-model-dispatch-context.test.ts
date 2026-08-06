@@ -1,0 +1,452 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Db } from "@paperclipai/db";
+import {
+  loadUserModelMarkdownForDispatch,
+  resolveDispatchSubjectUserId,
+} from "../services/user-model-dispatch-context.js";
+import { buildPaperclipTaskMarkdown } from "../services/heartbeat.js";
+import { logger } from "../middleware/logger.js";
+
+// Fake ONLY the logging sink; the selection seam under test stays real.
+vi.mock("../middleware/logger.js", () => ({
+  logger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+
+const COMPANY_ID = "11111111-1111-1111-1111-111111111111";
+const ISSUE_ID = "33333333-3333-3333-3333-333333333333";
+const RUN_ID = "44444444-4444-4444-4444-444444444444";
+const SUBJECT = "user-subject";
+
+type Row = {
+  id: string;
+  companyId: string;
+  userId: string;
+  kind: string;
+  status: string;
+  payload: Record<string, unknown>;
+  supersededBy: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+type FakeDbState = {
+  /**
+   * Queued select results in call order. Dispatch calls membership first
+   * (audience derivation), then active insights (selection seam).
+   */
+  selectResults: unknown[][];
+  inserted: Array<Record<string, unknown>>;
+  selectError: Error | null;
+  /** When set, the NEXT select rejects (used for insight-store failure after membership succeeds). */
+  selectErrorAfter?: number;
+};
+
+/**
+ * Fake only the DB seam: this file imports the REAL
+ * loadUserModelMarkdownForDispatch (and thus real audience derivation + real
+ * selectRelevantInsights + real renderer), and fakes only the rows the store
+ * would return.
+ */
+function makeDb(state: FakeDbState): Db {
+  let selectCount = 0;
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: async () => {
+          selectCount += 1;
+          if (state.selectError && selectCount === 1) throw state.selectError;
+          if (
+            state.selectErrorAfter != null
+            && selectCount === state.selectErrorAfter
+            && state.selectError
+          ) {
+            throw state.selectError;
+          }
+          return state.selectResults.shift() ?? [];
+        },
+      }),
+    }),
+    insert: () => ({
+      values: (values: Record<string, unknown>) => ({
+        returning: async () => {
+          state.inserted.push(values);
+          return [
+            {
+              id: `generated-${state.inserted.length}`,
+              supersededBy: null,
+              createdAt: new Date("2026-08-06T10:00:00.000Z"),
+              updatedAt: new Date("2026-08-06T10:00:00.000Z"),
+              ...values,
+            },
+          ];
+        },
+      }),
+    }),
+  };
+  return db as unknown as Db;
+}
+
+function activeInsightRow(id: string, statement: string, implication: string): Row {
+  return {
+    id,
+    companyId: COMPANY_ID,
+    userId: SUBJECT,
+    kind: "insight",
+    status: "active",
+    payload: {
+      statement,
+      category: "decision_pattern",
+      temporalScope: "evolving",
+      evidenceIds: ["obs-1"],
+      implication,
+      falsifier: "The pattern stops appearing",
+      tier: "tentative",
+      firstObservedAt: "2026-08-01T00:00:00.000Z",
+      approvedAt: "2026-08-02T00:00:00.000Z",
+    },
+    supersededBy: null,
+    createdAt: new Date("2026-08-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-08-02T00:00:00.000Z"),
+  };
+}
+
+function dispatchInput(
+  overrides: Partial<Parameters<typeof loadUserModelMarkdownForDispatch>[1]> = {},
+) {
+  return {
+    companyId: COMPANY_ID,
+    issueId: ISSUE_ID,
+    runId: RUN_ID,
+    createdByUserId: SUBJECT,
+    responsibleUserId: null,
+    ...overrides,
+  };
+}
+
+describe("resolveDispatchSubjectUserId", () => {
+  it("prefers creator, falls back to responsible, else null", () => {
+    expect(
+      resolveDispatchSubjectUserId({
+        createdByUserId: SUBJECT,
+        responsibleUserId: "other",
+      }),
+    ).toBe(SUBJECT);
+    expect(
+      resolveDispatchSubjectUserId({
+        createdByUserId: null,
+        responsibleUserId: "responsible-user",
+      }),
+    ).toBe("responsible-user");
+    expect(
+      resolveDispatchSubjectUserId({
+        createdByUserId: "  ",
+        responsibleUserId: null,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("compiles active insights for sole-human + subject creator and reaches task markdown", async () => {
+    const state: FakeDbState = {
+      selectResults: [
+        [{ principalId: SUBJECT }],
+        [
+          activeInsightRow(
+            "insight-1",
+            "Commits fastest against hard external deadlines",
+            "Propose a concrete date when planning work",
+          ),
+        ],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(makeDb(state), dispatchInput());
+
+    expect(markdown).toBeDefined();
+    expect(markdown).toContain("What is known about this user (approved)");
+    expect(markdown).toContain("Commits fastest against hard external deadlines");
+
+    // Single assembly point: the compiled block lands in buildPaperclipTaskMarkdown
+    // next to knowledge, before the assignment footer.
+    const taskMarkdown = buildPaperclipTaskMarkdown({
+      issue: {
+        id: ISSUE_ID,
+        identifier: "PHA-100",
+        title: "Ship the dispatch wiring",
+        workMode: "standard",
+        description: null,
+      },
+      knowledgeMarkdown: "Relevant Company Knowledge:\n- path: wiki/ops.md",
+      userModelMarkdown: markdown,
+    });
+    expect(taskMarkdown).toContain("Relevant Company Knowledge");
+    expect(taskMarkdown).toContain("What is known about this user (approved)");
+    expect(taskMarkdown).toContain("Commits fastest against hard external deadlines");
+    expect(taskMarkdown!.indexOf("What is known about this user (approved)")).toBeLessThan(
+      taskMarkdown!.indexOf("Use this task context as the current assignment."),
+    );
+    expect(taskMarkdown!.indexOf("Relevant Company Knowledge")).toBeLessThan(
+      taskMarkdown!.indexOf("What is known about this user (approved)"),
+    );
+
+    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted[0]).toMatchObject({
+      kind: "receipt",
+      userId: SUBJECT,
+      payload: {
+        surface: "dispatch",
+        includedIds: ["insight-1"],
+        context: {
+          dispatchAudience: "sole_human_subject",
+          taskHint: ISSUE_ID,
+        },
+      },
+    });
+
+    const compiled = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "user-model: compiled");
+    expect(compiled).toBeDefined();
+    expect(compiled![0]).toMatchObject({
+      companyId: COMPANY_ID,
+      issueId: ISSUE_ID,
+      runId: RUN_ID,
+      includedIds: ["insight-1"],
+      omissionRuleCounts: {},
+      dispatchAudience: "sole_human_subject",
+    });
+  });
+
+  it("compiles nothing in a multi-human company even with active insights", async () => {
+    const state: FakeDbState = {
+      selectResults: [
+        [{ principalId: SUBJECT }, { principalId: "user-other" }],
+        [activeInsightRow("insight-1", "Statement", "Implication")],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(makeDb(state), dispatchInput());
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted[0]).toMatchObject({
+      kind: "receipt",
+      payload: {
+        surface: "dispatch",
+        includedIds: [],
+        omissions: [{ id: "insight-1", rule: "multi_human_company" }],
+        context: { dispatchAudience: "multi_human_company" },
+      },
+    });
+
+    const empty = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "user-model: empty");
+    expect(empty).toBeDefined();
+    expect(empty![0]).toMatchObject({
+      includedIds: [],
+      omissionRuleCounts: { multi_human_company: 1 },
+      dispatchAudience: "multi_human_company",
+    });
+  });
+
+  it("compiles nothing with identity_missing when the issue has no creator or responsible user", async () => {
+    const state: FakeDbState = {
+      selectResults: [],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(
+      makeDb(state),
+      dispatchInput({ createdByUserId: null, responsibleUserId: null }),
+    );
+
+    expect(markdown).toBeUndefined();
+    // No subject means no Person-Private home for a receipt.
+    expect(state.inserted).toHaveLength(0);
+
+    const refused = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "user-model: dispatch compiles nothing");
+    expect(refused).toBeDefined();
+    expect(refused![0]).toMatchObject({
+      companyId: COMPANY_ID,
+      issueId: ISSUE_ID,
+      runId: RUN_ID,
+      reason: "identity_missing",
+    });
+  });
+
+  it("compiles nothing when membership lookup fails (presence fails closed)", async () => {
+    const state: FakeDbState = {
+      // First select is audience derivation: throw. deriveCompanyHumanAudience
+      // catches and returns membership_unresolved; selection then runs.
+      selectResults: [[activeInsightRow("insight-1", "Statement", "Implication")]],
+      inserted: [],
+      selectError: new Error("connection reset"),
+    };
+
+    // Custom db: first where throws, subsequent selectResults shift.
+    let selectCount = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            selectCount += 1;
+            if (selectCount === 1) throw new Error("connection reset");
+            return state.selectResults.shift() ?? [];
+          },
+        }),
+      }),
+      insert: () => ({
+        values: (values: Record<string, unknown>) => ({
+          returning: async () => {
+            state.inserted.push(values);
+            return [
+              {
+                id: `generated-${state.inserted.length}`,
+                supersededBy: null,
+                createdAt: new Date("2026-08-06T10:00:00.000Z"),
+                updatedAt: new Date("2026-08-06T10:00:00.000Z"),
+                ...values,
+              },
+            ];
+          },
+        }),
+      }),
+    } as unknown as Db;
+
+    const markdown = await loadUserModelMarkdownForDispatch(db, dispatchInput());
+
+    expect(markdown).toBeUndefined();
+    const warned = vi
+      .mocked(logger.warn)
+      .mock.calls.find(([, message]) => message === "user-model: audience lookup failed");
+    expect(warned).toBeDefined();
+
+    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted[0]).toMatchObject({
+      kind: "receipt",
+      payload: {
+        includedIds: [],
+        omissions: [{ id: "insight-1", rule: "membership_unresolved" }],
+        context: { dispatchAudience: "membership_unresolved" },
+      },
+    });
+
+    const empty = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "user-model: empty");
+    expect(empty).toBeDefined();
+    expect(empty![0]).toMatchObject({
+      omissionRuleCounts: { membership_unresolved: 1 },
+      dispatchAudience: "membership_unresolved",
+    });
+  });
+
+  it("logs empty and proceeds without a block when the model has no active insights", async () => {
+    const state: FakeDbState = {
+      selectResults: [[{ principalId: SUBJECT }], []],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(makeDb(state), dispatchInput());
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted[0]).toMatchObject({
+      kind: "receipt",
+      payload: {
+        surface: "dispatch",
+        includedIds: [],
+        omissions: [],
+        context: { dispatchAudience: "sole_human_subject" },
+      },
+    });
+
+    const empty = vi
+      .mocked(logger.info)
+      .mock.calls.find(([, message]) => message === "user-model: empty");
+    expect(empty).toBeDefined();
+    expect(empty![0]).toMatchObject({
+      includedIds: [],
+      omissionRuleCounts: {},
+      dispatchAudience: "sole_human_subject",
+    });
+
+    // Task assembly still proceeds with no person-context block.
+    const taskMarkdown = buildPaperclipTaskMarkdown({
+      issue: {
+        id: ISSUE_ID,
+        identifier: "PHA-100",
+        title: "Empty model still dispatches",
+        workMode: "standard",
+        description: null,
+      },
+      userModelMarkdown: markdown,
+    });
+    expect(taskMarkdown).toContain("Use this task context as the current assignment.");
+    expect(taskMarkdown).not.toContain("What is known about this user");
+  });
+
+  it("fails open with a log when the insight store read fails (task proceeds without person context)", async () => {
+    const state: FakeDbState = {
+      selectResults: [[{ principalId: SUBJECT }]],
+      inserted: [],
+      selectError: null,
+    };
+
+    let selectCount = 0;
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: async () => {
+            selectCount += 1;
+            if (selectCount === 1) return [{ principalId: SUBJECT }];
+            throw new Error("connection reset");
+          },
+        }),
+      }),
+      insert: () => ({
+        values: (values: Record<string, unknown>) => ({
+          returning: async () => {
+            state.inserted.push(values);
+            return [values];
+          },
+        }),
+      }),
+    } as unknown as Db;
+
+    const markdown = await loadUserModelMarkdownForDispatch(db, dispatchInput());
+
+    expect(markdown).toBeUndefined();
+    const unavailable = vi
+      .mocked(logger.warn)
+      .mock.calls.find(([, message]) => message === "user-model: unavailable");
+    expect(unavailable).toBeDefined();
+    expect(unavailable![0]).toMatchObject({
+      companyId: COMPANY_ID,
+      issueId: ISSUE_ID,
+      runId: RUN_ID,
+    });
+    expect((unavailable![0] as { err: Error }).err.message).toBe("connection reset");
+    // No receipt row and no throw: absence fails open.
+    expect(state.inserted).toHaveLength(0);
+  });
+});
