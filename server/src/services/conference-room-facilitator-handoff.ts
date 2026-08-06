@@ -300,10 +300,10 @@ export async function runFacilitatorHandoffStream(input: {
     humanText: latestHumanMessage?.body ?? "",
     assistantText: cleanedBody,
     recommendation,
-    forceInvestigation:
-      investigationResolution.source === "responsibility" ||
-      investigationResolution.source === "synthesized_default" ||
-      investigationResolution.source === "theater_rescue",
+    // Same fix as routes/conference-rooms.ts: classification, not provenance.
+    // A valid responsibility block must not suppress recommendation cards on
+    // turns the policy already classified as not-an-investigation.
+    forceInvestigation: investigationResolution.treatAsInvestigation,
   });
   const historyForAffirmation = history.map((message) => ({
     id: message.id,

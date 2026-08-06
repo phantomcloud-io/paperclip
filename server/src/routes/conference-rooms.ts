@@ -1054,10 +1054,17 @@ export function conferenceRoomRoutes(
         humanText: messageBody,
         assistantText: cleanedBody,
         recommendation,
-        forceInvestigation:
-          investigationResolution.source === "responsibility" ||
-          investigationResolution.source === "synthesized_default" ||
-          investigationResolution.source === "theater_rescue",
+        // Force the investigation gate from the CLASSIFICATION, not its
+        // provenance. Keying on source alone forced investigation on every
+        // turn carrying a valid %%RESPONSIBILITY%% block (mandatory on every
+        // reply), including the treatAsInvestigation:false kinds, and the gate
+        // then dropped recommendations of every kind - which made the only
+        // structural path Proxy has (an organization_change card the human
+        // accepts) unreachable. Equivalent on all other paths: synthesized
+        // defaults and theater rescue only resolve with treatAsInvestigation
+        // true, and the remaining sources reach the gate's own intent check
+        // with the same input.
+        forceInvestigation: investigationResolution.treatAsInvestigation,
       });
       const userAffirmedWithoutPendingRec =
         !recommendationJustAccepted &&
