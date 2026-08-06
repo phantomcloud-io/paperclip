@@ -883,6 +883,31 @@ const plugin = definePlugin({
               .map((agent) => ({ id: agent.id, name: agent.name, role: agent.role, status: agent.status })),
           };
         }));
+        // Issue-derived rosters omit capability-staffed specialists (e.g. Wiki Maintainer)
+        // until a routine creates an assigned issue. Merge the full company agent list.
+        const listedIds = new Set(
+          groups.flatMap((group) => group.agents.map((agent) => agent.id)),
+        );
+        const allAgents = await ctx.agents.list({ companyId: input.companyId, limit: 200 });
+        const unlisted = allAgents
+          .filter((agent) =>
+            !listedIds.has(agent.id)
+            && agent.status !== "terminated"
+            && agent.status !== "pending_approval"
+          )
+          .map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            role: agent.role,
+            status: agent.status,
+          }));
+        if (unlisted.length > 0) {
+          groups.push({
+            projectId: "__company_roster__",
+            projectName: "Company",
+            agents: unlisted,
+          });
+        }
         return { body: groups };
       }
 

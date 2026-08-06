@@ -5,6 +5,7 @@ import {
   activityLog,
   agentConfigRevisions,
   agents,
+  approvals,
   companies,
   createDb,
   pluginManagedResources,
@@ -105,6 +106,7 @@ describeEmbeddedPostgres("capability staffing — Enhanced Memory", () => {
     await db.delete(routines);
     await db.delete(agentConfigRevisions);
     await db.delete(activityLog);
+    await db.delete(approvals);
     await db.delete(pluginManagedResources);
     await db.delete(agents);
     await db.delete(projects);
@@ -116,7 +118,10 @@ describeEmbeddedPostgres("capability staffing — Enhanced Memory", () => {
     await tempDb?.cleanup();
   });
 
-  async function seedCompany(manifest = llmWikiStaffingManifest()) {
+  async function seedCompany(
+    manifest = llmWikiStaffingManifest(),
+    opts: { requireBoardApprovalForNewAgents?: boolean } = {},
+  ) {
     const companyId = randomUUID();
     const pluginId = randomUUID();
     await db.insert(companies).values({
@@ -125,6 +130,7 @@ describeEmbeddedPostgres("capability staffing — Enhanced Memory", () => {
       issuePrefix: issuePrefix(companyId),
       budgetMonthlyCents: 50_000,
       defaultResponsibleUserId: "responsible-user",
+      requireBoardApprovalForNewAgents: opts.requireBoardApprovalForNewAgents ?? false,
     });
     await db.insert(plugins).values({
       id: pluginId,
@@ -220,5 +226,27 @@ describeEmbeddedPostgres("capability staffing — Enhanced Memory", () => {
     });
 
     expect(result.budgetMonthlyCents).toBe(DEFAULT_WIKI_MAINTAINER_BUDGET_MONTHLY_CENTS);
+  });
+
+  it("auto-activates Wiki Maintainer even when the company requires board hire approval", async () => {
+    const { companyId } = await seedCompany(llmWikiStaffingManifest(), {
+      requireBoardApprovalForNewAgents: true,
+    });
+
+    const result = await staffEnhancedMemoryCapability(db, companyId, {
+      enabled: true,
+      storageUsable: true,
+    });
+
+    expect(result.applied).toBe(true);
+    expect(result.agentStatus).toBe("idle");
+    expect(result.skippedReason).toBeUndefined();
+
+    const [agent] = await db.select().from(agents).where(eq(agents.id, result.agentId!));
+    expect(agent?.status).toBe("idle");
+    expect(agent?.name).toBe("Wiki Maintainer");
+
+    const approvalRows = await db.select().from(approvals).where(eq(approvals.companyId, companyId));
+    expect(approvalRows).toHaveLength(0);
   });
 });

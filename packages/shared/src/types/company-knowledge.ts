@@ -78,6 +78,10 @@ export interface CompanyKnowledgeStatus {
   /** Capability staffing for automatic knowledge upkeep (Wiki Maintainer + routines). */
   staffing?: {
     upkeep?: CompanyKnowledgeUpkeep;
+    applied?: boolean;
+    skippedReason?: "storage_not_usable" | "plugin_not_installed" | "agent_not_active";
+    agentId?: string | null;
+    agentStatus?: string | null;
   };
 }
 
