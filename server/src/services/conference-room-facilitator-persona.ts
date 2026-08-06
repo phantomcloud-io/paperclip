@@ -9,6 +9,19 @@
  */
 import { agentInstructionsService } from "./agent-instructions.js";
 import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js";
+
+/**
+ * Budget for the facilitator persona (Proxy's SOUL.md).
+ *
+ * Deliberately NOT the advisor budget. Proxy's persona is the product's primary
+ * behavioral doctrine, not a supporting character's excerpt: Voice and Tone,
+ * Taste, Boundaries, Quiet competence and Mid-meeting conduct all live in its
+ * back half. Borrowing ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS (4,000) silently
+ * discarded 68% of a 12,540 char persona, so none of the conduct rules ever
+ * reached the model. Sized with headroom over the shipped persona; exceeding it
+ * is a defect, not a normal path, so it warns rather than trimming quietly.
+ */
+export const FACILITATOR_PERSONA_MAX_CHARS = 16_000;
 import { logger } from "../middleware/logger.js";
 
 export type FacilitatorPersonaAgent = {
@@ -32,7 +45,19 @@ export async function composeFacilitatorPersona(
   try {
     const instructions = agentInstructionsService();
     const entry = await instructions.readFile(agent, "SOUL.md");
-    return truncateInstructionExcerpt(entry.content);
+    const content = entry.content.trim();
+    if (content.length > FACILITATOR_PERSONA_MAX_CHARS) {
+      logger.warn(
+        {
+          agentId: agent.id,
+          companyId: agent.companyId,
+          personaChars: content.length,
+          maxChars: FACILITATOR_PERSONA_MAX_CHARS,
+        },
+        "Facilitator persona exceeds its budget and will be truncated; behavioral doctrine may be lost",
+      );
+    }
+    return truncateInstructionExcerpt(content, FACILITATOR_PERSONA_MAX_CHARS);
   } catch (error) {
     logger.warn(
       { agentId: agent.id, companyId: agent.companyId, error },
