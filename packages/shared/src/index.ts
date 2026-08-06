@@ -1193,6 +1193,25 @@ export type {
 export type { ServerGitInfo, ServerGitLocalChanges, ServerInfoSnapshot } from "./types/server-info.js";
 
 export {
+  REPOSITORY_DELIVERY_CONTRACT_VERSION,
+} from "./types/repository-delivery.js";
+export type {
+  RepositoryDeliveryItem,
+  RepositoryDeliverySpec,
+  RepositoryMaterializationStatus,
+  RepositoryMaterializationFailureKind,
+  RepositoryMaterializationResult,
+  RepositoryMaterializationReceipt,
+} from "./types/repository-delivery.js";
+export {
+  repositoryDeliveryItemSchema,
+  repositoryDeliverySpecSchema,
+  repositoryMaterializationResultSchema,
+  repositoryMaterializationReceiptSchema,
+  parseRepositoryMaterializationReceipt,
+} from "./validators/repository-delivery.js";
+
+export {
   getClosedIsolatedExecutionWorkspaceMessage,
   isClosedIsolatedExecutionWorkspace,
 } from "./execution-workspace-guards.js";
