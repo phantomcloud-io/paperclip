@@ -14,12 +14,22 @@ import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js"
  * Budget for the facilitator persona (Proxy's SOUL.md).
  *
  * Deliberately NOT the advisor budget. Proxy's persona is the product's primary
- * behavioral doctrine, not a supporting character's excerpt: Voice and Tone,
- * Taste, Boundaries, Quiet competence and Mid-meeting conduct all live in its
- * back half. Borrowing ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS (4,000) silently
- * discarded 68% of a 12,540 char persona, so none of the conduct rules ever
- * reached the model. Sized with headroom over the shipped persona; exceeding it
- * is a defect, not a normal path, so it warns rather than trimming quietly.
+ * identity layer, not a supporting character's excerpt. Borrowing
+ * ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS (4,000) would silently discard 68% of
+ * the 12,541 char shipped persona, cutting Voice and Tone, Taste, Success, Cold
+ * start and Capability enable vs org expansion.
+ *
+ * Scope, stated precisely because an earlier draft of this comment overclaimed:
+ * conduct rules are NOT lost to this truncation. loadProxyOperatingPrinciplesForFacilitator()
+ * is injected into every facilitator prompt unconditionally and is never
+ * truncated, and it already carries Quiet competence, Mid-meeting conduct,
+ * Boundaries and the single-ask rule. What truncation drops is SOUL's identity
+ * layer plus its duplicate copy of that conduct text.
+ *
+ * Sized with headroom over the shipped asset; exceeding it is a defect, not a
+ * normal path, so it warns rather than trimming quietly. Note the runtime input
+ * is the per-agent materialized bundle, not this repo's asset, so this budget
+ * binds whatever a tenant's SOUL.md actually is.
  */
 export const FACILITATOR_PERSONA_MAX_CHARS = 16_000;
 import { logger } from "../middleware/logger.js";

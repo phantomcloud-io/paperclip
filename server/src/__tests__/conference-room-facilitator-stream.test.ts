@@ -506,7 +506,7 @@ describe("composeFacilitatorPersona", () => {
     readFileMock.mockResolvedValue({ content });
     const persona = await composeFacilitatorPersona(agent);
     expect(persona).toBe(
-      `${content.slice(0, FACILITATOR_PERSONA_MAX_CHARS)}\n\n[truncated for advisor stream token budget]`,
+      `${content.slice(0, FACILITATOR_PERSONA_MAX_CHARS)}\n\n[truncated for instruction excerpt token budget]`,
     );
     expect(persona).toBe(
       truncateInstructionExcerpt(content, FACILITATOR_PERSONA_MAX_CHARS),
@@ -541,10 +541,10 @@ describe("composeFacilitatorPersona", () => {
     // Oversized persona: composed excerpt ends in the truncation marker. The
     // user model block must still land intact in its own prompt region.
     readFileMock.mockResolvedValue({
-      content: "persona ".repeat(FACILITATOR_PERSONA_MAX_CHARS),
+      content: "p".repeat(FACILITATOR_PERSONA_MAX_CHARS + 1),
     });
     const instructionExcerpt = await composeFacilitatorPersona(agent);
-    const truncationMarker = "[truncated for advisor stream token budget]";
+    const truncationMarker = "[truncated for instruction excerpt token budget]";
     expect(instructionExcerpt).toContain(truncationMarker);
 
     const userModelMarkdown = [
