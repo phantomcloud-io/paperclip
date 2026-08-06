@@ -363,6 +363,8 @@ export async function runFacilitatorHandoffStream(input: {
   const cleanedResponse = ownedWorkGated.assistantText;
   const postRecommendation = ownedWorkGated.recommendation;
   // Observability only: same contract as the stream route, advisor-handoff surface.
+  // No accept signal here by design: this surface never carries one, so the two
+  // surfaces' counters are not directly comparable.
   const commitmentLint = detectUnbackedExecutionPromise({
     assistantText: cleanedResponse,
     hasRecommendation: postRecommendation != null,

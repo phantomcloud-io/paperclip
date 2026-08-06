@@ -60,7 +60,11 @@ const TERMINAL_PHANTOM_ERROR_CODES = new Set([
   "configuration_incomplete",
   "issue_cancelled",
   "issue_terminal_status",
-  "responsible_user_denied",
+  // RESPONSIBLE_USER_DENIAL_CODES, lowercased by the classifier. A denial is a
+  // policy decision: retrying cannot change it, and must not be rescued by a
+  // transient-looking message.
+  "responsible_user_unauthorized",
+  "responsible_user_unavailable",
 ]);
 
 /** Node/socket level faults, and HTTP status only when it reads as a status. */

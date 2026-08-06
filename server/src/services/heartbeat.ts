@@ -7346,76 +7346,76 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // never bypasses a guard, because every guard already ran above.
     if (isPhantomAgentAdapter(agent.adapterType)) {
       try {
-      // The responsible user is only a usable reviewer if they are an active
-      // member: issue assignment enforces that, and a non-member would throw.
-      const responsibleUserId = issue.responsibleUserId ?? null;
-      const reviewOwnerUserId =
-        responsibleUserId && (await isAssignableUser(db, issue.companyId, responsibleUserId))
-          ? responsibleUserId
-          : null;
-      const finalization = decideDelegatedSuccessFinalization({
-        isPhantomRouted: true,
-        humanReviewOwnerUserId: reviewOwnerUserId,
-      });
-      if (finalization.kind === "handoff_to_human") {
-        // Never silently done, never silently untouched: the run must be visible
-        // on the issue BEFORE the status moves. If nothing can be posted, leave
-        // the transition undone rather than move the issue in silence.
-        const notice = await addSuccessfulRunHandoffCommentOnce({
-          issue,
-          run,
-          agent,
-          detectedProgressSummary:
-            detectedProgressSummary ?? "The run reported progress, but did not choose a next step.",
+        // The responsible user is only a usable reviewer if they are an active
+        // member: issue assignment enforces that, and a non-member would throw.
+        const responsibleUserId = issue.responsibleUserId ?? null;
+        const reviewOwnerUserId =
+          responsibleUserId && (await isAssignableUser(db, issue.companyId, responsibleUserId))
+            ? responsibleUserId
+            : null;
+        const finalization = decideDelegatedSuccessFinalization({
+          isPhantomRouted: true,
+          humanReviewOwnerUserId: reviewOwnerUserId,
         });
-        const runComment = notice ?? (await findRunIssueComment(run.id, run.companyId, issue.id));
-        if (!runComment) {
-          logger.warn(
-            { runId: run.id, agentId: agent.id, issueId: issue.id },
-            "delegated run finalizer skipped the review transition because nothing could be posted on the issue",
-          );
+        if (finalization.kind === "handoff_to_human") {
+          // Never silently done, never silently untouched: the run must be visible
+          // on the issue BEFORE the status moves. If nothing can be posted, leave
+          // the transition undone rather than move the issue in silence.
+          const notice = await addSuccessfulRunHandoffCommentOnce({
+            issue,
+            run,
+            agent,
+            detectedProgressSummary:
+              detectedProgressSummary ?? "The run reported progress, but did not choose a next step.",
+          });
+          const runComment = notice ?? (await findRunIssueComment(run.id, run.companyId, issue.id));
+          if (!runComment) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id },
+              "delegated run finalizer skipped the review transition because nothing could be posted on the issue",
+            );
+            return;
+          }
+          // A real reviewer path. in_review with an agent assignee and no user
+          // owner is in_review_without_action_path in issue-graph-liveness, which
+          // would launder the stall into a different queue. The single-assignee
+          // invariant forbids holding both, and the agent is finished and cannot
+          // report, so ownership genuinely moves to the human.
+          await issuesSvc.update(issue.id, {
+            status: finalization.issueStatus,
+            assigneeAgentId: null,
+            assigneeUserId: finalization.ownerUserId,
+            actorAgentId: run.agentId,
+          });
+          await appendRunEvent(run, await nextRunEventSeq(run.id), {
+            eventType: "lifecycle",
+            stream: "system",
+            level: "info",
+            message: "delegated run handed to a human for review",
+            payload: {
+              reason: DELEGATED_RUN_FINALIZER_REASON,
+              issueStatus: finalization.issueStatus,
+            },
+          });
+          await logActivity(db, {
+            companyId: issue.companyId,
+            actorType: "system",
+            actorId: "heartbeat",
+            agentId: run.agentId,
+            runId: run.id,
+            action: "issue.delegated_run_handed_to_human",
+            entityType: "issue",
+            entityId: issue.id,
+            details: {
+              label: "Delegated run finalized for human review",
+              sourceRunId: run.id,
+              handoffReason: DELEGATED_RUN_FINALIZER_REASON,
+              detectedProgressSummary,
+              issue: issueUiLink(issue),
+            },
+          });
           return;
         }
-        // A real reviewer path. in_review with an agent assignee and no user
-        // owner is in_review_without_action_path in issue-graph-liveness, which
-        // would launder the stall into a different queue. The single-assignee
-        // invariant forbids holding both, and the agent is finished and cannot
-        // report, so ownership genuinely moves to the human.
-        await issuesSvc.update(issue.id, {
-          status: finalization.issueStatus,
-          assigneeAgentId: null,
-          assigneeUserId: finalization.ownerUserId,
-          actorAgentId: run.agentId,
-        });
-        await appendRunEvent(run, await nextRunEventSeq(run.id), {
-          eventType: "lifecycle",
-          stream: "system",
-          level: "info",
-          message: "delegated run handed to a human for review",
-          payload: {
-            reason: DELEGATED_RUN_FINALIZER_REASON,
-            issueStatus: finalization.issueStatus,
-          },
-        });
-        await logActivity(db, {
-          companyId: issue.companyId,
-          actorType: "system",
-          actorId: "heartbeat",
-          agentId: run.agentId,
-          runId: run.id,
-          action: "issue.delegated_run_handed_to_human",
-          entityType: "issue",
-          entityId: issue.id,
-          details: {
-            label: "Delegated run finalized for human review",
-            sourceRunId: run.id,
-            handoffReason: DELEGATED_RUN_FINALIZER_REASON,
-            detectedProgressSummary,
-            issue: issueUiLink(issue),
-          },
-        });
-        return;
-      }
       } catch (err) {
         // A finalizer failure must never break run finalization or strand the
         // run: fall through to the existing corrective wake below.

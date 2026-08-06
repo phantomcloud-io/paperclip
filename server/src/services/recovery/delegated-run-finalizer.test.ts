@@ -21,7 +21,8 @@ describe("classifyPhantomFailure", () => {
     "phantom_runtime_credential_missing",
     "hydration_grant_replayed",
     "workspace_validation_failed",
-    "responsible_user_denied",
+    "RESPONSIBLE_USER_UNAUTHORIZED",
+    "RESPONSIBLE_USER_UNAVAILABLE",
   ])("classifies %s as terminal", (errorCode) => {
     expect(classifyPhantomFailure({ errorCode })).toBe("terminal");
   });
@@ -46,6 +47,23 @@ describe("classifyPhantomFailure", () => {
     expect(classifyPhantomFailure({ errorMessage: "processed 429 records then aborted" })).toBe(
       "terminal",
     );
+  });
+
+  it("never lets a responsible-user denial buy a retry via its message", () => {
+    // These are the real RESPONSIBLE_USER_DENIAL_CODES. An earlier revision used
+    // a made-up "responsible_user_denied" string, so denials retried.
+    expect(
+      classifyPhantomFailure({
+        errorCode: "RESPONSIBLE_USER_UNAUTHORIZED",
+        errorMessage: "ETIMEDOUT",
+      }),
+    ).toBe("terminal");
+    expect(
+      classifyPhantomFailure({
+        errorCode: "RESPONSIBLE_USER_UNAVAILABLE",
+        errorMessage: "socket hang up",
+      }),
+    ).toBe("terminal");
   });
 
   it("prefers the authorization signal when a message carries both", () => {

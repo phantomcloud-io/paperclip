@@ -207,6 +207,32 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     expect(comments.length).toBeGreaterThan(0);
   });
 
+  it("respects the handoff guards: an unproductive successful run is not finalized", async () => {
+    // This pins WHERE the finalizer runs, not what it decides. It must sit after
+    // decideSuccessfulRunHandoff's guards; a run with no progress evidence fails
+    // isProductiveSuccessfulRun, so nothing may touch the issue. If the block is
+    // ever moved back ahead of that decision, this test fails.
+    const { agentId, issueId } = await seedFixture();
+    mockAdapterExecute.mockImplementation(async () => ({
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      errorMessage: null,
+      summary: null,
+      provider: "test",
+      model: "test-model",
+    }));
+
+    await driveRun(agentId, issueId);
+    const terminalRun = await waitForTerminalRun(agentId);
+    expect(terminalRun?.status).toBe("succeeded");
+
+    const issue = await readIssue(issueId);
+    expect(issue?.status).toBe("in_progress");
+    expect(issue?.assigneeUserId).toBeNull();
+    expect(issue?.assigneeAgentId).toBe(agentId);
+  });
+
   it("refuses to move the issue when there is no human to review it", async () => {
     const { agentId, issueId } = await seedFixture({ responsibleUserId: null });
     await driveRun(agentId, issueId);
