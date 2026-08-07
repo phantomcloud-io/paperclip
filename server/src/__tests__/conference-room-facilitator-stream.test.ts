@@ -9,7 +9,12 @@ import {
   isAffirmativeUserReply,
   isSoftAckUserReply,
 } from "../services/conference-room-facilitator-stream.js";
-import { composeFacilitatorPersona } from "../services/conference-room-facilitator-persona.js";
+import {
+  composeFacilitatorPersona,
+  FACILITATOR_PERSONA_MAX_CHARS,
+} from "../services/conference-room-facilitator-persona.js";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import {
   ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS,
   truncateInstructionExcerpt,
@@ -455,16 +460,67 @@ describe("composeFacilitatorPersona", () => {
     expect(readFileMock).toHaveBeenCalledWith(agent, "SOUL.md");
   });
 
-  it("truncates oversized personas identically to the replaced inline blocks", async () => {
+  // Was: "truncates oversized personas identically to the replaced inline
+  // blocks", which pinned parity with the ADVISOR budget. That parity WAS the
+  // defect: it discarded 68% of the shipped 12,540 char Proxy persona, so Voice
+  // and Tone, Taste, Boundaries, Quiet competence and Mid-meeting conduct never
+  // reached the model. The contract is now an explicit facilitator budget.
+  it("does NOT truncate a persona that only exceeds the advisor budget", async () => {
     const content = "P".repeat(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS + 500);
     readFileMock.mockResolvedValue({ content });
     const persona = await composeFacilitatorPersona(agent);
-    // Pinned literally (not only via the helper) so a helper change cannot
-    // silently rewrite this contract.
-    expect(persona).toBe(
-      `${content.slice(0, ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS)}\n\n[truncated for advisor stream token budget]`,
+    expect(persona).toBe(content);
+    expect(persona).not.toContain("[truncated");
+    expect(vi.mocked(logger.warn)).not.toHaveBeenCalled();
+  });
+
+  it("keeps the real shipped Proxy persona whole", async () => {
+    // The regression test that would have caught this: the ACTUAL onboarding
+    // asset, not a synthetic string, so growing the real file past the budget
+    // fails here instead of silently degrading Proxy in production.
+    const soulPath = fileURLToPath(
+      new URL("../onboarding-assets/proxy/SOUL.md", import.meta.url),
     );
-    expect(persona).toBe(truncateInstructionExcerpt(content));
+    const content = await readFile(soulPath, "utf8");
+    expect(content.trim().length).toBeGreaterThan(
+      ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS,
+    );
+    readFileMock.mockResolvedValue({ content });
+    const persona = await composeFacilitatorPersona(agent);
+    expect(persona).toBe(content.trim());
+    expect(persona).not.toContain("[truncated");
+    // Sections that live in the back half and were previously discarded.
+    for (const heading of [
+      "## Voice and Tone",
+      "## Boundaries",
+      "### Quiet competence",
+      "### Mid-meeting conduct",
+      "## Other rooms (act on behalf)",
+    ]) {
+      expect(persona).toContain(heading);
+    }
+  });
+
+  it("truncates and WARNS when a persona exceeds the facilitator budget", async () => {
+    const content = "P".repeat(FACILITATOR_PERSONA_MAX_CHARS + 500);
+    readFileMock.mockResolvedValue({ content });
+    const persona = await composeFacilitatorPersona(agent);
+    expect(persona).toBe(
+      `${content.slice(0, FACILITATOR_PERSONA_MAX_CHARS)}\n\n[truncated for instruction excerpt token budget]`,
+    );
+    expect(persona).toBe(
+      truncateInstructionExcerpt(content, FACILITATOR_PERSONA_MAX_CHARS),
+    );
+    // Losing behavioral doctrine must never be silent again.
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "agent-1",
+        companyId: "company-1",
+        personaChars: content.length,
+        maxChars: FACILITATOR_PERSONA_MAX_CHARS,
+      }),
+      "Facilitator persona exceeds its budget and will be truncated; behavioral doctrine may be lost",
+    );
   });
 
   it("returns null for a missing agent row without reading", async () => {
@@ -485,10 +541,10 @@ describe("composeFacilitatorPersona", () => {
     // Oversized persona: composed excerpt ends in the truncation marker. The
     // user model block must still land intact in its own prompt region.
     readFileMock.mockResolvedValue({
-      content: "persona ".repeat(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS),
+      content: "p".repeat(FACILITATOR_PERSONA_MAX_CHARS + 1),
     });
     const instructionExcerpt = await composeFacilitatorPersona(agent);
-    const truncationMarker = "[truncated for advisor stream token budget]";
+    const truncationMarker = "[truncated for instruction excerpt token budget]";
     expect(instructionExcerpt).toContain(truncationMarker);
 
     const userModelMarkdown = [
