@@ -723,8 +723,17 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
    */
   /**
    * Day-0 ensure historically created Proxy with empty adapterConfig and no
-   * instruction files — live chat then ran with no SOUL excerpt. Materialize
-   * the proxy bundle when SOUL.md is missing (never wipe a customized bundle).
+   * instruction files, so live chat then ran with no SOUL excerpt. Materialize
+   * the proxy bundle when SOUL.md is missing.
+   *
+   * The seed is file-granular (`preserveExistingFiles`), and that is load
+   * bearing rather than tidiness: the trigger is SOUL.md alone being
+   * unreadable, but a plain `replaceExisting: false` materialize still writes
+   * EVERY file in the bundle, so a customized AGENTS.md, HEARTBEAT.md or
+   * TOOLS.md was overwritten with canonical bytes by something as ordinary as
+   * listing rooms. Only the genuinely missing files are written now, and only
+   * those are stamped, so the provenance record never claims a write that did
+   * not happen.
    */
   async function ensureFacilitatorInstructionBundle(agent: typeof agents.$inferSelect) {
     const instructions = agentInstructionsService();
@@ -765,8 +774,14 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       const materialized = await instructions.materializeManagedBundle(agent, files, {
         entryFile: "AGENTS.md",
         replaceExisting: false,
+        preserveExistingFiles: true,
         clearLegacyPromptTemplate: true,
       });
+      const seededFiles = Object.fromEntries(
+        materialized.writtenFiles
+          .filter((filePath) => files[filePath] !== undefined)
+          .map((filePath) => [filePath, files[filePath]!] as const),
+      );
       const [updated] = await db
         .update(agents)
         .set({
@@ -775,7 +790,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           // agent behind?" is answerable later without hashing every host.
           instructionsProvenance: applyInstructionProvenanceStamps(
             agent.instructionsProvenance,
-            buildCanonicalMaterializeStamps(assetRole, files, "seed"),
+            buildCanonicalMaterializeStamps(assetRole, seededFiles, "seed"),
           ),
           updatedAt: new Date(),
         })
