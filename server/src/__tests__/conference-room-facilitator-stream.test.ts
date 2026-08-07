@@ -1,14 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  appendUserModelTurnDirective,
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
+  buildUserModelTurnDirective,
   ceoOfferedToSummarizeCompletedWork,
   detectCompletedIssueSummaryAffirmation,
   detectPendingRecommendationAffirmation,
   formatRoomPresenceForPrompt,
   isAffirmativeUserReply,
   isSoftAckUserReply,
+  USER_MODEL_TURN_DIRECTIVE_PREFIX,
 } from "../services/conference-room-facilitator-stream.js";
+import { renderUserModelForPrompt } from "../services/user-model.js";
 import {
   composeFacilitatorPersona,
   FACILITATOR_PERSONA_MAX_CHARS,
@@ -661,5 +665,107 @@ describe("composeFacilitatorPersona", () => {
     expect(prompt).toContain(
       "Apply the following about this person to how you respond this turn",
     );
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// User Model post-history turn-directive (diagnostic). Exercises the REAL
+// assembly seam the facilitator route uses: base payload built by the real
+// buildFacilitatorLlmMessages, then the real appendUserModelTurnDirective. No
+// mocking of the seam under test.
+// ---------------------------------------------------------------------------
+describe("user-model post-history turn-directive assembly", () => {
+  const HISTORY = [
+    { authorType: "agent", authorUserId: null, authorAgentId: "ceo-1", body: "Hi." },
+    { authorType: "user", authorUserId: "user-1", authorAgentId: null, body: "Plan the launch." },
+  ];
+  const approvedMarkdown = [
+    "## What is known about this user (approved)",
+    "",
+    "- Commits fastest against hard external deadlines. How to act: Propose a concrete date",
+  ].join("\n");
+
+  function basePayload() {
+    return buildFacilitatorLlmMessages(HISTORY, "ceo-1", new Map([["user-1", "Ben"]]));
+  }
+
+  it("appends the directive as the LAST message with role system, after the current user message", () => {
+    const base = basePayload();
+    const out = appendUserModelTurnDirective(base, approvedMarkdown);
+
+    expect(out).toHaveLength(base.length + 1);
+    const last = out[out.length - 1]!;
+    expect(last.role).toBe("system");
+    expect(last.content.startsWith(USER_MODEL_TURN_DIRECTIVE_PREFIX)).toBe(true);
+    expect(last.content).toContain(approvedMarkdown);
+
+    // Strictly after the current user message in the assembled payload.
+    const userIdx = out.findIndex((m) => m.content === "[Ben]: Plan the launch.");
+    const directiveIdx = out.length - 1;
+    expect(userIdx).toBeGreaterThanOrEqual(0);
+    expect(directiveIdx).toBeGreaterThan(userIdx);
+  });
+
+  it("no-impersonation guard: the directive role is never \"user\" and its text is not attributed to the human", () => {
+    const directive = buildUserModelTurnDirective(approvedMarkdown)!;
+    expect(directive.role).toBe("system");
+    expect(directive.role).not.toBe("user");
+    // The directive is not shaped like a transcribed human turn ("[label]: ...").
+    expect(directive.content.startsWith("[")).toBe(false);
+  });
+
+  it("does not append and does not mutate the base payload when no approved insight is present", () => {
+    for (const empty of [undefined, null, "", "   \n  "]) {
+      const base = basePayload();
+      const snapshot = JSON.parse(JSON.stringify(base));
+      const out = appendUserModelTurnDirective(base, empty as string | undefined | null);
+      expect(out).toBe(base); // same reference, nothing appended
+      expect(base).toEqual(snapshot); // input untouched
+      expect(out.some((m) => m.role === "system")).toBe(false);
+    }
+  });
+
+  it("is non-mutating: the history-derived array (which feeds persistence and act-on-behalf) is never modified", () => {
+    const base = basePayload();
+    const snapshot = JSON.parse(JSON.stringify(base));
+    const out = appendUserModelTurnDirective(base, approvedMarkdown);
+    expect(out).not.toBe(base);
+    expect(base).toEqual(snapshot);
+    expect(base.some((m) => m.role === "system")).toBe(false);
+  });
+
+  it("preserves the tentative tier hedge verbatim from the real renderer (does not restate it as fact)", () => {
+    const tentativeMarkdown = renderUserModelForPrompt({
+      included: [
+        {
+          id: "insight-1",
+          statement: "Commits fastest against hard external deadlines",
+          category: "work_style",
+          implication: "Propose a concrete date when planning work",
+          tier: "tentative",
+        },
+      ],
+      omissions: [],
+      surface: "facilitator",
+      compiledAt: new Date().toISOString(),
+    });
+    expect(tentativeMarkdown).toContain("Based on what you have shared so far:");
+
+    const directive = buildUserModelTurnDirective(tentativeMarkdown)!;
+    // The hedge survives verbatim into the directive; nothing rewrites it to a
+    // factual claim.
+    expect(directive.content).toContain("Based on what you have shared so far:");
+    expect(directive.content).toContain(tentativeMarkdown);
+  });
+
+  it("frames the block as approved behavioral guidance for THIS turn, not background knowledge", () => {
+    const directive = buildUserModelTurnDirective(approvedMarkdown)!;
+    expect(directive.content).toContain("approved behavioral guidance");
+    expect(directive.content).toContain("THIS");
+    expect(directive.content).toContain("not background knowledge");
+    expect(directive.content).toContain("keep its stated confidence level");
+    // No em dashes (workspace policy).
+    expect(directive.content.includes("\u2014")).toBe(false);
   });
 });
