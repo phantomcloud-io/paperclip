@@ -173,17 +173,56 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
 
   const TERMINAL_RUN_STATUSES = new Set(["succeeded", "failed", "cancelled", "timed_out"]);
 
+  /** Poll for a finalizer effect instead of sleeping: the writes land after the
+   * run reaches terminal, and a fixed sleep made this suite flaky. */
+  async function waitForIssueStatus(issueId: string, status: string, timeoutMs = 15_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const issue = await readIssue(issueId);
+      if (issue?.status === status) return issue;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return readIssue(issueId);
+  }
+
+  /** The review notice is written after the status change; poll for it too. */
+  async function waitForInteraction(issueId: string, timeoutMs = 15_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const rows = await db
+        .select()
+        .from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.issueId, issueId));
+      if (rows.length > 0) return rows[0]!;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return null;
+  }
+
+  /** The failure-half comment is written after the run reaches terminal. */
+  async function waitForIssueComment(issueId: string, timeoutMs = 15_000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const rows = await readIssueComments(issueId);
+      if (rows.length > 0) return rows;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return readIssueComments(issueId);
+  }
+
+  /** Let the finalizer finish before asserting that it did nothing. */
+  async function settleFinalizer(agentId: string) {
+    await waitForTerminalRun(agentId);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+
   /** The wakeup returns before the run finalizes; the finalizer runs after. */
   async function waitForTerminalRun(agentId: string, timeoutMs = 30_000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const runs = await readRuns(agentId);
       const terminal = runs.find((run) => TERMINAL_RUN_STATUSES.has(run.status));
-      if (terminal) {
-        // Let the post-terminal finalizer writes land before asserting.
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        return terminal;
-      }
+      if (terminal) return terminal;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     return null;
@@ -195,7 +234,7 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     const terminalRun = await waitForTerminalRun(agentId);
     expect(terminalRun?.status).toBe("succeeded");
 
-    const issue = await readIssue(issueId);
+    const issue = await waitForIssueStatus(issueId, "in_review");
     // Never silently done, never silently untouched.
     expect(issue?.status).toBe("in_review");
     // A real reviewer path: in_review with an agent assignee and no user owner
@@ -209,6 +248,8 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
 
     // The completion half: a comment and a status change notify nobody. The
     // human must actually be told the work finished.
+    const notice = await waitForInteraction(issueId);
+    expect(notice).toBeTruthy();
     const interactions = await db
       .select()
       .from(issueThreadInteractions)
@@ -221,10 +262,41 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     expect(interactions[0]?.sourceRunId).toBe(terminalRun?.id);
   });
 
+  it("accepting the review notice does not un-finalize the work", async () => {
+    // Independent review 2026-08-06 found this exact failure: an interaction
+    // carrying createdByAgentId arms resolveAcceptedInteractionContinuationAgent,
+    // so the human clicking "Reviewed" reassigned the issue back to the agent as
+    // `todo` with no human owner, and reconcileStrandedAssignedIssues skips a
+    // succeeded `todo` run, burying the work. The notice must be system-authored.
+    const { agentId, issueId, humanUserId } = await seedFixture();
+    await driveRun(agentId, issueId);
+    await waitForTerminalRun(agentId);
+    await waitForIssueStatus(issueId, "in_review");
+
+    const interaction = await waitForInteraction(issueId);
+    expect(interaction).toBeTruthy();
+    expect(interaction!.createdByAgentId).toBeNull();
+
+    const { issueThreadInteractionService } = await import(
+      "../services/issue-thread-interactions.js"
+    );
+    await issueThreadInteractionService(db).acceptInteraction(
+      { id: issueId, companyId: interaction!.companyId, projectId: null, goalId: null },
+      interaction!.id,
+      {},
+      { userId: humanUserId },
+    );
+
+    const issue = await readIssue(issueId);
+    expect(issue?.status).toBe("in_review");
+    expect(issue?.assigneeUserId).toBe(humanUserId);
+    expect(issue?.assigneeAgentId).toBeNull();
+  });
+
   it("does not notify when nothing was finalized", async () => {
     const { agentId, issueId } = await seedFixture({ responsibleUserId: null });
     await driveRun(agentId, issueId);
-    await waitForTerminalRun(agentId);
+    await settleFinalizer(agentId);
 
     const interactions = await db
       .select()
@@ -287,6 +359,7 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     await driveRun(agentId, issueId);
     const terminalRun = await waitForTerminalRun(agentId);
     expect(terminalRun).not.toBeNull();
+    await waitForIssueComment(issueId);
 
     const issue = await readIssue(issueId);
     expect(issue?.status).not.toBe("in_review");

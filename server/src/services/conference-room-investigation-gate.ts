@@ -362,24 +362,45 @@ export function applyInvestigationQuietCompetenceGate(input: {
    * Phantom Agent project live?") is classified as discovery by
    * `hasQuestionSentence` and loses its recommendation card, which forces the
    * founder to discover an imperative phrasing to make Proxy capable of acting.
+   *
+   * This governs the RECOMMENDATION drop only. Task-theater prose stripping
+   * keeps its original trigger so no protection is traded away.
    */
   treatAsInvestigation?: boolean;
 }): {
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
 } {
-  const treatAsInvestigation = input.treatAsInvestigation ?? isInvestigationIntent(input.humanText);
-  if (!treatAsInvestigation) {
+  // The gate does two separable things, and only one of them was wrong.
+  //
+  // Prose stripping keeps its ORIGINAL trigger: either signal is enough. It is
+  // pure protection against retrieval-to-task theater, and independent review
+  // measured that keying it on the structured block alone re-admits soft
+  // helpdesk deferrals ("I don't have the specifics. Would you like me to
+  // proceed?") on `general` and `capability_gap` turns, because
+  // reconcileKnowledgeRetrievalResponsibility only ever reconciles
+  // `knowledge_retrieval`, and `general` is the kind a model defaults to.
+  //
+  // Dropping the recommendation is the part that must respect the structured
+  // block: destroying a legitimate card is the failure that made the only
+  // structural path unreachable.
+  const stripProse =
+    input.treatAsInvestigation === true || isInvestigationIntent(input.humanText);
+  const dropRecommendation =
+    input.treatAsInvestigation ?? isInvestigationIntent(input.humanText);
+
+  if (!stripProse && !dropRecommendation) {
     return {
       assistantText: input.assistantText,
       recommendation: input.recommendation,
     };
   }
 
-  const assistantText = stripTaskTheaterProse(input.assistantText);
-  const recommendation = shouldDropRecommendationForInvestigation(input.recommendation)
-    ? null
-    : input.recommendation;
+  const assistantText = stripProse ? stripTaskTheaterProse(input.assistantText) : input.assistantText;
+  const recommendation =
+    dropRecommendation && shouldDropRecommendationForInvestigation(input.recommendation)
+      ? null
+      : input.recommendation;
 
   return { assistantText, recommendation };
 }

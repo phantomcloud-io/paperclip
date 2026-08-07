@@ -316,3 +316,53 @@ describe("conference-room-investigation-gate", () => {
     });
   });
 });
+
+describe("structured block governs the card, never the prose protection", () => {
+  const THEATER =
+    "I don't have the specifics. Would you like me to proceed? I'll create a task to follow up.";
+
+  it("keeps the card when a valid block says the turn is not an investigation", () => {
+    const out = applyInvestigationQuietCompetenceGate({
+      humanText: "Where should the Phantom Agent project live?",
+      assistantText: "Phantom Agent deserves its own home.",
+      recommendation: { title: "Create Phantom Agent", kind: "organization_change" } as never,
+      treatAsInvestigation: false,
+    });
+    expect(out.recommendation).not.toBeNull();
+  });
+
+  it("still strips task theater on that same turn", () => {
+    // Independent review 2026-08-06: keying prose stripping on the block alone
+    // re-admitted soft helpdesk deferrals on `general` and `capability_gap`
+    // turns, which reconcileKnowledgeRetrievalResponsibility never touches.
+    const out = applyInvestigationQuietCompetenceGate({
+      humanText: "What did we decide about the vendor?",
+      assistantText: THEATER,
+      recommendation: null,
+      treatAsInvestigation: false,
+    });
+    expect(out.assistantText).not.toContain("Would you like me to proceed");
+    expect(out.assistantText).not.toContain("create a task");
+  });
+
+  it("drops the card when the block says the turn IS an investigation", () => {
+    const out = applyInvestigationQuietCompetenceGate({
+      humanText: "Where should the Phantom Agent project live?",
+      assistantText: "Looking into it.",
+      recommendation: { title: "Create Phantom Agent", kind: "organization_change" } as never,
+      treatAsInvestigation: true,
+    });
+    expect(out.recommendation).toBeNull();
+  });
+
+  it("falls back to the legacy heuristic when there is no valid block", () => {
+    const out = applyInvestigationQuietCompetenceGate({
+      humanText: "What did we decide about the vendor?",
+      assistantText: THEATER,
+      recommendation: { title: "Follow up", kind: "task" } as never,
+      treatAsInvestigation: undefined,
+    });
+    expect(out.recommendation).toBeNull();
+    expect(out.assistantText).not.toContain("create a task");
+  });
+});

@@ -7394,6 +7394,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           // founder still has to go looking, which is the same silence moved.
           // Idempotent per source run, and best effort: the disposition above is
           // already recorded, so a notification failure must not undo it.
+          let reviewNoticeRaised = false;
           try {
             await issueThreadInteractionService(db).create(
               { id: issue.id, companyId: issue.companyId },
@@ -7412,8 +7413,17 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   allowDeclineReason: true,
                 },
               },
-              { agentId: run.agentId },
+              // Deliberately NO actor agent. `createdByAgentId` alone arms
+              // resolveAcceptedInteractionContinuationAgent: on Accept it would
+              // reassign the issue back to this agent as `todo` and clear the
+              // human owner, silently undoing the disposition recorded above,
+              // and reconcileStrandedAssignedIssues skips a succeeded `todo` run
+              // so nothing would ever pick it up again. `continuationPolicy`
+              // does NOT protect this: it only gates the wake, not the
+              // reassignment. This is a system notice, so it has no author.
+              {},
             );
+            reviewNoticeRaised = true;
           } catch (err) {
             logger.warn(
               { runId: run.id, agentId: agent.id, issueId: issue.id, err },
@@ -7428,6 +7438,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             payload: {
               reason: DELEGATED_RUN_FINALIZER_REASON,
               issueStatus: finalization.issueStatus,
+              // The audit trail must not claim the loop closed when the notice
+              // failed: the disposition stands either way, but the human may
+              // not have been told.
+              reviewNoticeRaised,
             },
           });
           await logActivity(db, {
@@ -7443,6 +7457,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               label: "Delegated run finalized for human review",
               sourceRunId: run.id,
               handoffReason: DELEGATED_RUN_FINALIZER_REASON,
+              reviewNoticeRaised,
               detectedProgressSummary,
               issue: issueUiLink(issue),
             },
