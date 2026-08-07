@@ -10872,6 +10872,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const userModelMarkdown = await loadUserModelMarkdownForDispatch(db, {
       companyId: agent.companyId,
       issueId: issueRef?.id ?? issueContext?.id ?? null,
+      projectId: issueContext?.projectId ?? null,
       runId: run.id,
       createdByUserId: issueContext?.createdByUserId ?? null,
       responsibleUserId: issueContext?.responsibleUserId ?? null,

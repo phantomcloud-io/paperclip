@@ -20,6 +20,7 @@ vi.mock("../middleware/logger.js", () => ({
 const COMPANY_ID = "11111111-1111-1111-1111-111111111111";
 const ISSUE_ID = "33333333-3333-3333-3333-333333333333";
 const RUN_ID = "44444444-4444-4444-4444-444444444444";
+const PROJECT_ID = "55555555-5555-5555-5555-555555555555";
 const SUBJECT = "user-subject";
 
 type Row = {
@@ -42,7 +43,7 @@ type FakeDbState = {
   selectResults: unknown[][];
   inserted: Array<Record<string, unknown>>;
   selectError: Error | null;
-  /** When set, the NEXT select rejects (used for insight-store failure after membership succeeds). */
+  /** 1-based index of the select that rejects; defaults to the first. */
   selectErrorAfter?: number;
 };
 
@@ -54,20 +55,25 @@ type FakeDbState = {
  */
 function makeDb(state: FakeDbState): Db {
   let selectCount = 0;
+  const runSelect = async () => {
+    selectCount += 1;
+    // Fail exactly one select: the first by default, or the nth when the case
+    // needs an earlier lookup to succeed before the failure under test.
+    if (state.selectError && selectCount === (state.selectErrorAfter ?? 1)) {
+      throw state.selectError;
+    }
+    return state.selectResults.shift() ?? [];
+  };
   const db = {
     select: () => ({
       from: () => ({
-        where: async () => {
-          selectCount += 1;
-          if (state.selectError && selectCount === 1) throw state.selectError;
-          if (
-            state.selectErrorAfter != null
-            && selectCount === state.selectErrorAfter
-            && state.selectError
-          ) {
-            throw state.selectError;
-          }
-          return state.selectResults.shift() ?? [];
+        // Thenable so `await ...where(...)` works, with `.limit()` for the
+        // grant-reach existence query. A plain async `where` would make
+        // deriveProjectGrantReach throw and silently fail closed, which would
+        // look like a passing test while proving nothing.
+        where: () => {
+          const promise = runSelect();
+          return Object.assign(promise, { limit: () => promise });
         },
       }),
     }),
@@ -121,6 +127,10 @@ function dispatchInput(
   return {
     companyId: COMPANY_ID,
     issueId: ISSUE_ID,
+    // Explicit: with no project there is no cross-company grant surface, so
+    // deriveProjectGrantReach short-circuits and queues no select. Cases that
+    // exercise grant reach pass PROJECT_ID and queue a grant result.
+    projectId: null,
     runId: RUN_ID,
     createdByUserId: SUBJECT,
     responsibleUserId: null,
@@ -226,6 +236,92 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
       includedIds: ["insight-1"],
       omissionRuleCounts: {},
       dispatchAudience: "sole_human_subject",
+    });
+  });
+
+  it("refuses a sole-human company when the issue's project is shared cross-company", async () => {
+    const state: FakeDbState = {
+      // Membership proves sole_human_subject, then the grant query returns an
+      // active grant row: reach exceeds the company the membership described.
+      selectResults: [
+        [{ principalId: SUBJECT }],
+        [{ id: "grant-1" }],
+        [activeInsightRow("insight-1", "Statement", "Implication")],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(
+      makeDb(state),
+      dispatchInput({ projectId: PROJECT_ID }),
+    );
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted).toHaveLength(1);
+    expect(state.inserted[0]).toMatchObject({
+      kind: "receipt",
+      userId: SUBJECT,
+      payload: {
+        surface: "dispatch",
+        includedIds: [],
+        omissions: [{ id: "insight-1", rule: "cross_company_grant" }],
+        context: { dispatchAudience: "cross_company_grant" },
+      },
+    });
+  });
+
+  it("still compiles for a sole-human company when the project carries no active grant", async () => {
+    const state: FakeDbState = {
+      // Same shape, but the grant query comes back empty: reach is still the
+      // company, so the narrowing must NOT fire for every projected issue.
+      selectResults: [
+        [{ principalId: SUBJECT }],
+        [],
+        [activeInsightRow("insight-1", "Statement", "Implication")],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(
+      makeDb(state),
+      dispatchInput({ projectId: PROJECT_ID }),
+    );
+
+    expect(markdown).toContain("Statement");
+    expect(state.inserted[0]).toMatchObject({
+      payload: {
+        includedIds: ["insight-1"],
+        context: { dispatchAudience: "sole_human_subject" },
+      },
+    });
+  });
+
+  it("fails closed when the grant lookup itself fails", async () => {
+    const state: FakeDbState = {
+      selectResults: [
+        [{ principalId: SUBJECT }],
+        [activeInsightRow("insight-1", "Statement", "Implication")],
+      ],
+      inserted: [],
+      selectError: new Error("connection reset"),
+      // Membership succeeds; the SECOND select (grant reach) throws.
+      selectErrorAfter: 2,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(
+      makeDb(state),
+      dispatchInput({ projectId: PROJECT_ID }),
+    );
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted[0]).toMatchObject({
+      payload: {
+        includedIds: [],
+        omissions: [{ id: "insight-1", rule: "grant_reach_unresolved" }],
+        context: { dispatchAudience: "grant_reach_unresolved" },
+      },
     });
   });
 

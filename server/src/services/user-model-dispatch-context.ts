@@ -4,15 +4,33 @@
  * (claude-local, acpx-local, hermes), so the rule cannot fork per adapter.
  *
  * v1 rule (founder decision, 2026-08-06): a dispatched agent receives person
- * context ONLY when the company has exactly one active human member and that
- * member is the subject. WHY: buildPaperclipTaskMarkdown output persists
- * verbatim in heartbeat_runs.contextSnapshot (returned whole by
+ * context ONLY when the company has exactly one active human member, that
+ * member is the subject, and the issue's project is not shared outside the
+ * company. WHY: buildPaperclipTaskMarkdown output persists verbatim in
+ * heartbeat_runs.contextSnapshot (returned whole by
  * GET /heartbeat-runs/:runId) and in heartbeat_run_events adapter.invoke
  * payloads, both readable by ANY company member, plus the company live-events
  * WebSocket and shared-workspace session caches. The context object and the
- * persisted snapshot are the same object, so the only audience bound dispatch
- * can promise is the company's active human membership. Multi-human companies
- * compile NOTHING.
+ * persisted snapshot are the same object, so the audience bound for the
+ * artifact itself is the company's active human membership. Multi-human
+ * companies compile NOTHING.
+ *
+ * TWO reach bounds, not one, and this header is not a claim of completeness
+ * beyond them. The artifact bound above is where the compiled block lands. The
+ * second bound is where its EFFECTS land: a dispatched agent acts on the issue,
+ * and issue comments, documents, work products and approvals on a project
+ * shared through project_company_grants are readable by a user in a different
+ * company with no membership in the subject's company at all
+ * (routes/issues.ts assertCompanyAccessOrProjectGrant ->
+ * services/authorization.ts getActiveProjectGrant; live today, not behind the
+ * experimental flag). The compiled block does not itself cross that boundary,
+ * but a comment shaped by it does, and shaping the agent's output is the entire
+ * point of injecting person context. So dispatch also refuses when the issue's
+ * project carries an active grant ("cross_company_grant"), mirroring how the
+ * facilitator refuses every project-bound room outright
+ * (conference-room-user-model-context.ts). Fail closed first; loosening this
+ * later to bound only the artifact is a safe deliberate change, finding the
+ * gap in production is not.
  *
  * Subject identity: issues.createdByUserId, falling back to
  * issues.responsibleUserId. Both are provenance and accountability fields, not
@@ -23,14 +41,12 @@
  * row. It is also the most frequent dispatch outcome, because every issue-less
  * wake takes it.
  *
- * That log-only refusal is deliberately NOT named "identity_missing": that
- * string is a receipted boundary rule in the selection seam
- * (boundaryOmissionRule, services/user-model.ts) which no production caller
- * can produce, precisely because this function returns before the seam is
- * reached. The two are kept distinct so nobody reads "zero receipts with rule
- * identity_missing" as "dispatch never refuses for a missing identity". Not
- * every dispatch refusal is receipted; every refusal that reaches the
- * selection seam is.
+ * Not every dispatch refusal is receipted; every refusal that reaches the
+ * selection seam is. The seam once carried an identically-shaped
+ * "identity_missing" rule that no production caller could produce (this
+ * function returns first), so an audit query on it could only ever return zero
+ * rows; it was removed rather than documented, and this log-only reason is
+ * named "subject_unresolved" so the two can never be conflated again.
  *
  * Fail directions (doctrine, PROXY_USER_MODEL.md, same as the facilitator
  * wiring, never confused):
@@ -48,15 +64,15 @@
  */
 import type { Db } from "@paperclipai/db";
 import { renderUserModelForPrompt, selectRelevantInsights } from "./user-model.js";
-import { deriveCompanyHumanAudience } from "./user-model-audience.js";
+import type { UserModelDispatchAudience } from "./user-model.js";
+import { deriveCompanyHumanAudience, deriveProjectGrantReach } from "./user-model-audience.js";
 import { logger } from "../middleware/logger.js";
 
 /**
  * Resolve the dispatch subject from the issue's identity fields: creator
  * first, responsible user as fallback. Returns null when neither exists;
  * callers then compile nothing, log-only, with no receipt (see the module
- * header on why that refusal is "subject_unresolved" and not the seam's
- * receipted "identity_missing" rule).
+ * header on why that refusal is named "subject_unresolved").
  */
 export function resolveDispatchSubjectUserId(issue: {
   createdByUserId: string | null | undefined;
@@ -67,6 +83,20 @@ export function resolveDispatchSubjectUserId(issue: {
   const responsible = issue.responsibleUserId?.trim();
   if (responsible) return responsible;
   return null;
+}
+
+/**
+ * Map project grant reach onto the audience vocabulary, for a subject whose
+ * company membership has already proven sole_human_subject. An active grant
+ * means readers exist outside the company that the membership audience
+ * describes, so no company-level proof can bound the reach.
+ */
+function grantReachAudience(
+  reach: Awaited<ReturnType<typeof deriveProjectGrantReach>>,
+): UserModelDispatchAudience {
+  if (reach === "granted") return "cross_company_grant";
+  if (reach === "unresolved") return "grant_reach_unresolved";
+  return "sole_human_subject";
 }
 
 /**
@@ -81,6 +111,8 @@ export async function loadUserModelMarkdownForDispatch(
     companyId: string;
     /** Dispatched issue id; recorded as the receipt's task linkage (taskHint). */
     issueId: string | null;
+    /** The issue's project, if any: consulted for cross-company grant reach. */
+    projectId: string | null | undefined;
     /** Heartbeat run id, for log correlation only. */
     runId: string | null;
     createdByUserId: string | null | undefined;
@@ -91,8 +123,7 @@ export async function loadUserModelMarkdownForDispatch(
   if (!subjectUserId) {
     // No subject: nothing to select and no Person-Private scope to receipt
     // into. Observable refusal, LOG ONLY (no receipt row is or can be
-    // written), opaque ids only. Distinct name from the seam's receipted
-    // "identity_missing" rule on purpose: see the module header.
+    // written), opaque ids only.
     logger.info(
       {
         companyId: input.companyId,
@@ -105,10 +136,19 @@ export async function loadUserModelMarkdownForDispatch(
     return undefined;
   }
 
-  const dispatchAudience = await deriveCompanyHumanAudience(db, {
+  const companyAudience = await deriveCompanyHumanAudience(db, {
     companyId: input.companyId,
     subjectUserId,
   });
+  // Grant reach is only consulted when membership would otherwise OPEN the
+  // compile. Two reasons, both deliberate: a company-level refusal is the more
+  // fundamental fact and deserves to be the name in the receipt, and this keeps
+  // an extra query off every refusing dispatch (the common case) instead of
+  // running it on the hot path unconditionally.
+  const dispatchAudience: UserModelDispatchAudience =
+    companyAudience === "sole_human_subject"
+      ? grantReachAudience(await deriveProjectGrantReach(db, { projectId: input.projectId }))
+      : companyAudience;
 
   let selection;
   try {

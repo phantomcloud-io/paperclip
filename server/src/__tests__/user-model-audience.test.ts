@@ -16,12 +16,21 @@
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { companies, companyMemberships, createDb } from "@paperclipai/db";
+import {
+  companies,
+  companyMemberships,
+  createDb,
+  projectCompanyGrants,
+  projects,
+} from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { deriveCompanyHumanAudience } from "../services/user-model-audience.ts";
+import {
+  deriveCompanyHumanAudience,
+  deriveProjectGrantReach,
+} from "../services/user-model-audience.ts";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -42,6 +51,8 @@ describeEmbeddedPostgres("deriveCompanyHumanAudience (real database)", () => {
   }, 20_000);
 
   afterEach(async () => {
+    await db.delete(projectCompanyGrants);
+    await db.delete(projects);
     await db.delete(companyMemberships);
     await db.delete(companies);
   });
@@ -144,4 +155,89 @@ describeEmbeddedPostgres("deriveCompanyHumanAudience (real database)", () => {
       deriveCompanyHumanAudience(db, { companyId: otherCompanyId, subjectUserId }),
     ).resolves.toBe("subject_mismatch");
   }, 20_000);
+
+  /**
+   * The second reach bound. deriveCompanyHumanAudience counts
+   * company_memberships and is structurally blind to project_company_grants,
+   * which lets a user in a DIFFERENT company read a shared project's issues
+   * with no membership in the owning company at all. These cases run the real
+   * predicate against real rows, because the status vocabulary is the whole
+   * rule: "active" narrows, "pending" and "revoked" must not.
+   */
+  describe("deriveProjectGrantReach", () => {
+    async function seedProject(companyId: string) {
+      const projectId = randomUUID();
+      await db.insert(projects).values({
+        id: projectId,
+        companyId,
+        name: "Shared Project",
+        status: "active",
+      });
+      return projectId;
+    }
+
+    async function addGrant(
+      projectId: string,
+      grantedToCompanyId: string,
+      status: string,
+    ) {
+      await db.insert(projectCompanyGrants).values({
+        projectId,
+        grantedToCompanyId,
+        userId: `collaborator-${randomUUID()}`,
+        role: "collaborator",
+        status,
+        ...(status === "revoked" ? { revokedAt: new Date() } : {}),
+      });
+    }
+
+    it("reports granted when the project carries an active cross-company grant", async () => {
+      const ownerCompanyId = await seedCompany();
+      const granteeCompanyId = await seedCompany();
+      const projectId = await seedProject(ownerCompanyId);
+      await addGrant(projectId, granteeCompanyId, "active");
+
+      await expect(deriveProjectGrantReach(db, { projectId })).resolves.toBe("granted");
+    }, 20_000);
+
+    it("reports none for a project with no grant rows at all", async () => {
+      const ownerCompanyId = await seedCompany();
+      const projectId = await seedProject(ownerCompanyId);
+
+      await expect(deriveProjectGrantReach(db, { projectId })).resolves.toBe("none");
+    }, 20_000);
+
+    it("reports none for revoked and pending grants: only active reach narrows", async () => {
+      const ownerCompanyId = await seedCompany();
+      const revokedGranteeId = await seedCompany();
+      const pendingGranteeId = await seedCompany();
+      const projectId = await seedProject(ownerCompanyId);
+      // services/project-company-grants.ts writes exactly these on revoke and
+      // on invite; the read gate in authorization.ts keys on status "active".
+      await addGrant(projectId, revokedGranteeId, "revoked");
+      await addGrant(projectId, pendingGranteeId, "pending");
+
+      await expect(deriveProjectGrantReach(db, { projectId })).resolves.toBe("none");
+    }, 20_000);
+
+    it("scopes to the project: a grant on a sibling project does not narrow this one", async () => {
+      const ownerCompanyId = await seedCompany();
+      const granteeCompanyId = await seedCompany();
+      const sharedProjectId = await seedProject(ownerCompanyId);
+      const privateProjectId = await seedProject(ownerCompanyId);
+      await addGrant(sharedProjectId, granteeCompanyId, "active");
+
+      await expect(deriveProjectGrantReach(db, { projectId: sharedProjectId })).resolves.toBe(
+        "granted",
+      );
+      await expect(deriveProjectGrantReach(db, { projectId: privateProjectId })).resolves.toBe(
+        "none",
+      );
+    }, 20_000);
+
+    it("reports none without a project: no project means no sharing surface", async () => {
+      await expect(deriveProjectGrantReach(db, { projectId: null })).resolves.toBe("none");
+      await expect(deriveProjectGrantReach(db, { projectId: undefined })).resolves.toBe("none");
+    }, 20_000);
+  });
 });

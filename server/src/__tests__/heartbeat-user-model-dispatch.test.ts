@@ -33,6 +33,8 @@ import {
   heartbeatRuns,
   issueComments,
   issues,
+  projectCompanyGrants,
+  projects,
   userModelItems,
 } from "@paperclipai/db";
 import {
@@ -131,6 +133,8 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     await db.delete(agents);
     await db.delete(companySkills);
     await db.delete(userModelItems);
+    await db.delete(projectCompanyGrants);
+    await db.delete(projects);
     await db.delete(companyMemberships);
     await db.delete(companies);
   });
@@ -168,9 +172,10 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
    * is the ordering invariant the third test pins.
    */
   async function seedSoleHumanDispatch(
-    options: { identityOnIssue?: "creator" | "none" } = {},
+    options: { identityOnIssue?: "creator" | "none"; withProject?: boolean } = {},
   ) {
     const identityOnIssue = options.identityOnIssue ?? "creator";
+    const projectId = options.withProject ? randomUUID() : null;
     const companyId = randomUUID();
     const subjectUserId = `subject-${randomUUID()}`;
     const agentId = randomUUID();
@@ -201,9 +206,18 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
       runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 } },
       permissions: {},
     });
+    if (projectId) {
+      await db.insert(projects).values({
+        id: projectId,
+        companyId,
+        name: "Shared Project",
+        status: "active",
+      });
+    }
     await db.insert(issues).values({
       id: issueId,
       companyId,
+      ...(projectId ? { projectId } : {}),
       title: "Ship the dispatch wiring",
       status: "todo",
       assigneeAgentId: agentId,
@@ -230,7 +244,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
       },
     });
 
-    return { companyId, subjectUserId, agentId, issueId, insightId };
+    return { companyId, subjectUserId, agentId, issueId, insightId, projectId };
   }
 
   async function dispatchIssue(agentId: string, issueId: string) {
@@ -386,6 +400,98 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
       includedIds: [],
       omissions: [{ id: insightId, rule: "multi_human_company" }],
       context: { dispatchAudience: "multi_human_company", taskHint: issueId },
+    });
+  }, 30_000);
+
+  it("compiles nothing when the issue's project is shared with another company", async () => {
+    // The reach the company-membership audience cannot see: an active
+    // project_company_grants row lets a user in ANOTHER company read this
+    // issue's comments, documents and approvals with no membership here
+    // (routes/issues.ts assertCompanyAccessOrProjectGrant). The compiled block
+    // does not itself cross that line, but the agent output it shapes does.
+    const { companyId, subjectUserId, agentId, issueId, insightId, projectId } =
+      await seedSoleHumanDispatch({ withProject: true });
+    const granteeCompanyId = randomUUID();
+    await db.insert(companies).values({
+      id: granteeCompanyId,
+      name: "Collaborator Co",
+      issuePrefix: `G${granteeCompanyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+    });
+    await db.insert(projectCompanyGrants).values({
+      projectId: projectId!,
+      grantedToCompanyId: granteeCompanyId,
+      userId: `outsider-${randomUUID()}`,
+      role: "collaborator",
+      status: "active",
+    });
+
+    const { run: completed, context: adapterContext } = await dispatchIssue(agentId, issueId);
+
+    const adapterTaskMarkdown = adapterContext.paperclipTaskMarkdown;
+    expect(typeof adapterTaskMarkdown).toBe("string");
+    expect(adapterTaskMarkdown as string).toContain("Ship the dispatch wiring");
+    expect(adapterTaskMarkdown as string).not.toContain(USER_MODEL_HEADING);
+    expect(adapterTaskMarkdown as string).not.toContain(STATEMENT);
+    expect((completed.contextSnapshot as Record<string, unknown>).paperclipTaskMarkdown as string)
+      .not.toContain(STATEMENT);
+
+    const receipts = await readDispatchReceipt(companyId, subjectUserId);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject({
+      surface: "dispatch",
+      includedIds: [],
+      omissions: [{ id: insightId, rule: "cross_company_grant" }],
+      context: { dispatchAudience: "cross_company_grant", taskHint: issueId },
+    });
+  }, 30_000);
+
+  it("still compiles for a project-bound issue when no grant shares the project", async () => {
+    // Guards against the narrowing becoming a blanket refusal for every issue
+    // that happens to sit in a project.
+    const { companyId, subjectUserId, agentId, issueId, insightId, projectId } =
+      await seedSoleHumanDispatch({ withProject: true });
+    expect(projectId).toBeTruthy();
+
+    const { context: adapterContext } = await dispatchIssue(agentId, issueId);
+
+    expect(adapterContext.paperclipTaskMarkdown as string).toContain(USER_MODEL_HEADING);
+    expect(adapterContext.paperclipTaskMarkdown as string).toContain(STATEMENT);
+
+    const receipts = await readDispatchReceipt(companyId, subjectUserId);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject({
+      includedIds: [insightId],
+      context: { dispatchAudience: "sole_human_subject", taskHint: issueId },
+    });
+  }, 30_000);
+
+  it("does not narrow when the only grant on the project was revoked", async () => {
+    const { companyId, subjectUserId, agentId, issueId, insightId, projectId } =
+      await seedSoleHumanDispatch({ withProject: true });
+    const granteeCompanyId = randomUUID();
+    await db.insert(companies).values({
+      id: granteeCompanyId,
+      name: "Former Collaborator Co",
+      issuePrefix: `R${granteeCompanyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+    });
+    await db.insert(projectCompanyGrants).values({
+      projectId: projectId!,
+      grantedToCompanyId: granteeCompanyId,
+      userId: `outsider-${randomUUID()}`,
+      role: "collaborator",
+      status: "revoked",
+      revokedAt: new Date(),
+    });
+
+    const { context: adapterContext } = await dispatchIssue(agentId, issueId);
+
+    expect(adapterContext.paperclipTaskMarkdown as string).toContain(USER_MODEL_HEADING);
+    expect(adapterContext.paperclipTaskMarkdown as string).toContain(STATEMENT);
+
+    const receipts = await readDispatchReceipt(companyId, subjectUserId);
+    expect(receipts[0]).toMatchObject({
+      includedIds: [insightId],
+      context: { dispatchAudience: "sole_human_subject" },
     });
   }, 30_000);
 });

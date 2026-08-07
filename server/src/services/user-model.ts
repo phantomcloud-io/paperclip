@@ -618,17 +618,24 @@ export type UserModelSurface = "facilitator" | "dispatch";
  * only audience bound dispatch can promise is the company's active human
  * membership. Anything unproven fails closed.
  *
- * "identity_missing" is a seam-level rule name only: deriveCompanyHumanAudience
- * never returns it (CompanyHumanAudience excludes it) and the dispatch loader
- * returns before the seam when no subject resolves, so it never appears in a
- * production receipt. See boundaryOmissionRule's reachability note.
+ * Company membership is not the only reach: project_company_grants lets a user
+ * in a different company read a shared project's issues without any membership
+ * in the subject's company, so the grant states below exist alongside the
+ * membership ones (services/user-model-audience.ts).
+ *
+ * Every member here is producible by a real dispatch. A previous
+ * "identity_missing" member was not, and was removed: the loader returns before
+ * this seam when no subject resolves, logging "subject_unresolved" and writing
+ * no receipt, so an audit rule by that name could only ever have zero rows. Any
+ * unmodelled value still defaults down to a refusal in boundaryOmissionRule.
  */
 export type UserModelDispatchAudience =
   | "sole_human_subject"
   | "multi_human_company"
   | "subject_mismatch"
   | "membership_unresolved"
-  | "identity_missing";
+  | "cross_company_grant"
+  | "grant_reach_unresolved";
 
 export type UserModelSelectionContext = {
   roomKind?: "private" | "multi_human";
@@ -688,13 +695,14 @@ function categoryPriority(category: string): number {
  * ONLY when the derived audience proves the company's one active human member
  * is the subject ("sole_human_subject"). Every other state is a named refusal:
  * a second active human ("multi_human_company"), a lone active human who is
- * not the subject ("subject_mismatch"), no derivable subject identity
- * ("identity_missing", which no production caller can reach: see the
- * reachability note below); everything else, including a missing or failed
- * derivation, defaults down to "membership_unresolved". No roomKind ever opens
- * dispatch, and the selection receipt records every refusal that REACHES this
- * seam, like every other boundary path (see the reachability note below: not
- * every dispatch refusal reaches it).
+ * not the subject ("subject_mismatch"), an active cross-company project grant
+ * that puts readers outside the company entirely ("cross_company_grant"), or a
+ * grant lookup that failed ("grant_reach_unresolved"); everything else,
+ * including a missing or failed membership derivation, defaults down to
+ * "membership_unresolved". No roomKind ever opens dispatch, and the selection
+ * receipt records every refusal that REACHES this seam, like every other
+ * boundary path (see the reachability note below: not every dispatch refusal
+ * reaches it).
  *
  * Act-on-behalf is NOT a blanket narrowing, and the doctrine shorthand
  * "act-on-behalf turns compile nothing" is wrong as stated. On the facilitator
@@ -722,16 +730,15 @@ function categoryPriority(category: string): number {
  * names, mirroring how room_boundary outranks act_on_behalf on the facilitator
  * surface.
  *
- * Rule-name reachability, so receipt readers are not misled: dispatch receipts
- * can carry "multi_human_company", "subject_mismatch" and
- * "membership_unresolved" from production traffic. "identity_missing" cannot.
- * The loader resolves the subject BEFORE this seam and returns early when
- * there is none, with a log-only refusal (reason "subject_unresolved") and no
- * receipt at all, because with no subject there is no Person-Private scope to
- * write one into. So a receipts query for rule "identity_missing" returns zero
- * rows however often dispatch refuses for a missing identity, and that is the
- * MOST frequent dispatch refusal (every issue-less wake). Zero rows there is
- * not evidence it never happens. See services/user-model-dispatch-context.ts.
+ * Rule-name reachability, so receipt readers are not misled: every dispatch
+ * rule name above is producible by real traffic. The one refusal that is NOT
+ * receipted at all is a missing subject: the loader resolves the subject BEFORE
+ * this seam and returns early when there is none, with a log-only refusal
+ * (reason "subject_unresolved"), because with no subject there is no
+ * Person-Private scope to write a receipt into. That refusal is also the MOST
+ * frequent dispatch outcome (every issue-less wake), so an auditor counting
+ * receipts is counting only the refusals that had a subject. See
+ * services/user-model-dispatch-context.ts.
  */
 function boundaryOmissionRule(
   surface: UserModelSurface,
@@ -745,7 +752,8 @@ function boundaryOmissionRule(
     if (
       audience === "multi_human_company"
       || audience === "subject_mismatch"
-      || audience === "identity_missing"
+      || audience === "cross_company_grant"
+      || audience === "grant_reach_unresolved"
     ) {
       return audience;
     }
@@ -846,6 +854,13 @@ export async function selectRelevantInsights(
   // Selection receipt: Person-Private, same table, same scoping. Auditable per
   // compiled context before any receipts UI exists. If this write fails the
   // selection fails with it: a compiled context without a receipt is not allowed.
+  //
+  // Written unconditionally today, including for selections that consulted no
+  // active rows and withheld nothing. That is tracked write amplification on
+  // the hottest path, not doctrine: the doctrine is that every REFUSAL that
+  // reaches this seam is receipted, and a no-op selection has no refusal to be
+  // honest about. Gating on "no active rows and no omissions" is therefore a
+  // safe optimization, deliberately deferred, not a correctness question.
   await db
     .insert(userModelItems)
     .values({

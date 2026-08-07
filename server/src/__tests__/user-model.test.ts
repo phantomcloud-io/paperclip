@@ -601,17 +601,17 @@ const DISPATCH_TASK_HINT = "33333333-3333-3333-3333-333333333333";
  * refuse under its own named rule so a receipt reader can tell WHY dispatch
  * compiled nothing, not merely that it did.
  *
- * Reachability differs, and receipt readers need to know it: production
- * dispatch traffic can produce multi_human_company, subject_mismatch and
- * membership_unresolved receipts. It can NEVER produce an "identity_missing"
- * receipt, because the loader returns before this seam when no subject
- * resolves (log-only, reason "subject_unresolved"); that rule is covered here
- * as seam-level defense in depth only.
+ * Every name here is producible by real dispatch traffic: the two membership
+ * refusals, the two cross-company grant refusals, and the default-down
+ * membership_unresolved. The one dispatch refusal that never reaches this seam
+ * (and so never appears in any receipt) is a missing subject, which the loader
+ * refuses first, log-only, as "subject_unresolved".
  */
 const DISPATCH_REFUSAL_AUDIENCES: Array<Exclude<UserModelDispatchAudience, "sole_human_subject">> = [
   "multi_human_company",
   "subject_mismatch",
-  "identity_missing",
+  "cross_company_grant",
+  "grant_reach_unresolved",
   "membership_unresolved",
 ];
 
