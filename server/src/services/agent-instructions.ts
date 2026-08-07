@@ -682,15 +682,36 @@ export function agentInstructionsService() {
     };
   }
 
+  /**
+   * Write a bundle from a set of files.
+   *
+   * Note what `replaceExisting: false` does and does NOT mean. It only skips the
+   * `rm -rf` of the managed root; every file in `files` is still written
+   * unconditionally, so a caller repairing ONE missing file would overwrite the
+   * tenant's copy of every other file in the set. `preserveExistingFiles` is the
+   * option that makes a repair file-granular.
+   */
   async function materializeManagedBundle(
     agent: AgentLike,
     files: Record<string, string>,
     options?: {
       clearLegacyPromptTemplate?: boolean;
       replaceExisting?: boolean;
+      /**
+       * Create only the files that are absent, and never rewrite one already on
+       * disk. For repair callers ("SOUL.md went missing, seed it"), where the
+       * other files in the bundle may hold tenant edits this bundle cannot
+       * reproduce.
+       */
+      preserveExistingFiles?: boolean;
       entryFile?: string;
     },
-  ): Promise<{ bundle: AgentInstructionsBundle; adapterConfig: Record<string, unknown> }> {
+  ): Promise<{
+    bundle: AgentInstructionsBundle;
+    adapterConfig: Record<string, unknown>;
+    /** Bundle-relative paths actually written, so a caller can record only those. */
+    writtenFiles: string[];
+  }> {
     const rootPath = resolveManagedInstructionsRoot(agent);
     const entryFile = options?.entryFile ? normalizeRelativeFilePath(options.entryFile) : ENTRY_FILE_DEFAULT;
 
@@ -703,13 +724,20 @@ export function agentInstructionsService() {
       normalizeRelativeFilePath(relativePath),
       content,
     ] as const);
+    const writtenFiles: string[] = [];
     for (const [relativePath, content] of normalizedEntries) {
       const absolutePath = resolvePathWithinRoot(rootPath, relativePath);
+      if (options?.preserveExistingFiles && await statIfExists(absolutePath)) continue;
       await fs.mkdir(path.dirname(absolutePath), { recursive: true });
       await fs.writeFile(absolutePath, content, "utf8");
+      writtenFiles.push(relativePath);
     }
     if (!normalizedEntries.some(([relativePath]) => relativePath === entryFile)) {
-      await fs.writeFile(resolvePathWithinRoot(rootPath, entryFile), "", "utf8");
+      const entryPath = resolvePathWithinRoot(rootPath, entryFile);
+      if (!options?.preserveExistingFiles || !(await statIfExists(entryPath))) {
+        await fs.writeFile(entryPath, "", "utf8");
+        writtenFiles.push(entryFile);
+      }
     }
 
     const adapterConfig = applyBundleConfig(asRecord(agent.adapterConfig), {
@@ -719,7 +747,7 @@ export function agentInstructionsService() {
       clearLegacyPromptTemplate: options?.clearLegacyPromptTemplate,
     });
     const bundle = await getBundle({ ...agent, adapterConfig });
-    return { bundle, adapterConfig };
+    return { bundle, adapterConfig, writtenFiles };
   }
 
   return {

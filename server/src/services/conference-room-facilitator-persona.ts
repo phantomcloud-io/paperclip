@@ -9,6 +9,7 @@
  */
 import { agentInstructionsService } from "./agent-instructions.js";
 import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js";
+import { appendInstructionOverlay, readInstructionOverlay } from "./instruction-overlay.js";
 
 /**
  * Budget for the facilitator persona (Proxy's SOUL.md).
@@ -30,6 +31,9 @@ import { truncateInstructionExcerpt } from "./conference-room-advisor-stream.js"
  * normal path, so it warns rather than trimming quietly. Note the runtime input
  * is the per-agent materialized bundle, not this repo's asset, so this budget
  * binds whatever a tenant's SOUL.md actually is.
+ *
+ * This budget governs the PRODUCT-owned persona only. The tenant overlay is
+ * appended after it, deliberately outside it: see appendInstructionOverlay.
  */
 export const FACILITATOR_PERSONA_MAX_CHARS = 16_000;
 import { logger } from "../middleware/logger.js";
@@ -52,6 +56,11 @@ export async function composeFacilitatorPersona(
   agent: FacilitatorPersonaAgent | null,
 ): Promise<string | null> {
   if (!agent) return null;
+  // Tenant overlay content is read whether or not the product-owned file loads,
+  // and is appended to the OUTPUT of the persona budget, so the company's own
+  // words are never the bytes discarded by that budget. Absent for every agent
+  // that has not written one, which today is all of them.
+  const overlay = await readInstructionOverlay(agent, "SOUL.md");
   try {
     const instructions = agentInstructionsService();
     const entry = await instructions.readFile(agent, "SOUL.md");
@@ -67,12 +76,15 @@ export async function composeFacilitatorPersona(
         "Facilitator persona exceeds its budget and will be truncated; behavioral doctrine may be lost",
       );
     }
-    return truncateInstructionExcerpt(content, FACILITATOR_PERSONA_MAX_CHARS);
+    return appendInstructionOverlay(
+      truncateInstructionExcerpt(content, FACILITATOR_PERSONA_MAX_CHARS),
+      overlay,
+    );
   } catch (error) {
     logger.warn(
       { agentId: agent.id, companyId: agent.companyId, error },
       "Unable to load facilitator SOUL.md; continuing without agent persona",
     );
-    return null;
+    return appendInstructionOverlay(null, overlay);
   }
 }

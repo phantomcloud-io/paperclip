@@ -100,6 +100,11 @@ import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
 } from "../services/default-agent-instructions.js";
+import {
+  applyInstructionProvenanceStamps,
+  buildCanonicalMaterializeStamps,
+  canonicalAssetPathFor,
+} from "../services/instruction-provenance.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { assertEnvironmentSelectionForCompany } from "./environment-selection.js";
 import { recoveryService } from "../services/recovery/service.js";
@@ -1299,8 +1304,8 @@ export function agentRoutes(
       return (updated as T | null) ?? { ...agent, adapterConfig: nextAdapterConfig };
     }
 
-    const files = input?.files
-      ?? await loadDefaultAgentInstructionsBundle(resolveDefaultAgentInstructionsBundleRole(agent.role));
+    const assetRole = resolveDefaultAgentInstructionsBundleRole(agent.role);
+    const files = input?.files ?? await loadDefaultAgentInstructionsBundle(assetRole);
     const materialized = await instructions.materializeManagedBundle(
       agent,
       files,
@@ -1310,7 +1315,16 @@ export function agentRoutes(
     delete nextAdapterConfig.promptTemplate;
     delete nextAdapterConfig.bootstrapPromptTemplate;
 
-    const updated = await svc.update(agent.id, { adapterConfig: nextAdapterConfig });
+    const updated = await svc.update(agent.id, {
+      adapterConfig: nextAdapterConfig,
+      // Caller-supplied files are bespoke hire content, not canonical assets;
+      // buildCanonicalMaterializeStamps records those with a null assetPath so
+      // they are permanently treated as tenant property.
+      instructionsProvenance: applyInstructionProvenanceStamps(
+        (agent as { instructionsProvenance?: unknown }).instructionsProvenance,
+        buildCanonicalMaterializeStamps(assetRole, files, "seed"),
+      ),
+    });
     return (updated as T | null) ?? { ...agent, adapterConfig: nextAdapterConfig };
   }
 
@@ -2752,7 +2766,23 @@ export function agentRoutes(
     );
     await svc.update(
       id,
-      { adapterConfig: normalizedAdapterConfig },
+      {
+        adapterConfig: normalizedAdapterConfig,
+        // Record the edit as tenant property. The reconcile recomputes the live
+        // hash regardless, so this is the audit trail rather than the guard.
+        instructionsProvenance: applyInstructionProvenanceStamps(
+          existing.instructionsProvenance,
+          [{
+            filePath: result.file.path,
+            assetPath: canonicalAssetPathFor(
+              resolveDefaultAgentInstructionsBundleRole(existing.role),
+              result.file.path,
+            ),
+            content: req.body.content,
+            origin: "user_edit",
+          }],
+        ),
+      },
       {
         recordRevision: {
           createdByAgentId: actor.agentId,

@@ -448,12 +448,26 @@ describe("composeFacilitatorPersona", () => {
     adapterConfig: {},
   };
 
+  /**
+   * Path-aware bundle stub. compose reads two paths now (the product-owned
+   * SOUL.md and the tenant overlay at overlay/SOUL.md), so a path-blind
+   * mockResolvedValue would hand the same bytes back for both and invent an
+   * overlay every agent in these cases does not have.
+   */
+  function mockBundleFiles(files: Record<string, string>) {
+    readFileMock.mockImplementation(async (_agent: unknown, relativePath: string) => {
+      const content = files[relativePath];
+      if (content === undefined) throw new Error(`ENOENT ${relativePath}`);
+      return { content };
+    });
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it("passes a short SOUL.md through trimmed and untouched", async () => {
-    readFileMock.mockResolvedValue({ content: "  You are Proxy. Warm, direct.  \n" });
+    mockBundleFiles({ "SOUL.md": "  You are Proxy. Warm, direct.  \n" });
     await expect(composeFacilitatorPersona(agent)).resolves.toBe(
       "You are Proxy. Warm, direct.",
     );
@@ -467,7 +481,7 @@ describe("composeFacilitatorPersona", () => {
   // reached the model. The contract is now an explicit facilitator budget.
   it("does NOT truncate a persona that only exceeds the advisor budget", async () => {
     const content = "P".repeat(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS + 500);
-    readFileMock.mockResolvedValue({ content });
+    mockBundleFiles({ "SOUL.md": content });
     const persona = await composeFacilitatorPersona(agent);
     expect(persona).toBe(content);
     expect(persona).not.toContain("[truncated");
@@ -485,7 +499,7 @@ describe("composeFacilitatorPersona", () => {
     expect(content.trim().length).toBeGreaterThan(
       ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS,
     );
-    readFileMock.mockResolvedValue({ content });
+    mockBundleFiles({ "SOUL.md": content });
     const persona = await composeFacilitatorPersona(agent);
     expect(persona).toBe(content.trim());
     expect(persona).not.toContain("[truncated");
@@ -503,7 +517,7 @@ describe("composeFacilitatorPersona", () => {
 
   it("truncates and WARNS when a persona exceeds the facilitator budget", async () => {
     const content = "P".repeat(FACILITATOR_PERSONA_MAX_CHARS + 500);
-    readFileMock.mockResolvedValue({ content });
+    mockBundleFiles({ "SOUL.md": content });
     const persona = await composeFacilitatorPersona(agent);
     expect(persona).toBe(
       `${content.slice(0, FACILITATOR_PERSONA_MAX_CHARS)}\n\n[truncated for instruction excerpt token budget]`,
@@ -528,6 +542,22 @@ describe("composeFacilitatorPersona", () => {
     expect(readFileMock).not.toHaveBeenCalled();
   });
 
+  // Sized against the FACILITATOR budget, not the advisor one: at 4,500 chars
+  // nothing truncates any more, so the old sizing proved only that append works,
+  // not that it survives a cut.
+  it("appends a tenant overlay after the persona budget, not inside it", async () => {
+    const content = "P".repeat(FACILITATOR_PERSONA_MAX_CHARS + 500);
+    mockBundleFiles({ "SOUL.md": content, "overlay/SOUL.md": "TENANT_MARKER_KEPT" });
+    const persona = await composeFacilitatorPersona(agent);
+    const marker = "[truncated for instruction excerpt token budget]";
+    expect(persona).toContain(marker);
+    expect(persona).toContain("TENANT_MARKER_KEPT");
+    expect(readFileMock).toHaveBeenCalledWith(agent, "overlay/SOUL.md");
+    // The overlay lands AFTER the truncation marker, i.e. outside the region the
+    // budget cut, which is the whole point of the ordering.
+    expect(persona!.indexOf("TENANT_MARKER_KEPT")).toBeGreaterThan(persona!.indexOf(marker));
+  });
+
   it("warns and returns null persona when the persona file cannot be read", async () => {
     readFileMock.mockRejectedValue(new Error("ENOENT"));
     await expect(composeFacilitatorPersona(agent)).resolves.toBeNull();
@@ -540,9 +570,7 @@ describe("composeFacilitatorPersona", () => {
   it("emits userModelMarkdown OUTSIDE the persona excerpt truncation", async () => {
     // Oversized persona: composed excerpt ends in the truncation marker. The
     // user model block must still land intact in its own prompt region.
-    readFileMock.mockResolvedValue({
-      content: "p".repeat(FACILITATOR_PERSONA_MAX_CHARS + 1),
-    });
+    mockBundleFiles({ "SOUL.md": "p".repeat(FACILITATOR_PERSONA_MAX_CHARS + 1) });
     const instructionExcerpt = await composeFacilitatorPersona(agent);
     const truncationMarker = "[truncated for instruction excerpt token budget]";
     expect(instructionExcerpt).toContain(truncationMarker);
