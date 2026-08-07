@@ -10,8 +10,9 @@ import type {
   CredentialRef,
   HydrationGrant,
   HydrationGrantSpendRecord,
+  RepositoryDeliverySpec,
 } from "@paperclipai/shared";
-import { hydrationGrantSchema } from "@paperclipai/shared";
+import { hydrationGrantSchema, repositoryDeliverySpecSchema } from "@paperclipai/shared";
 import { companyIntegrationService } from "./company-integrations.js";
 import {
   PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY,
@@ -54,6 +55,13 @@ export const PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY = "paperclipTenantId";
  * "Next slice: grant-carrying approvals," P6.
  */
 export const PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY = "paperclipPhantomHydrationGrant";
+/**
+ * Adapter context key for the run-task RepositoryDeliverySpec (no secrets). The
+ * Phantom worker reads it to materialize the scoped repositories at the pinned
+ * commit. Only attached for Phantom Agent facade adapters, and only after the
+ * commit is known (workspace materialized host-side).
+ */
+export const PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY = "paperclipPhantomRepositoryDelivery";
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
@@ -190,6 +198,47 @@ export function attachHydrationGrantRunMetadata(
   } else {
     delete context[PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY];
   }
+}
+
+/**
+ * Attach a host-pinned RepositoryDeliverySpec onto outbound run-task context
+ * (same bag pattern as observe-mode / hydration-grant metadata). The commit is
+ * pinned host-side during workspace materialization, so this is called AFTER
+ * `resolveWorkspaceForRun` — later than the other Phantom metadata attach — with
+ * the resolved spec threaded through. Validates the spec and asserts no secret
+ * material before attaching; passing null/undefined clears the key.
+ *
+ * Mirrors `attachHydrationGrantRunMetadata`; only meaningful for
+ * `isPhantomAgentAdapter` adapters (caller gates on that).
+ */
+export function resolveAndAttachRepositoryDeliveryRunMetadata(
+  context: Record<string, unknown>,
+  spec: RepositoryDeliverySpec | null | undefined,
+): RepositoryDeliverySpec | null {
+  if (!spec) {
+    delete context[PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY];
+    return null;
+  }
+  const parsed = repositoryDeliverySpecSchema.safeParse(spec);
+  if (!parsed.success) {
+    delete context[PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY];
+    return null;
+  }
+  // A descriptor names WHAT to materialize; it must never carry secret material.
+  assertNoSecretMaterialInObserveModePayload(parsed.data);
+  context[PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY] = parsed.data;
+  return parsed.data;
+}
+
+/** Read a previously-attached RepositoryDeliverySpec off a run context bag. */
+export function readAttachedRepositoryDeliverySpec(
+  context: Record<string, unknown> | null | undefined,
+): RepositoryDeliverySpec | null {
+  if (!context) return null;
+  const parsed = repositoryDeliverySpecSchema.safeParse(
+    context[PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY],
+  );
+  return parsed.success ? parsed.data : null;
 }
 
 function parseHydrationGrant(value: unknown): HydrationGrant | null {

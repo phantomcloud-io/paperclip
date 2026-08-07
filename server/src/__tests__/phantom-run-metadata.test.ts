@@ -11,7 +11,7 @@ import {
   issueComments,
   issues,
 } from "@paperclipai/db";
-import type { HydrationGrant } from "@paperclipai/shared";
+import type { HydrationGrant, RepositoryDeliverySpec } from "@paperclipai/shared";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import {
   assertNoSecretMaterialInObserveModePayload,
@@ -21,8 +21,11 @@ import {
   isHydrationGrantReplaySignal,
   isPhantomAgentAdapter,
   resolveAndAttachHydrationGrantRunMetadata,
+  resolveAndAttachRepositoryDeliveryRunMetadata,
+  readAttachedRepositoryDeliverySpec,
   PAPERCLIP_PHANTOM_CREDENTIAL_REFS_CONTEXT_KEY,
   PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY,
+  PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY,
   PAPERCLIP_PHANTOM_TENANT_ID_CONTEXT_KEY,
 } from "../services/phantom-run-metadata.js";
 import { PAPERCLIP_PHANTOM_CALLER_IDENTITY_CONTEXT_KEY } from "../services/phantom-caller-identity.js";
@@ -514,6 +517,63 @@ describe("resolveAndAttachHydrationGrantRunMetadata", () => {
     );
     expect(attached).toBeNull();
     expect(PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY in context).toBe(false);
+  });
+});
+
+describe("resolveAndAttachRepositoryDeliveryRunMetadata", () => {
+  function fakeSpec(overrides: Partial<RepositoryDeliverySpec> = {}): RepositoryDeliverySpec {
+    return {
+      version: 1,
+      companyId: randomUUID(),
+      projectId: randomUUID(),
+      issueId: randomUUID(),
+      repos: [
+        {
+          name: "webapp",
+          url: "https://github.com/PhantomOrganization/webapp",
+          requestedRef: "main",
+          commit: "a".repeat(40),
+          credentialRef: {
+            provider: "github",
+            integrationId: randomUUID(),
+            kind: "github_app_installation",
+            externalRef: "987654",
+            purpose: "git",
+          },
+          workspaceSubdir: "webapp",
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  it("attaches a valid spec onto the run-task context without secret material", () => {
+    const context: Record<string, unknown> = { wakeReason: "issue_assigned" };
+    const spec = fakeSpec();
+
+    const attached = resolveAndAttachRepositoryDeliveryRunMetadata(context, spec);
+
+    expect(attached).toEqual(spec);
+    expect(context[PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY]).toEqual(spec);
+    expect(readAttachedRepositoryDeliverySpec(context)).toEqual(spec);
+    assertNoSecretMaterialInObserveModePayload(context);
+  });
+
+  it("clears the key when passed null/undefined", () => {
+    const context: Record<string, unknown> = {};
+    resolveAndAttachRepositoryDeliveryRunMetadata(context, fakeSpec());
+    expect(PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY in context).toBe(true);
+
+    resolveAndAttachRepositoryDeliveryRunMetadata(context, null);
+    expect(PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY in context).toBe(false);
+    expect(readAttachedRepositoryDeliverySpec(context)).toBeNull();
+  });
+
+  it("does not attach an invalid spec (empty repos)", () => {
+    const context: Record<string, unknown> = {};
+    const attached = resolveAndAttachRepositoryDeliveryRunMetadata(context, fakeSpec({ repos: [] }));
+    expect(attached).toBeNull();
+    expect(PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY in context).toBe(false);
   });
 });
 
