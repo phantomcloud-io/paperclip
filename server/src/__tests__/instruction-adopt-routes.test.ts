@@ -335,6 +335,23 @@ describe("agent instructions adopt route", () => {
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
+  it("writes the backup the preview named when the plan instant is posted back", async () => {
+    const hosted = await fs.readFile(path.join(FIXTURES, "hosted-proxy-soul-488dc2e5.md"), "utf8");
+    const seeded = await seedHostedProxy(hosted);
+
+    const preview = await post(await createApp("board"), { path: "SOUL.md", dryRun: true });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+
+    // The route has to thread `at` through for this to hold. Without it both
+    // calls take their own instant and the founder authorizes a write from a
+    // document naming a backup filename that never exists.
+    const real = await post(await createApp("board"), { path: "SOUL.md", at: preview.body.plan.at });
+
+    expect(real.status, JSON.stringify(real.body)).toBe(200);
+    expect(real.body.backupPath).toBe(preview.body.plan.backup.path);
+    expect(await fs.readFile(path.join(seeded.root, real.body.backupPath), "utf8")).toBe(hosted);
+  });
+
   it("answers a refused real run with 409 and the refusal code", async () => {
     const { loadDefaultAgentInstructionsBundle } = await vi.importActual<
       typeof import("../services/default-agent-instructions.js")
