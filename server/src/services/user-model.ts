@@ -617,6 +617,11 @@ export type UserModelSurface = "facilitator" | "dispatch";
  * heartbeat_run_events payloads, the company live-events WebSocket), so the
  * only audience bound dispatch can promise is the company's active human
  * membership. Anything unproven fails closed.
+ *
+ * "identity_missing" is a seam-level rule name only: deriveCompanyHumanAudience
+ * never returns it (CompanyHumanAudience excludes it) and the dispatch loader
+ * returns before the seam when no subject resolves, so it never appears in a
+ * production receipt. See boundaryOmissionRule's reachability note.
  */
 export type UserModelDispatchAudience =
   | "sole_human_subject"
@@ -684,17 +689,49 @@ function categoryPriority(category: string): number {
  * is the subject ("sole_human_subject"). Every other state is a named refusal:
  * a second active human ("multi_human_company"), a lone active human who is
  * not the subject ("subject_mismatch"), no derivable subject identity
- * ("identity_missing"); everything else, including a missing or failed
+ * ("identity_missing", which no production caller can reach: see the
+ * reachability note below); everything else, including a missing or failed
  * derivation, defaults down to "membership_unresolved". No roomKind ever opens
- * dispatch, and the selection receipt records every refusal like every other
- * boundary path.
+ * dispatch, and the selection receipt records every refusal that REACHES this
+ * seam, like every other boundary path (see the reachability note below: not
+ * every dispatch refusal reaches it).
  *
- * Act-on-behalf narrows every surface (doctrine: act-on-behalf turns compile
- * nothing), so even a proven sole-human audience refuses when the caller marks
- * the turn act-on-behalf. Dispatch callers do not set it today; this is
- * seam-level defense in depth. Structural audience refusals keep their own
- * rule names, mirroring how room_boundary outranks act_on_behalf on the
- * facilitator surface.
+ * Act-on-behalf is NOT a blanket narrowing, and the doctrine shorthand
+ * "act-on-behalf turns compile nothing" is wrong as stated. On the facilitator
+ * surface the caller maps capability onto this flag FIRST: when the audience
+ * is already single-subject (roomKind "private"), the capability does not
+ * block the compile, because every surface that turn can reach is still
+ * single-subject (resolveFacilitatorActOnBehalfForCompile,
+ * services/user-model-actbehalf-compile.ts, shipped on main). What this seam
+ * refuses is a turn the caller explicitly MARKED act-on-behalf.
+ *
+ * Dispatch is deliberately stricter than that facilitator behaviour, and the
+ * asymmetry is a decision, not an oversight: no dispatch caller maps any
+ * capability onto this flag, so a turn arriving marked act-on-behalf under a
+ * proven "sole_human_subject" audience is an unmodelled state (a run acting
+ * for someone other than the subject whose model is being compiled), and the
+ * audience derivation says nothing about who that someone is. Refuse rather
+ * than guess. Concretely this branch is defense in depth at the seam,
+ * unreachable from any production caller (user-model-dispatch-context.ts never
+ * sets actOnBehalf), and proven only by a hand-constructed unit test. If a
+ * dispatch caller ever gains an act-on-behalf capability it needs its own
+ * capability-to-flag resolver, decided deliberately, not a silent widening
+ * here.
+ *
+ * Structural audience refusals outrank act_on_behalf and keep their own rule
+ * names, mirroring how room_boundary outranks act_on_behalf on the facilitator
+ * surface.
+ *
+ * Rule-name reachability, so receipt readers are not misled: dispatch receipts
+ * can carry "multi_human_company", "subject_mismatch" and
+ * "membership_unresolved" from production traffic. "identity_missing" cannot.
+ * The loader resolves the subject BEFORE this seam and returns early when
+ * there is none, with a log-only refusal (reason "subject_unresolved") and no
+ * receipt at all, because with no subject there is no Person-Private scope to
+ * write one into. So a receipts query for rule "identity_missing" returns zero
+ * rows however often dispatch refuses for a missing identity, and that is the
+ * MOST frequent dispatch refusal (every issue-less wake). Zero rows there is
+ * not evidence it never happens. See services/user-model-dispatch-context.ts.
  */
 function boundaryOmissionRule(
   surface: UserModelSurface,

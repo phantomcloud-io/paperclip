@@ -600,6 +600,13 @@ const DISPATCH_TASK_HINT = "33333333-3333-3333-3333-333333333333";
  * Every dispatch audience except the one that opens the surface. Each must
  * refuse under its own named rule so a receipt reader can tell WHY dispatch
  * compiled nothing, not merely that it did.
+ *
+ * Reachability differs, and receipt readers need to know it: production
+ * dispatch traffic can produce multi_human_company, subject_mismatch and
+ * membership_unresolved receipts. It can NEVER produce an "identity_missing"
+ * receipt, because the loader returns before this seam when no subject
+ * resolves (log-only, reason "subject_unresolved"); that rule is covered here
+ * as seam-level defense in depth only.
  */
 const DISPATCH_REFUSAL_AUDIENCES: Array<Exclude<UserModelDispatchAudience, "sole_human_subject">> = [
   "multi_human_company",
@@ -651,8 +658,13 @@ describe("selectRelevantInsights", () => {
     ]);
   });
 
-  it("compiles nothing for act-on-behalf turns", async () => {
+  it("compiles nothing for a turn the caller marked act-on-behalf", async () => {
     const state = makeState([[activeInsight("a", "identity", "2026-08-01T00:00:00.000Z")]]);
+    // The seam refuses a turn already MARKED act-on-behalf. It is not the
+    // place that decides whether the capability implies the mark: on the
+    // facilitator surface a private (single-subject) room maps the capability
+    // to false, so this combination never arrives from that caller either
+    // (resolveFacilitatorActOnBehalfForCompile, user-model-actbehalf-compile.ts).
     const selection = await selectRelevantInsights(makeDb(state), {
       companyId: COMPANY_ID,
       userId: SUBJECT,
@@ -763,9 +775,12 @@ describe("selectRelevantInsights", () => {
 
   it("refuses an act-on-behalf dispatch turn even under a sole_human_subject audience", async () => {
     const state = makeState([[activeInsight("a", "identity", "2026-08-01T00:00:00.000Z")]]);
-    // Act-on-behalf narrows every surface (doctrine: act-on-behalf turns compile
-    // nothing). Dispatch callers do not set it today; this is defense in depth
-    // at the seam, so a future caller cannot open the surface by accident.
+    // Deliberately stricter than the facilitator surface, where a
+    // single-subject audience (roomKind "private") does NOT block the compile
+    // even with the capability on (resolveFacilitatorActOnBehalfForCompile).
+    // No dispatch caller sets actOnBehalf at all, so this branch is defense in
+    // depth at the seam, unreachable from any production caller, and proven
+    // only by this hand-constructed unit test.
     const selection = await selectRelevantInsights(makeDb(state), {
       companyId: COMPANY_ID,
       userId: SUBJECT,

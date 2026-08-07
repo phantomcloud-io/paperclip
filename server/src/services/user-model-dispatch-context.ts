@@ -17,9 +17,20 @@
  * Subject identity: issues.createdByUserId, falling back to
  * issues.responsibleUserId. Both are provenance and accountability fields, not
  * read gates: they identify WHOSE model may be consulted, never who may read
- * anything. No derivable subject means no selection at all
- * ("identity_missing"): with no subject there is also no Person-Private home
- * for a receipt row, so that refusal is observable in logs only.
+ * anything. No derivable subject means no selection at all: with no subject
+ * there is also no Person-Private scope to write a receipt into, so that
+ * refusal is LOG-ONLY (reason "subject_unresolved") and produces no receipt
+ * row. It is also the most frequent dispatch outcome, because every issue-less
+ * wake takes it.
+ *
+ * That log-only refusal is deliberately NOT named "identity_missing": that
+ * string is a receipted boundary rule in the selection seam
+ * (boundaryOmissionRule, services/user-model.ts) which no production caller
+ * can produce, precisely because this function returns before the seam is
+ * reached. The two are kept distinct so nobody reads "zero receipts with rule
+ * identity_missing" as "dispatch never refuses for a missing identity". Not
+ * every dispatch refusal is receipted; every refusal that reaches the
+ * selection seam is.
  *
  * Fail directions (doctrine, PROXY_USER_MODEL.md, same as the facilitator
  * wiring, never confused):
@@ -31,8 +42,9 @@
  *   inside the selection seam under a named omission rule.
  *
  * Receipt persistence is inside the selection seam (a Person-Private receipt
- * row per compiled selection, including every refusal with a subject); logs
- * here carry opaque ids and rule counts only, never statements.
+ * row per compiled selection, including every refusal that reaches the seam,
+ * which means every refusal with a subject); logs here carry opaque ids and
+ * rule counts only, never statements.
  */
 import type { Db } from "@paperclipai/db";
 import { renderUserModelForPrompt, selectRelevantInsights } from "./user-model.js";
@@ -42,7 +54,9 @@ import { logger } from "../middleware/logger.js";
 /**
  * Resolve the dispatch subject from the issue's identity fields: creator
  * first, responsible user as fallback. Returns null when neither exists;
- * callers then compile nothing ("identity_missing").
+ * callers then compile nothing, log-only, with no receipt (see the module
+ * header on why that refusal is "subject_unresolved" and not the seam's
+ * receipted "identity_missing" rule).
  */
 export function resolveDispatchSubjectUserId(issue: {
   createdByUserId: string | null | undefined;
@@ -76,13 +90,15 @@ export async function loadUserModelMarkdownForDispatch(
   const subjectUserId = resolveDispatchSubjectUserId(input);
   if (!subjectUserId) {
     // No subject: nothing to select and no Person-Private scope to receipt
-    // into. Observable refusal, log only, opaque ids only.
+    // into. Observable refusal, LOG ONLY (no receipt row is or can be
+    // written), opaque ids only. Distinct name from the seam's receipted
+    // "identity_missing" rule on purpose: see the module header.
     logger.info(
       {
         companyId: input.companyId,
         issueId: input.issueId,
         runId: input.runId,
-        reason: "identity_missing",
+        reason: "subject_unresolved",
       },
       "user-model: dispatch compiles nothing",
     );

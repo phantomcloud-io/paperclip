@@ -349,7 +349,7 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
     });
   });
 
-  it("compiles nothing with identity_missing when the issue has no creator or responsible user", async () => {
+  it("refuses log-only, with no receipt, when the issue has no creator or responsible user", async () => {
     const state: FakeDbState = {
       selectResults: [],
       inserted: [],
@@ -362,7 +362,8 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
     );
 
     expect(markdown).toBeUndefined();
-    // No subject means no Person-Private home for a receipt.
+    // No subject means no Person-Private home for a receipt: this refusal is
+    // observable in logs only, and is the most frequent dispatch outcome.
     expect(state.inserted).toHaveLength(0);
 
     const refused = vi
@@ -373,7 +374,9 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
       companyId: COMPANY_ID,
       issueId: ISSUE_ID,
       runId: RUN_ID,
-      reason: "identity_missing",
+      // Deliberately NOT "identity_missing": that string is the seam's
+      // receipted rule name, which this early return makes unreachable.
+      reason: "subject_unresolved",
     });
   });
 
