@@ -124,6 +124,10 @@ It stays an explicit open follow-up until a consumer is defined. The obvious can
 3. Retarget **#234 to `main`**, rerun CI and an independent review as needed for the retargeted diff, then merge.
 4. Run the hosted acceptance script above after both are deployed.
 
+**The final proof is product behavior, not a driven API loop (founder, 2026-08-06).** Tell Proxy something that makes it say "I'll look into that", then walk away and do not check on it. The delegated work finishes. Proxy comes back to you on its own. That moment is when this architecture becomes visible as a product, and it is the honest pass condition.
+
+Be precise about what that proof can assert today. The delegated-run branch of it works after #234. The "I'll look into that" branch does **not** close yet: an owned-work investigation has no path back to the conversation that promised it, which is exactly what the CommitmentRecord design exists to build. Until that ships, run this proof against a delegated run, and record the investigation variant as expected-to-fail rather than reporting a pass.
+
 ### Out of scope for these PRs: heartbeat teardown CI debt
 
 Tracked separately in [`2026-08-06-heartbeat-teardown-ci-debt.md`](./2026-08-06-heartbeat-teardown-ci-debt.md). Do not fix it inside #230 or #234.
