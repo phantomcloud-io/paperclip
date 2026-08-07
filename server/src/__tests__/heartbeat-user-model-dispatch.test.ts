@@ -161,8 +161,16 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
    * approved (active) insight for that subject, and an agent assigned the
    * issue. Extra active humans are added by the caller when the multi-human
    * refusal is what is being proven.
+   *
+   * `identityOnIssue: "none"` writes the issue with NULL createdByUserId AND
+   * NULL responsibleUserId, so the dispatch subject can only be resolved from
+   * what executeRun's responsibleUserId backfill wrote onto issueContext. That
+   * is the ordering invariant the third test pins.
    */
-  async function seedSoleHumanDispatch() {
+  async function seedSoleHumanDispatch(
+    options: { identityOnIssue?: "creator" | "none" } = {},
+  ) {
+    const identityOnIssue = options.identityOnIssue ?? "creator";
     const companyId = randomUUID();
     const subjectUserId = `subject-${randomUUID()}`;
     const agentId = randomUUID();
@@ -199,8 +207,9 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
       title: "Ship the dispatch wiring",
       status: "todo",
       assigneeAgentId: agentId,
-      createdByUserId: subjectUserId,
-      responsibleUserId: subjectUserId,
+      ...(identityOnIssue === "creator"
+        ? { createdByUserId: subjectUserId, responsibleUserId: subjectUserId }
+        : { createdByUserId: null, responsibleUserId: null }),
     });
     await db.insert(userModelItems).values({
       id: insightId,
@@ -280,6 +289,70 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
       surface: "dispatch",
       includedIds: [insightId],
       omissions: [],
+      context: { dispatchAudience: "sole_human_subject", taskHint: issueId },
+    });
+  }, 30_000);
+
+  it("resolves the dispatch subject from the responsibleUserId backfill, so the call site cannot move above it", async () => {
+    // ORDERING INVARIANT. executeRun backfills issues.responsibleUserId (and
+    // the in-memory issueContext) from the run's resolved responsible user
+    // BEFORE it assembles the task markdown. The S5 call site reads
+    // issueContext.responsibleUserId as its subject fallback, so it is only
+    // correct downstream of that backfill.
+    //
+    // This issue carries NEITHER identity field on the row: with the current
+    // order the backfill supplies the subject and the model compiles; move the
+    // loadUserModelMarkdownForDispatch call above the backfill (or make the
+    // backfill a no-op) and the subject resolves to null, dispatch refuses
+    // "subject_unresolved", and every assertion below fails. Nothing else in
+    // the suite notices that move, which is why this case exists.
+    const { companyId, subjectUserId, agentId, issueId, insightId } = await seedSoleHumanDispatch({
+      identityOnIssue: "none",
+    });
+    const seededIssue = await db
+      .select({
+        createdByUserId: issues.createdByUserId,
+        responsibleUserId: issues.responsibleUserId,
+      })
+      .from(issues)
+      .where(eq(issues.id, issueId))
+      .then((rows) => rows[0]);
+    // Guard the premise: if either field were seeded, the subject could resolve
+    // without the backfill and this test would prove nothing about ordering.
+    expect(seededIssue).toMatchObject({ createdByUserId: null, responsibleUserId: null });
+
+    const { run: completed, context: adapterContext } = await dispatchIssue(agentId, issueId);
+
+    // The backfill ran, and it ran first.
+    expect(completed.responsibleUserId).toBe(subjectUserId);
+    const backfilledIssue = await db
+      .select({ responsibleUserId: issues.responsibleUserId })
+      .from(issues)
+      .where(eq(issues.id, issueId))
+      .then((rows) => rows[0]);
+    expect(backfilledIssue?.responsibleUserId).toBe(subjectUserId);
+
+    // Subject resolved from the backfilled value, so the model compiled.
+    const adapterTaskMarkdown = adapterContext.paperclipTaskMarkdown;
+    expect(typeof adapterTaskMarkdown).toBe("string");
+    expect(adapterTaskMarkdown as string).toContain(USER_MODEL_HEADING);
+    expect(adapterTaskMarkdown as string).toContain(`- ${STATEMENT} How to act: ${IMPLICATION}`);
+
+    // The receipt names the person the backfill supplied, not a guess.
+    const receipts = await db
+      .select()
+      .from(userModelItems)
+      .where(
+        and(
+          eq(userModelItems.companyId, companyId),
+          eq(userModelItems.userId, subjectUserId),
+          eq(userModelItems.kind, "receipt"),
+        ),
+      );
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.payload).toMatchObject({
+      surface: "dispatch",
+      includedIds: [insightId],
       context: { dispatchAudience: "sole_human_subject", taskHint: issueId },
     });
   }, 30_000);
