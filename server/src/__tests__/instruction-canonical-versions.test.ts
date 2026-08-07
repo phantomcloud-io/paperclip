@@ -12,18 +12,22 @@ import {
 
 const ONBOARDING_ASSETS_ROOT = fileURLToPath(new URL("../onboarding-assets/", import.meta.url));
 
+const MANIFEST_FILE_NAME = "CANONICAL_VERSIONS.json";
+
 const FIX_INSTRUCTIONS = [
   "Editing a shipped onboarding asset requires appending a matching entry to",
-  "server/src/onboarding-assets/CANONICAL_VERSIONS.json:",
-  '  1. append { version, sha256, bytes, shipped, commit, ref, note, "current": true }',
+  `server/src/onboarding-assets/${MANIFEST_FILE_NAME}:`,
+  '  1. add { version, sha256, bytes, shipped, commit, ref, note, "current": true }',
+  "     using the next unused version number, kept in `shipped` order",
   "  2. remove the `current` flag from the entry it supersedes",
-  "  3. never edit or delete an existing entry: the history is the safety oracle",
-  "     that lets a later reconcile tell a stale shipped file from a human edit.",
+  "  3. never edit, renumber or delete an existing entry: the history is the",
+  "     safety oracle that lets a later reconcile tell a shipped file from a",
+  "     human edit, and provenance records persist these version ids.",
 ].join("\n");
 
 type AssetCoverage =
   | { status: "current"; version: string }
-  | { status: "stale"; version: string }
+  | { status: "not_current"; version: string }
   | { status: "unregistered" };
 
 /**
@@ -34,7 +38,7 @@ type AssetCoverage =
 function classifyAssetHash(assetPath: string, sha256: string): AssetCoverage {
   const entry = lookupCanonicalVersion(assetPath, sha256);
   if (!entry) return { status: "unregistered" };
-  return { status: entry.current === true ? "current" : "stale", version: entry.version };
+  return { status: entry.current === true ? "current" : "not_current", version: entry.version };
 }
 
 function classifyAssetContent(assetPath: string, content: string | Uint8Array): AssetCoverage {
@@ -50,7 +54,7 @@ async function listShippedAssetPaths(): Promise<string[]> {
       const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         await walk(relativePath);
-      } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      } else if (entry.isFile() && entry.name !== MANIFEST_FILE_NAME) {
         found.push(relativePath);
       }
     }
@@ -75,7 +79,7 @@ describe("canonical onboarding asset versions", () => {
       const coverage = classifyAssetContent(assetPath, content);
       if (coverage.status === "current") continue;
       offenders.push(
-        coverage.status === "stale"
+        coverage.status === "not_current"
           ? `${assetPath}: matches ${coverage.version}, which is not marked current`
           : `${assetPath}: sha256 ${sha256OfContent(content)} (${content.byteLength} bytes) is in no manifest entry`,
       );
@@ -108,20 +112,27 @@ describe("canonical onboarding asset versions", () => {
 
       expect(new Set(entries.map((entry) => entry.version)).size).toBe(entries.length);
       expect(new Set(entries.map((entry) => entry.sha256)).size).toBe(entries.length);
+      expect(currentEntries[0]?.ref, `the current version of ${assetPath} must ship from origin/main`).toBe(
+        "origin/main",
+      );
+
+      const [role, fileName] = assetPath.split("/");
+      const versionPattern = new RegExp(`^${role}-${fileName.replace(/\.[^.]+$/, "").toLowerCase()}@v\\d+$`);
 
       const shippedDates = entries.map((entry) => entry.shipped);
       expect(shippedDates, `${assetPath} entries must be ordered oldest first`).toEqual([...shippedDates].sort());
 
-      entries.forEach((entry, index) => {
+      entries.forEach((entry) => {
         expect(entry.sha256, `${entry.version} sha256 must be lowercase hex`).toMatch(/^[0-9a-f]{64}$/);
         expect(entry.bytes, `${entry.version} bytes must be positive`).toBeGreaterThan(0);
         expect(entry.shipped, `${entry.version} shipped must be YYYY-MM-DD`).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         expect(entry.commit, `${entry.version} commit must be a short sha`).toMatch(/^[0-9a-f]{7,40}$/);
         expect(entry.ref.length, `${entry.version} must record where it shipped from`).toBeGreaterThan(0);
         expect(entry.note.length, `${entry.version} must carry a note`).toBeGreaterThan(0);
-        expect(entry.version, `${assetPath} versions must be sequential from v1`).toMatch(
-          new RegExp(`@v${index + 1}$`),
-        );
+        // Version ids are permanent, not ordinal: a blob discovered after the
+        // fact is appended with the next unused number and stays in `shipped`
+        // order, so its number need not match its position.
+        expect(entry.version, `${assetPath} versions must be <role>-<file>@v<n>`).toMatch(versionPattern);
       });
     }
   });
@@ -136,17 +147,37 @@ describe("canonical onboarding asset versions", () => {
     expect(lookupCanonicalVersion(assetPath, sha256OfContent(edited))).toBeNull();
   });
 
-  it("reports a superseded shipped version as stale rather than current", () => {
+  it("reports every other shipped version as known but not current", () => {
     const entries = canonicalVersionsFor("proxy/SOUL.md");
     const superseded = entries.filter((entry) => entry.current !== true);
     expect(superseded.length).toBeGreaterThan(0);
 
     for (const entry of superseded) {
       expect(classifyAssetHash("proxy/SOUL.md", entry.sha256)).toEqual({
-        status: "stale",
+        status: "not_current",
         version: entry.version,
       });
     }
+  });
+
+  it("keeps branch-only versions distinguishable from older shipped versions", () => {
+    // "not current" is not the same as "older". A later reconcile that treated
+    // every non-current entry as upgradeable would overwrite the agents
+    // carrying a branch variant with a smaller origin/main file, and would log
+    // it as a successful upgrade.
+    for (const assetPath of canonicalAssetPaths()) {
+      const entries = canonicalVersionsFor(assetPath);
+      const currentIndex = entries.findIndex((entry) => entry.current === true);
+      expect(currentIndex).toBeGreaterThanOrEqual(0);
+
+      for (const entry of entries.slice(currentIndex + 1)) {
+        expect(entry.ref, `${entry.version} sorts after current, so it must be branch only`).not.toBe("origin/main");
+      }
+    }
+
+    const branchOnly = canonicalVersionsFor("proxy/SOUL.md").filter((entry) => entry.ref !== "origin/main");
+    expect(branchOnly.length).toBeGreaterThan(0);
+    expect(branchOnly.some((entry) => entry.current === true)).toBe(false);
   });
 
   it("keeps the fleet variants observed on disk resolvable to a named version", () => {
@@ -165,6 +196,18 @@ describe("canonical onboarding asset versions", () => {
 
     // The 2,802 byte hosted persona matches nothing the product ever shipped.
     expect(lookupCanonicalVersion("proxy/SOUL.md", sha256OfContent("not a shipped persona"))).toBeNull();
+  });
+
+  it("keeps every asset it claims to ship present on disk", async () => {
+    const shipped = new Set(await listShippedAssetPaths());
+    const orphans = canonicalAssetPaths().filter(
+      (assetPath) => currentCanonicalVersion(assetPath) !== null && !shipped.has(assetPath),
+    );
+
+    expect(
+      orphans,
+      "a manifest path is still marked current but has no file on disk. Deleting a shipped asset must clear its current flag.",
+    ).toEqual([]);
   });
 
   it("returns null for unknown asset paths and unknown hashes", () => {
