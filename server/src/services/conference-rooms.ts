@@ -733,7 +733,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       await instructions.readFile(agent, "SOUL.md");
       soulPresent = true;
     } catch {
-      // Missing or unreadable — seed day-0 proxy persona below.
+      // Missing or unreadable: seed day-0 proxy persona below.
     }
 
     if (soulPresent) {
