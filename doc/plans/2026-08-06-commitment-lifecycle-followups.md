@@ -1,6 +1,8 @@
 # Commitment lifecycle: tracked follow-ups after PR #230
 
-> **Status 2026-08-06:** the two P1 items below are now BUILT on `fix/execution-integrity-p1` and awaiting independent review. Sections retained as the design record and acceptance criteria.
+> **Status 2026-08-06:** the two P1 items below are BUILT and reviewed ([PR #234](https://github.com/PhantomOrganization/paperclip/pull/234), stacked on [#230](https://github.com/PhantomOrganization/paperclip/pull/230), both merge HELD). Sections retained as the design record and acceptance criteria.
+>
+> **The generic commitment umbrella is NOT complete, and must not be described as complete.** #230 and #234 close two specific branches of it. The remaining work is a first-class record linking a conversational promise to the durable work it creates, specified in [`2026-08-06-commitment-record-design.md`](./2026-08-06-commitment-record-design.md). Until that ships, a promise like "I'll look into that" still cannot report back, and Proxy's words are only conditionally backed.
 
 **Written:** 2026-08-06. Parent diagnosis: [`2026-08-06-execution-integrity-diagnosis.md`](./2026-08-06-execution-integrity-diagnosis.md). Merge of PR #230 is HELD.
 
@@ -96,3 +98,32 @@ The gate is now split along its two real effects. Task-theater prose stripping k
 - The interaction vocabulary has no outcome-report kind: all four kinds (`suggest_tasks`, `ask_user_questions`, `request_confirmation`, `request_checkbox_confirmation`) are asks. `request_confirmation` is being used to mean "review this finished work". A dedicated `report_outcome` kind with its own notification category may be the honest modeling, and that is a schema plus mobile decision, not an engineering call.
 - Reject semantics are undefined. "Needs more work" currently records a rejection with a reason and nothing else consumes it. It should probably reopen the issue and re-dispatch, which is its own lane.
 - This covers only the delegated-run branch of the lifecycle. Chat-turn commitments (an accepted card, an owned-work job) still have no commitment record tying the promise to the work, so they cannot report back. That record is the remaining piece of the generic design in the section above.
+
+---
+
+## Standing rules and open follow-ups (founder-directed 2026-08-06)
+
+### Delivery is a delivery contract, not a DB-write contract
+
+Any change claiming to notify a human must be proven at the **actual delivery seam**: subscribe to the emitted event, assert the event payload, or drive the push planner. A row assertion is not evidence.
+
+This is not theoretical. The first version of the delegated-run notice wrote a correct, scoped, idempotent interaction row and delivered nothing, because push rides the plugin event behind `issue.thread_interaction_created` and the interaction service never publishes it; and the test asserted the row's `notificationCategory` column, which on that path drives nothing (`planPushMessages` reads the category off the event payload). The test was green and proved the wrong thing. Independent review caught it only on a re-read of its own earlier PASS, and confirmed the fix by wiring a real `PluginEventBus` and capturing the emitted event.
+
+Applies to every consumer added under the CommitmentRecord design.
+
+### Open follow-up: the orphaned "Needs more work" reason
+
+Rejecting the delegated-run review notice records a rejection reason and **nothing consumes it**. Review confirmed the issue correctly stays `in_review` and human-owned, so it is inert rather than harmful, and it ships behind a held merge on that basis.
+
+It stays an explicit open follow-up until a consumer is defined. The obvious candidate is reopening the issue and re-dispatching with the reason as context, which is its own lane. Do not quietly treat the current behavior as the intended design.
+
+### Merge sequencing (founder-directed)
+
+1. Both #230 and #234 stay **merge HELD** until the User Model / persona experiment on production is finished. #230 changes Proxy conversation behavior on deploy and would contaminate that result.
+2. Merge **#230 first**, then deploy-verify at host level (image SHA via SSM, health, boot log).
+3. Retarget **#234 to `main`**, rerun CI and an independent review as needed for the retargeted diff, then merge.
+4. Run the hosted acceptance script above after both are deployed.
+
+### Out of scope for these PRs: heartbeat teardown CI debt
+
+Tracked separately in [`2026-08-06-heartbeat-teardown-ci-debt.md`](./2026-08-06-heartbeat-teardown-ci-debt.md). Do not fix it inside #230 or #234.
