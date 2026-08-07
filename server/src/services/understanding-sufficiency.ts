@@ -189,3 +189,48 @@ export function assessUnderstandingSufficiency(
   if (reasons.length === 0) reasons.push("default_proceed");
   return verdictOf("proceed", 1, reasons);
 }
+
+/**
+ * Render the verdict as the prompt's "Understanding posture" block — the
+ * computed replacement for what the static operating-principles text asserts
+ * generically ("at most one clarifying ask… fail closed when signals are
+ * thin"). Inserted only on surfaces that computed a verdict; absent option
+ * means absent section, so pre-verdict prompt bytes are untouched.
+ */
+export function renderUnderstandingPostureMarkdown(
+  sufficiency: UnderstandingSufficiency,
+): string {
+  const lines = [
+    "Understanding posture (computed for this turn — authoritative over the generic ask rules above):",
+  ];
+  if (sufficiency.verdict === "proceed") {
+    if (sufficiency.askBudget === 0) {
+      lines.push(
+        "- Sufficient context. Do not ask any steering or clarifying question this turn.",
+      );
+    } else {
+      lines.push(
+        "- Sufficient context: answer or recommend directly from what you already have.",
+        "- Do not ask a clarifying question. At most one short forward question, only if it moves the beat.",
+      );
+    }
+  } else if (sufficiency.verdict === "ask_targeted") {
+    const missingHome =
+      sufficiency.reasons.includes("no_project_focus") ||
+      sufficiency.reasons.includes("personal_default_focus");
+    const gap = missingHome
+      ? "where this work should live and what already exists for it"
+      : "the one thing blocking a concrete recommendation";
+    lines.push(
+      `- One important gap remains: ${gap}. Nothing recorded answers it.`,
+      "- Ask exactly ONE targeted question about that gap, then stop — no checklists, no second question.",
+    );
+  } else {
+    lines.push(
+      "- The company context is essentially empty for this request.",
+      "- Open a short scoping conversation — one useful question at a time, interview energy, never a questionnaire.",
+      "- Do not create work, recommend a team, or promise a background investigation this turn.",
+    );
+  }
+  return lines.join("\n");
+}

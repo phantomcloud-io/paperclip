@@ -105,6 +105,24 @@ export const GOLDEN_PROMPT_SCENARIOS: GoldenPromptScenario[] = [
       recommendationJustAccepted: true,
     },
   },
+  {
+    name: "discussion turn with the computed understanding posture (Phase 2)",
+    fixtureFile: "working-understanding-prompt-with-posture.golden.txt",
+    roomTitle: "Phantom HQ",
+    companyStateMarkdown: COMPANY_STATE,
+    knowledgeMarkdown: KNOWLEDGE,
+    opts: {
+      conversationMode: "discussion",
+      instructionExcerpt: "PERSONA_EXCERPT — You are Proxy, calm and direct.",
+      userModelMarkdown: "USER_MODEL_SECTION — Prefers outcomes over machinery",
+      presentHumanParticipants: [{ name: "Ben", userId: "user-1" }],
+      understandingPostureMarkdown: [
+        "Understanding posture (computed for this turn — authoritative over the generic ask rules above):",
+        "- Sufficient context: answer or recommend directly from what you already have.",
+        "- Do not ask a clarifying question. At most one short forward question, only if it moves the beat.",
+      ].join("\n"),
+    },
+  },
 ];
 
 export function buildGoldenPrompt(scenario: GoldenPromptScenario): string {

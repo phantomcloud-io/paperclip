@@ -114,4 +114,36 @@ describe("working-understanding structural guards", () => {
     const source = stripComments(readFileSync(assemblerPath, "utf-8"));
     expect(source).toMatch(/from "\.\/conference-room-user-model-context\.js"/);
   });
+
+  it("facilitator surfaces reach the context loaders ONLY via the assembler (S6 collapse)", () => {
+    // The consumption-coverage invariant, as a standing kill: neither
+    // facilitator call site may call a context loader directly again. Import
+    // statements carry no "(", so these counts bind call sites, not imports.
+    const route = stripComments(
+      readFileSync(path.resolve(here, "../routes/conference-rooms.ts"), "utf-8"),
+    );
+    const handoff = readService("conference-room-facilitator-handoff.ts");
+    const directLoaderCalls = [
+      /retrieveFacilitatorKnowledge\(/,
+      /loadFacilitatorProjectPromptBlocks\(/,
+      /resolveFacilitatorMentionedSkillsMarkdown\(/,
+      /loadUserModelMarkdownForFacilitatorTurn\(/,
+      /deriveFacilitatorRoomKind\(/,
+      /composeFacilitatorPersona\(/,
+      /preferProjectMatchedKnowledge\(/,
+      /formatFacilitatorKnowledgeMarkdown\(/,
+      /buildFacilitatorKnowledgeQuery\(/,
+      /collectWorkReceiptsFromMessages\(/,
+    ];
+    for (const call of directLoaderCalls) {
+      expect(route, `route must not call ${call} directly`).not.toMatch(call);
+      expect(handoff, `handoff must not call ${call} directly`).not.toMatch(call);
+    }
+    expect(route.match(/assembleWorkingUnderstanding\(/g)).toHaveLength(1);
+    expect(handoff.match(/assembleWorkingUnderstanding\(/g)).toHaveLength(1);
+    // The one remaining direct snapshotMarkdown call is the session-open
+    // brief endpoint — not a facilitator turn. A second one is drift.
+    expect(route.match(/\.snapshotMarkdown\(/g)).toHaveLength(1);
+    expect(handoff).not.toMatch(/\.snapshotMarkdown\(/);
+  });
 });

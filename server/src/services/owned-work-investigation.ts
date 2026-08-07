@@ -19,6 +19,7 @@ import {
 } from "./conference-room-investigation-gate.js";
 import { reconcileKnowledgeRetrievalResponsibility } from "./conference-room-responsibility-policy.js";
 import { isAffirmativeUserReply } from "./conference-room-facilitator-stream.js";
+import type { UnderstandingVerdict } from "./working-understanding-bundle.js";
 import {
   assessKnowledgeAdequacy,
   buildInlineGroundedKnowledgeAnswer,
@@ -651,6 +652,13 @@ export async function applyOwnedWorkInvestigationEnqueue(
     treatAsInvestigation?: boolean;
     responsibility?: RoomResponsibility | null;
     blockValid?: boolean;
+    /**
+     * Working Understanding verdict for this turn, when computed. A
+     * scoping_conversation turn asks the founder a scoping question — it must
+     * not simultaneously enqueue a background investigation of the same
+     * utterance (the double-gate incoherence the verdict exists to remove).
+     */
+    understandingVerdict?: UnderstandingVerdict;
   },
 ): Promise<{
   assistantText: string;
@@ -711,16 +719,19 @@ export async function applyOwnedWorkInvestigationEnqueue(
     };
   }
 
-  const shouldEnqueue = shouldEnqueueOwnedWorkInvestigation({
-    humanText: input.humanText,
-    knowledgeAdequacy,
-    assistantText: input.assistantText,
-    rawAssistantText: input.rawAssistantText,
-    hasRecommendation: input.recommendation != null,
-    treatAsInvestigation: input.treatAsInvestigation,
-    responsibility: reconciledResponsibility,
-    blockValid: input.blockValid,
-  });
+  const shouldEnqueue =
+    input.understandingVerdict === "scoping_conversation"
+      ? false
+      : shouldEnqueueOwnedWorkInvestigation({
+          humanText: input.humanText,
+          knowledgeAdequacy,
+          assistantText: input.assistantText,
+          rawAssistantText: input.rawAssistantText,
+          hasRecommendation: input.recommendation != null,
+          treatAsInvestigation: input.treatAsInvestigation,
+          responsibility: reconciledResponsibility,
+          blockValid: input.blockValid,
+        });
 
   const runEnqueue = async (): Promise<{
     assistantText: string;

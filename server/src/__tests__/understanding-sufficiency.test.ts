@@ -4,6 +4,7 @@ import {
   COLD_START_MAX_AGENTS,
   assessUnderstandingSufficiency,
   isProduceIntent,
+  renderUnderstandingPostureMarkdown,
 } from "../services/understanding-sufficiency.js";
 import type {
   PersonContextSignal,
@@ -506,5 +507,62 @@ describe("assessUnderstandingSufficiency — person context never drives the ver
     );
     expect(result.signals.personContext).toBe("empty");
     expect(result.verdict).toBe("proceed");
+  });
+});
+
+describe("renderUnderstandingPostureMarkdown", () => {
+  function sufficiencyFor(overrides: {
+    verdict: "proceed" | "ask_targeted" | "scoping_conversation";
+    askBudget?: 0 | 1;
+    reasons?: string[];
+  }) {
+    const base = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: true, projectFocus: "room_project" }),
+      { utterance: "Morning." },
+    );
+    return {
+      verdict: overrides.verdict,
+      askBudget: overrides.askBudget ?? 1,
+      reasons: overrides.reasons ?? [],
+      signals: base.signals,
+    };
+  }
+
+  it("proceed renders answer-directly posture with the forward-question allowance", () => {
+    const posture = renderUnderstandingPostureMarkdown(sufficiencyFor({ verdict: "proceed" }));
+    expect(posture).toContain("Understanding posture (computed for this turn");
+    expect(posture).toContain("answer or recommend directly");
+    expect(posture).not.toContain("exactly ONE");
+  });
+
+  it("askBudget 0 forbids any ask and never says 'exactly ONE'", () => {
+    const posture = renderUnderstandingPostureMarkdown(
+      sufficiencyFor({ verdict: "proceed", askBudget: 0 }),
+    );
+    expect(posture).toContain("Do not ask any steering or clarifying question this turn.");
+    expect(posture).not.toContain("exactly ONE");
+    expect(posture).not.toContain("forward question");
+  });
+
+  it("ask_targeted names the missing-home gap and caps at exactly one question", () => {
+    const posture = renderUnderstandingPostureMarkdown(
+      sufficiencyFor({
+        verdict: "ask_targeted",
+        reasons: ["produce_intent", "knowledge_inadequate", "no_project_focus"],
+      }),
+    );
+    expect(posture).toContain("where this work should live and what already exists for it");
+    expect(posture).toContain("Ask exactly ONE targeted question");
+    expect(posture).toContain("no checklists");
+  });
+
+  it("scoping opens a conversation and forbids creating work or promising investigation", () => {
+    const posture = renderUnderstandingPostureMarkdown(
+      sufficiencyFor({ verdict: "scoping_conversation" }),
+    );
+    expect(posture).toContain("scoping conversation");
+    expect(posture).toContain("one useful question at a time");
+    expect(posture).toContain("Do not create work");
+    expect(posture).not.toContain("exactly ONE");
   });
 });
