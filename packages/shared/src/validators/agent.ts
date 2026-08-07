@@ -45,12 +45,12 @@ export const adoptAgentInstructionsFileSchema = z.object({
   path: z.string().trim().min(1),
   /**
    * Tenant-owned content written to `overlay/<path>` in the same operation, so
-   * a preference worth keeping survives the canonical replacement. Bounded by
-   * the instruction excerpt budget the overlay is composed under, so content
-   * that would be silently discarded at read time is rejected at write time
-   * instead.
+   * a preference worth keeping survives the canonical replacement. Bounded to
+   * the overlay's own compose budget (`INSTRUCTION_OVERLAY_MAX_CHARS`, 8,000,
+   * duplicated because this package cannot import from the server), so content
+   * that would overflow at read time is rejected at write time instead.
    */
-  overlayContent: z.string().max(4_000).nullable().optional(),
+  overlayContent: z.string().max(8_000).nullable().optional(),
   /** Report the plan without writing anything. */
   dryRun: z.boolean().optional().default(false),
 });
