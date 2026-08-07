@@ -247,7 +247,9 @@ describe("loadUserModelMarkdownForFacilitatorTurn (real selection seam, fake row
     const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       userModelMarkdown: markdown,
     });
-    expect(prompt).toContain("Approved user context (person-scoped");
+    expect(prompt).toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
     expect(prompt).toContain("Commits fastest against hard external deadlines");
 
     // Receipt persistence stayed inside the seam (one receipt row written).

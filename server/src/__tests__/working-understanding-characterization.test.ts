@@ -95,8 +95,6 @@ describe("buildFacilitatorSystemPrompt — composition baseline", () => {
       "- Ben",
       "WORKING_CONTEXT_SECTION",
       "PROJECT_MEMORY_SECTION",
-      "Approved user context (person-scoped; compiled only from insights this user explicitly approved; authoritative for how to work with this person):",
-      "USER_MODEL_SECTION",
       "COMPLETED_ISSUE_SECTION",
       "WORK_RECEIPTS_SECTION",
       "Live company state (authoritative snapshot — prefer this over chat memory):",
@@ -106,6 +104,8 @@ describe("buildFacilitatorSystemPrompt — composition baseline", () => {
       "Act on behalf (private Proxy thread only):",
       "Accessible rooms for this user (same authz as Chat rail):",
       "- id: room-2 | title: Launch",
+      "Apply the following about this person to how you respond this turn (it is authoritative, and overrides generic helpfulness):",
+      "USER_MODEL_SECTION",
       "%%RESPONSIBILITY%%",
     ]);
     const sorted = [...indices].sort((a, b) => a - b);
@@ -124,7 +124,9 @@ describe("buildFacilitatorSystemPrompt — composition baseline", () => {
       workingContextMarkdown: undefined,
       recentWorkReceiptsMarkdown: "",
     });
-    expect(prompt).not.toContain("Approved user context");
+    expect(prompt).not.toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
     expect(prompt).not.toContain(
       "Live company state (authoritative snapshot — prefer this over chat memory):",
     );
@@ -136,7 +138,7 @@ describe("buildFacilitatorSystemPrompt — composition baseline", () => {
       userModelMarkdown: "\n\n  USER_MODEL_SECTION — trimmed  \n",
     });
     expect(prompt).toContain(
-      "Approved user context (person-scoped; compiled only from insights this user explicitly approved; authoritative for how to work with this person):\nUSER_MODEL_SECTION — trimmed",
+      "Apply the following about this person to how you respond this turn (it is authoritative, and overrides generic helpfulness):\nUSER_MODEL_SECTION — trimmed",
     );
   });
 
