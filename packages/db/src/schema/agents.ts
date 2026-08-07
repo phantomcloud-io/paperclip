@@ -35,6 +35,14 @@ export const agents = pgTable(
     permissions: jsonb("permissions").$type<Record<string, unknown>>().notNull().default({}),
     lastHeartbeatAt: timestamp("last_heartbeat_at", { withTimezone: true }),
     metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+    /**
+     * Which canonical onboarding-asset version each file of the materialized
+     * instruction bundle was written from. Nullable and never backfilled: NULL
+     * means "no record", which the instruction reconcile treats as unknown
+     * provenance and therefore never overwrites. See
+     * server/src/services/instruction-provenance.ts for the shape.
+     */
+    instructionsProvenance: jsonb("instructions_provenance").$type<Record<string, unknown>>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

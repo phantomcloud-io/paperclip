@@ -60,6 +60,10 @@ import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
 } from "./default-agent-instructions.js";
+import {
+  applyInstructionProvenanceStamps,
+  buildCanonicalMaterializeStamps,
+} from "./instruction-provenance.js";
 import { issueService } from "./issues.js";
 import {
   readRoomRecommendation,
@@ -728,9 +732,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     }
 
     try {
-      const files = await loadDefaultAgentInstructionsBundle(
-        resolveDefaultAgentInstructionsBundleRole(agent.role),
-      );
+      const assetRole = resolveDefaultAgentInstructionsBundleRole(agent.role);
+      const files = await loadDefaultAgentInstructionsBundle(assetRole);
       const materialized = await instructions.materializeManagedBundle(agent, files, {
         entryFile: "AGENTS.md",
         replaceExisting: false,
@@ -740,6 +743,12 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         .update(agents)
         .set({
           adapterConfig: materialized.adapterConfig,
+          // Record which canonical version day-0 seeding wrote, so "is this
+          // agent behind?" is answerable later without hashing every host.
+          instructionsProvenance: applyInstructionProvenanceStamps(
+            agent.instructionsProvenance,
+            buildCanonicalMaterializeStamps(assetRole, files, "seed"),
+          ),
           updatedAt: new Date(),
         })
         .where(eq(agents.id, agent.id))
