@@ -1,9 +1,10 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   INSTRUCTION_OVERLAY_DIRECTORY,
+  INSTRUCTION_OVERLAY_MAX_CHARS,
   appendInstructionOverlay,
   instructionOverlayPathFor,
   isInstructionOverlayPath,
@@ -13,10 +14,20 @@ import {
   composeFacilitatorPersona,
   FACILITATOR_PERSONA_MAX_CHARS,
 } from "../services/conference-room-facilitator-persona.js";
+import { ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS } from "../services/conference-room-advisor-stream.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
 import { classifyInstructionFile } from "../services/instruction-bundle-classifier.js";
 import { canonicalAssetPathFor } from "../services/instruction-provenance.js";
 import { loadDefaultAgentInstructionsBundle } from "../services/default-agent-instructions.js";
+import { logger } from "../middleware/logger.js";
+
+// Only the logging sink is faked. The overlay read, the budget and the compose
+// path under test all stay real.
+vi.mock("../middleware/logger.js", () => ({
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+const TRUNCATION_MARKER = "[truncated for instruction excerpt token budget]";
 
 /**
  * The overlay is exercised through the real instructions service and a real
@@ -35,6 +46,10 @@ describe("instruction customization overlay", () => {
   const originalHome = process.env.PAPERCLIP_HOME;
   const originalInstanceId = process.env.PAPERCLIP_INSTANCE_ID;
   const cleanup = new Set<string>();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
 
   afterEach(async () => {
     if (originalHome === undefined) delete process.env.PAPERCLIP_HOME;
@@ -147,6 +162,87 @@ describe("instruction customization overlay", () => {
     });
     expect(result.classification).toBe("not_canonical");
     expect(result.upgradeTo).toBeNull();
+  });
+
+  // ── the overlay's budget is its own, and is never silent ───────────────────
+  it("warns before truncating a tenant overlay, never silently", async () => {
+    const { agent, root } = await seedAgent();
+    const oversized = "O".repeat(INSTRUCTION_OVERLAY_MAX_CHARS + 500);
+    await fs.mkdir(path.join(root, "overlay"), { recursive: true });
+    await fs.writeFile(path.join(root, "overlay", "SOUL.md"), oversized, "utf8");
+
+    const overlay = await readInstructionOverlay(agent, "SOUL.md");
+    expect(overlay).toContain(TRUNCATION_MARKER);
+
+    // Losing a tenant's own words must never be silent: this is the layer the
+    // ownership doctrine names as their property, and the exact silence PR #232
+    // removed from the product-owned layer.
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: agent.id,
+        companyId: agent.companyId,
+        filePath: "overlay/SOUL.md",
+        overlayChars: oversized.length,
+        maxChars: INSTRUCTION_OVERLAY_MAX_CHARS,
+      }),
+      "Tenant instruction overlay exceeds its budget and will be truncated; company customization may be lost",
+    );
+  });
+
+  it("budgets the overlay independently of the facilitator persona", async () => {
+    // Structural: three owners, three budgets. Collapsing any two is the defect.
+    expect(INSTRUCTION_OVERLAY_MAX_CHARS).not.toBe(FACILITATOR_PERSONA_MAX_CHARS);
+    expect(INSTRUCTION_OVERLAY_MAX_CHARS).not.toBe(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS);
+    expect(INSTRUCTION_OVERLAY_MAX_CHARS).toBeLessThan(FACILITATOR_PERSONA_MAX_CHARS);
+    expect(INSTRUCTION_OVERLAY_MAX_CHARS).toBeGreaterThan(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS);
+
+    // Behavioural, and the half that actually catches a constant swap. Sized
+    // between the two budgets, so the SAME bytes must be cut as an overlay and
+    // kept as a persona. Moving one budget cannot move the other.
+    const between = "M".repeat(INSTRUCTION_OVERLAY_MAX_CHARS + 500);
+    expect(between.length).toBeLessThan(FACILITATOR_PERSONA_MAX_CHARS);
+
+    const asOverlay = await seedAgent();
+    await fs.mkdir(path.join(asOverlay.root, "overlay"), { recursive: true });
+    await fs.writeFile(path.join(asOverlay.root, "overlay", "SOUL.md"), between, "utf8");
+    expect(await readInstructionOverlay(asOverlay.agent, "SOUL.md")).toContain(TRUNCATION_MARKER);
+
+    const asPersona = await seedAgent();
+    await fs.writeFile(path.join(asPersona.root, "SOUL.md"), between, "utf8");
+    expect(await composeFacilitatorPersona(asPersona.agent)).toBe(between);
+  });
+
+  it("leaves an overlay inside its own budget completely untouched", async () => {
+    // Above the advisor default and below the overlay budget: the sizing that
+    // fails the moment the overlay silently inherits the advisor constant.
+    const { agent, root } = await seedAgent();
+    const within = "W".repeat(INSTRUCTION_OVERLAY_MAX_CHARS - 500);
+    expect(within.length).toBeGreaterThan(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS);
+    await fs.mkdir(path.join(root, "overlay"), { recursive: true });
+    await fs.writeFile(path.join(root, "overlay", "SOUL.md"), within, "utf8");
+
+    expect(await readInstructionOverlay(agent, "SOUL.md")).toBe(within);
+    expect(vi.mocked(logger.warn)).not.toHaveBeenCalled();
+  });
+
+  it("does not tell the model to follow the overlay 'over the above' when there is no above", async () => {
+    // Degraded path: SOUL.md unreadable, overlay present. The precedence line
+    // referred to product content that is not in the prompt at all.
+    const { agent, root } = await seedAgent();
+    await fs.rm(path.join(root, "SOUL.md"), { force: true });
+    await fs.mkdir(path.join(root, "overlay"), { recursive: true });
+    await fs.writeFile(path.join(root, "overlay", "SOUL.md"), "Always speak Dutch first.", "utf8");
+
+    const persona = await composeFacilitatorPersona(agent);
+    expect(persona).toContain("Always speak Dutch first.");
+    expect(persona).not.toContain("Where it conflicts with the above");
+    expect(persona).toContain("the only persona guidance you have");
+
+    // And the normal path still states precedence, because there IS an above.
+    const normal = await seedAgent();
+    await fs.mkdir(path.join(normal.root, "overlay"), { recursive: true });
+    await fs.writeFile(path.join(normal.root, "overlay", "SOUL.md"), "Always speak Dutch first.", "utf8");
+    expect(await composeFacilitatorPersona(normal.agent)).toContain("Where it conflicts with the above");
   });
 
   it("is not touched when the canonical bundle is re-materialized in place", async () => {
