@@ -16,6 +16,8 @@ describe("classifyPhantomFailure", () => {
     expect(classifyPhantomFailure({ errorCode })).toBe("transient");
   });
 
+  // Each carries a transient-looking message on purpose: without it the default
+  // is terminal anyway and the row would pin nothing (independent review 2026-08-06).
   it.each([
     "phantom_auth_failed",
     "phantom_runtime_credential_missing",
@@ -23,8 +25,10 @@ describe("classifyPhantomFailure", () => {
     "workspace_validation_failed",
     "RESPONSIBLE_USER_UNAUTHORIZED",
     "RESPONSIBLE_USER_UNAVAILABLE",
-  ])("classifies %s as terminal", (errorCode) => {
-    expect(classifyPhantomFailure({ errorCode })).toBe("terminal");
+  ])("classifies %s as terminal even with a transient-looking message", (errorCode) => {
+    expect(classifyPhantomFailure({ errorCode, errorMessage: "ETIMEDOUT socket hang up" })).toBe(
+      "terminal",
+    );
   });
 
   it("falls back to the message when the code is the generic adapter failure", () => {

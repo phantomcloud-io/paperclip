@@ -12,8 +12,21 @@
  *   someone review it" -> needs a durable job/task in the same turn.
  *
  * Both are honest only if something durable exists behind the sentence, so both
- * short circuit on `hasRecommendation` / `hasActionRecord` before matching. What
- * is exempt is not a phrasing but an OUTCOME: an explicit cannot-do statement.
+ * short circuit on `hasRecommendation` / `hasActionRecord` before matching.
+ *
+ * The exemption is deliberately NARROW and verb-scoped, not a blanket "this reply
+ * contains a cannot". It exists so "I can't create that without your Accept" is
+ * not read as a promise to create. A reply that refuses one thing and then
+ * promises another ("I can't answer that. I'll look into it.") still carries a
+ * real promise, and is still flagged when nothing backs it.
+ *
+ * IMPORTANT reach limit: on the live path `applyOwnedWorkInvestigationEnqueue`
+ * runs first and rewrites several canonical deferral phrasings to
+ * INVESTIGATION_ENQUEUE_GAP_STRING (or enqueues a job, which sets
+ * hasActionRecord). So this detector sees only the RESIDUAL those paths do not
+ * already own. Independent review measured 4 of 8 canonical deferral examples
+ * never reaching it. Read the deferral counter as "promise the host did not
+ * back", not as "every deferral promise ever spoken".
  */
 
 /** First-person future-tense promise openers. */
@@ -55,15 +68,18 @@ const DETERMINER = "(?:a|an|the|this|that|these|those|our|your|my|new|another|it
  * and nothing was created, which is the exact failure worth counting.
  */
 const DEFERRAL_RES: RegExp[] = [
+  // Bare "look at" / "check" are conversational openers ("Let me look at this
+  // from the founder's side"), so they are deliberately absent: only phrasings
+  // that read as taking away an open question count.
   new RegExp(
-    `\\b${PROMISE_PREFIX}(?:look\\s+into|look\\s+at|check\\s+on|check|investigate|dig\\s+into|find\\s+out|research|track\\s+(?:it|that|this)\\s+down)\\b`,
+    `\\b${PROMISE_PREFIX}(?:look\\s+into|check\\s+on|investigate|dig\\s+into|find\\s+out|research|track\\s+(?:it|that|this)\\s+down)\\b`,
     "i",
   ),
   /\bi(?:'|’)?ll\s+(?:get\s+back\s+to\s+you|circle\s+back|follow\s+up|report\s+back|notify\s+you|let\s+you\s+know|update\s+you|come\s+back\s+to\s+you)\b/i,
   /\bi(?:'|’)?ll\s+keep\s+you\s+(?:posted|updated)\b/i,
   // Delegation promises: "I'll have someone review it", "I'll get engineering to look".
   new RegExp(
-    `\\bi(?:'|’)?ll\\s+(?:have|ask|get|assign|hand\\s+(?:this|that|it)\\s+to)\\s+(?:\\w+\\s+){0,4}?(?:review|look|check|investigate|handle|pick\\s+(?:this|that|it)\\s+up|take\\s+a\\s+look)\\b`,
+    `\\b(i(?:'|’)?ll\\s+(?:have|ask|get|assign|hand\\s+(?:this|that|it)\\s+to))\\s+(?:\\w+\\s+){0,4}?(?:review|look|check|investigate|handle|pick\\s+(?:this|that|it)\\s+up|take\\s+a\\s+look)\\b`,
     "i",
   ),
   /\bi(?:'|’)?ll\s+(?:take\s+care\s+of|handle|own|sort\s+out)\s+(?:it|that|this)\b/i,
@@ -74,7 +90,7 @@ const PROMISE_RES: RegExp[] = [
   new RegExp(`\\b${PROMISE_PREFIX}${STRUCTURAL_VERB}\\b`, "i"),
   // Ambiguous verb with a direct structural object: "I'll set up the project".
   new RegExp(
-    `\\b${PROMISE_PREFIX}${AMBIGUOUS_VERB}\\s+(?:${DETERMINER}\\s+)(?:\\w+\\s+){0,2}?${STRUCTURAL_OBJECT}\\b`,
+    `\\b(${PROMISE_PREFIX}${AMBIGUOUS_VERB})\\s+(?:${DETERMINER}\\s+)(?:\\w+\\s+){0,2}?${STRUCTURAL_OBJECT}\\b`,
     "i",
   ),
   new RegExp(`\\b${PROMISE_PREFIX}${AMBIGUOUS_VERB}\\s+${STRUCTURAL_OBJECT}\\b`, "i"),
@@ -134,13 +150,15 @@ export function detectUnbackedExecutionPromise(input: {
   for (const re of PROMISE_RES) {
     const match = re.exec(text);
     if (match?.[0]) {
-      return { flagged: true, promiseClass: "execution", marker: marker(match[0]) };
+      // Group 1, when present, is the verb phrase alone: patterns that span
+      // arbitrary tokens must not carry those tokens into the log.
+      return { flagged: true, promiseClass: "execution", marker: marker(match[1] ?? match[0]) };
     }
   }
   for (const re of DEFERRAL_RES) {
     const match = re.exec(text);
     if (match?.[0]) {
-      return { flagged: true, promiseClass: "deferral", marker: marker(match[0]) };
+      return { flagged: true, promiseClass: "deferral", marker: marker(match[1] ?? match[0]) };
     }
   }
   return { flagged: false };

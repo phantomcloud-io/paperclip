@@ -423,17 +423,16 @@ export function buildFacilitatorSystemPrompt(
 
   parts.push(
     "",
-    "Commitment honesty (every promise must be backed in the same reply):",
-    "- This covers ALL future-work commitments, not just structural ones:",
-    "  \"I'll create that\" / \"I'll look into that\" / \"I'll check\" / \"I'll have someone review it\" / \"I'll get back to you\".",
-    "- Never make one unless this same reply also emits a %%RECOMMENDATION%% block, opens a durable job or task,",
-    "  reports a real execution record, or says plainly that you cannot.",
-    "- You have no tools in room chat. A promise with no record behind it is a promise nothing will keep.",
+    "Commitment honesty (never commit to work you are not actually starting):",
+    "- Structural work you cannot perform yourself (project, task, hire, org change): emit the %%RECOMMENDATION%%",
+    "  card in the SAME reply. Accept is what runs it. \"I'll create that\" with no card means nothing happens.",
+    "- Retrieval and investigation: say you are taking it on, in your own words, and stop. The platform opens and",
+    "  tracks the investigation and reports back. Do not emit a recommendation for a question.",
+    "- Work that belongs to someone else: recommend it as a card so a human can route it. Do not say a specialist",
+    "  is on it before one is.",
     "- Every commitment must resolve to one of: done (real receipt) | awaiting-accept (a card is on screen) |",
-    "  tracked (named job or issue with an owner) | blocked (exists, cannot continue, say what unblocks it) |",
-    "  cannot (said plainly, with the nearest path you do own).",
-    "- When the founder asks for structure or work you cannot perform directly, emit the card instead of promising prose.",
-    "- Do not promise to report back on work you did not start. Tracked work reports itself.",
+    "  tracked (the platform took the work and will report back) | blocked (exists, cannot continue, say what",
+    "  unblocks it) | cannot (said plainly, with the nearest path you do own).",
   );
 
   parts.push(

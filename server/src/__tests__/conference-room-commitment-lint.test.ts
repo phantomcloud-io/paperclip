@@ -106,10 +106,12 @@ describe("honest-commitment contract ships in the prompt assets", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy");
     expect(prompt).toContain("Commitment honesty");
     expect(prompt).toContain("awaiting-accept");
-    expect(prompt).toContain("A promise with no record behind it");
-    // The umbrella: deferral promises are the same contract as execution ones.
-    expect(prompt).toContain("I'll look into that");
     expect(prompt).toContain("blocked");
+    // Structural work needs a card in the same reply.
+    expect(prompt).toContain("card in the SAME reply");
+    // Retrieval must NOT be told to emit anything: the platform owns that enqueue,
+    // so a rule demanding a card there would be unfollowable by the model.
+    expect(prompt).toContain("Do not emit a recommendation for a question");
   });
 
   it("the Proxy persona asset carries the four resolution states", () => {
@@ -127,6 +129,12 @@ describe("honest-commitment contract ships in the prompt assets", () => {
     ]) {
       expect(soul).toContain(state);
     }
+    // The persona must not contradict its own Knowledge ownership section, which
+    // holds up "Let me track it down" as the model answer. Independent review
+    // 2026-08-06 caught the earlier version calling that same sentence Bad, and
+    // demanding a mechanism the model cannot emit (the host owns the enqueue).
+    expect(soul).toContain("remains the right answer");
+    expect(soul).not.toContain('Bad: "I\'ll look into that and get back to you."');
   });
 });
 
@@ -177,10 +185,48 @@ describe("deferral promises are the same contract", () => {
     ).toBe("execution");
   });
 
-  it("still exempts an explicit cannot even in the deferral class", () => {
+  // The exemption is verb-scoped on purpose, so it does not become a loophole:
+  // refusing one thing does not license an unbacked promise about another.
+  it("exempts a cannot statement about the same action", () => {
     expect(
       detectUnbackedExecutionPromise({
         assistantText: "I can't create that without your Accept, so I'll look into alternatives.",
+        hasRecommendation: false,
+        hasActionRecord: false,
+      }).flagged,
+    ).toBe(false);
+  });
+
+  it.each([
+    ["I can't answer that from what is recorded. I'll look into it."],
+    ["I cannot answer that without access. I'll get back to you."],
+  ])("still flags a promise that rides alongside an unrelated refusal: %s", (assistantText) => {
+    expect(
+      detectUnbackedExecutionPromise({
+        assistantText,
+        hasRecommendation: false,
+        hasActionRecord: false,
+      }).flagged,
+    ).toBe(true);
+  });
+
+  it("keeps arbitrary conversation tokens out of the logged marker", () => {
+    // The marker is a lexical trigger, not conversation text: patterns that span
+    // intervening tokens must log the verb phrase only.
+    const result = detectUnbackedExecutionPromise({
+      assistantText: "I'll have 4155550123 review the NorthStar migration.",
+      hasRecommendation: false,
+      hasActionRecord: false,
+    });
+    expect(result.flagged).toBe(true);
+    expect(result.marker).toBe("i'll have");
+    expect(result.marker).not.toContain("4155550123");
+  });
+
+  it("does not flag conversational openers that merely look at something", () => {
+    expect(
+      detectUnbackedExecutionPromise({
+        assistantText: "Let me look at this from the founder's side for a second.",
         hasRecommendation: false,
         hasActionRecord: false,
       }).flagged,

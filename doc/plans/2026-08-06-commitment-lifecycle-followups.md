@@ -57,8 +57,16 @@ Run in this order, on a disposable project, and clean up afterwards.
 
 **A. The founder failure, reproduced.** For each of the four phrasings above: Proxy emits a rendered `organization_change` card or an explicit cannot. It never emits an unbacked future-tense promise. Accept the card. Verify the real project record exists, and that the recommendation shows `accepted` with its receipt.
 
-**B. Deferral class.** Ask a recall question with no recorded answer. Proxy must either answer, or open an owned-work job in the same turn. Check the log for `conference room unbacked execution promise`: a flagged turn with `promiseClass: "deferral"` means the words were spoken and no job was created.
+**B. Deferral class.** Ask a recall question with no recorded answer. Proxy must either answer, or the platform must open an owned-work job for the turn.
+
+Read the counter correctly. `applyOwnedWorkInvestigationEnqueue` runs BEFORE the lint and either enqueues a job (setting the action record) or rewrites the reply to `INVESTIGATION_ENQUEUE_GAP_STRING`. Independent review measured that 4 of the 8 canonical deferral phrasings never reach the lint at all. So a `promiseClass: "deferral"` flag does not mean "every deferral promise"; it means **the residual the owned-work path did not already own**: a promise the host failed to back. Zero deferral flags is the expected healthy state, and a non-zero count is a signal about the host's enqueue path, not about the model's wording.
+
+Measured precision on the reachable set at review time: 17 flagged of 41 reachable replies, 2 false positives (88%).
 
 **C. 5A finalizer.** Dispatch a real bounded task to a phantom-routed agent. On terminal success with no self-report: the run summary appears as an issue comment, the issue reaches `in_review` owned by the responsible human, and the agent assignee is cleared. Confirm no liveness recovery issue fires against it (`in_review_without_action_path` must not appear). Then force a terminal failure and confirm the run summary comment still posts.
+
+**D. Blast radius the fix opens (add to the script).** Unblocking cards on responsibility turns also makes PR #226's post-affirmation auto-accept reachable on turns where the card was previously destroyed. Consent still comes from the human's affirmative to a prior prose offer, so this is that feature working as designed, but it is untested in combination. Exercise it once: a prose offer, a verbal "yes", and confirm exactly one accept with a rendered card behind it.
+
+**E. Known inert surface.** The `facilitator_handoff` lint counter can never emit: `runFacilitatorHandoffStream` has had no production caller since `00907bd2a`. Do not read its absence as health.
 
 **Sequencing:** merge behind the User Model proof window. PR #230 changes Proxy conversation behavior on deploy, so it must not land while a persona or User Model experiment is running on production: it would contaminate the result. Finish that proof first, then merge, then run this script.
