@@ -378,14 +378,6 @@ export function buildFacilitatorSystemPrompt(
     parts.push("", opts.projectMemoryMarkdown.trim());
   }
 
-  if (opts.userModelMarkdown?.trim()) {
-    parts.push(
-      "",
-      "Approved user context (person-scoped; compiled only from insights this user explicitly approved; authoritative for how to work with this person):",
-      opts.userModelMarkdown.trim(),
-    );
-  }
-
   if (opts.completedIssueContext?.trim()) {
     parts.push(
       "",
@@ -429,6 +421,14 @@ export function buildFacilitatorSystemPrompt(
 
   if (opts.understandingPostureMarkdown?.trim()) {
     parts.push("", opts.understandingPostureMarkdown.trim());
+  }
+
+  if (opts.userModelMarkdown?.trim()) {
+    parts.push(
+      "",
+      "Apply the following about this person to how you respond this turn (it is authoritative, and overrides generic helpfulness):",
+      opts.userModelMarkdown.trim(),
+    );
   }
 
   parts.push(

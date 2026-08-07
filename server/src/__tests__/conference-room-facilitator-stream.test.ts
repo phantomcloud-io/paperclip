@@ -400,7 +400,7 @@ describe("conference-room-facilitator-stream", () => {
     ).toBeNull();
   });
 
-  it("injects the approved user model block into the system prompt", () => {
+  it("injects the approved user model block with the imperative salience header", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       userModelMarkdown: [
         "## What is known about this user (approved)",
@@ -408,26 +408,93 @@ describe("conference-room-facilitator-stream", () => {
         "- Commits fastest against hard external deadlines. How to act: Propose a concrete date when planning work",
       ].join("\n"),
     });
-    expect(prompt).toContain("Approved user context (person-scoped");
-    expect(prompt).toContain("insights this user explicitly approved");
+    // New imperative header: instructs the model to APPLY it this turn.
+    expect(prompt).toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
+    expect(prompt).toContain("overrides generic helpfulness");
+    // Old descriptive label is gone (salience reframe, not just a reposition).
+    expect(prompt).not.toContain("Approved user context (person-scoped");
+    // The render body (renderUserModelForPrompt doctrine) is passed through untouched.
     expect(prompt).toContain("What is known about this user (approved)");
     expect(prompt).toContain("Commits fastest against hard external deadlines");
   });
 
+  it("positions the user model block after company state and act-on-behalf and immediately before the responsibility block", () => {
+    const userModelMarkdown = [
+      "## What is known about this user (approved)",
+      "",
+      "- Commits fastest against hard external deadlines.",
+    ].join("\n");
+    const prompt = buildFacilitatorSystemPrompt(
+      "Proxy",
+      "### Integrations\n- github: connected",
+      undefined,
+      {
+        userModelMarkdown,
+        actOnBehalfEnabled: true,
+        understandingPostureMarkdown: "Understanding posture: ask before assuming.",
+      },
+    );
+
+    const userModelHeader = prompt.indexOf(
+      "Apply the following about this person to how you respond this turn",
+    );
+    const companyState = prompt.indexOf(
+      "Live company state (authoritative snapshot",
+    );
+    const actOnBehalf = prompt.indexOf(
+      "Act on behalf (private Proxy thread only):",
+    );
+    const understandingPosture = prompt.indexOf(
+      "Understanding posture: ask before assuming.",
+    );
+    const responsibilityBlock = prompt.indexOf(
+      "Structured responsibility (required on every reply",
+    );
+
+    // Every section is actually present in the assembled prompt.
+    expect(userModelHeader).toBeGreaterThan(-1);
+    expect(companyState).toBeGreaterThan(-1);
+    expect(actOnBehalf).toBeGreaterThan(-1);
+    expect(understandingPosture).toBeGreaterThan(-1);
+    expect(responsibilityBlock).toBeGreaterThan(-1);
+
+    // Salience contract: user model sits AFTER company state / act-on-behalf...
+    expect(userModelHeader).toBeGreaterThan(companyState);
+    expect(userModelHeader).toBeGreaterThan(actOnBehalf);
+    expect(userModelHeader).toBeGreaterThan(understandingPosture);
+    // ...and BEFORE the responsibility block.
+    expect(userModelHeader).toBeLessThan(responsibilityBlock);
+
+    // Immediacy: nothing sits between the user model body and the responsibility
+    // block; the responsibility block remains the final section.
+    expect(prompt).toContain(
+      `${userModelMarkdown}\n\nStructured responsibility (required on every reply`,
+    );
+    expect(prompt.trimEnd().endsWith("- general: everything else.")).toBe(true);
+  });
+
   it("omits the user model block cleanly when absent or empty", () => {
     const withoutOption = buildFacilitatorSystemPrompt("Proxy");
-    expect(withoutOption).not.toContain("Approved user context");
+    expect(withoutOption).not.toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
     expect(withoutOption).not.toContain("What is known about this user");
 
     const withEmpty = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       userModelMarkdown: "",
     });
-    expect(withEmpty).not.toContain("Approved user context");
+    expect(withEmpty).not.toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
 
     const withWhitespace = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       userModelMarkdown: "   \n  ",
     });
-    expect(withWhitespace).not.toContain("Approved user context");
+    expect(withWhitespace).not.toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
   });
 
   it("instructs a short on-it reply after verbal recommendation accept", () => {
@@ -591,6 +658,8 @@ describe("composeFacilitatorPersona", () => {
     expect(prompt.indexOf(userModelMarkdown)).toBeGreaterThan(
       prompt.indexOf(truncationMarker),
     );
-    expect(prompt).toContain("Approved user context (person-scoped");
+    expect(prompt).toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
   });
 });

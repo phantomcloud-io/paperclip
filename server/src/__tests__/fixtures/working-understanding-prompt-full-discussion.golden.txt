@@ -144,9 +144,6 @@ WORKING_CONTEXT_SECTION — Current focus: Phantom Agent
 
 PROJECT_MEMORY_SECTION — Purpose: agent platform
 
-Approved user context (person-scoped; compiled only from insights this user explicitly approved; authoritative for how to work with this person):
-USER_MODEL_SECTION — Prefers outcomes over machinery
-
 Completed task the human asked you to summarize for the room (authoritative — use this, do not invent results):
 COMPLETED_ISSUE_SECTION — PHA-1046 findings
 
@@ -184,6 +181,9 @@ Act on behalf (private Proxy thread only):
 Accessible rooms for this user (same authz as Chat rail):
 - id: room-2 | title: Launch
 - id: room-3 | title: Engineering | projectId: project-9
+
+Apply the following about this person to how you respond this turn (it is authoritative, and overrides generic helpfulness):
+USER_MODEL_SECTION — Prefers outcomes over machinery
 
 Structured responsibility (required on every reply — stripped before humans see it):
 Append exactly one responsibility block after your visible reply (and after any recommendation block):
