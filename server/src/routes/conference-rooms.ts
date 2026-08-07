@@ -1065,7 +1065,15 @@ export function conferenceRoomRoutes(
         // defaults and theater rescue only resolve with treatAsInvestigation
         // true, and the remaining sources reach the gate's own intent check
         // with the same input.
-        forceInvestigation: investigationResolution.treatAsInvestigation,
+        // Structured classification is authority when the model emitted a valid
+        // %%RESPONSIBILITY%% block; the legacy heuristic is only the bridge for
+        // turns without one. `false` from a valid block suppresses the heuristic,
+        // so a structural ask phrased as a question keeps its card.
+        treatAsInvestigation: investigationResolution.treatAsInvestigation
+        ? true
+        : investigationResolution.blockValid
+        ? false
+        : undefined,
       });
       const userAffirmedWithoutPendingRec =
         !recommendationJustAccepted &&

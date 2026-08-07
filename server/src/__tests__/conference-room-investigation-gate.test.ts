@@ -254,7 +254,7 @@ describe("conference-room-investigation-gate", () => {
           description: "Investigate past discussions",
           assigneeAgentName: "Repository Engineer",
         },
-        forceInvestigation: true,
+        treatAsInvestigation: true,
       });
 
       expect(result.recommendation).toBeNull();

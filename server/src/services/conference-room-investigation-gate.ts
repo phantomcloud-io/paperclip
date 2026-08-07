@@ -349,13 +349,27 @@ export function applyInvestigationQuietCompetenceGate(input: {
   humanText: string;
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
-  /** When true, skip legacy isInvestigationIntent — responsibility block already classified the turn. */
-  forceInvestigation?: boolean;
+  /**
+   * Structured %%RESPONSIBILITY%% classification, when the block was valid:
+   * - `true`      the block says this turn is an investigation, gate applies.
+   * - `false`     the block says it is not, and the block is authority: the
+   *               legacy heuristic is NOT consulted.
+   * - `undefined` no valid block, fall back to the legacy heuristic bridge.
+   *
+   * Same tri-state the owned-work enqueue already uses
+   * (owned-work-investigation.ts: `treatAsInvestigation !== false && isInvestigationIntent(...)`).
+   * Without it, a structural ask phrased as a question ("Where should the
+   * Phantom Agent project live?") is classified as discovery by
+   * `hasQuestionSentence` and loses its recommendation card, which forces the
+   * founder to discover an imperative phrasing to make Proxy capable of acting.
+   */
+  treatAsInvestigation?: boolean;
 }): {
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
 } {
-  if (!input.forceInvestigation && !isInvestigationIntent(input.humanText)) {
+  const treatAsInvestigation = input.treatAsInvestigation ?? isInvestigationIntent(input.humanText);
+  if (!treatAsInvestigation) {
     return {
       assistantText: input.assistantText,
       recommendation: input.recommendation,

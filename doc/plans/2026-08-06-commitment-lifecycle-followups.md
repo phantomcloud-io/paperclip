@@ -1,10 +1,12 @@
 # Commitment lifecycle: tracked follow-ups after PR #230
 
+> **Status 2026-08-06:** the two P1 items below are now BUILT on `fix/execution-integrity-p1` and awaiting independent review. Sections retained as the design record and acceptance criteria.
+
 **Written:** 2026-08-06. Parent diagnosis: [`2026-08-06-execution-integrity-diagnosis.md`](./2026-08-06-execution-integrity-diagnosis.md). Merge of PR #230 is HELD.
 
 PR #230 makes Proxy's words honest at the moment they are spoken, and makes a delegated run's terminal state honest on the issue. It does not yet make the full loop honest. These are the tracked gaps, in priority order.
 
-## P1 · Question-phrased structural asks still lose the card
+## P1 · Question-phrased structural asks still lose the card (BUILT)
 
 **The product must not require imperative wording to be capable of acting.**
 
@@ -23,7 +25,7 @@ The fix is not a bigger regex. The structured `%%RESPONSIBILITY%%` block already
 
 Each must end in a rendered `organization_change` card, or an explicit cannot-do statement. Never "I'll create it" with nothing behind it.
 
-## P1 · The completion half of the contract does not exist
+## P1 · The completion half of the contract (FIRST SLICE BUILT)
 
 PR #230 covers `promise -> record`. It does not cover `execution -> completion signal`. Today, when a delegated run finishes, the 5A finalizer posts an issue comment and moves the issue to `in_review` owned by the responsible human. **Neither of those notifies anyone.** `issuesSvc.addComment` has no notification path; the primitive that does is `issue_thread_interactions`, which carries `notificationCategory` (`services/issue-thread-interactions.ts:196,1251-1266`) and is what the mobile app surfaces.
 
@@ -70,3 +72,25 @@ Measured precision on the reachable set at review time: 17 flagged of 41 reachab
 **E. Known inert surface.** The `facilitator_handoff` lint counter can never emit: `runFacilitatorHandoffStream` has had no production caller since `00907bd2a`. Do not read its absence as health.
 
 **Sequencing:** merge behind the User Model proof window. PR #230 changes Proxy conversation behavior on deploy, so it must not land while a persona or User Model experiment is running on production: it would contaminate the result. Finish that proof first, then merge, then run this script.
+
+---
+
+## What was built, 2026-08-06 (branch `fix/execution-integrity-p1`)
+
+**Question-phrased asks.** The gate's input became a tri-state, matching the semantic the owned-work enqueue already used (`owned-work-investigation.ts`: `treatAsInvestigation !== false && isInvestigationIntent(...)`):
+
+- `true`: the structured block says investigation, gate applies.
+- `false`: the block says it is not, and the block is authority, so the legacy heuristic is NOT consulted.
+- `undefined`: no valid block, fall back to the legacy heuristic bridge.
+
+Measured effect: of the five phrasings in the acceptance list, four already survived only because `hasProduceRequest` catches the "can you + create" shape first. The pure question form, "Where should the Phantom Agent project live?", was the one that lost its card, and it is the one this fixes. That is now a committed route-level test, and it fails without the change.
+
+**Tradeoff for founder veto.** When a valid block classifies a turn as not-an-investigation, the quiet-competence gate no longer runs at all for that turn, including its task-theater prose stripping. A model that falsely claims `answered: true` on a recall question and then writes "I'll create a task to follow up" would no longer have that prose stripped. The bet is that a model emitting a correct structured classification is not simultaneously doing retrieval theater, and that destroying real cards is the worse failure. If that bet is wrong, the narrower fix is to split the gate so the structured block suppresses only the recommendation drop and prose stripping stays on the legacy heuristic.
+
+**Completion loop, first slice.** When 5A finalizes a delegated run for human review it now raises a `request_confirmation` issue-thread interaction addressed to the human (idempotent per source run, `sourceRunId` set, best effort so a notification failure cannot undo the recorded disposition). That is the primitive that carries `notificationCategory` (`action_confirmation`, derived server-side from kind) and reaches the app, so the founder is told rather than having to go looking.
+
+**What this slice does NOT do, and the open product questions:**
+
+- The interaction vocabulary has no outcome-report kind: all four kinds (`suggest_tasks`, `ask_user_questions`, `request_confirmation`, `request_checkbox_confirmation`) are asks. `request_confirmation` is being used to mean "review this finished work". A dedicated `report_outcome` kind with its own notification category may be the honest modeling, and that is a schema plus mobile decision, not an engineering call.
+- Reject semantics are undefined. "Needs more work" currently records a rejection with a reason and nothing else consumes it. It should probably reopen the issue and re-dispatch, which is its own lane.
+- This covers only the delegated-run branch of the lifecycle. Chat-turn commitments (an accepted card, an owned-work job) still have no commitment record tying the promise to the work, so they cannot report back. That record is the remaining piece of the generic design in the section above.

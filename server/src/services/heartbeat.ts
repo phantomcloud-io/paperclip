@@ -204,6 +204,7 @@ import {
 } from "./recovery/index.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
 import { isAssignableUser } from "./user-assignability.js";
+import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import {
   classifyPhantomFailure,
   decideDelegatedFailureReport,
@@ -7387,6 +7388,38 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             assigneeUserId: finalization.ownerUserId,
             actorAgentId: run.agentId,
           });
+          // Close the loop back to the human. A comment and a status change
+          // notify nobody: issue_thread_interactions is the primitive that
+          // carries a notificationCategory and reaches the app. Without this the
+          // founder still has to go looking, which is the same silence moved.
+          // Idempotent per source run, and best effort: the disposition above is
+          // already recorded, so a notification failure must not undo it.
+          try {
+            await issueThreadInteractionService(db).create(
+              { id: issue.id, companyId: issue.companyId },
+              {
+                kind: "request_confirmation",
+                idempotencyKey: `delegated-run-review:${run.id}`,
+                sourceRunId: run.id,
+                title: "Delegated work finished",
+                summary: detectedProgressSummary ?? undefined,
+                continuationPolicy: "none",
+                payload: {
+                  version: 1,
+                  prompt: `${agent.name} finished this work and did not record a next step. Review the run summary and confirm the outcome.`,
+                  acceptLabel: "Reviewed",
+                  rejectLabel: "Needs more work",
+                  allowDeclineReason: true,
+                },
+              },
+              { agentId: run.agentId },
+            );
+          } catch (err) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id, err },
+              "delegated run review notification failed, the issue disposition still stands",
+            );
+          }
           await appendRunEvent(run, await nextRunEventSeq(run.id), {
             eventType: "lifecycle",
             stream: "system",

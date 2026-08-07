@@ -280,6 +280,33 @@ describeEmbeddedPostgres("recommendation survival across responsibility turns", 
     expect(await readLatestRecommendation(room.id)).toBeNull();
   });
 
+  // Founder acceptance 2026-08-06: the product must not require imperative
+  // wording to be capable of acting. All four phrasings of the same structural
+  // ask must keep the card. Question-phrased asks previously tripped
+  // hasQuestionSentence and lost it.
+  it.each([
+    ["imperative", "Create a project called Phantom Agent."],
+    ["question", "Can you create a project called Phantom Agent?"],
+    ["desire", "I want a new Phantom Agent project."],
+    ["set up", "Set up a project for Phantom Agent."],
+    ["where-question", "Where should the Phantom Agent project live?"],
+  ])("keeps the structural card for a %s phrasing", async (label, humanText) => {
+    const { app, room } = await seedRoomFixture(`phrasing-${label}`);
+    await streamTurn(
+      app,
+      room.id,
+      humanText,
+      `Phantom Agent deserves its own home.${RECOMMENDATION(
+        CREATE_PROJECT_CARD,
+      )}${RESPONSIBILITY("organization_judgment", { answered: true, grounded: false })}`,
+    );
+
+    const recommendation = await readLatestRecommendation(room.id);
+    expect(recommendation).not.toBeNull();
+    expect(recommendation?.kind).toBe("organization_change");
+    expect(recommendation?.action).toBe("create_project");
+  });
+
   it("still suppresses cards on an ungrounded knowledge_retrieval responsibility turn", async () => {
     const { app, room } = await seedRoomFixture("knowledge-suppressed");
     await streamTurn(

@@ -9,6 +9,7 @@ import {
   createDb,
   heartbeatRuns,
   issueComments,
+  issueThreadInteractions,
   issues,
 } from "@paperclipai/db";
 import {
@@ -205,6 +206,31 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     expect(issue?.assigneeAgentId).toBeNull();
     const comments = await readIssueComments(issueId);
     expect(comments.length).toBeGreaterThan(0);
+
+    // The completion half: a comment and a status change notify nobody. The
+    // human must actually be told the work finished.
+    const interactions = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issueId));
+    expect(interactions).toHaveLength(1);
+    expect(interactions[0]?.kind).toBe("request_confirmation");
+    expect(interactions[0]?.status).toBe("pending");
+    // Derived server-side from kind; this is what drives delivery.
+    expect(interactions[0]?.notificationCategory).toBe("action_confirmation");
+    expect(interactions[0]?.sourceRunId).toBe(terminalRun?.id);
+  });
+
+  it("does not notify when nothing was finalized", async () => {
+    const { agentId, issueId } = await seedFixture({ responsibleUserId: null });
+    await driveRun(agentId, issueId);
+    await waitForTerminalRun(agentId);
+
+    const interactions = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issueId));
+    expect(interactions).toHaveLength(0);
   });
 
   it("respects the handoff guards: an unproductive successful run is not finalized", async () => {
