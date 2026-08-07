@@ -145,8 +145,30 @@ describe("isProduceIntent", () => {
     expect(isProduceIntent(utterance)).toBe(false);
   });
 
-  it("yields to investigation intent — discovery wins ties", () => {
+  it("yields to investigation intent — discovery wins ties even when produce verbs match", () => {
+    // "hire someone" matches the produce patterns; the investigation guard is
+    // the only thing keeping this owned. Deleting the guard must fail here.
+    expect(isProduceIntent("figure out what we need and hire someone")).toBe(false);
     expect(isProduceIntent("look into what we should build next")).toBe(false);
+  });
+
+  it.each([
+    "Should we hire a designer?",
+    "Do we need to build a new landing page?",
+    "We should probably hire someone eventually",
+  ])("deliberative and hedged phrasings are conversation, not production: %s", (utterance) => {
+    expect(isProduceIntent(utterance)).toBe(false);
+  });
+
+  it("request-questions are still produce — deliberative does not swallow direct asks", () => {
+    expect(isProduceIntent("Can you build me a quick script to check the logs?")).toBe(true);
+  });
+
+  it.each([
+    "Let's not create a new project for this",
+    "Don't hire anyone for the design work",
+  ])("negated produce clauses never read as requests: %s", (utterance) => {
+    expect(isProduceIntent(utterance)).toBe(false);
   });
 
   it("rejects empty and over-long utterances", () => {
@@ -286,6 +308,15 @@ describe("assessUnderstandingSufficiency — rule boundaries (mutation kills)", 
     );
     expect(result.verdict).toBe("ask_targeted");
     expect(result.reasons).toContain("personal_default_focus");
+  });
+
+  it("a deliberative question on a knowledge miss stays conversational — never a targeted ask", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none" }),
+      { utterance: "Should we hire a designer?" },
+    );
+    expect(result.signals.intent.produce).toBe(false);
+    expect(result.verdict).toBe("proceed");
   });
 
   it("discovery is owned, never bounced back: investigation miss proceeds", () => {

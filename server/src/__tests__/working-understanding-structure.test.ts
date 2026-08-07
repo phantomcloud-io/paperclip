@@ -14,7 +14,7 @@
  *   person context exclusively from conference-room-user-model-context.js
  *   (the seam loader shared by both facilitator call sites).
  */
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -24,10 +24,12 @@ const servicesDir = path.resolve(here, "../services");
 
 /**
  * The guards bind code, not prose: doc comments legitimately NAME the
- * forbidden internals while explaining why they are forbidden.
+ * forbidden internals while explaining why they are forbidden. Trailing
+ * comments are stripped too (none of the guarded files carry "//" inside
+ * string literals).
  */
 function stripComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
 function readService(name: string): string {
@@ -40,20 +42,32 @@ const FORBIDDEN_PERSON_INTERNALS = [
   /userModelItems/,
   /user_model_items/,
   /from "\.\/user-model\.js"/,
+  /import\("\.\/user-model\.js"\)/,
 ];
 
+/** Every Working Understanding service file, present and future, is guarded. */
+function listWorkingUnderstandingServiceFiles(): string[] {
+  return readdirSync(servicesDir).filter(
+    (name) =>
+      (name.startsWith("working-understanding") || name.startsWith("understanding-")) &&
+      name.endsWith(".ts") &&
+      !name.endsWith(".test.ts"),
+  );
+}
+
 describe("working-understanding structural guards", () => {
-  it("bundle module never touches user-model internals", () => {
-    const source = readService("working-understanding-bundle.ts");
-    for (const forbidden of FORBIDDEN_PERSON_INTERNALS) {
-      expect(source).not.toMatch(forbidden);
-    }
+  it("covers the current module set (drift check for the file glob)", () => {
+    expect(listWorkingUnderstandingServiceFiles()).toEqual(
+      expect.arrayContaining(["working-understanding-bundle.ts", "understanding-sufficiency.ts"]),
+    );
   });
 
-  it("sufficiency module never touches user-model internals", () => {
-    const source = readService("understanding-sufficiency.ts");
-    for (const forbidden of FORBIDDEN_PERSON_INTERNALS) {
-      expect(source).not.toMatch(forbidden);
+  it("no Working Understanding service file — present or future — touches user-model internals", () => {
+    for (const file of listWorkingUnderstandingServiceFiles()) {
+      const source = readService(file);
+      for (const forbidden of FORBIDDEN_PERSON_INTERNALS) {
+        expect(source, `${file} must not match ${forbidden}`).not.toMatch(forbidden);
+      }
     }
   });
 
@@ -79,13 +93,11 @@ describe("working-understanding structural guards", () => {
   it("the Phase 1 assembler, once it exists, gets person context only via the seam loader", () => {
     const assemblerPath = path.join(servicesDir, "working-understanding.ts");
     if (!existsSync(assemblerPath)) {
-      // Phase 1 has not landed; the rule binds the moment the file appears.
+      // Phase 1 has not landed; the rule binds the moment the file appears —
+      // and the glob test above already guards any differently-named sibling.
       return;
     }
     const source = stripComments(readFileSync(assemblerPath, "utf-8"));
-    for (const forbidden of FORBIDDEN_PERSON_INTERNALS) {
-      expect(source).not.toMatch(forbidden);
-    }
     expect(source).toMatch(/from "\.\/conference-room-user-model-context\.js"/);
   });
 });

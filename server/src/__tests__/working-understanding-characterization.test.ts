@@ -13,6 +13,9 @@
  * If one of these fails after a refactor, the refactor changed live prompt
  * bytes — that is a finding, not a test to update casually.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_MIN_KNOWLEDGE_TOP_SCORE,
@@ -23,7 +26,13 @@ import {
   loadProxyOperatingPrinciplesForFacilitator,
   type FacilitatorPromptOptions,
 } from "../services/conference-room-facilitator-stream.js";
+import {
+  GOLDEN_PROMPT_SCENARIOS,
+  buildGoldenPrompt,
+} from "./fixtures/working-understanding-golden-scenarios.js";
 import type { CompanyKnowledgeRetrieveResult } from "@paperclipai/shared";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 const ROOM_TITLE = "Phantom HQ";
 
@@ -36,6 +45,9 @@ const FULL_OPTS: FacilitatorPromptOptions = {
   completedIssueContext: "COMPLETED_ISSUE_SECTION — PHA-1046 findings",
   recentWorkReceiptsMarkdown: "WORK_RECEIPTS_SECTION — Accepted: PHA-1050",
   mentionedSkillsMarkdown: "SKILLS_SECTION — @paperclip-board",
+  presentHumanParticipants: [{ name: "Ben", userId: "user-1" }],
+  actOnBehalfEnabled: true,
+  accessibleRooms: [{ id: "room-2", title: "Launch", projectId: null }],
 };
 
 const COMPANY_STATE = "COMPANY_STATE_SECTION — ### Task counts";
@@ -48,6 +60,19 @@ function orderedIndices(prompt: string, markers: string[]): number[] {
     return index;
   });
 }
+
+describe("buildFacilitatorSystemPrompt — golden byte-exact baseline", () => {
+  /**
+   * A failure here means live facilitator prompt BYTES changed — including
+   * separators, section positions, and always-on sections like presence and
+   * act-on-behalf. That is a reviewed decision: regenerate the fixture only
+   * per the instructions in fixtures/working-understanding-golden-scenarios.ts.
+   */
+  it.each(GOLDEN_PROMPT_SCENARIOS)("$name matches its golden fixture byte-for-byte", (scenario) => {
+    const golden = readFileSync(path.join(here, "fixtures", scenario.fixtureFile), "utf-8");
+    expect(buildGoldenPrompt(scenario)).toBe(golden);
+  });
+});
 
 describe("buildFacilitatorSystemPrompt — composition baseline", () => {
   it("is deterministic: identical inputs produce identical bytes", () => {
@@ -66,6 +91,8 @@ describe("buildFacilitatorSystemPrompt — composition baseline", () => {
       "Room context:",
       `- You are Proxy, the default facilitator in the "${ROOM_TITLE}" room.`,
       "Conversation mode: Discussion",
+      "Humans presently in this room (live presence — authoritative):",
+      "- Ben",
       "WORKING_CONTEXT_SECTION",
       "PROJECT_MEMORY_SECTION",
       "Approved user context (person-scoped; compiled only from insights this user explicitly approved; authoritative for how to work with this person):",
@@ -76,6 +103,9 @@ describe("buildFacilitatorSystemPrompt — composition baseline", () => {
       "COMPANY_STATE_SECTION",
       "KNOWLEDGE_SECTION",
       "SKILLS_SECTION",
+      "Act on behalf (private Proxy thread only):",
+      "Accessible rooms for this user (same authz as Chat rail):",
+      "- id: room-2 | title: Launch",
       "%%RESPONSIBILITY%%",
     ]);
     const sorted = [...indices].sort((a, b) => a - b);

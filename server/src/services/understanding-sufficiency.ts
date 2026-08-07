@@ -64,13 +64,38 @@ const PRODUCE_INTENT_RES: readonly RegExp[] = [
   /\bstaff (?:a|an|the|up)\b/i,
 ];
 
+/**
+ * Deliberative and hedged phrasings want judgment, not production:
+ * "Should we hire a designer?" opens a conversation; drawing a targeted
+ * interrogation from it would be the recorder-app failure. Request-questions
+ * ("Can you build me…") are not deliberative and stay produce.
+ */
+const DELIBERATIVE_RES: readonly RegExp[] = [
+  /^\s*(?:should|shall|do|does|did|are|is|was|were|why|whether)\b/i,
+  /\bshould\s+(?:we|i|you|they)\b/i,
+  /\bshould probably\b/i,
+  /\b(?:eventually|at some point|someday)\b/i,
+];
+
+/**
+ * Mask negated clauses before matching, so an explicit decline ("let's not
+ * create a new project for this") never reads as a produce request. The mask
+ * eats to the end of the sentence — conservatively over-masking ("don't hire
+ * yet — build the prototype" loses the build) fails toward proceed, which is
+ * the safe direction.
+ */
+const NEGATION_CLAUSE_RE =
+  /\b(?:let's not|let us not|don't|do not|not going to|won't|never|no need to|stop)\b[^.?!]*/gi;
+
 export function isProduceIntent(utterance: string): boolean {
   const text = utterance.trim();
   if (!text || text.length > 600) return false;
-  // Discovery wins ties: "figure out what we should build" is an
+  // Discovery wins ties: "figure out what we need and hire someone" is an
   // investigation the facilitator owns, not a produce request.
   if (isInvestigationIntent(text)) return false;
-  return PRODUCE_INTENT_RES.some((re) => re.test(text));
+  if (DELIBERATIVE_RES.some((re) => re.test(text))) return false;
+  const masked = text.replace(NEGATION_CLAUSE_RE, "");
+  return PRODUCE_INTENT_RES.some((re) => re.test(masked));
 }
 
 export type UnderstandingSufficiencyInput = {
