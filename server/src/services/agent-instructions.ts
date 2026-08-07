@@ -14,6 +14,13 @@ const BOOTSTRAP_PROMPT_KEY = "bootstrapPromptTemplate";
 const LEGACY_PROMPT_TEMPLATE_PATH = "promptTemplate.legacy.md";
 const IGNORED_INSTRUCTIONS_FILE_NAMES = new Set([".DS_Store", "Thumbs.db", "Desktop.ini"]);
 const IGNORED_INSTRUCTIONS_DIRECTORY_NAMES = new Set([
+  // Pre-adopt backups (see `instruction-adopt.ts`). Excluded from listings on
+  // purpose: they are audit artifacts, so they must not appear in the bundle
+  // file tree as editable files, must not travel in a company export, and must
+  // never be picked as the recovered entry file by the `files[0]` fallback
+  // below, which they would otherwise win by sorting first. Reading one back by
+  // explicit path still works, which is what a restore needs.
+  ".backup",
   ".git",
   ".nox",
   ".pytest_cache",

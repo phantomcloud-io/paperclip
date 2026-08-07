@@ -110,6 +110,8 @@ export type InstructionAdoptRefusalCode =
   | "would_downgrade"
   /** The shipped asset does not hash to the version the manifest calls current. */
   | "canonical_mismatch"
+  /** Backstop: a classification this action has no rule for. Never adoptable. */
+  | "not_adoptable"
   /** An overlay already exists at that path, and adopt never overwrites one. */
   | "overlay_exists";
 
@@ -188,12 +190,13 @@ export function instructionBackupPathFor(filePath: string, at: Date): string {
  *    about to be preserved. That is the whole purpose of this action.
  * ✅ An earlier shipped version is adoptable: the reconcile would do the same
  *    thing unattended, and an operator should not have to wait for a sweep.
+ *    It carries the reconcile's own extra condition, `upgradeTo !== null`
+ *    (compare `isReconcilable`), so the two paths cannot end up disagreeing
+ *    about what supersedes what.
  * ❌ `pristine_divergent` is refused. Those bytes are a version the product
  *    shipped that the current one does not supersede (newer, or branch-only),
  *    so writing the current version over them is a DOWNGRADE. This is the
- *    "never downgrade" half of the founder decision, and it is checked here
- *    rather than inherited from the classifier so that adopt cannot drift away
- *    from the reconcile's answer.
+ *    "never downgrade" half of the founder decision.
  * ❌ `pristine_current` is refused rather than treated as a no-op: see
  *    `adoptInstructionFile` for why a second adopt is an error and not a
  *    silent success.
@@ -201,7 +204,7 @@ export function instructionBackupPathFor(filePath: string, at: Date): string {
 export function isAdoptableClassification(
   result: InstructionFileClassificationResult,
 ): boolean {
-  return result.classification === "pristine_stale"
+  return (result.classification === "pristine_stale" && result.upgradeTo !== null)
     || result.classification === "customized"
     || result.classification === "unknown_provenance";
 }
@@ -224,7 +227,11 @@ function refusalForClassification(
       };
     case "pristine_divergent":
       return { code: "would_downgrade", message: result.reason };
-    default:
+    // Listed rather than defaulted: a new classification must be a compile
+    // error here, not silently inherit whichever refusal happens to be last.
+    case "pristine_stale":
+    case "customized":
+    case "unknown_provenance":
       return null;
   }
 }
@@ -317,7 +324,11 @@ export async function planInstructionFileAdoption(input: {
   const classificationRefusal = refusalForClassification(classification);
   if (classificationRefusal) return refusedPlan(classified, classificationRefusal);
   if (!isAdoptableClassification(classification) || !classification.currentVersion) {
-    return refusedPlan(classified, { code: "would_downgrade", message: classification.reason });
+    // Backstop for the states `refusalForClassification` returns null on but
+    // the predicate still rejects, today only a `pristine_stale` verdict with
+    // no authorized upgrade target. Never labelled a downgrade, because it may
+    // not be one.
+    return refusedPlan(classified, { code: "not_adoptable", message: classification.reason });
   }
 
   const canonicalContent = (await loadDefaultAgentInstructionsBundle(assetRole))[filePath];
@@ -366,13 +377,27 @@ export async function planInstructionFileAdoption(input: {
 }
 
 /**
+ * Create a file that must not already exist, and throw if it does.
+ *
+ * `wx` is the guard, not a nicety. Both callers checked for the file during
+ * planning, and nothing stops another writer creating it in the window between
+ * that check and this write, so the write itself has to refuse. Both files it
+ * creates hold content that cannot be reproduced: a backup is the only copy of
+ * the pre-adopt bytes, and an overlay is tenant property that, unlike a
+ * product-owned file, has no backup of its own.
+ */
+async function createFileExclusively(absolutePath: string, content: string): Promise<void> {
+  await fs.mkdir(path.dirname(absolutePath), { recursive: true });
+  await fs.writeFile(absolutePath, content, { encoding: "utf8", flag: "wx" });
+}
+
+/**
  * Preserve the exact live bytes, and prove they landed.
  *
  * Fails closed by design: every caller treats a throw here as "abort the whole
  * adopt", because a replacement whose backup did not survive is exactly the
- * irreversible write this action exists to avoid. `wx` refuses to overwrite an
- * existing backup, and the read-back compares hashes so a short or partial
- * write cannot pass as a successful preservation.
+ * irreversible write this action exists to avoid. The read-back compares hashes
+ * so a short or partial write cannot pass as a successful preservation.
  */
 async function writeInstructionBackup(input: {
   managedRoot: string;
@@ -380,8 +405,7 @@ async function writeInstructionBackup(input: {
   content: string;
 }): Promise<void> {
   const absolutePath = path.join(input.managedRoot, input.backupPath);
-  await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-  await fs.writeFile(absolutePath, input.content, { encoding: "utf8", flag: "wx" });
+  await createFileExclusively(absolutePath, input.content);
   const readBack = await fs.readFile(absolutePath, "utf8");
   if (sha256OfContent(readBack) !== sha256OfContent(input.content)) {
     throw new Error(`backup at ${input.backupPath} does not match the bytes it was meant to preserve`);
@@ -474,6 +498,11 @@ export async function adoptInstructionFile(
   if (liveContent === null || sha256OfContent(liveContent) !== from.sha256) {
     return { ...inert, outcome: "raced" };
   }
+  // Read here, before anything is replaced. This is the only moment the
+  // pre-adopt file's own mtime exists, and for an agent with no provenance
+  // record it is the only evidence of when those bytes appeared. Reading it
+  // after the write would silently record the adopt instant instead.
+  const liveMtime = await fs.stat(absolutePath).then((stat) => stat.mtime.toISOString()).catch(() => "");
 
   // Step 2: preserve, and abort everything if preservation fails.
   await writeInstructionBackup({ managedRoot, backupPath: backup.path, content: liveContent });
@@ -482,7 +511,7 @@ export async function adoptInstructionFile(
   // after this point duplicates them rather than dropping them.
   const stamps: InstructionProvenanceStamp[] = [];
   if (plan.overlay && input.overlayContent) {
-    await writeFileAtomically(path.join(managedRoot, plan.overlay.path), input.overlayContent);
+    await createFileExclusively(path.join(managedRoot, plan.overlay.path), input.overlayContent);
     stamps.push({
       filePath: plan.overlay.path,
       // Null: the manifest ships nothing under `overlay/`, so this content can
@@ -513,12 +542,11 @@ export async function adoptInstructionFile(
   // `previous` from the record would answer "what was this before?" with
   // nothing on exactly the agent the founder approved this for.
   const existingRecord = instructionProvenanceForFile(agent.instructionsProvenance, plan.filePath);
-  const mtime = await fs.stat(absolutePath).then((stat) => stat.mtime.toISOString()).catch(() => "");
   const previous: InstructionProvenancePriorEntry = {
     canonicalVersion: from.version,
     sha256: from.sha256,
     origin: existingRecord?.origin ?? "unknown",
-    at: existingRecord?.at || mtime,
+    at: existingRecord?.at || liveMtime,
   };
   stamps.push({
     filePath: plan.filePath,

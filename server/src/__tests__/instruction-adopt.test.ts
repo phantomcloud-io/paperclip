@@ -233,6 +233,8 @@ describe("operator instruction adopt", () => {
     const seeded = await seedAgent(hosted);
     const updates: CapturedUpdate[] = [];
 
+    const preAdoptMtime = (await fs.stat(seeded.soulPath)).mtime.toISOString();
+
     const result = await adoptInstructionFile(makeDb([], updates), seeded.agent, {
       filePath: "SOUL.md",
       overlayContent: TENANT_OVERLAY,
@@ -263,8 +265,16 @@ describe("operator instruction adopt", () => {
       canonicalVersion: currentCanonicalVersion("proxy/SOUL.md")!.version,
       sha256: sha256OfContent(canonical),
       origin: "adopt",
-      // The pre-adopt state stays answerable without reading the backup.
-      previous: { canonicalVersion: null, sha256: HOSTED_SOUL_SHA256, origin: "unknown" },
+      // The pre-adopt state stays answerable without reading the backup, and
+      // `at` dates the OLD bytes rather than the adopt. Reading the mtime after
+      // the replacement would pass every other assertion here while recording
+      // the adopt instant, on exactly the agent with no record to fall back to.
+      previous: {
+        canonicalVersion: null,
+        sha256: HOSTED_SOUL_SHA256,
+        origin: "unknown",
+        at: preAdoptMtime,
+      },
     });
     expect(provenance.files["overlay/SOUL.md"]).toMatchObject({
       assetPath: null,
@@ -525,5 +535,59 @@ describe("operator instruction adopt", () => {
     expect(summary.upgraded).toBe(0);
     expect(await fs.readFile(backupAbsolute, "utf8")).toBe(hosted);
     expect((await fs.stat(backupAbsolute)).mtimeMs).toBe(before.mtimeMs);
+  });
+  // ── negative: the overlay write refuses rather than replacing ─────────────
+  it("aborts rather than replacing an overlay created after the plan was built", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+    const updates: CapturedUpdate[] = [];
+    const raced = "an overlay written by someone else mid-operation\n";
+
+    // The plan checks for an overlay, then the backup runs, then the overlay is
+    // written: another writer landing in that window must lose to the write's
+    // own exclusive-create flag, not merely to the earlier check. Tenant
+    // overlay content is the one thing adopt writes that has no backup.
+    const nodeFs = await import("node:fs");
+    const realWriteFile = nodeFs.promises.writeFile;
+    vi.spyOn(nodeFs.promises, "writeFile").mockImplementation(async (...args: unknown[]) => {
+      const result = await (realWriteFile as (...inner: unknown[]) => Promise<unknown>)(...args);
+      if (String(args[0]).includes(INSTRUCTION_BACKUP_DIRECTORY)) {
+        await fs.mkdir(path.dirname(seeded.overlayPath), { recursive: true });
+        await (realWriteFile as (...inner: unknown[]) => Promise<unknown>)(
+          seeded.overlayPath,
+          raced,
+          "utf8",
+        );
+      }
+      return result as void;
+    });
+
+    await expect(adoptInstructionFile(makeDb([], updates), seeded.agent, {
+      filePath: "SOUL.md",
+      overlayContent: TENANT_OVERLAY,
+    })).rejects.toThrow();
+
+    expect(await fs.readFile(seeded.overlayPath, "utf8")).toBe(raced);
+    expect(await fs.readFile(seeded.soulPath, "utf8")).toBe(hosted);
+    expect(updates).toHaveLength(0);
+  });
+
+  // ── the backup is an audit artifact, not a bundle file ────────────────────
+  it("keeps the backup out of the bundle listing while leaving it readable", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+    const adopted = await adoptInstructionFile(makeDb([], []), seeded.agent, { filePath: "SOUL.md" });
+
+    const bundle = await agentInstructionsService().getBundle(seeded.agent);
+    const exported = await agentInstructionsService().exportFiles(seeded.agent);
+
+    // Not editable or deletable through the file surface, and not carried into
+    // a company export, but a restore can still read the exact bytes back.
+    expect(bundle.files.map((file) => file.path)).not.toContain(adopted.backupPath);
+    expect(Object.keys(exported.files)).not.toContain(adopted.backupPath);
+    expect((await agentInstructionsService().readFile(seeded.agent, adopted.backupPath!)).content)
+      .toBe(hosted);
   });
 });

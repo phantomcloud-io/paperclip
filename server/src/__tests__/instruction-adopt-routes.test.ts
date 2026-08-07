@@ -13,9 +13,13 @@ import type { SQL } from "drizzle-orm";
  * bundle, the real manifest. Only the agent row lookup and the activity log are
  * stubbed, because those are the route's dependencies rather than its behavior.
  *
- * The negative that matters most is the last one: an agent token must never be
- * able to rewrite its own persona, and deleting the board-actor check has to
- * fail a test rather than pass quietly.
+ * The negative that matters most is the 403: an agent token must never be able
+ * to rewrite its own persona. Note precisely what it defends. Removing the
+ * `assertCanManageInstructionsPath` call from the adopt route fails it, which
+ * is the mistake worth catching. Removing the `req.actor.type !== "board"`
+ * check INSIDE that helper does not, because `assertBoardCanManageAgentsForCompany`
+ * asserts board a moment later; that inner check is defended twice over, by
+ * this test and by the existing instructions PUT coverage.
  */
 const FIXTURES = fileURLToPath(new URL("./fixtures/instruction-canonical/", import.meta.url));
 

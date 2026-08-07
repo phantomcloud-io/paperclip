@@ -2818,6 +2818,17 @@ export function agentRoutes(
   });
 
   /**
+   * Refusals that mean "this request names something that cannot be adopted"
+   * rather than "the file is in a state that does not permit it". Everything
+   * else is 409, including `canonical_mismatch`, which reports a build whose
+   * shipped asset disagrees with its own manifest.
+   */
+  const UNPROCESSABLE_ADOPT_REFUSALS: ReadonlySet<string> = new Set([
+    "unknown_bundle_file",
+    "not_canonical",
+  ]);
+
+  /**
    * Adopt the current canonical version of ONE product-owned bundle file for
    * ONE agent, preserving the exact pre-adopt bytes first.
    *
@@ -2859,8 +2870,7 @@ export function agentRoutes(
 
       if (result.outcome !== "adopted") {
         const code: InstructionAdoptRefusalCode | "raced" = result.plan.refusal?.code ?? "raced";
-        const badRequestCodes: ReadonlySet<string> = new Set(["unknown_bundle_file", "not_canonical"]);
-        res.status(badRequestCodes.has(code) ? 422 : 409).json({
+        res.status(UNPROCESSABLE_ADOPT_REFUSALS.has(code) ? 422 : 409).json({
           error: result.plan.refusal?.message
             ?? "the file changed between the plan and the write; nothing was replaced",
           code,
