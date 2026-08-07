@@ -6,7 +6,10 @@ import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import {
   canonicalizeHydrationGrantRequest,
+  computeIssuerMac,
+  PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV,
   PAPERCLIP_HYDRATION_GRANT_HMAC_ENV,
+  type HydrationGrant,
   type HydrationGrantRequest,
 } from "../src/hydration-grant.js";
 
@@ -1380,6 +1383,141 @@ describe("phantomagent.plugin-paperclip", () => {
         headers: {},
       });
       expect(response?.status).toBe(503);
+    });
+
+    // SEC-DEC-712: endpoint-level coverage of the type/v discriminator —
+    // real device keys, real canonicalizers, real issuance seam (no mocks).
+    it("passes a device-signed type/v pair through to issuance and emits claims type/v when the emit flag is ON (SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      process.env[PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV] = "true";
+      try {
+        // Post-PR-C phone: the pair is inside the device-signed bytes. If the
+        // endpoint dropped the fields, this signature would not verify.
+        const request = grantRequest(interactionId, { type: "hydration", v: 1 });
+        const signature = signGrantRequest(request, privateKey);
+
+        const response = await plugin.definition.onApiRequest?.({
+          routeKey: "respond-with-grant",
+          method: "POST",
+          path: `/approvals/${interactionId}/respond-with-grant`,
+          params: { interactionId },
+          query: {},
+          body: grantBody(companyId, issueId, request, signature),
+          actor: apiActor(BOARD_USER_ID),
+          companyId,
+          headers: {},
+        });
+
+        expect(response?.status ?? 200).toBe(200);
+        const grant = (response?.body as { grant: HydrationGrant }).grant;
+        expect(grant.type).toBe("hydration");
+        expect(grant.v).toBe(1);
+        // The pair is genuinely inside the issuerMac bytes — recompute.
+        const { issuerMac, signature: _s, ...unsigned } = grant;
+        void _s;
+        expect(issuerMac).toBe(computeIssuerMac(unsigned, TEST_HYDRATION_GRANT_HMAC_KEY));
+      } finally {
+        delete process.env[PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV];
+      }
+    });
+
+    it("legacy untyped request with the emit flag OFF issues a grant with no type/v keys (byte-compat, SEC-DEC-712)", async () => {
+      expect(process.env[PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV]).toBeUndefined();
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId);
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+
+      expect(response?.status ?? 200).toBe(200);
+      const grant = (response?.body as { grant: HydrationGrant }).grant;
+      expect("type" in grant).toBe(false);
+      expect("v" in grant).toBe(false);
+    });
+
+    it("rejects a device-signed federated_cred request without resolving the interaction (fail closed, SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      // Genuinely signed for the wrong class — signature verifies, class must not.
+      const request = grantRequest(interactionId, { type: "federated_cred", v: 1 });
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(400);
+
+      // Nothing was issued or resolved — the interaction is still pending.
+      const stillPending = await plugin.definition.onApiRequest?.({
+        routeKey: "list-approvals",
+        method: "GET",
+        path: "/approvals",
+        params: {},
+        query: { companyId },
+        body: null,
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect((stillPending?.body as unknown[]).length).toBe(1);
+    });
+
+    it("rejects request.type outside the enum with 400 (structural parse, SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId);
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: {
+          ...grantBody(companyId, issueId, request, signature),
+          request: { ...request, type: "browser" },
+        },
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(400);
+    });
+
+    it("rejects a broken pair at the endpoint — device-signed type without v (fail closed, SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId, { type: "hydration" });
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(400);
     });
   });
 

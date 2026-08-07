@@ -6,8 +6,11 @@ import {
   canonicalizeHydrationGrantRequest,
   computeIssuerMac,
   HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+  isGrantTypeEmitEnabled,
+  PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV,
   verifyAndBuildHydrationGrant,
   verifyDeviceSignature,
+  type HydrationGrant,
   type HydrationGrantRequest,
 } from "../src/hydration-grant.js";
 
@@ -467,5 +470,250 @@ describe("verifyAndBuildHydrationGrant", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("issuer_misconfigured");
+  });
+});
+
+describe("SEC-DEC-712 grant type/version discriminator", () => {
+  /**
+   * Byte-compat fixtures recorded from the UNMODIFIED pre-discriminator
+   * implementation (origin/main @ 022637032, before type/v support) by
+   * executing the original canonicalizers + computeIssuerMac against exactly
+   * the inputs below. The absent-pair path must reproduce these bytes
+   * forever: signatures from today's phones and Phase 1-2 issuerMac bytes
+   * verify against them (SEC-DEC-712 omit-when-absent compat).
+   */
+  const LEGACY_REQUEST_CANONICAL =
+    '{"interactionId":"interaction-1","profileId":"profile-1","siteBindingIds":["binding-a","binding-b"],"allowedRuntimeRegion":"us-east-1","allowedCapabilities":["fill_form","navigate"],"nonce":"nonce-1","signedAt":"2026-07-23T00:00:00.000Z"}';
+  const LEGACY_CLAIMS_CANONICAL =
+    '{"allowedCapabilities":["fill_form","navigate"],"allowedOperation":"hydrate_profile","allowedRuntimeRegion":"us-east-1","applicationClientId":"app-client","browserRuntimeId":"runtime-1","companyId":"company-1","deviceId":"device-1","executionId":null,"expiresAt":"2026-07-30T00:00:00.000Z","grantId":"3f1d2c4b-0000-4000-8000-000000000001","issuedAt":"2026-07-23T00:00:00.000Z","issuer":"paperclip","maxActivations":null,"nonce":"nonce-1","notBefore":"2026-07-23T00:00:00.000Z","policyVersion":1,"profileId":"profile-1","projectId":"project-1","siteBindingIds":["binding-a","binding-b"]}';
+  const LEGACY_CLAIMS_MAC = "e_ieGelgU8cNWGidAATwxu4XpCc99wu1Gy2vmgLlQEQ";
+  const LEGACY_CLAIMS_HOST_CANONICAL =
+    '{"allowedCapabilities":["fill_form","navigate"],"allowedOperation":"hydrate_profile","allowedRuntimeRegion":"us-east-1","applicationClientId":"app-client","browserRuntimeId":"runtime-1","companyId":"company-1","deviceId":"device-1","executionId":null,"expiresAt":"2026-07-30T00:00:00.000Z","grantId":"3f1d2c4b-0000-4000-8000-000000000001","host":"drive.google.com","issuedAt":"2026-07-23T00:00:00.000Z","issuer":"paperclip","maxActivations":null,"nonce":"nonce-1","notBefore":"2026-07-23T00:00:00.000Z","policyVersion":1,"profileId":"profile-1","projectId":"project-1","siteBindingIds":["binding-a","binding-b"]}';
+  const LEGACY_CLAIMS_HOST_MAC = "KWGAnDlf6ocYb_J-kz5yZF-gD5YWJ7nLGe5U0e-Gmu0";
+
+  // Arrays deliberately unsorted so these fixtures also prove sorting is
+  // still applied on the byte-compat path.
+  const fixtureRequest: HydrationGrantRequest = {
+    interactionId: "interaction-1",
+    profileId: "profile-1",
+    siteBindingIds: ["binding-b", "binding-a"],
+    allowedRuntimeRegion: "us-east-1",
+    allowedCapabilities: ["navigate", "fill_form"],
+    nonce: "nonce-1",
+    signedAt: "2026-07-23T00:00:00.000Z",
+  };
+
+  const fixtureClaims: Omit<HydrationGrant, "issuerMac" | "signature"> = {
+    grantId: "3f1d2c4b-0000-4000-8000-000000000001",
+    issuer: "paperclip",
+    deviceId: "device-1",
+    profileId: "profile-1",
+    siteBindingIds: ["binding-b", "binding-a"],
+    companyId: "company-1",
+    projectId: "project-1",
+    allowedRuntimeRegion: "us-east-1",
+    allowedCapabilities: ["navigate", "fill_form"],
+    issuedAt: "2026-07-23T00:00:00.000Z",
+    notBefore: "2026-07-23T00:00:00.000Z",
+    expiresAt: "2026-07-30T00:00:00.000Z",
+    maxActivations: null,
+    policyVersion: 1,
+    nonce: "nonce-1",
+    applicationClientId: "app-client",
+    browserRuntimeId: "runtime-1",
+    executionId: null,
+    allowedOperation: HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+  };
+
+  describe("byte-compat when the pair is absent (today's phones / emit flag OFF)", () => {
+    it("request canonicalizer reproduces the recorded pre-discriminator bytes exactly", () => {
+      expect(canonicalizeHydrationGrantRequest(fixtureRequest)).toBe(LEGACY_REQUEST_CANONICAL);
+    });
+
+    it("claims canonicalizer + issuerMac reproduce the recorded pre-discriminator bytes exactly", () => {
+      expect(canonicalizeHydrationGrantForIssuerMac(fixtureClaims)).toBe(LEGACY_CLAIMS_CANONICAL);
+      expect(computeIssuerMac(fixtureClaims, HMAC_KEY)).toBe(LEGACY_CLAIMS_MAC);
+    });
+
+    it("claims canonicalizer with host reproduces the recorded pre-discriminator bytes exactly", () => {
+      const claims = { ...fixtureClaims, host: "drive.google.com" };
+      expect(canonicalizeHydrationGrantForIssuerMac(claims)).toBe(LEGACY_CLAIMS_HOST_CANONICAL);
+      expect(computeIssuerMac(claims, HMAC_KEY)).toBe(LEGACY_CLAIMS_HOST_MAC);
+    });
+  });
+
+  describe("canonicalizer placement when the pair is present", () => {
+    it("request canonicalizer appends type then v after signedAt (declaration-order convention proxy-mobile PR-C must mirror)", () => {
+      const canonical = canonicalizeHydrationGrantRequest({ ...fixtureRequest, type: "hydration", v: 1 });
+      expect(canonical).toBe(`${LEGACY_REQUEST_CANONICAL.slice(0, -1)},"type":"hydration","v":1}`);
+    });
+
+    it("claims canonicalizer inserts type after siteBindingIds and v last (Nest issuerMac byte contract)", () => {
+      const claims = { ...fixtureClaims, type: "hydration" as const, v: 1 };
+      expect(canonicalizeHydrationGrantForIssuerMac(claims)).toBe(
+        `${LEGACY_CLAIMS_CANONICAL.slice(0, -1)},"type":"hydration","v":1}`,
+      );
+      // The pair is genuinely MAC-bound — same claims, different MAC.
+      expect(computeIssuerMac(claims, HMAC_KEY)).not.toBe(LEGACY_CLAIMS_MAC);
+    });
+
+    it("claims canonicalizer keeps host after grantId with type/v last when all are present", () => {
+      const claims = { ...fixtureClaims, host: "drive.google.com", type: "hydration" as const, v: 1 };
+      expect(canonicalizeHydrationGrantForIssuerMac(claims)).toBe(
+        `${LEGACY_CLAIMS_HOST_CANONICAL.slice(0, -1)},"type":"hydration","v":1}`,
+      );
+    });
+  });
+
+  describe("device signature binds the pair (server-side mirror of PR-C's signed bytes)", () => {
+    it("verifies a typed request and rejects a swapped or stripped pair", () => {
+      const { publicKey, privateKey } = generateDeviceKeypair();
+      const typed: HydrationGrantRequest = { ...fixtureRequest, type: "hydration", v: 1 };
+      const signature = signRequest(typed, privateKey);
+
+      expect(verifyDeviceSignature(typed, signature, publicKey)).toBe(true);
+      // Swapping the class after signing must invalidate the signature.
+      expect(verifyDeviceSignature({ ...typed, type: "federated_cred" }, signature, publicKey)).toBe(false);
+      // Stripping the pair must invalidate the signature (it is inside the signed bytes).
+      expect(verifyDeviceSignature(fixtureRequest, signature, publicKey)).toBe(false);
+      // And a signature over untyped bytes never verifies a typed request.
+      expect(verifyDeviceSignature(typed, signRequest(fixtureRequest, privateKey), publicKey)).toBe(false);
+    });
+  });
+
+  describe("PAPERCLIP_GRANT_TYPE_EMIT_ENABLED parsing", () => {
+    it("enables only on trimmed lowercase 'true' (whitespace tolerated deliberately; case variants stay OFF)", () => {
+      expect(isGrantTypeEmitEnabled({})).toBe(false);
+      expect(isGrantTypeEmitEnabled({ [PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV]: "true" })).toBe(true);
+      expect(isGrantTypeEmitEnabled({ [PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV]: " true\n" })).toBe(true);
+      for (const off of ["TRUE", "1", "yes", "false", ""]) {
+        expect(isGrantTypeEmitEnabled({ [PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV]: off })).toBe(false);
+      }
+    });
+  });
+
+  describe("issuance emit flag + issuance-side class assertion", () => {
+    const presented = {
+      profileId: "profile-1",
+      siteBindingIds: ["binding-a", "binding-b"],
+      allowedRuntimeRegion: "us-east-1",
+      allowedCapabilities: ["navigate", "fill_form"],
+    };
+    const EMIT_ON = { [PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV]: "true" };
+
+    function build(overrides: Partial<Parameters<typeof buildHydrationGrant>[0]> = {}) {
+      return buildHydrationGrant({
+        request: baseRequest(),
+        signature: "sig",
+        deviceId: "device-1",
+        companyId: "company-1",
+        projectId: "project-1",
+        presented,
+        riskTier: "medium",
+        policyVersion: 1,
+        now: new Date("2026-07-23T00:00:00.000Z"),
+        ...freezeDefaults,
+        // Deterministic flag OFF regardless of ambient process.env.
+        env: {},
+        ...overrides,
+      });
+    }
+
+    it("flag OFF (default): issued grant has no type/v key anywhere — bytes identical to pre-discriminator issuance", () => {
+      const result = build();
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect("type" in result.grant).toBe(false);
+      expect("v" in result.grant).toBe(false);
+      const { issuerMac, signature: _s, ...unsigned } = result.grant;
+      void _s;
+      const canonical = canonicalizeHydrationGrantForIssuerMac(unsigned);
+      expect(canonical).not.toContain('"type"');
+      expect(canonical).not.toContain('"v"');
+      expect(issuerMac).toBe(computeIssuerMac(unsigned, HMAC_KEY));
+    });
+
+    it("flag ON: claims carry type=hydration v=1 and the pair is inside the issuerMac bytes", () => {
+      const result = build({ env: EMIT_ON, request: baseRequest({ type: "hydration", v: 1 }) });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.grant.type).toBe("hydration");
+      expect(result.grant.v).toBe(1);
+      const { issuerMac, signature: _s, ...unsigned } = result.grant;
+      void _s;
+      expect(issuerMac).toBe(computeIssuerMac(unsigned, HMAC_KEY));
+      expect(canonicalizeHydrationGrantForIssuerMac(unsigned).endsWith(',"type":"hydration","v":1}')).toBe(true);
+      // Stripping the pair must change the MAC — it is genuinely MAC-bound.
+      const { type: _t, v: _v, ...stripped } = unsigned;
+      void _t;
+      void _v;
+      expect(computeIssuerMac(stripped, HMAC_KEY)).not.toBe(issuerMac);
+    });
+
+    it("flag ON emits the claims pair even for an untyped (pre-PR-C) request — the grant class is the issuer's decision", () => {
+      const result = build({ env: EMIT_ON });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.grant.type).toBe("hydration");
+      expect(result.grant.v).toBe(1);
+    });
+
+    it("flag OFF with a typed hydration/v1 request issues successfully without copying the pair into claims", () => {
+      const result = build({ request: baseRequest({ type: "hydration", v: 1 }) });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect("type" in result.grant).toBe(false);
+      expect("v" in result.grant).toBe(false);
+    });
+
+    it.each(["federated_cred", "cli_cred"] as const)(
+      "fails closed on a request signed for class %s — never issued as a hydration grant, regardless of flag state",
+      (wrongClass) => {
+        const flagOff = build({ request: baseRequest({ type: wrongClass, v: 1 }) });
+        expect(flagOff.ok).toBe(false);
+        if (!flagOff.ok) expect(flagOff.reason).toBe("grant_class_mismatch");
+        const flagOn = build({ request: baseRequest({ type: wrongClass, v: 1 }), env: EMIT_ON });
+        expect(flagOn.ok).toBe(false);
+        if (!flagOn.ok) expect(flagOn.reason).toBe("grant_class_mismatch");
+      },
+    );
+
+    it("fails closed on a broken pair (type without v, and v without type)", () => {
+      const typeOnly = build({ request: baseRequest({ type: "hydration" }) });
+      expect(typeOnly.ok).toBe(false);
+      if (!typeOnly.ok) expect(typeOnly.reason).toBe("grant_class_mismatch");
+      const vOnly = build({ request: baseRequest({ v: 1 }) });
+      expect(vOnly.ok).toBe(false);
+      if (!vOnly.ok) expect(vOnly.reason).toBe("grant_class_mismatch");
+    });
+
+    it("fails closed on an unsupported version (v=2)", () => {
+      const result = build({ request: baseRequest({ type: "hydration", v: 2 }) });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("grant_class_mismatch");
+    });
+
+    it("verifyAndBuildHydrationGrant surfaces grant_class_mismatch for a genuinely signed wrong-class request", () => {
+      const { publicKey, privateKey } = generateDeviceKeypair();
+      const request = baseRequest({ type: "federated_cred", v: 1 });
+      const signature = signRequest(request, privateKey);
+
+      const result = verifyAndBuildHydrationGrant({
+        request,
+        signature,
+        publicKeyPem: publicKey,
+        deviceId: "device-1",
+        companyId: "company-1",
+        projectId: null,
+        presented,
+        riskTier: "medium",
+        policyVersion: 1,
+        ...freezeDefaults,
+        env: {},
+      });
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reason).toBe("grant_class_mismatch");
+    });
   });
 });

@@ -809,6 +809,7 @@ export type {
   IssueThreadInteractionResult,
   PendingIssueThreadInteractionSummary,
   HydrationGrant,
+  HydrationGrantType,
   IssueDocument,
   IssueDocumentSummary,
   DocumentRevision,
