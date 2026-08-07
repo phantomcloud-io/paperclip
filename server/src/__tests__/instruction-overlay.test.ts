@@ -190,15 +190,21 @@ describe("instruction customization overlay", () => {
   });
 
   it("budgets the overlay independently of the facilitator persona", async () => {
-    // Structural: three owners, three budgets. Collapsing any two is the defect.
+    // Structural: three owners, three budgets. THESE are the asserts that catch
+    // a constant swap, and they are not redundant with the behavioural half
+    // below. Every size there is derived from INSTRUCTION_OVERLAY_MAX_CHARS, so
+    // reverting the constant to the advisor default shrinks `between` with it
+    // and the behavioural asserts keep passing. Verified empirically: delete
+    // these four plus the three derived-size preconditions elsewhere in this
+    // file and the advisor-default revert passes 13/13. Not duplication.
     expect(INSTRUCTION_OVERLAY_MAX_CHARS).not.toBe(FACILITATOR_PERSONA_MAX_CHARS);
     expect(INSTRUCTION_OVERLAY_MAX_CHARS).not.toBe(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS);
     expect(INSTRUCTION_OVERLAY_MAX_CHARS).toBeLessThan(FACILITATOR_PERSONA_MAX_CHARS);
     expect(INSTRUCTION_OVERLAY_MAX_CHARS).toBeGreaterThan(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS);
 
-    // Behavioural, and the half that actually catches a constant swap. Sized
-    // between the two budgets, so the SAME bytes must be cut as an overlay and
-    // kept as a persona. Moving one budget cannot move the other.
+    // Behavioural: proves the two budgets are applied by genuinely different
+    // code paths rather than merely holding different names. Sized between
+    // them, so the SAME bytes are cut as an overlay and kept as a persona.
     const between = "M".repeat(INSTRUCTION_OVERLAY_MAX_CHARS + 500);
     expect(between.length).toBeLessThan(FACILITATOR_PERSONA_MAX_CHARS);
 
@@ -213,16 +219,52 @@ describe("instruction customization overlay", () => {
   });
 
   it("leaves an overlay inside its own budget completely untouched", async () => {
-    // Above the advisor default and below the overlay budget: the sizing that
-    // fails the moment the overlay silently inherits the advisor constant.
     const { agent, root } = await seedAgent();
     const within = "W".repeat(INSTRUCTION_OVERLAY_MAX_CHARS - 500);
+    // Load bearing, not a sanity check: `within` is derived from the constant,
+    // so without this precondition an advisor-default revert would shrink it
+    // below 4,000 and the test would pass while proving nothing. This assert is
+    // what makes the sizing meaningful, so it must not be pruned.
     expect(within.length).toBeGreaterThan(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS);
     await fs.mkdir(path.join(root, "overlay"), { recursive: true });
     await fs.writeFile(path.join(root, "overlay", "SOUL.md"), within, "utf8");
 
     expect(await readInstructionOverlay(agent, "SOUL.md")).toBe(within);
     expect(vi.mocked(logger.warn)).not.toHaveBeenCalled();
+  });
+
+  it("emits a large under-budget overlay whole, all the way through compose", async () => {
+    // The reader is not the last word: composeFacilitatorPersona hands the
+    // overlay to appendInstructionOverlay, and every other over-budget
+    // assertion in this file stops at readInstructionOverlay. Re-adding a
+    // truncateInstructionExcerpt(overlayContent) call inside the formatter
+    // therefore passed the whole suite, silently re-capping tenant content at
+    // the advisor default in the actual prompt. That is this commit's own
+    // defect one layer down, so it gets an assertion on what the model
+    // receives rather than on what the reader returned.
+    const { agent, root } = await seedAgent();
+    const tail = "TENANT_TAIL_SURVIVED";
+    const size = INSTRUCTION_OVERLAY_MAX_CHARS - 2_100;
+    // Preconditions, load bearing: the overlay must be comfortably OVER the
+    // advisor default (or the formatter's cut would not reach the tail and this
+    // proves nothing) and UNDER its own budget (or the reader would cut it
+    // first and the formatter would never be exercised).
+    expect(size).toBeGreaterThan(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS);
+    expect(size).toBeLessThan(INSTRUCTION_OVERLAY_MAX_CHARS);
+    const overlay = "O".repeat(size - tail.length) + tail;
+
+    // The persona must not truncate either, or the marker assertion below could
+    // pass or fail for a reason that has nothing to do with the overlay.
+    const files = await loadDefaultAgentInstructionsBundle("proxy");
+    expect(files["SOUL.md"]!.trim().length).toBeLessThan(FACILITATOR_PERSONA_MAX_CHARS);
+
+    await fs.mkdir(path.join(root, "overlay"), { recursive: true });
+    await fs.writeFile(path.join(root, "overlay", "SOUL.md"), overlay, "utf8");
+
+    const persona = await composeFacilitatorPersona(agent);
+    expect(persona).toContain(tail);
+    expect(persona).not.toContain(TRUNCATION_MARKER);
+    expect(persona).toContain(overlay);
   });
 
   it("does not tell the model to follow the overlay 'over the above' when there is no above", async () => {
