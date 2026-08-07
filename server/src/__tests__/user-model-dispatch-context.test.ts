@@ -64,17 +64,19 @@ function makeDb(state: FakeDbState): Db {
     }
     return state.selectResults.shift() ?? [];
   };
+  const whereStage = () => {
+    const promise = runSelect();
+    return Object.assign(promise, { limit: () => promise });
+  };
   const db = {
     select: () => ({
       from: () => ({
         // Thenable so `await ...where(...)` works, with `.limit()` for the
-        // grant-reach existence query. A plain async `where` would make
-        // deriveProjectGrantReach throw and silently fail closed, which would
-        // look like a passing test while proving nothing.
-        where: () => {
-          const promise = runSelect();
-          return Object.assign(promise, { limit: () => promise });
-        },
+        // reach query. A plain async `where` would make deriveProjectReach
+        // throw and silently fail closed, which would look like a passing test
+        // while proving nothing. leftJoin mirrors the reach query's shape.
+        where: whereStage,
+        leftJoin: () => ({ where: whereStage }),
       }),
     }),
     insert: () => ({
@@ -241,11 +243,12 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
 
   it("refuses a sole-human company when the issue's project is shared cross-company", async () => {
     const state: FakeDbState = {
-      // Membership proves sole_human_subject, then the grant query returns an
-      // active grant row: reach exceeds the company the membership described.
+      // Membership proves sole_human_subject, then the reach query returns the
+      // company's own project WITH an active grant: shared out of the company
+      // the membership described.
       selectResults: [
         [{ principalId: SUBJECT }],
-        [{ id: "grant-1" }],
+        [{ projectCompanyId: COMPANY_ID, activeGrantId: "grant-1" }],
         [activeInsightRow("insight-1", "Statement", "Implication")],
       ],
       inserted: [],
@@ -273,11 +276,12 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
 
   it("still compiles for a sole-human company when the project carries no active grant", async () => {
     const state: FakeDbState = {
-      // Same shape, but the grant query comes back empty: reach is still the
-      // company, so the narrowing must NOT fire for every projected issue.
+      // Same shape, but the company owns the project and no active grant
+      // joined: reach is still the company, so the narrowing must NOT fire for
+      // every projected issue.
       selectResults: [
         [{ principalId: SUBJECT }],
-        [],
+        [{ projectCompanyId: COMPANY_ID, activeGrantId: null }],
         [activeInsightRow("insight-1", "Statement", "Implication")],
       ],
       inserted: [],
@@ -298,7 +302,57 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
     });
   });
 
-  it("fails closed when the grant lookup itself fails", async () => {
+  it("refuses when the issue sits on a project another company owns", async () => {
+    const state: FakeDbState = {
+      // No grant row joined at all (the revoked-grant shape), but the project
+      // belongs to somebody else, who reads it by ownership.
+      selectResults: [
+        [{ principalId: SUBJECT }],
+        [{ projectCompanyId: "company-other", activeGrantId: null }],
+        [activeInsightRow("insight-1", "Statement", "Implication")],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(
+      makeDb(state),
+      dispatchInput({ projectId: PROJECT_ID }),
+    );
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted[0]).toMatchObject({
+      payload: {
+        includedIds: [],
+        omissions: [{ id: "insight-1", rule: "cross_company_project" }],
+        context: { dispatchAudience: "cross_company_project" },
+      },
+    });
+  });
+
+  it("fails closed when the project row is missing (ownership unprovable)", async () => {
+    const state: FakeDbState = {
+      selectResults: [
+        [{ principalId: SUBJECT }],
+        [],
+        [activeInsightRow("insight-1", "Statement", "Implication")],
+      ],
+      inserted: [],
+      selectError: null,
+    };
+
+    const markdown = await loadUserModelMarkdownForDispatch(
+      makeDb(state),
+      dispatchInput({ projectId: PROJECT_ID }),
+    );
+
+    expect(markdown).toBeUndefined();
+    expect(state.inserted[0]).toMatchObject({
+      payload: { context: { dispatchAudience: "grant_reach_unresolved" } },
+    });
+  });
+
+  it("fails closed when the reach lookup itself fails", async () => {
     const state: FakeDbState = {
       selectResults: [
         [{ principalId: SUBJECT }],
@@ -306,7 +360,7 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
       ],
       inserted: [],
       selectError: new Error("connection reset"),
-      // Membership succeeds; the SECOND select (grant reach) throws.
+      // Membership succeeds; the SECOND select (project reach) throws.
       selectErrorAfter: 2,
     };
 
@@ -470,8 +524,8 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
       companyId: COMPANY_ID,
       issueId: ISSUE_ID,
       runId: RUN_ID,
-      // Deliberately NOT "identity_missing": that string is the seam's
-      // receipted rule name, which this early return makes unreachable.
+      // Named for what it is, and distinct from every receipted rule name:
+      // this early return is the one dispatch refusal that writes no receipt.
       reason: "subject_unresolved",
     });
   });

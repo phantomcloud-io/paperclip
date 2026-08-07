@@ -29,8 +29,9 @@ import {
 } from "./helpers/embedded-postgres.js";
 import {
   deriveCompanyHumanAudience,
-  deriveProjectGrantReach,
+  deriveProjectReach,
 } from "../services/user-model-audience.ts";
+import { authorizationService } from "../services/authorization.ts";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -164,7 +165,7 @@ describeEmbeddedPostgres("deriveCompanyHumanAudience (real database)", () => {
    * predicate against real rows, because the status vocabulary is the whole
    * rule: "active" narrows, "pending" and "revoked" must not.
    */
-  describe("deriveProjectGrantReach", () => {
+  describe("deriveProjectReach", () => {
     async function seedProject(companyId: string) {
       const projectId = randomUUID();
       await db.insert(projects).values({
@@ -191,23 +192,27 @@ describeEmbeddedPostgres("deriveCompanyHumanAudience (real database)", () => {
       });
     }
 
-    it("reports granted when the project carries an active cross-company grant", async () => {
+    it("reports granted when the company's own project carries an active grant", async () => {
       const ownerCompanyId = await seedCompany();
       const granteeCompanyId = await seedCompany();
       const projectId = await seedProject(ownerCompanyId);
       await addGrant(projectId, granteeCompanyId, "active");
 
-      await expect(deriveProjectGrantReach(db, { projectId })).resolves.toBe("granted");
+      await expect(
+        deriveProjectReach(db, { companyId: ownerCompanyId, projectId }),
+      ).resolves.toBe("granted");
     }, 20_000);
 
-    it("reports none for a project with no grant rows at all", async () => {
+    it("reports none for the company's own project with no grant rows at all", async () => {
       const ownerCompanyId = await seedCompany();
       const projectId = await seedProject(ownerCompanyId);
 
-      await expect(deriveProjectGrantReach(db, { projectId })).resolves.toBe("none");
+      await expect(
+        deriveProjectReach(db, { companyId: ownerCompanyId, projectId }),
+      ).resolves.toBe("none");
     }, 20_000);
 
-    it("reports none for revoked and pending grants: only active reach narrows", async () => {
+    it("reports none for revoked and pending grants on an owned project", async () => {
       const ownerCompanyId = await seedCompany();
       const revokedGranteeId = await seedCompany();
       const pendingGranteeId = await seedCompany();
@@ -217,7 +222,41 @@ describeEmbeddedPostgres("deriveCompanyHumanAudience (real database)", () => {
       await addGrant(projectId, revokedGranteeId, "revoked");
       await addGrant(projectId, pendingGranteeId, "pending");
 
-      await expect(deriveProjectGrantReach(db, { projectId })).resolves.toBe("none");
+      await expect(
+        deriveProjectReach(db, { companyId: ownerCompanyId, projectId }),
+      ).resolves.toBe("none");
+    }, 20_000);
+
+    it("reports foreign when the project belongs to another company, whatever the grants say", async () => {
+      // The fail-open this function exists to close. services/issues.ts lets a
+      // company hold issues on a foreign project, and the owning company reads
+      // every issue on its own project with no grant predicate at all, so a
+      // revoked grant (or none) must NOT read as "reach is my company".
+      const ownerCompanyId = await seedCompany();
+      const executingCompanyId = await seedCompany();
+      const projectId = await seedProject(ownerCompanyId);
+
+      await expect(
+        deriveProjectReach(db, { companyId: executingCompanyId, projectId }),
+      ).resolves.toBe("foreign");
+
+      await addGrant(projectId, executingCompanyId, "revoked");
+      await expect(
+        deriveProjectReach(db, { companyId: executingCompanyId, projectId }),
+      ).resolves.toBe("foreign");
+
+      await addGrant(projectId, await seedCompany(), "active");
+      await expect(
+        deriveProjectReach(db, { companyId: executingCompanyId, projectId }),
+      ).resolves.toBe("foreign");
+    }, 20_000);
+
+    it("fails closed when the project row does not exist", async () => {
+      const companyId = await seedCompany();
+
+      await expect(
+        deriveProjectReach(db, { companyId, projectId: randomUUID() }),
+      ).resolves.toBe("unresolved");
     }, 20_000);
 
     it("scopes to the project: a grant on a sibling project does not narrow this one", async () => {
@@ -227,17 +266,66 @@ describeEmbeddedPostgres("deriveCompanyHumanAudience (real database)", () => {
       const privateProjectId = await seedProject(ownerCompanyId);
       await addGrant(sharedProjectId, granteeCompanyId, "active");
 
-      await expect(deriveProjectGrantReach(db, { projectId: sharedProjectId })).resolves.toBe(
-        "granted",
-      );
-      await expect(deriveProjectGrantReach(db, { projectId: privateProjectId })).resolves.toBe(
-        "none",
-      );
+      await expect(
+        deriveProjectReach(db, { companyId: ownerCompanyId, projectId: sharedProjectId }),
+      ).resolves.toBe("granted");
+      await expect(
+        deriveProjectReach(db, { companyId: ownerCompanyId, projectId: privateProjectId }),
+      ).resolves.toBe("none");
     }, 20_000);
 
     it("reports none without a project: no project means no sharing surface", async () => {
-      await expect(deriveProjectGrantReach(db, { projectId: null })).resolves.toBe("none");
-      await expect(deriveProjectGrantReach(db, { projectId: undefined })).resolves.toBe("none");
+      const companyId = await seedCompany();
+      await expect(deriveProjectReach(db, { companyId, projectId: null })).resolves.toBe("none");
+    }, 20_000);
+
+    it("agrees with the authorization read gate on the SAME grant rows", async () => {
+      // Couples two status vocabularies that are written independently. If the
+      // gate is ever widened to admit "pending" (or narrowed away from
+      // "active"), this fails rather than letting the narrowing drift out of
+      // step with the reach it is supposed to mirror.
+      const ownerCompanyId = await seedCompany();
+      const granteeCompanyId = await seedCompany();
+      const projectId = await seedProject(ownerCompanyId);
+      const outsiderUserId = `outsider-${randomUUID()}`;
+      const access = authorizationService(db);
+
+      const gateAllowsOutsider = async () => {
+        const decision = await access.decide({
+          // An outsider: no membership anywhere in the owning company, so the
+          // grant is the only thing that could admit them.
+          actor: { type: "board", userId: outsiderUserId, source: "session", memberships: [] },
+          action: "project:read",
+          resource: { type: "project", companyId: ownerCompanyId, projectId },
+        });
+        return decision.allowed;
+      };
+      const reach = () => deriveProjectReach(db, { companyId: ownerCompanyId, projectId });
+
+      for (const status of ["pending", "revoked"]) {
+        await db.delete(projectCompanyGrants);
+        await db.insert(projectCompanyGrants).values({
+          projectId,
+          grantedToCompanyId: granteeCompanyId,
+          userId: outsiderUserId,
+          role: "collaborator",
+          status,
+          ...(status === "revoked" ? { revokedAt: new Date() } : {}),
+        });
+        expect(await gateAllowsOutsider()).toBe(false);
+        expect(await reach()).toBe("none");
+      }
+
+      await db.delete(projectCompanyGrants);
+      await db.insert(projectCompanyGrants).values({
+        projectId,
+        grantedToCompanyId: granteeCompanyId,
+        userId: outsiderUserId,
+        role: "collaborator",
+        status: "active",
+      });
+      expect(await gateAllowsOutsider()).toBe(true);
+      expect(await reach()).toBe("granted");
     }, 20_000);
   });
 });

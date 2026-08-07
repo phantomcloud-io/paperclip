@@ -5,8 +5,8 @@
  *
  * v1 rule (founder decision, 2026-08-06): a dispatched agent receives person
  * context ONLY when the company has exactly one active human member, that
- * member is the subject, and the issue's project is not shared outside the
- * company. WHY: buildPaperclipTaskMarkdown output persists verbatim in
+ * member is the subject, and the issue's project is neither owned by nor
+ * shared with any other company. WHY: buildPaperclipTaskMarkdown output persists verbatim in
  * heartbeat_runs.contextSnapshot (returned whole by
  * GET /heartbeat-runs/:runId) and in heartbeat_run_events adapter.invoke
  * payloads, both readable by ANY company member, plus the company live-events
@@ -19,15 +19,23 @@
  * beyond them. The artifact bound above is where the compiled block lands. The
  * second bound is where its EFFECTS land: a dispatched agent acts on the issue,
  * and issue comments, documents, work products and approvals on a project
- * shared through project_company_grants are readable by a user in a different
- * company with no membership in the subject's company at all
- * (routes/issues.ts assertCompanyAccessOrProjectGrant ->
- * services/authorization.ts getActiveProjectGrant; live today, not behind the
- * experimental flag). The compiled block does not itself cross that boundary,
- * but a comment shaped by it does, and shaping the agent's output is the entire
- * point of injecting person context. So dispatch also refuses when the issue's
- * project carries an active grant ("cross_company_grant"), mirroring how the
- * facilitator refuses every project-bound room outright
+ * readable by a user in a different company with no membership in the
+ * subject's company at all. The compiled block does not itself cross that
+ * boundary, but a comment shaped by it does, and shaping the agent's output is
+ * the entire point of injecting person context. So dispatch refuses on either
+ * of the TWO ways that happens, each with its own rule name:
+ *
+ * - "cross_company_grant": the company owns the project and an active
+ *   project_company_grants row shares it out (routes/issues.ts
+ *   assertCompanyAccessOrProjectGrant -> services/authorization.ts
+ *   getActiveProjectGrant; live today, not behind the experimental flag).
+ * - "cross_company_project": the issue sits on a project ANOTHER company owns,
+ *   which services/issues.ts creates as a normal state. That company reads
+ *   every issue on its own project through an ownership branch carrying no
+ *   grant predicate, so this one does NOT go away when a grant is revoked.
+ *   Checking grant rows alone was a fail-open here.
+ *
+ * Mirrors how the facilitator refuses every project-bound room outright
  * (conference-room-user-model-context.ts). Fail closed first; loosening this
  * later to bound only the artifact is a safe deliberate change, finding the
  * gap in production is not.
@@ -65,7 +73,7 @@
 import type { Db } from "@paperclipai/db";
 import { renderUserModelForPrompt, selectRelevantInsights } from "./user-model.js";
 import type { UserModelDispatchAudience } from "./user-model.js";
-import { deriveCompanyHumanAudience, deriveProjectGrantReach } from "./user-model-audience.js";
+import { deriveCompanyHumanAudience, deriveProjectReach } from "./user-model-audience.js";
 import { logger } from "../middleware/logger.js";
 
 /**
@@ -86,15 +94,19 @@ export function resolveDispatchSubjectUserId(issue: {
 }
 
 /**
- * Map project grant reach onto the audience vocabulary, for a subject whose
- * company membership has already proven sole_human_subject. An active grant
- * means readers exist outside the company that the membership audience
- * describes, so no company-level proof can bound the reach.
+ * Map project reach onto the audience vocabulary, for a subject whose company
+ * membership has already proven sole_human_subject. Anything but "none" means
+ * readers exist outside the company the membership audience describes, so no
+ * company-level proof can bound the reach. The two ways that happens keep
+ * separate rule names because they are separate facts to an auditor: the
+ * company shared its own project out, versus the issue lives on someone
+ * else's project.
  */
-function grantReachAudience(
-  reach: Awaited<ReturnType<typeof deriveProjectGrantReach>>,
+function projectReachAudience(
+  reach: Awaited<ReturnType<typeof deriveProjectReach>>,
 ): UserModelDispatchAudience {
   if (reach === "granted") return "cross_company_grant";
+  if (reach === "foreign") return "cross_company_project";
   if (reach === "unresolved") return "grant_reach_unresolved";
   return "sole_human_subject";
 }
@@ -111,8 +123,13 @@ export async function loadUserModelMarkdownForDispatch(
     companyId: string;
     /** Dispatched issue id; recorded as the receipt's task linkage (taskHint). */
     issueId: string | null;
-    /** The issue's project, if any: consulted for cross-company grant reach. */
-    projectId: string | null | undefined;
+    /**
+     * The issue's project, if any: consulted for cross-company reach. Required
+     * and non-optional on purpose. An optional `?:` (or a `| undefined`) is
+     * exactly the shape that lets a caller or a fixture omit the key and skip
+     * this check in silence.
+     */
+    projectId: string | null;
     /** Heartbeat run id, for log correlation only. */
     runId: string | null;
     createdByUserId: string | null | undefined;
@@ -140,14 +157,19 @@ export async function loadUserModelMarkdownForDispatch(
     companyId: input.companyId,
     subjectUserId,
   });
-  // Grant reach is only consulted when membership would otherwise OPEN the
+  // Project reach is only consulted when membership would otherwise OPEN the
   // compile. Two reasons, both deliberate: a company-level refusal is the more
   // fundamental fact and deserves to be the name in the receipt, and this keeps
   // an extra query off every refusing dispatch (the common case) instead of
   // running it on the hot path unconditionally.
   const dispatchAudience: UserModelDispatchAudience =
     companyAudience === "sole_human_subject"
-      ? grantReachAudience(await deriveProjectGrantReach(db, { projectId: input.projectId }))
+      ? projectReachAudience(
+          await deriveProjectReach(db, {
+            companyId: input.companyId,
+            projectId: input.projectId,
+          }),
+        )
       : companyAudience;
 
   let selection;

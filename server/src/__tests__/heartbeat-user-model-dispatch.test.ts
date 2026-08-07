@@ -465,7 +465,11 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     });
   }, 30_000);
 
-  it("does not narrow when the only grant on the project was revoked", async () => {
+  it("does not narrow when the only grant on the OWN company's project was revoked", async () => {
+    // Scope note: seedSoleHumanDispatch creates the project inside the
+    // subject's own company. Revoking the only grant genuinely returns reach to
+    // that company here. It does NOT generalise to a project owned elsewhere:
+    // see the foreign-owned case below, where revoke changes nothing.
     const { companyId, subjectUserId, agentId, issueId, insightId, projectId } =
       await seedSoleHumanDispatch({ withProject: true });
     const granteeCompanyId = randomUUID();
@@ -492,6 +496,107 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     expect(receipts[0]).toMatchObject({
       includedIds: [insightId],
       context: { dispatchAudience: "sole_human_subject" },
+    });
+  }, 30_000);
+
+  it("compiles nothing when the issue sits on another company's project, even after the grant is revoked", async () => {
+    // The fail-open that grant-row checking alone left open. services/issues.ts
+    // lets company A create issues on company B's project while A holds a
+    // grant, so issues.companyId = A with a B-owned projectId is a normal
+    // state. B then reads every issue on its own project through an ownership
+    // branch with NO grant predicate, and the lean revoke policy lets in-flight
+    // issues keep running, so revoking A's grant does not take B's read away.
+    // Checking only grant rows would see one "revoked" row, report no reach,
+    // and open the compile while B still reads everything the agent writes.
+    const { companyId, subjectUserId, agentId, issueId, insightId } = await seedSoleHumanDispatch();
+    const owningCompanyId = randomUUID();
+    const foreignProjectId = randomUUID();
+    await db.insert(companies).values({
+      id: owningCompanyId,
+      name: "Project Owner Co",
+      issuePrefix: `O${owningCompanyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+    });
+    await db.insert(projects).values({
+      id: foreignProjectId,
+      companyId: owningCompanyId,
+      name: "Owner's Project",
+      status: "active",
+    });
+    // The grant that once permitted this issue, now revoked. The subject's
+    // company keeps the in-flight issue; the owner keeps the read.
+    await db.insert(projectCompanyGrants).values({
+      projectId: foreignProjectId,
+      grantedToCompanyId: companyId,
+      userId: subjectUserId,
+      role: "collaborator",
+      status: "revoked",
+      revokedAt: new Date(),
+    });
+    // in_progress on purpose: the lean revoke policy blocks STARTING new work
+    // on a revoked project but explicitly lets an already in-flight issue
+    // finish, and heartbeat never consults grants on that continuation. That
+    // continuation is exactly the window where person context would leak.
+    await db
+      .update(issues)
+      .set({ projectId: foreignProjectId, status: "in_progress", updatedAt: new Date() })
+      .where(eq(issues.id, issueId));
+
+    const { run: completed, context: adapterContext } = await dispatchIssue(agentId, issueId);
+
+    const adapterTaskMarkdown = adapterContext.paperclipTaskMarkdown;
+    expect(typeof adapterTaskMarkdown).toBe("string");
+    expect(adapterTaskMarkdown as string).toContain("Ship the dispatch wiring");
+    expect(adapterTaskMarkdown as string).not.toContain(USER_MODEL_HEADING);
+    expect(adapterTaskMarkdown as string).not.toContain(STATEMENT);
+    expect((completed.contextSnapshot as Record<string, unknown>).paperclipTaskMarkdown as string)
+      .not.toContain(STATEMENT);
+
+    const receipts = await readDispatchReceipt(companyId, subjectUserId);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject({
+      surface: "dispatch",
+      includedIds: [],
+      omissions: [{ id: insightId, rule: "cross_company_project" }],
+      context: { dispatchAudience: "cross_company_project", taskHint: issueId },
+    });
+  }, 30_000);
+
+  it("names the company refusal, not the grant refusal, when both would refuse", async () => {
+    // Pins the precedence between the two reach checks. Inverting the order so
+    // project reach outranks the company audience passes every other case in
+    // the suite, because no other fixture combines a company-level refusal with
+    // a shared project.
+    const { companyId, subjectUserId, agentId, issueId, insightId, projectId } =
+      await seedSoleHumanDispatch({ withProject: true });
+    await db.insert(companyMemberships).values({
+      companyId,
+      principalType: "user",
+      principalId: `coworker-${randomUUID()}`,
+      membershipRole: "member",
+      status: "active",
+    });
+    const granteeCompanyId = randomUUID();
+    await db.insert(companies).values({
+      id: granteeCompanyId,
+      name: "Collaborator Co",
+      issuePrefix: `C${granteeCompanyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+    });
+    await db.insert(projectCompanyGrants).values({
+      projectId: projectId!,
+      grantedToCompanyId: granteeCompanyId,
+      userId: `outsider-${randomUUID()}`,
+      role: "collaborator",
+      status: "active",
+    });
+
+    const { context: adapterContext } = await dispatchIssue(agentId, issueId);
+
+    expect(adapterContext.paperclipTaskMarkdown as string).not.toContain(STATEMENT);
+    const receipts = await readDispatchReceipt(companyId, subjectUserId);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject({
+      omissions: [{ id: insightId, rule: "multi_human_company" }],
+      context: { dispatchAudience: "multi_human_company" },
     });
   }, 30_000);
 });

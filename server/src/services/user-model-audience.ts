@@ -34,7 +34,7 @@
  */
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { companyMemberships, projectCompanyGrants } from "@paperclipai/db";
+import { companyMemberships, projectCompanyGrants, projects } from "@paperclipai/db";
 import type { UserModelDispatchAudience } from "./user-model.js";
 import { logger } from "../middleware/logger.js";
 
@@ -101,56 +101,93 @@ export async function deriveCompanyHumanAudience(
 }
 
 /**
- * Can anyone OUTSIDE the project's owning company read this project?
+ * Can anyone outside `companyId` read what happens on this project?
+ *
+ * Note the subject of that question: it is the SUBJECT'S company, not the
+ * project's owner. Those differ, and the difference is the whole reason this
+ * function takes companyId at all. Two independent ways a project escapes a
+ * company's membership bound, and checking only the first is a fail-open:
+ *
+ * 1. The company owns the project and shared it out. An active
+ *    project_company_grants row lets a user in another company read the
+ *    project's issues (services/authorization.ts getActiveProjectGrant).
+ *
+ * 2. The project belongs to somebody else entirely. services/issues.ts lets a
+ *    company create issues on a FOREIGN project while it holds a grant, so
+ *    `issues.companyId = A` with a B-owned projectId is a normal persisted
+ *    state. Company B then reads every issue on the project it owns through
+ *    companySharedProjectVisibilityCondition's ownership branch, which carries
+ *    NO grant predicate at all. So B's read does not depend on A's grant, and
+ *    revoking that grant does not take it away: the lean revoke policy
+ *    explicitly lets in-flight issues finish, and heartbeat never consults
+ *    grants. Checking grant rows alone would report "none" for a revoked
+ *    grant on a foreign project and open the compile while B still reads
+ *    everything the dispatched agent writes.
  *
  * Dispatch-only today. The facilitator never needs it because it refuses every
  * project-bound room outright; dispatch cannot do the same, because the whole
  * point of a dispatched task is that it acts on a project's issue.
  *
- * Deliberately broader than the read gate it mirrors. authorization.ts
+ * The grant half is deliberately broader than the read gate it mirrors.
  * getActiveProjectGrant asks "may THIS user read this project" and is keyed by
- * (projectId, userId). Here the question is "could ANY user outside the
- * subject's company read what this task produces", and the readers are not
- * known at dispatch time, so the predicate drops the userId and keys on the
- * project alone. Same status vocabulary as the gate ("active"; revoke writes
- * "revoked", invitations sit at "pending"), so a revoked or never-accepted
- * grant does not narrow anything.
+ * (projectId, userId). Here the question is "could ANY user outside companyId
+ * read what this task produces", and the readers are not known at dispatch
+ * time, so the predicate drops the userId and keys on the project alone. Same
+ * status vocabulary as the gate ("active"; revoke writes "revoked",
+ * invitations sit at "pending"), so a revoked or never-accepted grant does not
+ * narrow anything on a project the company owns.
  *
  * Returns:
- * - "none": no active grant, so the project's readers are bounded by the
- *   owning company's membership and the caller's company audience stands.
- * - "granted": at least one active grant, so reach exceeds the company and no
- *   company-membership audience can bound it.
- * - "unresolved": the lookup failed. Underivable reach fails closed.
+ * - "none": companyId owns the project and no active grant shares it, so the
+ *   project's readers are bounded by that company's membership.
+ * - "granted": companyId owns the project but an active grant shares it out.
+ * - "foreign": the project belongs to a different company, whose members read
+ *   it by ownership regardless of any grant's status.
+ * - "unresolved": the lookup failed, or the project row is missing so
+ *   ownership cannot be proven. Underivable reach fails closed.
  */
-export type ProjectGrantReach = "none" | "granted" | "unresolved";
+export type ProjectReach = "none" | "granted" | "foreign" | "unresolved";
 
-export async function deriveProjectGrantReach(
+export async function deriveProjectReach(
   db: Db,
-  input: { projectId: string | null | undefined },
-): Promise<ProjectGrantReach> {
-  // No project means no project-scoped sharing surface to widen the audience.
+  input: { companyId: string; projectId: string | null },
+): Promise<ProjectReach> {
+  // No project means no project-scoped surface to widen the audience.
   if (!input.projectId) return "none";
 
   try {
-    const activeGrants = await db
-      .select({ id: projectCompanyGrants.id })
-      .from(projectCompanyGrants)
-      .where(
+    // One query answers both halves: who owns the project, and whether any
+    // active grant shares it. limit(1) is safe with the join because ownership
+    // is identical on every joined row and one active grant is enough.
+    const rows = await db
+      .select({
+        projectCompanyId: projects.companyId,
+        activeGrantId: projectCompanyGrants.id,
+      })
+      .from(projects)
+      .leftJoin(
+        projectCompanyGrants,
         and(
-          eq(projectCompanyGrants.projectId, input.projectId),
+          eq(projectCompanyGrants.projectId, projects.id),
           eq(projectCompanyGrants.status, "active"),
         ),
       )
+      .where(eq(projects.id, input.projectId))
       .limit(1);
-    return activeGrants.length > 0 ? "granted" : "none";
+
+    const row = rows[0];
+    // The issue names a project that does not exist: ownership is unprovable,
+    // so reach is unknown rather than empty.
+    if (!row) return "unresolved";
+    if (row.projectCompanyId !== input.companyId) return "foreign";
+    return row.activeGrantId ? "granted" : "none";
   } catch (error) {
     // Presence fails closed: unknown reach compiles to nothing. Logged here
     // because the seam's own log line reports the omission rule, not why the
     // reach was unknowable.
     logger.warn(
-      { projectId: input.projectId, err: error },
-      "user-model: project grant reach lookup failed",
+      { companyId: input.companyId, projectId: input.projectId, err: error },
+      "user-model: project reach lookup failed",
     );
     return "unresolved";
   }

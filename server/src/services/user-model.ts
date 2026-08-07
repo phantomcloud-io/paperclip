@@ -618,10 +618,12 @@ export type UserModelSurface = "facilitator" | "dispatch";
  * only audience bound dispatch can promise is the company's active human
  * membership. Anything unproven fails closed.
  *
- * Company membership is not the only reach: project_company_grants lets a user
- * in a different company read a shared project's issues without any membership
- * in the subject's company, so the grant states below exist alongside the
- * membership ones (services/user-model-audience.ts).
+ * Company membership is not the only reach. A project can be shared out of the
+ * company by an active grant ("cross_company_grant"), or belong to a different
+ * company outright ("cross_company_project"), whose members read every issue on
+ * it by ownership with no grant predicate at all. Both put readers outside the
+ * membership audience, so both states exist alongside the membership ones
+ * (services/user-model-audience.ts).
  *
  * Every member here is producible by a real dispatch. A previous
  * "identity_missing" member was not, and was removed: the loader returns before
@@ -635,6 +637,7 @@ export type UserModelDispatchAudience =
   | "subject_mismatch"
   | "membership_unresolved"
   | "cross_company_grant"
+  | "cross_company_project"
   | "grant_reach_unresolved";
 
 export type UserModelSelectionContext = {
@@ -695,9 +698,11 @@ function categoryPriority(category: string): number {
  * ONLY when the derived audience proves the company's one active human member
  * is the subject ("sole_human_subject"). Every other state is a named refusal:
  * a second active human ("multi_human_company"), a lone active human who is
- * not the subject ("subject_mismatch"), an active cross-company project grant
- * that puts readers outside the company entirely ("cross_company_grant"), or a
- * grant lookup that failed ("grant_reach_unresolved"); everything else,
+ * not the subject ("subject_mismatch"), an active grant sharing the issue's
+ * project out of the company ("cross_company_grant"), an issue sitting on a
+ * project another company owns and therefore reads by ownership
+ * ("cross_company_project"), or a reach lookup that failed
+ * ("grant_reach_unresolved"); everything else,
  * including a missing or failed membership derivation, defaults down to
  * "membership_unresolved". No roomKind ever opens dispatch, and the selection
  * receipt records every refusal that REACHES this seam, like every other
@@ -753,6 +758,7 @@ function boundaryOmissionRule(
       audience === "multi_human_company"
       || audience === "subject_mismatch"
       || audience === "cross_company_grant"
+      || audience === "cross_company_project"
       || audience === "grant_reach_unresolved"
     ) {
       return audience;
@@ -859,8 +865,15 @@ export async function selectRelevantInsights(
   // active rows and withheld nothing. That is tracked write amplification on
   // the hottest path, not doctrine: the doctrine is that every REFUSAL that
   // reaches this seam is receipted, and a no-op selection has no refusal to be
-  // honest about. Gating on "no active rows and no omissions" is therefore a
-  // safe optimization, deliberately deferred, not a correctness question.
+  // honest about.
+  //
+  // If that optimization is ever shipped, the ONLY safe condition is
+  // `boundaryRule === null && activeRows.length === 0`. Do not gate on the
+  // selection's own emptiness: omissions are only ever emitted for rows that
+  // exist, so a subject with zero approved insights whose dispatch was refused
+  // (say cross_company_project) produces empty `included` AND empty
+  // `omissions` while still being a refusal that reached this seam. Gating on
+  // those would delete exactly the receipts the doctrine above promises.
   await db
     .insert(userModelItems)
     .values({
