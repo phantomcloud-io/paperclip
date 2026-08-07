@@ -85,6 +85,20 @@ describe("working-understanding structural guards", () => {
     expect(receiptBody).not.toMatch(/markdown/);
   });
 
+  it("stays a platform capability — no project- or company-specific tokens in implementation logic", () => {
+    // Working Understanding must work unchanged for any project or domain.
+    // The dogfood project may appear in test fixtures and hosted-proof
+    // scenarios, never in service logic; project knowledge belongs in the
+    // state and knowledge sources the bundle consumes.
+    for (const file of listWorkingUnderstandingServiceFiles()) {
+      const source = readService(file);
+      expect(source, `${file} must not name a specific project or company`).not.toMatch(/phantom/i);
+      expect(source, `${file} must not carry issue identifiers`).not.toMatch(/\bPHA-\d/i);
+      expect(source, `${file} must not pin a project id`).not.toMatch(/projectId\s*===?\s*"/);
+      expect(source, `${file} must not pin a company id`).not.toMatch(/companyId\s*===?\s*"/);
+    }
+  });
+
   it("sufficiency consumes the existing investigation-intent heuristic instead of forking one", () => {
     const source = readService("understanding-sufficiency.ts");
     expect(source).toMatch(/from "\.\/conference-room-investigation-gate\.js"/);

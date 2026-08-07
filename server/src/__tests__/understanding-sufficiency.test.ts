@@ -83,6 +83,7 @@ function makeBundle(
     companyStatus?: WorkingUnderstandingBundle["company"]["status"];
     adequate?: boolean;
     projectFocus?: "working_context" | "room_project" | "personal_default" | "none";
+    projectName?: string;
     person?: WorkingUnderstandingBundle["person"];
   } = {},
 ): WorkingUnderstandingBundle {
@@ -114,7 +115,7 @@ function makeBundle(
           ? null
           : {
               projectId: "project-1",
-              projectName: "Phantom Agent",
+              projectName: overrides.projectName ?? "Phantom Agent",
               source: focus,
               memory: {},
             },
@@ -356,6 +357,85 @@ describe("assessUnderstandingSufficiency — rule boundaries (mutation kills)", 
     expect(result.verdict).toBe("proceed");
     expect(result.askBudget).toBe(1);
     expect(result.reasons).toEqual(["brainstorm_mode"]);
+  });
+});
+
+describe("assessUnderstandingSufficiency — platform capability, blind to project and domain", () => {
+  // Working Understanding is a platform capability. The dogfood project is
+  // one fixture among any; the same rules must produce the same verdicts for
+  // a domain the codebase has never heard of.
+  const DOMAINS = [
+    {
+      name: "dogfood fixture (software)",
+      projectName: "Phantom Agent",
+      produceUtterance: DOGFOOD_PRODUCE_UTTERANCE,
+      statusUtterance: "Where are we with Phantom Agent?",
+    },
+    {
+      name: "synthetic non-software domain (bakery)",
+      projectName: "Larkspur Bakery",
+      produceUtterance:
+        "I need help launching online ordering for the bakery. I think I need a small team, but I'm not sure what roles.",
+      statusUtterance: "Where are we with the bakery site?",
+    },
+  ] as const;
+
+  it.each(DOMAINS)(
+    "$name: rich state proceeds, unplaced produce asks once, cold company scopes, status turn proceeds",
+    ({ projectName, produceUtterance, statusUtterance }) => {
+      const grounded = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: true, projectFocus: "room_project", projectName }),
+        { utterance: produceUtterance },
+      );
+      const unplaced = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none", projectName }),
+        { utterance: produceUtterance },
+      );
+      const cold = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: COLD_SNAPSHOT, adequate: false, projectFocus: "none", projectName }),
+        { utterance: produceUtterance },
+      );
+      const status = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none", projectName }),
+        { utterance: statusUtterance },
+      );
+      expect(grounded.verdict).toBe("proceed");
+      expect(unplaced.verdict).toBe("ask_targeted");
+      expect(cold.verdict).toBe("scoping_conversation");
+      expect(status.verdict).toBe("proceed");
+    },
+  );
+
+  it("produces identical verdicts and reason codes across domains — no hidden project coupling", () => {
+    const [dogfood, synthetic] = DOMAINS;
+    for (const scenario of [
+      { adequate: true, projectFocus: "room_project" as const },
+      { adequate: false, projectFocus: "none" as const },
+    ]) {
+      const a = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: RICH_SNAPSHOT, ...scenario, projectName: dogfood.projectName }),
+        { utterance: dogfood.produceUtterance },
+      );
+      const b = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: RICH_SNAPSHOT, ...scenario, projectName: synthetic.projectName }),
+        { utterance: synthetic.produceUtterance },
+      );
+      expect(b.verdict).toBe(a.verdict);
+      expect(b.askBudget).toBe(a.askBudget);
+      expect(b.reasons).toEqual(a.reasons);
+    }
+  });
+
+  it("handles a turn where no project has yet been established", () => {
+    // Brand-new relationship shape: no working context, no room project —
+    // the turn home resolves to nothing and the verdict must not invent one.
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: true, projectFocus: "none" }),
+      { utterance: "Good morning — what's on deck today?" },
+    );
+    expect(result.signals.projectFocus).toBe("none");
+    expect(result.verdict).toBe("proceed");
+    expect(result.askBudget).toBe(1);
   });
 });
 
