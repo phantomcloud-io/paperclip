@@ -191,6 +191,12 @@ export type FacilitatorPromptOptions = {
   actOnBehalfEnabled?: boolean;
   /** Compact room catalog injected when actOnBehalfEnabled. */
   accessibleRooms?: ReadonlyArray<FacilitatorAccessibleRoom>;
+  /**
+   * Working Understanding posture for this turn (rendered from the computed
+   * sufficiency verdict). Absent on surfaces that did not compute a verdict —
+   * absence leaves the prompt bytes exactly as before the verdict existed.
+   */
+  understandingPostureMarkdown?: string;
 };
 
 function buildModePolicyLines(opts: FacilitatorPromptOptions): string[] {
@@ -419,6 +425,10 @@ export function buildFacilitatorSystemPrompt(
     if (opts.accessibleRooms) {
       parts.push("", formatAccessibleRoomsForPrompt(opts.accessibleRooms));
     }
+  }
+
+  if (opts.understandingPostureMarkdown?.trim()) {
+    parts.push("", opts.understandingPostureMarkdown.trim());
   }
 
   parts.push(
