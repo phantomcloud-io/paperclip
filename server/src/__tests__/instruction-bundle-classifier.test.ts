@@ -4,10 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   classifyInstructionFile,
+  findSupersedingVersion,
   isReconcilable,
   resolveSupersedingVersion,
 } from "../services/instruction-bundle-classifier.js";
 import {
+  canonicalAssetPaths,
   canonicalVersionsFor,
   currentCanonicalVersion,
   lookupCanonicalVersion,
@@ -134,6 +136,54 @@ describe("instruction bundle classifier", () => {
         `${entry.version} (${entry.ref}, index ${index}) reconcilable`,
       ).toBe(expectedReconcilable);
       if (superseding) expect(superseding.bytes).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("never upgrades from an entry that sorts after current, even on the lineage", () => {
+    // The manifest ships no shipped-lineage entry after `current` today, so
+    // this rule is exercised with a version list in that state instead. The
+    // rule itself is the real one the classifier runs; only the input differs.
+    const versions = canonicalVersionsFor(SOUL);
+    const current = currentCanonicalVersion(SOUL)!;
+    const appendedButNotFlagged = {
+      ...current,
+      version: "proxy-soul@v99",
+      sha256: "9".repeat(64),
+      bytes: current.bytes + 500,
+      shipped: "2026-09-01",
+      ref: "origin/main",
+      current: undefined,
+    };
+    const drifted = [...versions, appendedButNotFlagged];
+
+    // The new version must not be "upgraded" back to the stale current flag.
+    expect(findSupersedingVersion(drifted, appendedButNotFlagged)).toBeNull();
+    // And a genuinely older lineage entry still upgrades, so the rule is not
+    // just refusing everything.
+    const v13 = versions.find((entry) => entry.version === "proxy-soul@v13")!;
+    expect(findSupersedingVersion(drifted, v13)?.version).toBe(current.version);
+  });
+
+  it("keeps the manifest in the shape the ordering guard assumes", () => {
+    // resolveSupersedingVersion refuses to upgrade from an entry that sorts
+    // AFTER current, which protects against a manifest where a new shipped
+    // version was appended but the `current` flag was never moved: without it,
+    // agents already on the new version would be pulled back to the old one.
+    // No entry exercises that state today, so the invariant is pinned here,
+    // where it fails at build time rather than at fleet-wide write time.
+    for (const assetPath of canonicalAssetPaths()) {
+      const versions = canonicalVersionsFor(assetPath);
+      const current = currentCanonicalVersion(assetPath);
+      expect(current, assetPath).not.toBeNull();
+      const lastLineageIndex = versions.reduce(
+        (last, entry, index) => (entry.ref === "origin/main" ? index : last),
+        -1,
+      );
+      const currentIndex = versions.findIndex((entry) => entry.version === current!.version);
+      if (lastLineageIndex >= 0) {
+        expect(lastLineageIndex, `${assetPath}: a shipped-lineage entry sorts after current`)
+          .toBeLessThanOrEqual(currentIndex);
+      }
     }
   });
 

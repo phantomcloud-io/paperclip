@@ -109,23 +109,40 @@ export type ClassifyInstructionFileInput = {
  *
  * Superseding requires BOTH conditions, and dropping either one is the
  * downgrade defect: the entry must sit on the shipped lineage, and it must
- * precede the current entry in the manifest (which is kept in `shipped` order).
- * A branch-only entry is a sibling of the lineage rather than an ancestor, no
- * matter how old it is, and an entry after the current one is newer.
+ * precede the current entry in the version list (which is kept in `shipped`
+ * order). A branch-only entry is a sibling of the lineage rather than an
+ * ancestor, no matter how old it is, and an entry after the current one is
+ * newer.
+ *
+ * Takes the version list rather than reading the manifest so the ordering half
+ * of the rule is testable. The shipped manifest happens to contain no
+ * shipped-lineage entry that sorts after `current`, so against real data today
+ * the ordering check never fires and a test using only the real manifest cannot
+ * tell whether it is there. The state it defends against is a manifest where a
+ * new shipped version was appended but the `current` flag was never moved, at
+ * which point every agent already on the new version would be pulled back to
+ * the old one.
  */
-export function resolveSupersedingVersion(
-  assetPath: string,
+export function findSupersedingVersion(
+  versions: readonly CanonicalVersionEntry[],
   entry: CanonicalVersionEntry,
 ): CanonicalVersionEntry | null {
-  const current = currentCanonicalVersion(assetPath);
+  const current = versions.find((candidate) => candidate.current === true) ?? null;
   if (!current || current.version === entry.version) return null;
   if (!SHIPPED_LINEAGE_REFS.has(entry.ref)) return null;
 
-  const versions = canonicalVersionsFor(assetPath);
   const entryIndex = versions.findIndex((candidate) => candidate.version === entry.version);
   const currentIndex = versions.findIndex((candidate) => candidate.version === current.version);
   if (entryIndex < 0 || currentIndex < 0 || entryIndex >= currentIndex) return null;
   return current;
+}
+
+/** `findSupersedingVersion` against the shipped manifest for `assetPath`. */
+export function resolveSupersedingVersion(
+  assetPath: string,
+  entry: CanonicalVersionEntry,
+): CanonicalVersionEntry | null {
+  return findSupersedingVersion(canonicalVersionsFor(assetPath), entry);
 }
 
 export function classifyInstructionFile(
