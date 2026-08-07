@@ -20,6 +20,7 @@ import {
   type IssueExecutionMonitorPolicy,
   type IssueExecutionMonitorRecoveryPolicy,
   type ModelProfileKey,
+  type RepositoryDeliverySpec,
   type RoutineRevisionSnapshotV1,
   type RunLivenessState,
   type SourceTrustMetadata,
@@ -146,7 +147,19 @@ import {
   isPhantomAgentAdapter,
   resolveAndAttachHydrationGrantRunMetadata,
   recordHydrationGrantSpendFromAdapterResult,
+  resolveAndAttachRepositoryDeliveryRunMetadata,
+  readAttachedRepositoryDeliverySpec,
 } from "./phantom-run-metadata.js";
+import {
+  REPOSITORY_MATERIALIZATION_FAILED_CODE,
+  buildRepositoryDeliverySpec,
+  evaluateRepositoryMaterializationReceipt,
+  evaluateRepositoryScopeForRun,
+  pickGitCredentialRef,
+  readExplicitRepoScopeWorkspaceIds,
+  type ScopedRepoForDelivery,
+} from "./repository-delivery.js";
+import { companyIntegrationService } from "./company-integrations.js";
 import { issueService } from "./issues.js";
 import {
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
@@ -334,6 +347,11 @@ const WORKSPACE_VALIDATION_FAILURE_CODE = "workspace_validation_failed";
 const WORKSPACE_VALIDATION_RECOVERY_CAUSE = "workspace_validation_failed";
 const CONFIGURATION_INCOMPLETE_FAILURE_CODE = "configuration_incomplete";
 const CONFIGURATION_INCOMPLETE_RECOVERY_CAUSE = "configuration_incomplete";
+// Post-run honest-status gate: the worker receipt did not prove the scoped
+// repositories were delivered at the pinned commit. Reuses the workspace-
+// validation recovery cause so the issue is promoted to blocked via the existing
+// stranded-issue recovery path (no new run status, no new recovery cause).
+const REPOSITORY_DELIVERY_RECOVERY_CAUSE = WORKSPACE_VALIDATION_RECOVERY_CAUSE;
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON = "execution_review_participant_recovery";
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_WAKE_REASON = "execution_review_participant_recovery";
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_CAUSE = "execution_review_participant_recovery";
@@ -378,6 +396,23 @@ export class WorkspaceValidationFailure extends Error {
   constructor(message: string, resultJson: Record<string, unknown>) {
     super(message);
     this.name = "WorkspaceValidationFailure";
+    this.resultJson = resultJson;
+  }
+}
+
+// Post-run honest-status failure: a RepositoryDeliverySpec was sent to a Phantom
+// worker but its materialization receipt did not prove the scoped repositories
+// were delivered at the pinned commit (receipt absent / repo failed / missing /
+// commit mismatch). The run is forced FAILED with this code so the issue is
+// promoted to BLOCKED instead of dishonestly reporting SUCCEEDED. Gates on the
+// worker receipt, never on "a credential was requested".
+export class RepositoryDeliveryFailure extends Error {
+  code = REPOSITORY_MATERIALIZATION_FAILED_CODE;
+  resultJson: Record<string, unknown>;
+
+  constructor(message: string, resultJson: Record<string, unknown>) {
+    super(message);
+    this.name = "RepositoryDeliveryFailure";
     this.resultJson = resultJson;
   }
 }
@@ -1467,6 +1502,35 @@ function isConfigurationIncompleteFailedRun(
   return run?.errorCode === CONFIGURATION_INCOMPLETE_FAILURE_CODE;
 }
 
+function isRepositoryDeliveryFailedRun(
+  run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode"> | null | undefined,
+) {
+  return run?.errorCode === REPOSITORY_MATERIALIZATION_FAILED_CODE;
+}
+
+/** Human-readable summary of why the worker repository-materialization receipt failed. */
+function describeRepositoryDeliveryReceiptFailure(
+  evaluation: Extract<
+    ReturnType<typeof evaluateRepositoryMaterializationReceipt>,
+    { status: "failed" }
+  >,
+): string {
+  const affected = evaluation.repos
+    .map((repo) => repo.name)
+    .filter((name, index, all) => all.indexOf(name) === index);
+  const reasonText =
+    evaluation.reason === "receipt_missing"
+      ? "the worker returned no repository-materialization receipt, so repo delivery cannot be confirmed"
+      : evaluation.reason === "not_all_materialized"
+        ? "the worker reported that not all scoped repositories materialized"
+        : evaluation.reason === "repo_missing"
+          ? `a scoped repository was absent from the worker receipt (${affected.join(", ")})`
+          : evaluation.reason === "repo_failed"
+            ? `a scoped repository failed to materialize on the worker (${affected.join(", ")})`
+            : `a scoped repository was checked out at the wrong commit (${affected.join(", ")})`;
+  return `Repository delivery failed: ${reasonText}.`;
+}
+
 async function hasGitMetadata(cwd: string | null | undefined) {
   const normalized = readNonEmptyString(cwd);
   if (!normalized) return false;
@@ -2123,6 +2187,13 @@ export type ResolvedWorkspaceForRun = {
     repoRef: string | null;
   }>;
   warnings: string[];
+  /**
+   * Host-pinned repository-delivery descriptor for a Phantom dispatched run whose
+   * task scoped ≥1 connected repo. Present only when the adapter is a Phantom
+   * facade and the repoScope resolved; attached to run-task metadata after this
+   * returns so the worker materializes exactly these repos at the pinned commit.
+   */
+  repositoryDeliverySpec?: RepositoryDeliverySpec | null;
 };
 
 type ProjectWorkspaceCandidate = {
@@ -6459,6 +6530,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           .select({
             projectId: issues.projectId,
             projectWorkspaceId: issues.projectWorkspaceId,
+            repoScope: issues.repoScope,
           })
           .from(issues)
           .where(and(eq(issues.id, issueId), eq(issues.companyId, agent.companyId)))
@@ -6483,10 +6555,117 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           )
           .orderBy(asc(projectWorkspaces.createdAt), asc(projectWorkspaces.id))
       : [];
-    const projectWorkspaceRows = prioritizeProjectWorkspaceCandidatesForRun(
+    let projectWorkspaceRows = prioritizeProjectWorkspaceCandidatesForRun(
       unorderedProjectWorkspaceRows,
       preferredProjectWorkspaceId,
     );
+
+    // --- Fail-closed repoScope gate + host-side descriptor (Parts 2 & 3) ---
+    // Applied only to Phantom dispatched runs (the remote-worker delivery path
+    // this contract targets). Local adapters run against on-disk checkouts and
+    // keep their exact prior behavior. When the task's project has ≥1 connected
+    // repo OR an explicit scope is set, resolve the scope fail-closed: a blocked
+    // resolution throws a pre-dispatch WorkspaceValidationFailure (routed to a
+    // human), and a resolved scope restricts materialization to exactly those
+    // repos, pins each canonical commit, and builds the RepositoryDeliverySpec.
+    let repositoryDeliverySpec: RepositoryDeliverySpec | null = null;
+    if (useProjectWorkspace && isPhantomAgentAdapter(agent.adapterType) && resolvedProjectId && issueId) {
+      const scopeDecision = evaluateRepositoryScopeForRun({
+        workspaces: projectWorkspaceRows.map((workspace) => ({
+          id: workspace.id,
+          name: workspace.name,
+          repoUrl: workspace.repoUrl,
+          repoRef: workspace.repoRef,
+          isPrimary: workspace.isPrimary,
+        })),
+        explicitWorkspaceIds: readExplicitRepoScopeWorkspaceIds(issueProjectRef?.repoScope),
+      });
+      if (scopeDecision.kind === "blocked") {
+        // Pre-dispatch BLOCK: reuse WorkspaceValidationFailure so the existing
+        // recovery path promotes the issue to blocked (never a dishonest run).
+        throw new WorkspaceValidationFailure(scopeDecision.message, scopeDecision.resultJson);
+      }
+      if (scopeDecision.kind === "resolved") {
+        // Restrict candidates to exactly the scoped repos, in scope order.
+        const scopedRowById = new Map(projectWorkspaceRows.map((row) => [row.id, row]));
+        const scopedRows = scopeDecision.repos
+          .map((repo) => scopedRowById.get(repo.id))
+          .filter((row): row is (typeof projectWorkspaceRows)[number] => Boolean(row));
+
+        const gitCredentialRef = pickGitCredentialRef(
+          await companyIntegrationService(db)
+            .listCredentialRefsForAgent(agent.companyId, agent.id)
+            .catch(() => []),
+        );
+        if (!gitCredentialRef) {
+          // No git credentialRef means the worker cannot authorize a clone. Fail
+          // closed as a configuration blocker rather than emit an unusable spec.
+          throw new ConfigurationIncompleteFailure(
+            "Cannot deliver the scoped repository: no connected GitHub git credential is available for this agent.",
+            {
+              repositoryDelivery: {
+                reason: "credentials_required",
+                companyId: agent.companyId,
+                projectId: resolvedProjectId,
+                repos: scopedRows.map((row) => row.name),
+              },
+            },
+          );
+        }
+
+        const scopedDeliveryRepos: ScopedRepoForDelivery[] = [];
+        for (const row of scopedRows) {
+          const repoUrl = readNonEmptyString(row.repoUrl);
+          if (!repoUrl) continue;
+          const managed = await ensureManagedProjectWorkspace({
+            companyId: agent.companyId,
+            projectId: resolvedProjectId,
+            repoUrl,
+            repoRef: readNonEmptyString(row.repoRef),
+            resolveToken: (companyId) => resolveGitHubTokenForCompany(db, companyId),
+          });
+          // Pin the canonical commit host-side. A materialized path that is not a
+          // git checkout cannot be pinned → fail closed (never ship an unpinned repo).
+          const commit = await execFile("git", ["rev-parse", "HEAD"], { cwd: managed.cwd })
+            .then((result) => result.stdout.trim())
+            .catch(() => "");
+          if (!/^[0-9a-f]{7,64}$/i.test(commit)) {
+            throw new WorkspaceValidationFailure(
+              `Failed to pin a canonical commit for scoped repository "${row.name}": checkout is not a valid git repository.`,
+              {
+                repositoryDelivery: {
+                  reason: "commit_unresolved",
+                  companyId: agent.companyId,
+                  projectId: resolvedProjectId,
+                  workspaceId: row.id,
+                  repo: row.name,
+                },
+              },
+            );
+          }
+          scopedDeliveryRepos.push({
+            name: readNonEmptyString(row.name) ?? deriveRepoNameFromRepoUrl(repoUrl) ?? row.id,
+            repoUrl,
+            repoRef: readNonEmptyString(row.repoRef),
+            defaultRef: readNonEmptyString(row.defaultRef),
+            commit,
+          });
+        }
+
+        if (scopedDeliveryRepos.length > 0) {
+          repositoryDeliverySpec = buildRepositoryDeliverySpec({
+            companyId: agent.companyId,
+            projectId: resolvedProjectId,
+            issueId,
+            credentialRef: gitCredentialRef,
+            repos: scopedDeliveryRepos,
+          });
+          if (scopedRows.length > 0) {
+            projectWorkspaceRows = scopedRows;
+          }
+        }
+      }
+    }
 
     const workspaceHints = projectWorkspaceRows.map((workspace) => ({
       workspaceId: workspace.id,
@@ -6572,6 +6751,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             warnings: [preferredWorkspaceWarning, managedWorkspaceWarning].filter(
               (value): value is string => Boolean(value),
             ),
+            repositoryDeliverySpec,
           };
         }
         if (preferredWorkspace?.id === workspace.id) {
@@ -6616,6 +6796,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         repoRef: projectWorkspaceRows[0]?.repoRef ?? null,
         workspaceHints,
         warnings,
+        repositoryDeliverySpec,
       };
     }
 
@@ -11031,6 +11212,24 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           { useProjectWorkspace: requestedExecutionWorkspaceMode !== "agent_default" },
         ),
     });
+    // Descriptor emission (Part 3): the canonical commit is only known after the
+    // scoped repos materialize host-side, so the RepositoryDeliverySpec is attached
+    // HERE (later than observe-mode/hydration metadata at the top of dispatch),
+    // threaded off the resolved workspace. Only for Phantom facade adapters; the
+    // attach asserts no secret material before writing run-task metadata.
+    if (isPhantomAgentAdapter(agent.adapterType)) {
+      try {
+        resolveAndAttachRepositoryDeliveryRunMetadata(
+          context,
+          resolvedWorkspace.repositoryDeliverySpec ?? null,
+        );
+      } catch (err) {
+        logger.warn(
+          { runId: run.id, agentId: agent.id, adapterType: agent.adapterType, err },
+          "failed to attach repository-delivery run metadata",
+        );
+      }
+    }
     const hostExecutionWorkspaceConfig = stripHostWorkspaceProvisionForLowTrustSandbox({
       config: mergedConfig,
       trustPreset,
@@ -12214,6 +12413,31 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         outcome = "failed";
       }
 
+      // Honest-status gate (Part 4): when a RepositoryDeliverySpec was delivered to
+      // the worker, the run may only report a non-failed outcome if the worker's
+      // materialization receipt proves every scoped repo was checked out at the
+      // pinned commit. A worker that exits 0 without delivering the repo (absent /
+      // failed / missing / commit-mismatched receipt) is forced FAILED with
+      // `repository_materialization_failed`. Gates on the RECEIPT — a token request
+      // is not proof of delivery. Cancellation is never overridden.
+      const repositoryDeliverySpecSent = readAttachedRepositoryDeliverySpec(context);
+      let repositoryDeliveryGateFailure:
+        | ReturnType<typeof evaluateRepositoryMaterializationReceipt>
+        | null = null;
+      if (repositoryDeliverySpecSent && outcome !== "cancelled") {
+        const evaluation = evaluateRepositoryMaterializationReceipt({
+          spec: repositoryDeliverySpecSent,
+          resultJson: parseObject(adapterResult.resultJson),
+        });
+        if (evaluation.status === "failed") {
+          repositoryDeliveryGateFailure = evaluation;
+          outcome = "failed";
+        }
+      }
+      const repositoryDeliveryFailureMessage = repositoryDeliveryGateFailure
+        ? describeRepositoryDeliveryReceiptFailure(repositoryDeliveryGateFailure)
+        : null;
+
       const nextSessionState = resolveNextSessionState({
         adapterType: agent.adapterType,
         codec: sessionCodec,
@@ -12236,20 +12460,24 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           ? (latestRun?.error ?? adapterResult.errorMessage ?? "Cancelled")
           : outcome === "succeeded"
             ? null
-            : redactCurrentUserText(
-                adapterResult.errorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
-                currentUserRedactionOptions,
-              );
+            : repositoryDeliveryFailureMessage
+              ? redactCurrentUserText(repositoryDeliveryFailureMessage, currentUserRedactionOptions)
+              : redactCurrentUserText(
+                  adapterResult.errorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
+                  currentUserRedactionOptions,
+                );
       const recordedResponsibleUserDenialCode =
         normalizeResponsibleUserDenialCode(latestRun?.errorCode);
       const runErrorCode =
-        outcome === "timed_out"
-          ? "timeout"
-          : outcome === "cancelled"
-            ? (latestRun?.errorCode ?? "cancelled")
-            : outcome === "failed"
-              ? (adapterResult.errorCode ?? recordedResponsibleUserDenialCode ?? "adapter_failed")
-              : null;
+        repositoryDeliveryGateFailure
+          ? REPOSITORY_MATERIALIZATION_FAILED_CODE
+          : outcome === "timed_out"
+            ? "timeout"
+            : outcome === "cancelled"
+              ? (latestRun?.errorCode ?? "cancelled")
+              : outcome === "failed"
+                ? (adapterResult.errorCode ?? recordedResponsibleUserDenialCode ?? "adapter_failed")
+                : null;
 
       let logSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
       if (handle) {
@@ -12304,6 +12532,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               resultJson: {
                 ...parseObject(adapterResult.resultJson),
                 configFreshness: configFreshnessResultMetadata,
+                // Honest-status evidence: carry the gate decision + the (possibly
+                // absent) worker receipt so the blocked-recovery surface and audits
+                // show exactly why the repo delivery was judged incomplete.
+                ...(repositoryDeliveryGateFailure
+                  ? {
+                      repositoryDeliveryFailure: {
+                        reason: repositoryDeliveryGateFailure.reason,
+                        repos: repositoryDeliveryGateFailure.repos,
+                      },
+                      ...(repositoryDeliveryGateFailure.receipt
+                        ? { repositoryMaterialization: repositoryDeliveryGateFailure.receipt }
+                        : {}),
+                    }
+                  : {}),
               },
               errorFamily: adapterResult.errorFamily ?? null,
               retryNotBefore: adapterResult.retryNotBefore ?? null,
@@ -12812,6 +13054,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     );
   }
 
+  function buildRepositoryDeliveryRecoveryComment(input: {
+    latestRun: Pick<typeof heartbeatRuns.$inferSelect, "error" | "errorCode"> | null | undefined;
+  }) {
+    const failureSummary = summarizeRunFailureForIssueComment(input.latestRun);
+    return (
+      "Paperclip marked this run failed because the dispatched worker did not deliver the scoped repository at the " +
+      `pinned commit — the materialization receipt was absent, failed, or mismatched.${failureSummary ?? ""} ` +
+      "A completed run is not proof the repo was checked out, so the issue moves to `blocked` with a source-scoped " +
+      "recovery action to repair repository access or scope before resuming."
+    );
+  }
+
   function buildExecutionReviewParticipantRecoveryComment(input: {
     latestRun: Pick<typeof heartbeatRuns.$inferSelect, "error" | "errorCode"> | null | undefined;
   }) {
@@ -12946,23 +13200,33 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // validation, surface the primary issue for the blocked-recovery comment path.
       // Sibling lock cleanup is already done above; only the primary issue carries
       // the recovery surface because the comment is attached to a single issue.
+      // Repository-delivery failures (honest-status gate) join the same path so a
+      // worker that never materialized the scoped repo blocks the issue instead of
+      // reporting a dishonest success.
       if (
-        (isWorkspaceValidationFailedRun(run) || isConfigurationIncompleteFailedRun(run)) &&
+        (isWorkspaceValidationFailedRun(run) ||
+          isConfigurationIncompleteFailedRun(run) ||
+          isRepositoryDeliveryFailedRun(run)) &&
         (issue.status === "todo" || issue.status === "in_progress") &&
         !issue.assigneeUserId &&
         issue.assigneeAgentId === run.agentId
       ) {
         const configurationIncomplete = isConfigurationIncompleteFailedRun(run);
+        const repositoryDeliveryFailed = isRepositoryDeliveryFailedRun(run);
         return {
           kind: "blocked" as const,
           issue,
           previousStatus: issue.status,
           comment: configurationIncomplete
             ? buildConfigurationIncompleteRecoveryComment({ latestRun: run })
-            : buildWorkspaceValidationRecoveryComment({ latestRun: run }),
+            : repositoryDeliveryFailed
+              ? buildRepositoryDeliveryRecoveryComment({ latestRun: run })
+              : buildWorkspaceValidationRecoveryComment({ latestRun: run }),
           recoveryCause: configurationIncomplete
             ? CONFIGURATION_INCOMPLETE_RECOVERY_CAUSE
-            : WORKSPACE_VALIDATION_RECOVERY_CAUSE,
+            : repositoryDeliveryFailed
+              ? REPOSITORY_DELIVERY_RECOVERY_CAUSE
+              : WORKSPACE_VALIDATION_RECOVERY_CAUSE,
         };
       }
 
@@ -13405,18 +13669,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         !recoveryAgent ||
         isWorkspaceValidationFailedRun(run) ||
         isConfigurationIncompleteFailedRun(run) ||
+        isRepositoryDeliveryFailedRun(run) ||
         didAutomaticRecoveryFail(run, issue.status === "todo" ? "assignment_recovery" : "issue_continuation_needed");
       if (shouldBlockImmediately) {
         const workspaceValidationFailure = isWorkspaceValidationFailedRun(run);
         const configurationIncompleteFailure = isConfigurationIncompleteFailedRun(run);
+        const repositoryDeliveryFailure = isRepositoryDeliveryFailedRun(run);
         const comment = workspaceValidationFailure
           ? buildWorkspaceValidationRecoveryComment({ latestRun: run })
           : configurationIncompleteFailure
             ? buildConfigurationIncompleteRecoveryComment({ latestRun: run })
-            : buildImmediateExecutionPathRecoveryComment({
-                status: issue.status as "todo" | "in_progress",
-                latestRun: run,
-              });
+            : repositoryDeliveryFailure
+              ? buildRepositoryDeliveryRecoveryComment({ latestRun: run })
+              : buildImmediateExecutionPathRecoveryComment({
+                  status: issue.status as "todo" | "in_progress",
+                  latestRun: run,
+                });
         return {
           kind: "blocked" as const,
           issue,
@@ -13426,7 +13694,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             ? WORKSPACE_VALIDATION_RECOVERY_CAUSE
             : configurationIncompleteFailure
               ? CONFIGURATION_INCOMPLETE_RECOVERY_CAUSE
-              : undefined,
+              : repositoryDeliveryFailure
+                ? REPOSITORY_DELIVERY_RECOVERY_CAUSE
+                : undefined,
         };
       }
 

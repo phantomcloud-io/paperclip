@@ -79,3 +79,18 @@ export interface RepositoryMaterializationReceipt {
   allMaterialized: boolean;
   repos: RepositoryMaterializationResult[];
 }
+
+/**
+ * Deliberate, multi-repo task repository scope persisted on `issues.repo_scope`.
+ *
+ * `issues.projectWorkspaceId` is auto-filled from the project default/primary and
+ * therefore cannot prove intent (the "webapp task silently gets api" bug). This
+ * structure carries provenance: `source: "explicit"` means an author (human or
+ * agent) deliberately scoped the task to `workspaceIds`, so a repoScope resolver
+ * can deliver exactly those repos instead of falling back to the primary.
+ */
+export interface IssueRepoScope {
+  source: "explicit";
+  /** Project-workspace ids the task is deliberately scoped to (order preserved). */
+  workspaceIds: string[];
+}

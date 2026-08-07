@@ -66,3 +66,22 @@ export function parseRepositoryMaterializationReceipt(
   const parsed = repositoryMaterializationReceiptSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
+
+/**
+ * Explicit, provenance-bearing task repository scope persisted on
+ * `issues.repo_scope`. Accepted on issue create/update; back-filled
+ * `projectWorkspaceId` must NOT be routed here (it carries no intent).
+ */
+export const issueRepoScopeSchema = z
+  .object({
+    source: z.literal("explicit"),
+    workspaceIds: z.array(z.string().uuid()).min(1),
+  })
+  .strict();
+
+export function parseIssueRepoScope(
+  value: unknown,
+): z.infer<typeof issueRepoScopeSchema> | null {
+  const parsed = issueRepoScopeSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
