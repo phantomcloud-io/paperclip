@@ -22,14 +22,15 @@
  * (services/authorization.ts getActiveProjectGrant, the entire cross-company
  * surface). deriveCompanyHumanAudience cannot see that, by construction: it
  * only counts company_memberships rows. Consumers whose artifact lands on a
- * project-scoped surface must ALSO consult deriveProjectGrantReach below. The
+ * project-scoped surface must ALSO consult deriveProjectReach below. The
  * facilitator does the equivalent without this helper by classifying every
  * project-bound room multi_human outright.
  *
  * Fail direction: this module only ever narrows. A failed lookup or
  * contradictory data (zero active humans while a human subject exists) returns
  * "membership_unresolved"; a failed grant lookup returns
- * "grant_reach_unresolved". Every consumer treats both as compile-nothing
+ * "project_reach_unresolved"; a project whose row cannot be found returns
+ * "unknown_project". Every consumer treats all of them as compile-nothing
  * (presence fails closed). Logs carry opaque ids only, never statements.
  */
 import { and, eq } from "drizzle-orm";
@@ -41,12 +42,12 @@ import { logger } from "../middleware/logger.js";
 /**
  * What company_memberships alone can prove. The cross-company grant states are
  * excluded because this derivation cannot see project_company_grants at all:
- * they come from deriveProjectGrantReach, and a consumer that needs them must
+ * they come from deriveProjectReach, and a consumer that needs them must
  * ask for them.
  */
 export type CompanyHumanAudience = Exclude<
   UserModelDispatchAudience,
-  "cross_company_grant" | "grant_reach_unresolved"
+  "cross_company_grant" | "cross_company_project" | "unknown_project" | "project_reach_unresolved"
 >;
 
 /**
@@ -143,10 +144,17 @@ export async function deriveCompanyHumanAudience(
  * - "granted": companyId owns the project but an active grant shares it out.
  * - "foreign": the project belongs to a different company, whose members read
  *   it by ownership regardless of any grant's status.
- * - "unresolved": the lookup failed, or the project row is missing so
- *   ownership cannot be proven. Underivable reach fails closed.
+ * - "unknown_project": the issue names a project with no row. Ownership cannot
+ *   be established, so reach is unknown.
+ * - "unresolved": the lookup itself failed.
+ *
+ * The last two are kept apart deliberately, for the same reason "granted" and
+ * "foreign" are: they are different facts to whoever reads the receipts. A
+ * failed lookup says the query broke; a missing project row says the issue
+ * points at something that no longer exists. Collapsing them would send an
+ * operator to inspect a healthy database while orphaned issue rows go unfound.
  */
-export type ProjectReach = "none" | "granted" | "foreign" | "unresolved";
+export type ProjectReach = "none" | "granted" | "foreign" | "unknown_project" | "unresolved";
 
 export async function deriveProjectReach(
   db: Db,
@@ -177,8 +185,9 @@ export async function deriveProjectReach(
 
     const row = rows[0];
     // The issue names a project that does not exist: ownership is unprovable,
-    // so reach is unknown rather than empty.
-    if (!row) return "unresolved";
+    // so reach is unknown rather than empty. Distinct from a failed lookup:
+    // this query succeeded and told us the project is gone.
+    if (!row) return "unknown_project";
     if (row.projectCompanyId !== input.companyId) return "foreign";
     return row.activeGrantId ? "granted" : "none";
   } catch (error) {

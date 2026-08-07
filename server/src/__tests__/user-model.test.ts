@@ -611,7 +611,9 @@ const DISPATCH_REFUSAL_AUDIENCES: Array<Exclude<UserModelDispatchAudience, "sole
   "multi_human_company",
   "subject_mismatch",
   "cross_company_grant",
-  "grant_reach_unresolved",
+  "cross_company_project",
+  "unknown_project",
+  "project_reach_unresolved",
   "membership_unresolved",
 ];
 

@@ -251,12 +251,16 @@ describeEmbeddedPostgres("deriveCompanyHumanAudience (real database)", () => {
       ).resolves.toBe("foreign");
     }, 20_000);
 
-    it("fails closed when the project row does not exist", async () => {
+    it("reports unknown_project, not a lookup failure, when the project row does not exist", async () => {
+      // Both fail closed, but they are different facts: this query SUCCEEDED
+      // and reported the project is gone. An operator who sees the lookup
+      // failure rule goes and inspects a healthy database instead of finding
+      // the orphaned issue.
       const companyId = await seedCompany();
 
       await expect(
         deriveProjectReach(db, { companyId, projectId: randomUUID() }),
-      ).resolves.toBe("unresolved");
+      ).resolves.toBe("unknown_project");
     }, 20_000);
 
     it("scopes to the project: a grant on a sibling project does not narrow this one", async () => {

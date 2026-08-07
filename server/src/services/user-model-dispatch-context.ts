@@ -99,15 +99,18 @@ export function resolveDispatchSubjectUserId(issue: {
  * readers exist outside the company the membership audience describes, so no
  * company-level proof can bound the reach. The two ways that happens keep
  * separate rule names because they are separate facts to an auditor: the
- * company shared its own project out, versus the issue lives on someone
- * else's project.
+ * company shared its own project out, versus the issue lives on someone else's
+ * project, versus the project row is gone, versus the lookup broke. Same
+ * reasoning throughout: a rule name that merges two causes sends whoever reads
+ * the receipts to the wrong place.
  */
 function projectReachAudience(
   reach: Awaited<ReturnType<typeof deriveProjectReach>>,
 ): UserModelDispatchAudience {
   if (reach === "granted") return "cross_company_grant";
   if (reach === "foreign") return "cross_company_project";
-  if (reach === "unresolved") return "grant_reach_unresolved";
+  if (reach === "unknown_project") return "unknown_project";
+  if (reach === "unresolved") return "project_reach_unresolved";
   return "sole_human_subject";
 }
 
@@ -124,10 +127,23 @@ export async function loadUserModelMarkdownForDispatch(
     /** Dispatched issue id; recorded as the receipt's task linkage (taskHint). */
     issueId: string | null;
     /**
-     * The issue's project, if any: consulted for cross-company reach. Required
-     * and non-optional on purpose. An optional `?:` (or a `| undefined`) is
-     * exactly the shape that lets a caller or a fixture omit the key and skip
-     * this check in silence.
+     * The issue's project, if any: consulted for cross-company reach.
+     *
+     * `string | null` rather than `string | null | undefined` on purpose, and
+     * the reason is narrower than it first looks. Omitting the key was already
+     * a type error under the wider shape, since the property is required either
+     * way; what the wider shape additionally allowed was passing an EXPLICIT
+     * `undefined`, which reads as "no project" and short-circuits the reach
+     * check to "none". That is the failure worth forbidding at the type level,
+     * because it is indistinguishable at the call site from a genuine
+     * projectless issue.
+     *
+     * (What actually let a fixture omit this key during development was
+     * server/tsconfig.json excluding src/__tests__ from typechecking, not the
+     * type. Note also that createdByUserId and responsibleUserId below are
+     * still `| undefined`: they feed subject resolution, where an explicit
+     * undefined and a null mean the same thing and both fail closed, so the
+     * asymmetry is deliberate rather than an oversight to copy.)
      */
     projectId: string | null;
     /** Heartbeat run id, for log correlation only. */

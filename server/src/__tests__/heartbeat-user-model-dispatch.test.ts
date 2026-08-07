@@ -277,6 +277,37 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     return rows.map((row) => row.payload as Record<string, unknown>);
   }
 
+  /**
+   * Assert the dispatch receipts for a subject, without racing the follow-up
+   * wake.
+   *
+   * A finished dispatch leaves a follow-up wake behind (see afterEach's drain
+   * loop), and that wake compiles a selection of its own and writes a SECOND
+   * receipt for the same subject. Receipt payloads carry taskHint but no runId,
+   * so the read cannot be scoped to one run: asserting `toHaveLength(1)` is a
+   * race that goes red whenever the follow-up lands before the read, which is a
+   * matter of machine speed and DB contention, not of correctness. These are
+   * the assertions guarding the privacy boundary this whole slice exists to
+   * enforce, so they must not be the kind of test someone later relaxes or
+   * mutes to get CI green.
+   *
+   * Asserting the shape of EVERY receipt is both race-proof and strictly
+   * stronger than pinning the first one: every dispatch for this subject and
+   * issue must reach the same audience verdict, so a follow-up or retry run
+   * that compiled something different (a leak on a path the test never
+   * explicitly drove) fails here too.
+   */
+  async function expectEveryDispatchReceipt(
+    companyId: string,
+    userId: string,
+    shape: Record<string, unknown>,
+  ) {
+    const receipts = await readDispatchReceipt(companyId, userId);
+    expect(receipts.length).toBeGreaterThanOrEqual(1);
+    for (const receipt of receipts) expect(receipt).toMatchObject(shape);
+    return receipts;
+  }
+
   it("delivers the compiled user model to the dispatched adapter and the persisted run snapshot", async () => {
     const { companyId, subjectUserId, agentId, issueId, insightId } = await seedSoleHumanDispatch();
 
@@ -297,9 +328,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     expect(persistedContext.paperclipTaskMarkdown).toBe(adapterTaskMarkdown);
 
     // 3. The receipt the real call site produced (subject, audience, taskHint).
-    const receipts = await readDispatchReceipt(companyId, subjectUserId);
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       surface: "dispatch",
       includedIds: [insightId],
       omissions: [],
@@ -353,18 +382,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     expect(adapterTaskMarkdown as string).toContain(`- ${STATEMENT} How to act: ${IMPLICATION}`);
 
     // The receipt names the person the backfill supplied, not a guess.
-    const receipts = await db
-      .select()
-      .from(userModelItems)
-      .where(
-        and(
-          eq(userModelItems.companyId, companyId),
-          eq(userModelItems.userId, subjectUserId),
-          eq(userModelItems.kind, "receipt"),
-        ),
-      );
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]?.payload).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       surface: "dispatch",
       includedIds: [insightId],
       context: { dispatchAudience: "sole_human_subject", taskHint: issueId },
@@ -393,9 +411,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     const persistedContext = completed.contextSnapshot as Record<string, unknown>;
     expect(persistedContext.paperclipTaskMarkdown as string).not.toContain(STATEMENT);
 
-    const receipts = await readDispatchReceipt(companyId, subjectUserId);
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       surface: "dispatch",
       includedIds: [],
       omissions: [{ id: insightId, rule: "multi_human_company" }],
@@ -435,9 +451,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     expect((completed.contextSnapshot as Record<string, unknown>).paperclipTaskMarkdown as string)
       .not.toContain(STATEMENT);
 
-    const receipts = await readDispatchReceipt(companyId, subjectUserId);
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       surface: "dispatch",
       includedIds: [],
       omissions: [{ id: insightId, rule: "cross_company_grant" }],
@@ -457,9 +471,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     expect(adapterContext.paperclipTaskMarkdown as string).toContain(USER_MODEL_HEADING);
     expect(adapterContext.paperclipTaskMarkdown as string).toContain(STATEMENT);
 
-    const receipts = await readDispatchReceipt(companyId, subjectUserId);
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       includedIds: [insightId],
       context: { dispatchAudience: "sole_human_subject", taskHint: issueId },
     });
@@ -492,8 +504,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     expect(adapterContext.paperclipTaskMarkdown as string).toContain(USER_MODEL_HEADING);
     expect(adapterContext.paperclipTaskMarkdown as string).toContain(STATEMENT);
 
-    const receipts = await readDispatchReceipt(companyId, subjectUserId);
-    expect(receipts[0]).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       includedIds: [insightId],
       context: { dispatchAudience: "sole_human_subject" },
     });
@@ -532,10 +543,19 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
       status: "revoked",
       revokedAt: new Date(),
     });
-    // in_progress on purpose: the lean revoke policy blocks STARTING new work
-    // on a revoked project but explicitly lets an already in-flight issue
-    // finish, and heartbeat never consults grants on that continuation. That
-    // continuation is exactly the window where person context would leak.
+    // in_progress on purpose, and the reason is not the one it first looks
+    // like. Seeding this as `todo` does NOT quietly pass: the lean revoke
+    // policy blocks STARTING work on a revoked project, so the first run fails
+    // and the fixture goes red at the status assertion, under both pre-fix and
+    // post-fix code. It is a false RED, useless either way.
+    //
+    // The leak window is also wider than "the continuation the lean policy
+    // permits". A blocked `todo` wake still gets a retry run, and that retry
+    // DOES reach the selection seam; against pre-fix code it compiles
+    // sole_human_subject on the foreign project. So the seam is reachable from
+    // both paths, and the fix refuses on both. This fixture drives the
+    // in-flight continuation because it is the one that reaches dispatch
+    // deterministically, on a run whose success the test can assert.
     await db
       .update(issues)
       .set({ projectId: foreignProjectId, status: "in_progress", updatedAt: new Date() })
@@ -551,9 +571,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     expect((completed.contextSnapshot as Record<string, unknown>).paperclipTaskMarkdown as string)
       .not.toContain(STATEMENT);
 
-    const receipts = await readDispatchReceipt(companyId, subjectUserId);
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       surface: "dispatch",
       includedIds: [],
       omissions: [{ id: insightId, rule: "cross_company_project" }],
@@ -592,9 +610,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
     const { context: adapterContext } = await dispatchIssue(agentId, issueId);
 
     expect(adapterContext.paperclipTaskMarkdown as string).not.toContain(STATEMENT);
-    const receipts = await readDispatchReceipt(companyId, subjectUserId);
-    expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatchObject({
+    await expectEveryDispatchReceipt(companyId, subjectUserId, {
       omissions: [{ id: insightId, rule: "multi_human_company" }],
       context: { dispatchAudience: "multi_human_company" },
     });

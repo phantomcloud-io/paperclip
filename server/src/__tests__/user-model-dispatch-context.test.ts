@@ -130,7 +130,7 @@ function dispatchInput(
     companyId: COMPANY_ID,
     issueId: ISSUE_ID,
     // Explicit: with no project there is no cross-company grant surface, so
-    // deriveProjectGrantReach short-circuits and queues no select. Cases that
+    // deriveProjectReach short-circuits and queues no select. Cases that
     // exercise grant reach pass PROJECT_ID and queue a grant result.
     projectId: null,
     runId: RUN_ID,
@@ -330,7 +330,7 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
     });
   });
 
-  it("fails closed when the project row is missing (ownership unprovable)", async () => {
+  it("refuses under unknown_project when the project row is missing (ownership unprovable)", async () => {
     const state: FakeDbState = {
       selectResults: [
         [{ principalId: SUBJECT }],
@@ -348,7 +348,7 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
 
     expect(markdown).toBeUndefined();
     expect(state.inserted[0]).toMatchObject({
-      payload: { context: { dispatchAudience: "grant_reach_unresolved" } },
+      payload: { context: { dispatchAudience: "unknown_project" } },
     });
   });
 
@@ -373,8 +373,8 @@ describe("loadUserModelMarkdownForDispatch (real selection seam, fake rows)", ()
     expect(state.inserted[0]).toMatchObject({
       payload: {
         includedIds: [],
-        omissions: [{ id: "insight-1", rule: "grant_reach_unresolved" }],
-        context: { dispatchAudience: "grant_reach_unresolved" },
+        omissions: [{ id: "insight-1", rule: "project_reach_unresolved" }],
+        context: { dispatchAudience: "project_reach_unresolved" },
       },
     });
   });

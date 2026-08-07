@@ -638,7 +638,8 @@ export type UserModelDispatchAudience =
   | "membership_unresolved"
   | "cross_company_grant"
   | "cross_company_project"
-  | "grant_reach_unresolved";
+  | "unknown_project"
+  | "project_reach_unresolved";
 
 export type UserModelSelectionContext = {
   roomKind?: "private" | "multi_human";
@@ -701,8 +702,9 @@ function categoryPriority(category: string): number {
  * not the subject ("subject_mismatch"), an active grant sharing the issue's
  * project out of the company ("cross_company_grant"), an issue sitting on a
  * project another company owns and therefore reads by ownership
- * ("cross_company_project"), or a reach lookup that failed
- * ("grant_reach_unresolved"); everything else,
+ * ("cross_company_project"), an issue pointing at a project row that does not
+ * exist so ownership cannot be established ("unknown_project"), or a reach
+ * lookup that failed ("project_reach_unresolved"); everything else,
  * including a missing or failed membership derivation, defaults down to
  * "membership_unresolved". No roomKind ever opens dispatch, and the selection
  * receipt records every refusal that REACHES this seam, like every other
@@ -759,7 +761,8 @@ function boundaryOmissionRule(
       || audience === "subject_mismatch"
       || audience === "cross_company_grant"
       || audience === "cross_company_project"
-      || audience === "grant_reach_unresolved"
+      || audience === "unknown_project"
+      || audience === "project_reach_unresolved"
     ) {
       return audience;
     }
