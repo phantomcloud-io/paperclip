@@ -188,6 +188,14 @@ export {
   type ParaMemorySkillContainmentSummary,
 } from "./para-memory-skill-containment.js";
 export {
+  INSTRUCTION_RECONCILE_MODE_ENV,
+  reconcileAgentInstructionBundle,
+  reconcileInstructionBundlesOnStartup,
+  resolveInstructionReconcileMode,
+  type InstructionBundleReconcileSummary,
+  type InstructionReconcileMode,
+} from "./instruction-bundle-reconcile.js";
+export {
   USER_MODEL_REJECTION_SUPPRESSION_DAYS,
   USER_MODEL_SELECTION_BUDGET,
   UserModelAuthorizationError,

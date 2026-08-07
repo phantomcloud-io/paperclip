@@ -64,6 +64,10 @@ import {
   applyInstructionProvenanceStamps,
   buildCanonicalMaterializeStamps,
 } from "./instruction-provenance.js";
+import {
+  reconcileAgentInstructionBundle,
+  resolveInstructionReconcileMode,
+} from "./instruction-bundle-reconcile.js";
 import { issueService } from "./issues.js";
 import {
   readRoomRecommendation,
@@ -724,11 +728,35 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
    */
   async function ensureFacilitatorInstructionBundle(agent: typeof agents.$inferSelect) {
     const instructions = agentInstructionsService();
+    let soulPresent = false;
     try {
       await instructions.readFile(agent, "SOUL.md");
-      return agent;
+      soulPresent = true;
     } catch {
-      // Missing or unreadable — seed day-0 proxy persona.
+      // Missing or unreadable — seed day-0 proxy persona below.
+    }
+
+    if (soulPresent) {
+      // A readable SOUL.md used to end this check outright, which is exactly
+      // why a persona froze at creation: presence was treated as currency. Ask
+      // the reconcile whether the file is actually the version this build
+      // ships. Off by default, in which case this is a no-op and the historical
+      // early return is unchanged. Never allowed to fail a room touch, and
+      // never allowed to fall through to the seed path below, which would
+      // re-materialize a bundle that already exists.
+      const mode = resolveInstructionReconcileMode();
+      if (mode !== "off") {
+        try {
+          await reconcileAgentInstructionBundle(db, agent, mode);
+        } catch (error) {
+          console.warn(
+            "[conference-rooms] instruction bundle reconcile failed for facilitator",
+            agent.id,
+            error,
+          );
+        }
+      }
+      return agent;
     }
 
     try {

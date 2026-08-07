@@ -6,7 +6,7 @@ const DEFAULT_AGENT_BUNDLE_FILES = {
   proxy: ["AGENTS.md", "HEARTBEAT.md", "SOUL.md", "TOOLS.md"],
 } as const;
 
-type DefaultAgentBundleRole = keyof typeof DEFAULT_AGENT_BUNDLE_FILES;
+export type DefaultAgentBundleRole = keyof typeof DEFAULT_AGENT_BUNDLE_FILES;
 
 function resolveDefaultAgentBundleUrl(role: DefaultAgentBundleRole, fileName: string) {
   return new URL(`../onboarding-assets/${role}/${fileName}`, import.meta.url);
@@ -25,4 +25,9 @@ export async function loadDefaultAgentInstructionsBundle(role: DefaultAgentBundl
 
 export function resolveDefaultAgentInstructionsBundleRole(role: string): DefaultAgentBundleRole {
   return role === "ceo" ? "proxy" : "default";
+}
+
+/** File names the canonical bundle for `role` ships. */
+export function defaultAgentBundleFileNames(role: DefaultAgentBundleRole): readonly string[] {
+  return DEFAULT_AGENT_BUNDLE_FILES[role];
 }
