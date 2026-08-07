@@ -23,6 +23,12 @@ import type { SQL } from "drizzle-orm";
  */
 const FIXTURES = fileURLToPath(new URL("./fixtures/instruction-canonical/", import.meta.url));
 
+// These cases boot express, load the whole agents route graph and touch a real
+// filesystem, which lands around 2.4s against the 5,000ms default and has gone
+// spuriously red under parallel load. The headroom is about scheduling noise,
+// not about anything here being slow enough to be interesting.
+vi.setConfig({ testTimeout: 30_000 });
+
 const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
   update: vi.fn(),
@@ -242,6 +248,32 @@ describe("agent instructions adopt route", () => {
     }
   }
 
+  /** Drive the ordinary instructions-bundle file routes, not the adopt route. */
+  async function requestFileRoute(
+    app: express.Express,
+    build: (agent: request.SuperTest<request.Test>, url: string) => request.Test,
+  ) {
+    const { createServer } = await vi.importActual<typeof import("node:http")>("node:http");
+    const server = createServer(app);
+    try {
+      await new Promise<void>((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP port");
+      return await build(
+        request(`http://127.0.0.1:${address.port}`),
+        `/api/agents/${AGENT_ID}/instructions-bundle/file?companyId=${COMPANY_ID}`,
+      );
+    } finally {
+      if (server.listening) {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
+    }
+  }
+
   it("adopts for a board actor, records the activity and stamps provenance", async () => {
     const hosted = await fs.readFile(path.join(FIXTURES, "hosted-proxy-soul-488dc2e5.md"), "utf8");
     const seeded = await seedHostedProxy(hosted);
@@ -317,6 +349,41 @@ describe("agent instructions adopt route", () => {
     expect(await fs.readFile(seeded.soulPath, "utf8")).toBe(canonical);
     expect(updates).toHaveLength(0);
     expect(mockLogActivity).not.toHaveBeenCalled();
+  });
+
+  it("refuses to overwrite or delete a backup through the file routes", async () => {
+    const hosted = await fs.readFile(path.join(FIXTURES, "hosted-proxy-soul-488dc2e5.md"), "utf8");
+    const seeded = await seedHostedProxy(hosted);
+    const adopted = await post(await createApp("board"), { path: "SOUL.md" });
+    expect(adopted.status, JSON.stringify(adopted.body)).toBe(200);
+    const backupPath: string = adopted.body.backupPath;
+
+    // The file routes go through the instructions service, which this file
+    // stubs for every other case. Point those two methods at the real
+    // implementation: the guard under test lives inside them, so stubbing them
+    // here would prove only that the route calls something.
+    const { agentInstructionsService } = await vi.importActual<
+      typeof import("../services/agent-instructions.js")
+    >("../services/agent-instructions.js");
+    mockAgentInstructionsService.writeFile.mockImplementation(
+      async (agent: never, filePath: never, content: never, options: never) =>
+        agentInstructionsService().writeFile(agent, filePath, content, options),
+    );
+    mockAgentInstructionsService.deleteFile.mockImplementation(
+      async (agent: never, filePath: never) => agentInstructionsService().deleteFile(agent, filePath),
+    );
+
+    // Same board gate as adopt, so being an authorized operator is exactly the
+    // position from which the only copy of the pre-adopt bytes was reachable.
+    const put = await requestFileRoute(await createApp("board"), (agent, url) => agent
+      .put(url)
+      .send({ path: backupPath, content: "clobbered" }));
+    const del = await requestFileRoute(await createApp("board"), (agent, url) => agent
+      .delete(`${url}&path=${encodeURIComponent(backupPath)}`));
+
+    expect(put.status).toBe(422);
+    expect(del.status).toBe(422);
+    expect(await fs.readFile(path.join(seeded.root, backupPath), "utf8")).toBe(hosted);
   });
 
   it("answers an unknown bundle file with 422", async () => {

@@ -583,11 +583,109 @@ describe("operator instruction adopt", () => {
     const bundle = await agentInstructionsService().getBundle(seeded.agent);
     const exported = await agentInstructionsService().exportFiles(seeded.agent);
 
-    // Not editable or deletable through the file surface, and not carried into
-    // a company export, but a restore can still read the exact bytes back.
+    // Absent from the file tree and from a company export, and still readable
+    // by explicit path, which is what a restore needs. Enumeration is all this
+    // asserts: that it cannot be WRITTEN or DELETED is a separate rule with its
+    // own test below, because hiding a file is not protecting it.
     expect(bundle.files.map((file) => file.path)).not.toContain(adopted.backupPath);
     expect(Object.keys(exported.files)).not.toContain(adopted.backupPath);
     expect((await agentInstructionsService().readFile(seeded.agent, adopted.backupPath!)).content)
       .toBe(hosted);
+  });
+
+  // ── the backup is read-only, not merely unlisted ──────────────────────────
+  it("refuses to overwrite or delete a backup through the ordinary file surface", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+    const adopted = await adoptInstructionFile(makeDb([], []), seeded.agent, { filePath: "SOUL.md" });
+    const backupPath = adopted.backupPath!;
+    const instructions = agentInstructionsService();
+
+    // Both of these reach a file by explicit path, so excluding the directory
+    // from the listing does not stop them. Left reachable, a cleanup script or
+    // an operator tidying the bundle destroys the only copy of the pre-adopt
+    // bytes and gets a 200 for it, on a file the UI never showed exists.
+    await expect(instructions.writeFile(seeded.agent, backupPath, "clobbered"))
+      .rejects.toThrow(/cannot be written/);
+    await expect(instructions.deleteFile(seeded.agent, backupPath))
+      .rejects.toThrow(/cannot be deleted/);
+
+    expect(await fs.readFile(path.join(seeded.root, backupPath), "utf8")).toBe(hosted);
+  });
+
+  it("still refuses when the backup path is dressed up to look like another path", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+    const adopted = await adoptInstructionFile(makeDb([], []), seeded.agent, { filePath: "SOUL.md" });
+    const instructions = agentInstructionsService();
+
+    for (const variant of [
+      `./${adopted.backupPath}`,
+      `overlay/../${adopted.backupPath}`,
+      `${INSTRUCTION_BACKUP_DIRECTORY}//${adopted.backupPath!.split("/")[1]}`,
+    ]) {
+      await expect(instructions.deleteFile(seeded.agent, variant)).rejects.toThrow(/cannot be deleted/);
+    }
+
+    expect(await fs.readFile(path.join(seeded.root, adopted.backupPath!), "utf8")).toBe(hosted);
+  });
+
+  // ── negative: the backup read-back is what makes "fail closed" true ───────
+  it("aborts and leaves no artifact when the backup lands with different bytes", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+    const updates: CapturedUpdate[] = [];
+
+    // A short write is the failure the read-back exists for: the file appears,
+    // the write call succeeds, and only comparing the bytes back tells us the
+    // preserved copy is truncated. Driven through the filesystem, which is a
+    // dependency; the comparison being proven stays real.
+    const nodeFs = await import("node:fs");
+    const realWriteFile = nodeFs.promises.writeFile;
+    vi.spyOn(nodeFs.promises, "writeFile").mockImplementation(async (...args: unknown[]) => {
+      const write = realWriteFile as (...inner: unknown[]) => Promise<unknown>;
+      if (String(args[0]).includes(INSTRUCTION_BACKUP_DIRECTORY)) {
+        return (await write(args[0], String(args[1]).slice(0, 100), args[2])) as void;
+      }
+      return (await write(...args)) as void;
+    });
+
+    await expect(adoptInstructionFile(makeDb([], updates), seeded.agent, {
+      filePath: "SOUL.md",
+      overlayContent: TENANT_OVERLAY,
+    })).rejects.toThrow(/does not match the bytes/);
+
+    // Nothing replaced, nothing recorded, and no truncated backup left behind
+    // to be mistaken for a good one at restore time.
+    expect(await fs.readFile(seeded.soulPath, "utf8")).toBe(hosted);
+    expect(await fs.readFile(seeded.overlayPath, "utf8").catch(() => null)).toBeNull();
+    expect(await listBackups(seeded.backupDir)).toEqual([]);
+    expect(updates).toHaveLength(0);
+  });
+
+  // ── the previewed backup path is the path the run writes ─────────────────
+  it("writes the backup the preview named when the plan instant is threaded back", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+
+    const preview = await adoptInstructionFile(makeDb([], []), seeded.agent, {
+      filePath: "SOUL.md",
+      dryRun: true,
+    });
+    // The founder authorizes an irreversible write from the preview document,
+    // and the backup path is the one field they would need afterwards to find
+    // the preserved bytes. Re-deriving it from a second `new Date()` would
+    // print a filename that never exists.
+    const real = await adoptInstructionFile(makeDb([], []), seeded.agent, {
+      filePath: "SOUL.md",
+      now: new Date(preview.plan.at),
+    });
+
+    expect(real.backupPath).toBe(preview.plan.backup!.path);
+    expect(await fs.readFile(path.join(seeded.root, preview.plan.backup!.path), "utf8")).toBe(hosted);
   });
 });

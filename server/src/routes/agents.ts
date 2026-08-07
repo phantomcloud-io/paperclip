@@ -2859,6 +2859,12 @@ export function agentRoutes(
         filePath: req.body.path,
         overlayContent: req.body.overlayContent ?? null,
         dryRun: req.body.dryRun === true,
+        // Echoing `plan.at` from a preview back into the real run is what makes
+        // the previewed backup path the path actually written. Without it both
+        // calls pick their own instant and the two disagree, which would send
+        // an operator looking for the preserved bytes at a filename that never
+        // existed.
+        ...(req.body.at ? { now: new Date(req.body.at) } : {}),
       });
 
       // A preview never fails: reporting "this file cannot be adopted, here is

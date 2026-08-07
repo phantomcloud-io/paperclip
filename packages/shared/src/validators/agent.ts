@@ -53,6 +53,14 @@ export const adoptAgentInstructionsFileSchema = z.object({
   overlayContent: z.string().max(8_000).nullable().optional(),
   /** Report the plan without writing anything. */
   dryRun: z.boolean().optional().default(false),
+  /**
+   * The instant to derive the backup filename from, normally the `plan.at` a
+   * dry run just returned. Threading it back is what makes the previewed backup
+   * path literally the path the real run writes, which matters because that
+   * path is where the only copy of the replaced bytes will live. Omitted, the
+   * run picks its own instant and the preview's path was illustrative.
+   */
+  at: z.string().datetime().optional(),
 });
 
 export type AdoptAgentInstructionsFile = z.infer<typeof adoptAgentInstructionsFileSchema>;

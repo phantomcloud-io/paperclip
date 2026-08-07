@@ -15,6 +15,7 @@ import {
   type InstructionFileClassificationResult,
   classifyInstructionFile,
 } from "./instruction-bundle-classifier.js";
+import { INSTRUCTION_BACKUP_DIRECTORY } from "./agent-instructions.js";
 import { type ReconcilableAgent, resolveWritableManagedRoot } from "./instruction-bundle-reconcile.js";
 import { type CanonicalVersionEntry, sha256OfContent } from "./instruction-canonical-versions.js";
 import { instructionOverlayPathFor, isInstructionOverlayPath } from "./instruction-overlay.js";
@@ -86,8 +87,13 @@ import {
  * (in the old file and in the overlay) rather than zero times.
  */
 
-/** Directory inside the managed bundle root holding pre-adopt backups. */
-export const INSTRUCTION_BACKUP_DIRECTORY = ".backup";
+/**
+ * Directory inside the managed bundle root holding pre-adopt backups. Declared
+ * in `agent-instructions.ts` because that module is the file surface that has
+ * to enforce read-only on it, and re-exported here because this is the module
+ * that writes them.
+ */
+export { INSTRUCTION_BACKUP_DIRECTORY };
 
 /** Activity-log action recorded for a real adopt. */
 export const INSTRUCTION_ADOPT_ACTIVITY_ACTION = "agent.instructions_file_adopted";
@@ -129,6 +135,13 @@ export type InstructionAdoptVersionSummary = {
 export type InstructionAdoptPlan = {
   agentId: string;
   companyId: string;
+  /**
+   * The instant this plan was computed, and the instant the backup path is
+   * derived from. Echo it back as `at` on the real run to make the previewed
+   * backup path literally the path the run writes; omit it and the run picks
+   * its own instant, so the previewed path is only illustrative.
+   */
+  at: string;
   /** Bundle-relative path of the product-owned file, for example `SOUL.md`. */
   filePath: string;
   /** Canonical lineage, for example `proxy/SOUL.md`. Null when it tracks none. */
@@ -270,6 +283,7 @@ export async function planInstructionFileAdoption(input: {
   const base: Omit<InstructionAdoptPlan, "adoptable" | "refusal"> = {
     agentId: input.agent.id,
     companyId: input.agent.companyId,
+    at: now.toISOString(),
     filePath,
     assetPath: null,
     classification: null,
@@ -406,9 +420,19 @@ async function writeInstructionBackup(input: {
 }): Promise<void> {
   const absolutePath = path.join(input.managedRoot, input.backupPath);
   await createFileExclusively(absolutePath, input.content);
-  const readBack = await fs.readFile(absolutePath, "utf8");
-  if (sha256OfContent(readBack) !== sha256OfContent(input.content)) {
-    throw new Error(`backup at ${input.backupPath} does not match the bytes it was meant to preserve`);
+  try {
+    const readBack = await fs.readFile(absolutePath, "utf8");
+    if (sha256OfContent(readBack) !== sha256OfContent(input.content)) {
+      throw new Error(`backup at ${input.backupPath} does not match the bytes it was meant to preserve`);
+    }
+  } catch (error) {
+    // Remove what we just created. A half-written backup is indistinguishable
+    // by filename from a good one, so leaving it behind would hand a later
+    // restore a truncated persona while looking like preservation worked. Safe
+    // to delete unconditionally here: the exclusive create above proves this
+    // file did not exist a moment ago, so it is ours and nobody else's.
+    await fs.rm(absolutePath, { force: true }).catch(() => {});
+    throw error;
   }
 }
 
@@ -435,14 +459,16 @@ async function stillMatches(absolutePath: string, expectedSha256: string): Promi
  * Adopt one file for one agent. Explicit, operator-authorized, never automatic.
  *
  * A second adopt of the same file is REFUSED (`already_current`) rather than
- * being idempotent, which is a deliberate choice: adopt is the only write that
- * backs up non-reproducible bytes, so a repeat would silently deposit another
- * backup holding nothing but canonical content, and would restamp the record
- * with a fresh timestamp for a write that changed nothing. An operator clicking
+ * being idempotent, and that refusal is load bearing rather than tidiness.
+ * Adopt always supplies `previous` from the LIVE bytes, so a second run would
+ * retain the bytes it finds, which by then are the canonical ones: the entry
+ * holding the pre-adoption sha would be overwritten and the only durable record
+ * of what the agent ran before adoption would be gone. It would also deposit a
+ * second backup containing nothing but canonical content. An operator clicking
  * twice should be told the agent is already adopted, not handed a second
- * successful-looking write. Nothing is lost by refusing: once the file is
- * current the reconcile keeps it current, and overlay edits go through the
- * ordinary board-actor file PUT.
+ * successful-looking write that quietly erases the audit trail the first one
+ * created. Nothing is lost by refusing: once the file is current the reconcile
+ * keeps it current, and overlay edits go through the ordinary board-actor PUT.
  */
 export async function adoptInstructionFile(
   db: Db,
