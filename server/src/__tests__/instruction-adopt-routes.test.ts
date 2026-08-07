@@ -352,6 +352,26 @@ describe("agent instructions adopt route", () => {
     expect(await fs.readFile(path.join(seeded.root, real.body.backupPath), "utf8")).toBe(hosted);
   });
 
+  it("answers a repeated request with 409 and a message, not a crash-shaped 500", async () => {
+    const hosted = await fs.readFile(path.join(FIXTURES, "hosted-proxy-soul-488dc2e5.md"), "utf8");
+    const seeded = await seedHostedProxy(hosted);
+
+    const preview = await post(await createApp("board"), { path: "SOUL.md", dryRun: true });
+    const first = await post(await createApp("board"), { path: "SOUL.md", at: preview.body.plan.at });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    // The state a `raced` abort leaves behind: backup written, file not
+    // replaced. The supervised runbook's obvious next move is to re-run the
+    // identical curl.
+    await fs.writeFile(seeded.soulPath, hosted, "utf8");
+
+    const repeat = await post(await createApp("board"), { path: "SOUL.md", at: preview.body.plan.at });
+
+    expect(repeat.status, JSON.stringify(repeat.body)).toBe(409);
+    expect(repeat.body.error).toMatch(/already exists/);
+    expect(repeat.body.error).not.toBe("Internal server error");
+    expect(await fs.readFile(path.join(seeded.root, first.body.backupPath), "utf8")).toBe(hosted);
+  });
+
   it("answers a refused real run with 409 and the refusal code", async () => {
     const { loadDefaultAgentInstructionsBundle } = await vi.importActual<
       typeof import("../services/default-agent-instructions.js")

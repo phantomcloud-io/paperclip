@@ -2863,7 +2863,9 @@ export function agentRoutes(
         // the previewed backup path the path actually written. Without it both
         // calls pick their own instant and the two disagree, which would send
         // an operator looking for the preserved bytes at a filename that never
-        // existed.
+        // existed. It reaches the backup filename ONLY: provenance stamps are
+        // taken at write time inside the service, so this value cannot backdate
+        // the record of when the agent was adopted.
         ...(req.body.at ? { now: new Date(req.body.at) } : {}),
       });
 

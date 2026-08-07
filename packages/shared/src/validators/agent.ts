@@ -54,11 +54,14 @@ export const adoptAgentInstructionsFileSchema = z.object({
   /** Report the plan without writing anything. */
   dryRun: z.boolean().optional().default(false),
   /**
-   * The instant to derive the backup filename from, normally the `plan.at` a
-   * dry run just returned. Threading it back is what makes the previewed backup
-   * path literally the path the real run writes, which matters because that
-   * path is where the only copy of the replaced bytes will live. Omitted, the
-   * run picks its own instant and the preview's path was illustrative.
+   * The instant to derive the backup FILENAME from, and nothing else, normally
+   * the `plan.at` a dry run just returned. Threading it back is what makes the
+   * previewed backup path literally the path the real run writes, which matters
+   * because that path is where the only copy of the replaced bytes will live.
+   * Omitted, the run picks its own instant and the preview's path was
+   * illustrative. It does not set the operation's clock: the provenance record
+   * is stamped at write time by the server, so an old or wrong value here can
+   * misname a backup but can never misdate the audit trail.
    */
   at: z.string().datetime().optional(),
 });

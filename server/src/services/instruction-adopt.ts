@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents } from "@paperclipai/db";
+import { conflict } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import {
   defaultAgentBundleFileNames,
@@ -139,7 +140,9 @@ export type InstructionAdoptPlan = {
    * The instant this plan was computed, and the instant the backup path is
    * derived from. Echo it back as `at` on the real run to make the previewed
    * backup path literally the path the run writes; omit it and the run picks
-   * its own instant, so the previewed path is only illustrative.
+   * its own instant, so the previewed path is only illustrative. It names the
+   * backup and nothing else: provenance is stamped at write time, never from
+   * this value.
    */
   at: string;
   /** Bundle-relative path of the product-owned file, for example `SOUL.md`. */
@@ -400,9 +403,24 @@ export async function planInstructionFileAdoption(input: {
  * the pre-adopt bytes, and an overlay is tenant property that, unlike a
  * product-owned file, has no backup of its own.
  */
-async function createFileExclusively(absolutePath: string, content: string): Promise<void> {
+async function createFileExclusively(
+  absolutePath: string,
+  content: string,
+  onCollision: string,
+): Promise<void> {
   await fs.mkdir(path.dirname(absolutePath), { recursive: true });
-  await fs.writeFile(absolutePath, content, { encoding: "utf8", flag: "wx" });
+  try {
+    await fs.writeFile(absolutePath, content, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    // A collision is a refusal, not a crash. It is reachable in the supervised
+    // flow: a `raced` abort can leave a backup behind, and re-posting the same
+    // request (same `at`, so the same filename) lands here. Rethrowing the raw
+    // EEXIST would surface as an opaque 500 with no message, in the middle of
+    // an irreversible operation, which is the worst possible moment to tell an
+    // operator nothing.
+    if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw conflict(onCollision);
+    throw error;
+  }
 }
 
 /**
@@ -419,7 +437,12 @@ async function writeInstructionBackup(input: {
   content: string;
 }): Promise<void> {
   const absolutePath = path.join(input.managedRoot, input.backupPath);
-  await createFileExclusively(absolutePath, input.content);
+  await createFileExclusively(
+    absolutePath,
+    input.content,
+    `${input.backupPath} already exists, so this adopt would overwrite a preserved copy. `
+    + "Re-run without `at`, or with a different one, to write a new backup.",
+  );
   try {
     const readBack = await fs.readFile(absolutePath, "utf8");
     if (sha256OfContent(readBack) !== sha256OfContent(input.content)) {
@@ -475,12 +498,19 @@ export async function adoptInstructionFile(
   agent: AdoptableAgent,
   input: { filePath: string; overlayContent?: string | null; dryRun?: boolean; now?: Date },
 ): Promise<InstructionAdoptResult> {
-  const now = input.now ?? new Date();
+  // 🔒 Two distinct instants, and collapsing them is a defect rather than a
+  // simplification. `planInstant` is caller-supplied so a preview and the run
+  // it authorizes agree on ONE thing, the backup filename. It must never reach
+  // the provenance record: those stamps are the durable audit of when this
+  // agent was adopted, so they are taken at write time, from this process. Fed
+  // the caller's value they would record the preview's clock even in intended
+  // use, and any clock at all in unintended use.
+  const planInstant = input.now ?? new Date();
   const plan = await planInstructionFileAdoption({
     agent,
     filePath: input.filePath,
     overlayContent: input.overlayContent,
-    now,
+    now: planInstant,
   });
   const inert: InstructionAdoptResult = {
     outcome: input.dryRun === true ? "planned" : "refused",
@@ -537,7 +567,12 @@ export async function adoptInstructionFile(
   // after this point duplicates them rather than dropping them.
   const stamps: InstructionProvenanceStamp[] = [];
   if (plan.overlay && input.overlayContent) {
-    await createFileExclusively(path.join(managedRoot, plan.overlay.path), input.overlayContent);
+    await createFileExclusively(
+      path.join(managedRoot, plan.overlay.path),
+      input.overlayContent,
+      `${plan.overlay.path} was created after this operation started, and adopt never overwrites `
+      + "tenant overlay content. Edit it through the instructions file PUT instead.",
+    );
     stamps.push({
       filePath: plan.overlay.path,
       // Null: the manifest ships nothing under `overlay/`, so this content can
@@ -582,7 +617,7 @@ export async function adoptInstructionFile(
     previous,
   });
 
-  const provenance = applyInstructionProvenanceStamps(agent.instructionsProvenance, stamps, now);
+  const provenance = applyInstructionProvenanceStamps(agent.instructionsProvenance, stamps, new Date());
   let provenanceRecorded = true;
   try {
     await db

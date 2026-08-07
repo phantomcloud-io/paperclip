@@ -626,7 +626,12 @@ describe("operator instruction adopt", () => {
       `overlay/../${adopted.backupPath}`,
       `${INSTRUCTION_BACKUP_DIRECTORY}//${adopted.backupPath!.split("/")[1]}`,
     ]) {
+      // Both operations, not just delete. They normalize at different points,
+      // so a guard that checks the raw path stops one and waves the other
+      // through, and an overwrite destroys the bytes exactly as a delete does.
       await expect(instructions.deleteFile(seeded.agent, variant)).rejects.toThrow(/cannot be deleted/);
+      await expect(instructions.writeFile(seeded.agent, variant, "clobbered"))
+        .rejects.toThrow(/cannot be written/);
     }
 
     expect(await fs.readFile(path.join(seeded.root, adopted.backupPath!), "utf8")).toBe(hosted);
@@ -664,6 +669,58 @@ describe("operator instruction adopt", () => {
     expect(await fs.readFile(seeded.overlayPath, "utf8").catch(() => null)).toBeNull();
     expect(await listBackups(seeded.backupDir)).toEqual([]);
     expect(updates).toHaveLength(0);
+  });
+
+  // ── the caller's instant names a file, it does not set the clock ─────────
+  it("stamps provenance at write time even when the caller supplies an instant", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+    const updates: CapturedUpdate[] = [];
+    const before = Date.now();
+
+    const result = await adoptInstructionFile(makeDb([], updates), seeded.agent, {
+      filePath: "SOUL.md",
+      overlayContent: TENANT_OVERLAY,
+      now: new Date("2020-01-01T00:00:00.000Z"),
+    });
+
+    // The instant reaches the backup filename, which is its whole job.
+    expect(result.backupPath).toBe(".backup/SOUL.md.2020-01-01T00-00-00-000Z");
+
+    // It must not reach the record. These stamps are the durable audit of when
+    // this agent was adopted, and the docblock leans on them as the only
+    // surviving evidence of pre-adoption state, so a caller-supplied value
+    // backdating them would corrupt the one thing this action promises to keep.
+    const provenance = parseInstructionProvenance(updates[0]!.values.instructionsProvenance);
+    for (const filePath of ["SOUL.md", "overlay/SOUL.md"]) {
+      const stampedAt = Date.parse(provenance.files[filePath]!.at);
+      expect(stampedAt).toBeGreaterThanOrEqual(before);
+      expect(stampedAt).toBeLessThanOrEqual(Date.now());
+    }
+  });
+
+  // ── negative: a repeated request is a refusal, not a crash ───────────────
+  it("refuses a repeat of the same request with a conflict rather than an opaque failure", async () => {
+    await useTempInstanceRoot();
+    const hosted = await fixture("hosted-proxy-soul-488dc2e5.md");
+    const seeded = await seedAgent(hosted);
+    const at = new Date("2026-08-07T09:15:00.000Z");
+
+    const first = await adoptInstructionFile(makeDb([], []), seeded.agent, { filePath: "SOUL.md", now: at });
+    expect(first.outcome).toBe("adopted");
+    // The state a `raced` abort leaves: the backup was written, the file was
+    // not replaced. An operator re-running the identical command lands here.
+    await fs.writeFile(seeded.soulPath, hosted, "utf8");
+
+    const repeat = adoptInstructionFile(makeDb([], []), seeded.agent, { filePath: "SOUL.md", now: at });
+
+    // Refusing is right. Refusing with a 500 and no message, mid-way through an
+    // irreversible operation, is not.
+    await expect(repeat).rejects.toMatchObject({ status: 409 });
+    await expect(repeat).rejects.toThrow(/already exists/);
+    expect(await fs.readFile(path.join(seeded.root, first.backupPath!), "utf8")).toBe(hosted);
+    expect(await listBackups(seeded.backupDir)).toHaveLength(1);
   });
 
   // ── the previewed backup path is the path the run writes ─────────────────
