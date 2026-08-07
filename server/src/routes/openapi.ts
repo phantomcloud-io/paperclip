@@ -8,6 +8,7 @@ import {
   updateAgentPermissionsSchema,
   updateAgentInstructionsPathSchema,
   updateAgentInstructionsBundleSchema,
+  adoptAgentInstructionsFileSchema,
   upsertAgentInstructionsFileSchema,
   createAgentKeySchema,
   wakeAgentSchema,
@@ -1385,6 +1386,26 @@ registry.registerPath({
     body: jsonBody(upsertAgentInstructionsFileSchema),
   },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/agents/{id}/instructions-bundle/file/adopt-canonical",
+  tags: ["agents"],
+  summary: "Adopt the canonical version of one agent instructions file",
+  request: {
+    params: z.object({ id: z.string() }),
+    body: jsonBody(adoptAgentInstructionsFileSchema),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+    422: r.unprocessable,
+  },
 });
 
 registry.registerPath({

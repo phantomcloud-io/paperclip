@@ -188,6 +188,15 @@ export {
   type ParaMemorySkillContainmentSummary,
 } from "./para-memory-skill-containment.js";
 export {
+  INSTRUCTION_ADOPT_ACTIVITY_ACTION,
+  INSTRUCTION_BACKUP_DIRECTORY,
+  adoptInstructionFile,
+  instructionBackupPathFor,
+  planInstructionFileAdoption,
+  type InstructionAdoptPlan,
+  type InstructionAdoptResult,
+} from "./instruction-adopt.js";
+export {
   INSTRUCTION_RECONCILE_MODE_ENV,
   reconcileAgentInstructionBundle,
   reconcileInstructionBundlesOnStartup,

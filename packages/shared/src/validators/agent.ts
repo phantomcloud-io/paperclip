@@ -36,6 +36,27 @@ export const upsertAgentInstructionsFileSchema = z.object({
 
 export type UpsertAgentInstructionsFile = z.infer<typeof upsertAgentInstructionsFileSchema>;
 
+/**
+ * Explicit, per-agent, per-file adoption of the current canonical version.
+ * `path` names a product-owned bundle file; the server rejects anything that is
+ * not one, so this can never name an overlay file or escape the bundle root.
+ */
+export const adoptAgentInstructionsFileSchema = z.object({
+  path: z.string().trim().min(1),
+  /**
+   * Tenant-owned content written to `overlay/<path>` in the same operation, so
+   * a preference worth keeping survives the canonical replacement. Bounded by
+   * the instruction excerpt budget the overlay is composed under, so content
+   * that would be silently discarded at read time is rejected at write time
+   * instead.
+   */
+  overlayContent: z.string().max(4_000).nullable().optional(),
+  /** Report the plan without writing anything. */
+  dryRun: z.boolean().optional().default(false),
+});
+
+export type AdoptAgentInstructionsFile = z.infer<typeof adoptAgentInstructionsFileSchema>;
+
 const adapterConfigSchema = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
   const envValue = value.env;
   if (envValue === undefined) return;

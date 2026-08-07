@@ -5,6 +5,7 @@ import type { Db } from "@paperclipai/db";
 import { agents as agentsTable, companies, heartbeatRuns, issues as issuesTable, projects as projectsTable } from "@paperclipai/db";
 import { and, desc, eq, inArray, not, sql } from "drizzle-orm";
 import {
+  adoptAgentInstructionsFileSchema,
   agentSkillSyncSchema,
   agentMineInboxQuerySchema,
   ADAPTER_AGNOSTIC_KEYS,
@@ -105,6 +106,11 @@ import {
   buildCanonicalMaterializeStamps,
   canonicalAssetPathFor,
 } from "../services/instruction-provenance.js";
+import {
+  INSTRUCTION_ADOPT_ACTIVITY_ACTION,
+  type InstructionAdoptRefusalCode,
+  adoptInstructionFile,
+} from "../services/instruction-adopt.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { assertEnvironmentSelectionForCompany } from "./environment-selection.js";
 import { recoveryService } from "../services/recovery/service.js";
@@ -2810,6 +2816,83 @@ export function agentRoutes(
 
     res.json(result.file);
   });
+
+  /**
+   * Adopt the current canonical version of ONE product-owned bundle file for
+   * ONE agent, preserving the exact pre-adopt bytes first.
+   *
+   * Deliberately a separate verb from the file PUT even though both write the
+   * same file. The PUT records tenant intent (`origin: "user_edit"`), while
+   * this records that the agent joined the managed canonical lifecycle
+   * (`origin: "adopt"`), which is what later lets a reconcile keep it current.
+   * Same authorization surface as the PUT: board actors only, so an agent token
+   * can never adopt its own persona.
+   *
+   * There is no fleet form of this route, by founder decision, and adding a
+   * companyId or an "all unknown" mode here would be the exact generalization
+   * that decision refused. See `services/instruction-adopt.ts`.
+   */
+  router.post(
+    "/agents/:id/instructions-bundle/file/adopt-canonical",
+    validate(adoptAgentInstructionsFileSchema),
+    async (req, res) => {
+      const id = req.params.id as string;
+      const existing = await svc.getById(id);
+      if (!existing) {
+        res.status(404).json({ error: "Agent not found" });
+        return;
+      }
+      await assertCanManageInstructionsPath(req, existing);
+
+      const result = await adoptInstructionFile(db, existing, {
+        filePath: req.body.path,
+        overlayContent: req.body.overlayContent ?? null,
+        dryRun: req.body.dryRun === true,
+      });
+
+      // A preview never fails: reporting "this file cannot be adopted, here is
+      // why" is the point of asking, so the refusal travels in the body.
+      if (result.dryRun) {
+        res.json(result);
+        return;
+      }
+
+      if (result.outcome !== "adopted") {
+        const code: InstructionAdoptRefusalCode | "raced" = result.plan.refusal?.code ?? "raced";
+        const badRequestCodes: ReadonlySet<string> = new Set(["unknown_bundle_file", "not_canonical"]);
+        res.status(badRequestCodes.has(code) ? 422 : 409).json({
+          error: result.plan.refusal?.message
+            ?? "the file changed between the plan and the write; nothing was replaced",
+          code,
+          result,
+        });
+        return;
+      }
+
+      const actor = getActorInfo(req);
+      await logActivity(db, {
+        companyId: existing.companyId,
+        actorType: actor.actorType,
+        actorId: actor.actorId,
+        agentId: actor.agentId,
+        runId: actor.runId,
+        action: INSTRUCTION_ADOPT_ACTIVITY_ACTION,
+        entityType: "agent",
+        entityId: existing.id,
+        details: {
+          path: result.plan.filePath,
+          fromVersion: result.plan.from?.version ?? null,
+          fromSha256: result.plan.from?.sha256 ?? null,
+          toVersion: result.plan.to?.version ?? null,
+          backupPath: result.backupPath,
+          overlayPath: result.overlayPath,
+          provenanceRecorded: result.provenanceRecorded,
+        },
+      });
+
+      res.json(result);
+    },
+  );
 
   router.delete("/agents/:id/instructions-bundle/file", async (req, res) => {
     const id = req.params.id as string;

@@ -50,11 +50,29 @@ export const INSTRUCTION_PROVENANCE_ORIGINS: readonly InstructionProvenanceOrigi
   "import",
 ] as const;
 
+/**
+ * Origin of a RETAINED entry, which is the write origins plus `unknown`.
+ *
+ * Deliberately not a write origin: nothing may stamp `unknown` as the reason a
+ * file holds its current bytes. It exists because the bytes an adopt replaces
+ * often predate this record entirely (hosted Proxy was materialized long before
+ * provenance existed and has no record at all), and calling those bytes a seed
+ * or a user edit would record a guess as fact. The retained entry still carries
+ * the exact pre-adopt sha256, which is what makes the pre-adopt state
+ * answerable afterwards.
+ */
+export type InstructionProvenancePriorOrigin = InstructionProvenanceOrigin | "unknown";
+
+export const INSTRUCTION_PROVENANCE_PRIOR_ORIGINS: readonly InstructionProvenancePriorOrigin[] = [
+  ...INSTRUCTION_PROVENANCE_ORIGINS,
+  "unknown",
+] as const;
+
 /** The record retained for the bytes a file held before the most recent write. */
 export type InstructionProvenancePriorEntry = {
   canonicalVersion: string | null;
   sha256: string;
-  origin: InstructionProvenanceOrigin;
+  origin: InstructionProvenancePriorOrigin;
   at: string;
 };
 
@@ -92,6 +110,14 @@ export type InstructionProvenanceStamp = {
   /** The exact bytes written. The recorded hash is computed from these. */
   content: string;
   origin: InstructionProvenanceOrigin;
+  /**
+   * The entry to retain as `previous`, overriding whatever the stored record
+   * would have produced. Only adopt supplies it, because adopt is the one write
+   * whose prior bytes are known from the LIVE file rather than from a record:
+   * an unknown-provenance file has no record to retain, and that is precisely
+   * the file adopt exists to replace.
+   */
+  previous?: InstructionProvenancePriorEntry;
 };
 
 export const EMPTY_INSTRUCTION_PROVENANCE: InstructionProvenance = { version: 1, files: {} };
@@ -106,10 +132,16 @@ function asOrigin(value: unknown): InstructionProvenanceOrigin | null {
     : null;
 }
 
+function asPriorOrigin(value: unknown): InstructionProvenancePriorOrigin | null {
+  return typeof value === "string" && (INSTRUCTION_PROVENANCE_PRIOR_ORIGINS as readonly string[]).includes(value)
+    ? (value as InstructionProvenancePriorOrigin)
+    : null;
+}
+
 function parsePriorEntry(value: unknown): InstructionProvenancePriorEntry | undefined {
   if (!isRecord(value)) return undefined;
   const sha256 = typeof value.sha256 === "string" ? value.sha256.trim().toLowerCase() : "";
-  const origin = asOrigin(value.origin);
+  const origin = asPriorOrigin(value.origin);
   if (!sha256 || !origin) return undefined;
   return {
     canonicalVersion: typeof value.canonicalVersion === "string" ? value.canonicalVersion : null,
@@ -168,15 +200,15 @@ export function buildInstructionProvenanceRecord(
 ): InstructionProvenanceFileRecord {
   const sha256 = sha256OfContent(stamp.content);
   const matched = stamp.assetPath ? lookupCanonicalVersion(stamp.assetPath, sha256) : null;
-  const previous: InstructionProvenancePriorEntry | undefined =
-    previousRecord && previousRecord.sha256 !== sha256
+  const previous: InstructionProvenancePriorEntry | undefined = stamp.previous
+    ?? (previousRecord && previousRecord.sha256 !== sha256
       ? {
         canonicalVersion: previousRecord.canonicalVersion,
         sha256: previousRecord.sha256,
         origin: previousRecord.origin,
         at: previousRecord.at,
       }
-      : previousRecord?.previous;
+      : previousRecord?.previous);
   return {
     assetPath: stamp.assetPath,
     canonicalVersion: matched?.version ?? null,
