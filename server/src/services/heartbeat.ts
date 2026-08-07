@@ -6569,6 +6569,30 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // human), and a resolved scope restricts materialization to exactly those
     // repos, pins each canonical commit, and builds the RepositoryDeliverySpec.
     let repositoryDeliverySpec: RepositoryDeliverySpec | null = null;
+    const explicitScopeWorkspaceIds = readExplicitRepoScopeWorkspaceIds(issueProjectRef?.repoScope);
+    // An explicit repo scope cannot be honored in agent_default workspace mode
+    // (no project workspace is materialized). Fail closed rather than silently
+    // dropping the deliberate scope and running against the wrong/empty tree.
+    if (
+      !useProjectWorkspace &&
+      explicitScopeWorkspaceIds &&
+      isPhantomAgentAdapter(agent.adapterType) &&
+      resolvedProjectId &&
+      issueId
+    ) {
+      throw new WorkspaceValidationFailure(
+        "This task has an explicit repository scope but is dispatched in agent-default workspace mode, which cannot deliver project repositories. Reconfigure the run to use the project workspace.",
+        {
+          repositoryScope: {
+            reason: "repository_scope_required",
+            detail: "explicit_scope_requires_project_workspace",
+            issueId,
+            projectId: resolvedProjectId,
+            requestedWorkspaceIds: explicitScopeWorkspaceIds,
+          },
+        },
+      );
+    }
     if (useProjectWorkspace && isPhantomAgentAdapter(agent.adapterType) && resolvedProjectId && issueId) {
       const scopeDecision = evaluateRepositoryScopeForRun({
         workspaces: projectWorkspaceRows.map((workspace) => ({
@@ -6578,7 +6602,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           repoRef: workspace.repoRef,
           isPrimary: workspace.isPrimary,
         })),
-        explicitWorkspaceIds: readExplicitRepoScopeWorkspaceIds(issueProjectRef?.repoScope),
+        explicitWorkspaceIds: explicitScopeWorkspaceIds,
       });
       if (scopeDecision.kind === "blocked") {
         // Pre-dispatch BLOCK: reuse WorkspaceValidationFailure so the existing
@@ -11218,15 +11242,36 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     // threaded off the resolved workspace. Only for Phantom facade adapters; the
     // attach asserts no secret material before writing run-task metadata.
     if (isPhantomAgentAdapter(agent.adapterType)) {
+      const repositoryDeliverySpec = resolvedWorkspace.repositoryDeliverySpec ?? null;
+      let attachedRepositoryDelivery: ReturnType<typeof resolveAndAttachRepositoryDeliveryRunMetadata> = null;
+      let attachError: unknown = null;
       try {
-        resolveAndAttachRepositoryDeliveryRunMetadata(
+        attachedRepositoryDelivery = resolveAndAttachRepositoryDeliveryRunMetadata(
           context,
-          resolvedWorkspace.repositoryDeliverySpec ?? null,
+          repositoryDeliverySpec,
         );
       } catch (err) {
-        logger.warn(
-          { runId: run.id, agentId: agent.id, adapterType: agent.adapterType, err },
-          "failed to attach repository-delivery run metadata",
+        attachError = err;
+      }
+      // Fail closed: a spec was built for the scoped/materialized repos but could not be
+      // attached to run-task metadata (schema-invalid, or the assert threw). Dispatching
+      // without it would skip the honest-status gate downstream and could report a
+      // dishonest SUCCEEDED — the exact hole this lane exists to close. Block instead.
+      if (repositoryDeliverySpec && !attachedRepositoryDelivery) {
+        logger.error(
+          { runId: run.id, agentId: agent.id, adapterType: agent.adapterType, err: attachError },
+          "repository-delivery descriptor could not be attached; blocking run",
+        );
+        throw new WorkspaceValidationFailure(
+          "Repository delivery descriptor for the task's scoped repositories could not be attached to run-task metadata; refusing to dispatch without it.",
+          {
+            repositoryScope: {
+              reason: "repository_delivery_attach_failed",
+              issueId: readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId),
+              projectId: repositoryDeliverySpec.projectId,
+              repos: repositoryDeliverySpec.repos.map((repo) => repo.name),
+            },
+          },
         );
       }
     }

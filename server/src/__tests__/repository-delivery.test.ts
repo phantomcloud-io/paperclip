@@ -10,6 +10,7 @@ import {
   evaluateRepositoryScopeForRun,
   pickGitCredentialRef,
   readExplicitRepoScopeWorkspaceIds,
+  sanitizeWorkspaceSubdir,
 } from "../services/repository-delivery.js";
 import type { RepoScopeWorkspace } from "../services/repo-scope.js";
 
@@ -37,6 +38,22 @@ const ws = (
   repoUrl,
   repoRef: extra.repoRef ?? null,
   isPrimary: extra.isPrimary ?? false,
+});
+
+describe("sanitizeWorkspaceSubdir", () => {
+  const subdirRe = /^[a-zA-Z0-9._-]+$/;
+  it("passes normal names through and always yields a valid subdir", () => {
+    expect(sanitizeWorkspaceSubdir("webapp")).toBe("webapp");
+    expect(sanitizeWorkspaceSubdir("my-repo.git")).toBe("my-repo.git");
+    // Path-traversal / separator / leading-dot inputs never yield an invalid subdir.
+    for (const name of ["../evil", "a/b/c", "..", "a\\b", "/abs", "...", "  spaced name  "]) {
+      const out = sanitizeWorkspaceSubdir(name);
+      expect(out).not.toContain("..");
+      expect(out.startsWith("/")).toBe(false);
+      expect(subdirRe.test(out)).toBe(true);
+    }
+    expect(sanitizeWorkspaceSubdir("..")).toBe("repo"); // fully-unsafe → safe fallback
+  });
 });
 
 describe("pickGitCredentialRef", () => {

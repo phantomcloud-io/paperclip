@@ -70,6 +70,21 @@ export interface ScopedRepoForDelivery {
 }
 
 /**
+ * A safe relative directory name the worker can clone into: no path separators,
+ * no `..`, no leading dot/dash. Derived from the repo name so a workspace name
+ * with odd characters yields a valid `workspaceSubdir` (which the strict schema
+ * requires) rather than tripping the fail-closed attach guard on a normal repo.
+ */
+export function sanitizeWorkspaceSubdir(name: string): string {
+  const cleaned = name
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/\.\.+/g, ".")
+    .replace(/^[.-]+|[.-]+$/g, "");
+  return cleaned || "repo";
+}
+
+/**
  * Assemble the run-task RepositoryDeliverySpec (v1). `commit` is authoritative
  * (already pinned host-side); `requestedRef` is provenance (repoRef → defaultRef →
  * "HEAD"). Repos are emitted in scope order; `repos` must be non-empty.
@@ -87,7 +102,7 @@ export function buildRepositoryDeliverySpec(input: {
     requestedRef: repo.repoRef ?? repo.defaultRef ?? "HEAD",
     commit: repo.commit,
     credentialRef: input.credentialRef,
-    workspaceSubdir: repo.name,
+    workspaceSubdir: sanitizeWorkspaceSubdir(repo.name),
   }));
   return {
     version: REPOSITORY_DELIVERY_CONTRACT_VERSION,
