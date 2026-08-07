@@ -141,6 +141,17 @@ describe("working-understanding structural guards", () => {
     }
     expect(route.match(/assembleWorkingUnderstanding\(/g)).toHaveLength(1);
     expect(handoff.match(/assembleWorkingUnderstanding\(/g)).toHaveLength(1);
+    // The live Phase 2 wires, pinned where they are live: the verdict must
+    // reach the enqueue, the posture must reach the prompt, and the receipt
+    // must be built — deleting any of these lines fails here.
+    expect(route).toMatch(/understandingVerdict:\s*understanding\?\.verdict/);
+    expect(route).toMatch(/renderUnderstandingPostureMarkdown\(understanding\)/);
+    expect(route).toMatch(/buildUnderstandingReceipt\(understandingBundle,\s*understanding\)/);
+    // Verdicts apply to founder utterances only — the advisor-reply guard.
+    expect(route).toMatch(/respondingToAdvisorHandoff\s*\?\s*undefined\s*:\s*assessUnderstandingSufficiency\(/);
+    // The handoff surface computes no verdict at all.
+    expect(handoff).not.toMatch(/assessUnderstandingSufficiency\(/);
+    expect(handoff).not.toMatch(/understandingVerdict/);
     // The one remaining direct snapshotMarkdown call is the session-open
     // brief endpoint — not a facilitator turn. A second one is drift.
     expect(route.match(/\.snapshotMarkdown\(/g)).toHaveLength(1);

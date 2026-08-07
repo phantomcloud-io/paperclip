@@ -114,8 +114,8 @@ function baseInput() {
     roomTitle: "HQ",
     roomProjectId: null,
     roomMetadata: null,
-    knowledgeUtterance: "Where are we with the launch?",
-    skillsUtterance: "Where are we with the launch?",
+    knowledgeUtterance: "KNOWLEDGE_BASIS where are we with the launch?",
+    skillsUtterance: "SKILLS_BASIS @paperclip-board",
     actorUserId: "user-1",
     ceoAgentRow: { id: "agent-1", companyId: "company-1", name: "Proxy", adapterConfig: null },
     actOnBehalfEnabled: true,
@@ -135,6 +135,14 @@ beforeEach(() => {
 });
 
 describe("assembleWorkingUnderstanding — seam wiring", () => {
+  it("keeps the two utterance bases distinct: knowledge query from knowledgeUtterance, skills from skillsUtterance", async () => {
+    await assembleWorkingUnderstanding(db, baseInput());
+    const retrievedQuery = retrieveKnowledgeMock.mock.calls[0]?.[2] as string;
+    expect(retrievedQuery).toContain("KNOWLEDGE_BASIS");
+    expect(retrievedQuery).not.toContain("SKILLS_BASIS");
+    expect(skillsMock).toHaveBeenCalledWith(db, "company-1", "SKILLS_BASIS @paperclip-board");
+  });
+
   it("passes the resolved act-on-behalf compile boundary to the seam (multi_human + enabled → true)", async () => {
     await assembleWorkingUnderstanding(db, baseInput());
     expect(loadUserModelMock).toHaveBeenCalledTimes(1);

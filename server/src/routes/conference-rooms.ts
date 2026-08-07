@@ -1091,7 +1091,7 @@ export function conferenceRoomRoutes(
         treatAsInvestigation: investigationResolution.treatAsInvestigation,
         responsibility: investigationResolution.responsibility,
         blockValid: investigationResolution.blockValid,
-        understandingVerdict: understanding.verdict,
+        understandingVerdict: understanding?.verdict,
       });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
@@ -1102,7 +1102,9 @@ export function conferenceRoomRoutes(
         adequacy: knowledgeAdequacy,
         disposition: knowledgeReceiptDispositionForOutcome(ownedWorkGated.knowledgeOutcome),
       });
-      const understandingReceipt = buildUnderstandingReceipt(understandingBundle, understanding);
+      const understandingReceipt = understanding
+        ? buildUnderstandingReceipt(understandingBundle, understanding)
+        : undefined;
       let assistantMessageId: string | null = null;
       if ((cleanedResponse || postRecommendation) && !forceStopped) {
         try {
@@ -1116,7 +1118,7 @@ export function conferenceRoomRoutes(
                 ? { voiceDisposition: "idle" as const }
                 : {}),
             ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
-            understandingReceipt,
+            ...(understandingReceipt ? { understandingReceipt } : {}),
             ...(ownedWorkGated.knowledgeDisposition === "answered_inline"
               ? {
                   knowledgeDisposition: "answered_inline" as const,
@@ -1210,13 +1212,18 @@ export function conferenceRoomRoutes(
     // Working Understanding verdict for this turn. Computed after the accept
     // affirmation settles (post-accept turns never steer) and rendered as the
     // posture block; the same verdict later routes the owned-work enqueue and
-    // persists as the understanding receipt.
-    const understanding = assessUnderstandingSufficiency(understandingBundle, {
-      utterance: messageBody,
-      conversationMode,
-      endingBrainstorm,
-      recommendationJustAccepted,
-    });
+    // persists as the understanding receipt. Verdicts apply to FOUNDER
+    // utterances only: when this turn replies to an advisor message
+    // (replyToAgentMessageId), messageBody is agent-authored, so no verdict
+    // is computed — the same rule the advisor-handoff surface follows.
+    const understanding = respondingToAdvisorHandoff
+      ? undefined
+      : assessUnderstandingSufficiency(understandingBundle, {
+          utterance: messageBody,
+          conversationMode,
+          endingBrainstorm,
+          recommendationJustAccepted,
+        });
 
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
@@ -1234,7 +1241,9 @@ export function conferenceRoomRoutes(
         actOnBehalfEnabled,
         accessibleRooms,
         ...understandingPromptOptions,
-        understandingPostureMarkdown: renderUnderstandingPostureMarkdown(understanding),
+        understandingPostureMarkdown: understanding
+          ? renderUnderstandingPostureMarkdown(understanding)
+          : undefined,
       },
     );
     try {

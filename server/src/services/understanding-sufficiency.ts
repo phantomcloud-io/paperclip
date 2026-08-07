@@ -215,14 +215,11 @@ export function renderUnderstandingPostureMarkdown(
       );
     }
   } else if (sufficiency.verdict === "ask_targeted") {
-    const missingHome =
-      sufficiency.reasons.includes("no_project_focus") ||
-      sufficiency.reasons.includes("personal_default_focus");
-    const gap = missingHome
-      ? "where this work should live and what already exists for it"
-      : "the one thing blocking a concrete recommendation";
+    // ask_targeted only ever fires with a focus gap (the verdict appends
+    // no_project_focus or personal_default_focus unconditionally), so the
+    // gap phrasing is fixed rather than branching on an unreachable case.
     lines.push(
-      `- One important gap remains: ${gap}. Nothing recorded answers it.`,
+      "- One important gap remains: where this work should live and what already exists for it. Nothing recorded answers it.",
       "- Ask exactly ONE targeted question about that gap, then stop — no checklists, no second question.",
     );
   } else {
