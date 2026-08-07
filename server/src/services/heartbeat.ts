@@ -69,6 +69,7 @@ import {
   retrieveAgentKnowledge,
 } from "./agent-knowledge-context.js";
 import { hashKnowledgeQuery } from "./conference-room-knowledge-context.js";
+import { loadUserModelMarkdownForDispatch } from "./user-model-dispatch-context.js";
 import { publishLiveEvent } from "./live-events.js";
 import { normalizeResponsibleUserDenialCode } from "./responsible-user-denial-run-outcomes.js";
 import { getRunLogStore, type RunLogHandle } from "./run-log-store.js";
@@ -4737,6 +4738,7 @@ export function buildPaperclipTaskMarkdown(input: {
     };
   } | null;
   knowledgeMarkdown?: string;
+  userModelMarkdown?: string;
 }) {
   const quoteTaskScalar = (value: string) => JSON.stringify(value);
   const fenceTaskText = (value: string) => {
@@ -4833,6 +4835,9 @@ export function buildPaperclipTaskMarkdown(input: {
   }
   if (input.knowledgeMarkdown?.trim()) {
     lines.push("", input.knowledgeMarkdown.trim());
+  }
+  if (input.userModelMarkdown?.trim()) {
+    lines.push("", input.userModelMarkdown.trim());
   }
   lines.push("", "Use this task context as the current assignment.");
   return lines.join("\n");
@@ -10864,6 +10869,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         knowledgeMarkdown = formatKnowledgeContextForPrompt(knowledgeResult);
       }
     }
+    const userModelMarkdown = await loadUserModelMarkdownForDispatch(db, {
+      companyId: agent.companyId,
+      issueId: issueRef?.id ?? issueContext?.id ?? null,
+      projectId: issueContext?.projectId ?? null,
+      runId: run.id,
+      createdByUserId: issueContext?.createdByUserId ?? null,
+      responsibleUserId: issueContext?.responsibleUserId ?? null,
+    });
     const taskMarkdown = buildPaperclipTaskMarkdown({
       issue: issueRef
         ? {
@@ -10885,6 +10898,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         && Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0,
       conferenceRoom: paperclipWakePayload?.conferenceRoom ?? null,
       knowledgeMarkdown,
+      userModelMarkdown,
     });
     if (issueRef) {
       context.paperclipIssue = {
