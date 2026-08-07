@@ -1,0 +1,399 @@
+import { describe, expect, it } from "vitest";
+import type { CompanyStateSnapshot } from "../services/company-state.js";
+import {
+  COLD_START_MAX_AGENTS,
+  assessUnderstandingSufficiency,
+  isProduceIntent,
+} from "../services/understanding-sufficiency.js";
+import type {
+  PersonContextSignal,
+  WorkingUnderstandingBundle,
+} from "../services/working-understanding-bundle.js";
+
+const DOGFOOD_PRODUCE_UTTERANCE =
+  "I need help building Phantom Agent. I think I need an engineering team, but I'm not sure what the right structure is.";
+
+const ORDINARY_TURNS = [
+  "Where are we with Phantom Agent?",
+  "Why hasn't the browser work shipped?",
+  "Do we actually need another engineer?",
+  "What should I be worried about?",
+];
+
+function makeSnapshot(input: {
+  goals?: number;
+  activeOpen?: number;
+  inProgress?: number;
+  blocked?: number;
+  inReview?: number;
+  agents?: number;
+  integrations?: number;
+}): CompanyStateSnapshot {
+  return {
+    companyId: "company-1",
+    generatedAt: "2026-08-07T00:00:00.000Z",
+    initiatives: Array.from({ length: input.goals ?? 0 }, (_, i) => ({
+      title: `Goal ${i + 1}`,
+      status: "active",
+      level: "company",
+    })),
+    activeIssues: [],
+    blockedIssues: [],
+    recentlyDoneIssues: [],
+    agents: Array.from({ length: input.agents ?? 1 }, (_, i) => ({
+      name: i === 0 ? "Proxy" : `Agent ${i}`,
+      role: i === 0 ? "ceo" : "engineer",
+      status: "active",
+      currentIssueIdentifier: null,
+    })),
+    integrations: Array.from({ length: input.integrations ?? 0 }, (_, i) => ({
+      provider: `provider-${i}`,
+      status: "connected",
+      externalRef: null,
+    })),
+    runHealthToday: {
+      date: "2026-08-07",
+      succeeded: 0,
+      failed: 0,
+      total: 0,
+      successRatePercent: null,
+    },
+    pendingApprovals: [],
+    taskCounts: {
+      open: input.activeOpen ?? 0,
+      inProgress: input.inProgress ?? 0,
+      blocked: input.blocked ?? 0,
+      inReview: input.inReview ?? 0,
+    },
+  };
+}
+
+const COLD_SNAPSHOT = makeSnapshot({ goals: 0, activeOpen: 0, agents: 1 });
+const RICH_SNAPSHOT = makeSnapshot({
+  goals: 2,
+  activeOpen: 4,
+  inProgress: 2,
+  agents: 4,
+  integrations: 2,
+});
+
+function makeBundle(
+  overrides: {
+    snapshot?: CompanyStateSnapshot | undefined;
+    companyStatus?: WorkingUnderstandingBundle["company"]["status"];
+    adequate?: boolean;
+    projectFocus?: "working_context" | "room_project" | "personal_default" | "none";
+    person?: WorkingUnderstandingBundle["person"];
+  } = {},
+): WorkingUnderstandingBundle {
+  const adequate = overrides.adequate ?? false;
+  const focus = overrides.projectFocus ?? "none";
+  return {
+    surface: "facilitator_stream",
+    companyId: "company-1",
+    roomId: "room-1",
+    assembledAt: "2026-08-07T00:00:00.000Z",
+    company: {
+      status: overrides.companyStatus ?? (overrides.snapshot ? "loaded" : "empty"),
+      snapshot: overrides.snapshot,
+      markdown: overrides.snapshot ? "### Task counts" : undefined,
+    },
+    knowledge: {
+      status: adequate ? "loaded" : "empty",
+      query: "query",
+      result: null,
+      adequacy: adequate
+        ? { adequate: true, reason: "adequate", topScore: 0.8, chunkCount: 3 }
+        : { adequate: false, reason: "no_chunks", topScore: null, chunkCount: 0 },
+      markdown: adequate ? "Relevant Company Knowledge" : undefined,
+    },
+    project: {
+      status: focus === "none" ? "empty" : "loaded",
+      turnHome:
+        focus === "none"
+          ? null
+          : {
+              projectId: "project-1",
+              projectName: "Phantom Agent",
+              source: focus,
+              memory: {},
+            },
+    },
+    person: overrides.person ?? { status: "empty" },
+    persona: { status: "loaded", instructionExcerpt: "persona" },
+    skills: { status: "empty" },
+    workReceipts: { status: "empty" },
+  };
+}
+
+describe("isProduceIntent", () => {
+  it("matches the dogfood produce utterance", () => {
+    expect(isProduceIntent(DOGFOOD_PRODUCE_UTTERANCE)).toBe(true);
+  });
+
+  it.each([
+    "I think I need an engineering team",
+    "We need a landing page",
+    "hire a designer for the app",
+    "set up a repo for the mobile client",
+    "help us launch the beta",
+  ])("matches produce phrasing: %s", (utterance) => {
+    expect(isProduceIntent(utterance)).toBe(true);
+  });
+
+  it.each(ORDINARY_TURNS)("does not match ordinary/judgment turns: %s", (utterance) => {
+    expect(isProduceIntent(utterance)).toBe(false);
+  });
+
+  it("yields to investigation intent — discovery wins ties", () => {
+    expect(isProduceIntent("look into what we should build next")).toBe(false);
+  });
+
+  it("rejects empty and over-long utterances", () => {
+    expect(isProduceIntent("   ")).toBe(false);
+    expect(isProduceIntent(`build a ${"very ".repeat(150)}long thing`)).toBe(false);
+  });
+});
+
+describe("assessUnderstandingSufficiency — dogfood acceptance scenarios", () => {
+  it("proceeds on the produce ask when existing state already answers it", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: true, projectFocus: "room_project" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.verdict).toBe("proceed");
+    expect(result.askBudget).toBe(1);
+    expect(result.reasons).toContain("knowledge_adequate");
+    expect(result.reasons).toContain("known_project_focus");
+  });
+
+  it("asks exactly one targeted question when the produce ask has no recorded home", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.verdict).toBe("ask_targeted");
+    expect(result.askBudget).toBe(1);
+    expect(result.reasons).toEqual([
+      "produce_intent",
+      "knowledge_inadequate",
+      "no_project_focus",
+    ]);
+  });
+
+  it("opens a scoping conversation only on a genuinely cold company", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: COLD_SNAPSHOT, adequate: false, projectFocus: "none" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.verdict).toBe("scoping_conversation");
+    expect(result.askBudget).toBe(1);
+    expect(result.reasons).toEqual(["cold_start_produce_intent"]);
+  });
+
+  it.each(ORDINARY_TURNS)(
+    "ordinary non-planning turn proceeds even on a knowledge miss with no focus: %s",
+    (utterance) => {
+      const result = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none" }),
+        { utterance },
+      );
+      expect(result.verdict).toBe("proceed");
+      expect(result.askBudget).toBe(1);
+    },
+  );
+});
+
+describe("assessUnderstandingSufficiency — rule boundaries (mutation kills)", () => {
+  it("one goal flips cold-start scoping into ask_targeted", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({
+        snapshot: makeSnapshot({ goals: 1, activeOpen: 0, agents: 1 }),
+        adequate: false,
+        projectFocus: "none",
+      }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.verdict).toBe("ask_targeted");
+  });
+
+  it("a second staffed agent beyond the facilitator seat is not cold", () => {
+    const cold = assessUnderstandingSufficiency(
+      makeBundle({
+        snapshot: makeSnapshot({ agents: COLD_START_MAX_AGENTS }),
+        adequate: false,
+        projectFocus: "none",
+      }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    const staffed = assessUnderstandingSufficiency(
+      makeBundle({
+        snapshot: makeSnapshot({ agents: COLD_START_MAX_AGENTS + 1 }),
+        adequate: false,
+        projectFocus: "none",
+      }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(cold.verdict).toBe("scoping_conversation");
+    expect(staffed.verdict).toBe("ask_targeted");
+  });
+
+  it("blocked work counts as active work — a blocked issue is not cold", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({
+        snapshot: makeSnapshot({ blocked: 1, agents: 1 }),
+        adequate: false,
+        projectFocus: "none",
+      }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.verdict).toBe("ask_targeted");
+  });
+
+  it("unknown company depth is never treated as cold", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: undefined, adequate: false, projectFocus: "none" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.signals.companyDepth).toBeNull();
+    expect(result.verdict).toBe("ask_targeted");
+  });
+
+  it("adequate knowledge disarms ask_targeted", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: true, projectFocus: "none" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.verdict).toBe("proceed");
+  });
+
+  it.each(["working_context", "room_project"] as const)(
+    "a real project focus (%s) disarms ask_targeted",
+    (projectFocus) => {
+      const result = assessUnderstandingSufficiency(
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus }),
+        { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+      );
+      expect(result.verdict).toBe("proceed");
+      expect(result.reasons).toContain("known_project_focus");
+    },
+  );
+
+  it("personal_default focus still asks, with its own reason code", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "personal_default" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE },
+    );
+    expect(result.verdict).toBe("ask_targeted");
+    expect(result.reasons).toContain("personal_default_focus");
+  });
+
+  it("discovery is owned, never bounced back: investigation miss proceeds", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none" }),
+      { utterance: "Look into why the deploy failed and report back." },
+    );
+    expect(result.signals.intent.investigation).toBe(true);
+    expect(result.verdict).toBe("proceed");
+    expect(result.reasons).toContain("discovery_owned_downstream");
+  });
+
+  it("post-accept turns never steer", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: COLD_SNAPSHOT, adequate: false, projectFocus: "none" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE, recommendationJustAccepted: true },
+    );
+    expect(result.verdict).toBe("proceed");
+    expect(result.askBudget).toBe(0);
+    expect(result.reasons).toEqual(["recommendation_just_accepted"]);
+  });
+
+  it("brainstorm-summary turns never steer", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: COLD_SNAPSHOT, adequate: false, projectFocus: "none" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE, endingBrainstorm: true },
+    );
+    expect(result.verdict).toBe("proceed");
+    expect(result.askBudget).toBe(0);
+  });
+
+  it("brainstorm mode explores — no scoping or targeted machinery", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({ snapshot: COLD_SNAPSHOT, adequate: false, projectFocus: "none" }),
+      { utterance: DOGFOOD_PRODUCE_UTTERANCE, conversationMode: "brainstorm" },
+    );
+    expect(result.verdict).toBe("proceed");
+    expect(result.askBudget).toBe(1);
+    expect(result.reasons).toEqual(["brainstorm_mode"]);
+  });
+});
+
+describe("assessUnderstandingSufficiency — person context never drives the verdict (doctrine)", () => {
+  const personVariants: Array<WorkingUnderstandingBundle["person"]> = [
+    { status: "loaded", markdown: "## About this person\n- Prefers deep work mornings" },
+    { status: "empty" },
+    { status: "skipped" },
+  ];
+  const expectedSignals: PersonContextSignal[] = ["present", "empty", "withheld"];
+
+  const scenarios: Array<{
+    name: string;
+    bundle: (person: WorkingUnderstandingBundle["person"]) => WorkingUnderstandingBundle;
+    utterance: string;
+  }> = [
+    {
+      name: "adequate everything",
+      bundle: (person) =>
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: true, projectFocus: "room_project", person }),
+      utterance: DOGFOOD_PRODUCE_UTTERANCE,
+    },
+    {
+      name: "produce miss",
+      bundle: (person) =>
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none", person }),
+      utterance: DOGFOOD_PRODUCE_UTTERANCE,
+    },
+    {
+      name: "cold start",
+      bundle: (person) =>
+        makeBundle({ snapshot: COLD_SNAPSHOT, adequate: false, projectFocus: "none", person }),
+      utterance: DOGFOOD_PRODUCE_UTTERANCE,
+    },
+    {
+      name: "ordinary status turn",
+      bundle: (person) =>
+        makeBundle({ snapshot: RICH_SNAPSHOT, adequate: false, projectFocus: "none", person }),
+      utterance: "Where are we with Phantom Agent?",
+    },
+  ];
+
+  it.each(scenarios)(
+    "identical verdict across present/empty/withheld person context: $name",
+    ({ bundle, utterance }) => {
+      const results = personVariants.map((person) =>
+        assessUnderstandingSufficiency(bundle(person), { utterance }),
+      );
+      const [first, ...rest] = results;
+      for (const result of rest) {
+        expect(result.verdict).toBe(first!.verdict);
+        expect(result.askBudget).toBe(first!.askBudget);
+        expect(result.reasons).toEqual(first!.reasons);
+      }
+      expect(results.map((r) => r.signals.personContext)).toEqual(expectedSignals);
+    },
+  );
+
+  it("an empty person model with everything else adequate proceeds — absence is never an interview", () => {
+    const result = assessUnderstandingSufficiency(
+      makeBundle({
+        snapshot: RICH_SNAPSHOT,
+        adequate: true,
+        projectFocus: "room_project",
+        person: { status: "empty" },
+      }),
+      { utterance: "What should we tackle next?" },
+    );
+    expect(result.signals.personContext).toBe("empty");
+    expect(result.verdict).toBe("proceed");
+  });
+});
