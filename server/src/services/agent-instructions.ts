@@ -13,7 +13,35 @@ const PROMPT_KEY = "promptTemplate";
 const BOOTSTRAP_PROMPT_KEY = "bootstrapPromptTemplate";
 const LEGACY_PROMPT_TEMPLATE_PATH = "promptTemplate.legacy.md";
 const IGNORED_INSTRUCTIONS_FILE_NAMES = new Set([".DS_Store", "Thumbs.db", "Desktop.ini"]);
+/**
+ * Directory holding pre-adopt backups (written by `instruction-adopt.ts`, which
+ * re-exports this constant; it lives here because this module is the file
+ * surface that has to enforce the rule, and importing the other way would be a
+ * cycle).
+ *
+ * 🔒 A backup is the only copy of bytes the product cannot reproduce, so it is
+ * READ-ONLY through the ordinary file surface: excluded from listings, and
+ * rejected outright by `writeFile` and `deleteFile`. Hiding it alone was not
+ * enough, because both of those reach a file by explicit path, and a file
+ * nothing lists is precisely the one an operator or cleanup script can destroy
+ * without anyone noticing it existed. Reading one back by explicit path is
+ * still allowed, which is what a restore needs.
+ */
+export const INSTRUCTION_BACKUP_DIRECTORY = ".backup";
+
+/** Whether a bundle-relative path is a pre-adopt backup artifact. */
+export function isInstructionBackupPath(relativePath: string): boolean {
+  const normalized = relativePath.replace(/\\/g, "/").replace(/^\.?\//, "");
+  return normalized === INSTRUCTION_BACKUP_DIRECTORY
+    || normalized.startsWith(`${INSTRUCTION_BACKUP_DIRECTORY}/`);
+}
+
 const IGNORED_INSTRUCTIONS_DIRECTORY_NAMES = new Set([
+  // Excluded from the listing so a backup is never an editable node in the UI
+  // file tree, never travels in a company export, and can never be picked as
+  // the recovered entry file by the `files[0]` fallback below, which it would
+  // otherwise win by sorting first.
+  INSTRUCTION_BACKUP_DIRECTORY,
   ".git",
   ".nox",
   ".pytest_cache",
@@ -150,6 +178,18 @@ function resolveLegacyInstructionsPath(candidatePath: string, config: Record<str
     );
   }
   return path.resolve(cwd, candidatePath);
+}
+
+/**
+ * Guard for the two mutating file operations. Deliberately not applied to
+ * `readFile`: a restore reads the preserved bytes back through exactly that
+ * path, and reading cannot destroy them.
+ */
+function assertNotInstructionBackupPath(relativePath: string, verb: string): void {
+  if (!isInstructionBackupPath(normalizeRelativeFilePath(relativePath))) return;
+  throw unprocessable(
+    `Files under ${INSTRUCTION_BACKUP_DIRECTORY}/ preserve pre-adoption instruction content and cannot be ${verb}`,
+  );
 }
 
 async function statIfExists(targetPath: string) {
@@ -620,6 +660,8 @@ export function agentInstructionsService() {
       return { bundle, file, adapterConfig };
     }
 
+    assertNotInstructionBackupPath(relativePath, "written");
+
     const prepared = await ensureWritableBundle(agent, options);
     const absolutePath = resolvePathWithinRoot(prepared.state.rootPath!, relativePath);
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
@@ -643,6 +685,7 @@ export function agentInstructionsService() {
     }
     if (!state.rootPath) throw notFound("Agent instructions bundle is not configured");
     const normalizedPath = normalizeRelativeFilePath(relativePath);
+    assertNotInstructionBackupPath(normalizedPath, "deleted");
     if (normalizedPath === state.entryFile) {
       throw unprocessable("Cannot delete the bundle entry file");
     }

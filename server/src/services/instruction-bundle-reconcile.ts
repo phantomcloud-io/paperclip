@@ -238,12 +238,13 @@ export type ReconcilableAgent = {
 };
 
 /**
- * Resolve the managed root this reconcile is allowed to write into. Null when
- * the agent has no managed bundle, or when its configured root is somewhere
- * other than the managed root (an externally-owned directory), which is never
- * ours to rewrite.
+ * Resolve the managed root the product is allowed to write into. Null when the
+ * agent has no managed bundle, or when its configured root is somewhere other
+ * than the managed root (an externally-owned directory), which is never ours to
+ * rewrite. Shared with the operator adopt action so both writers answer "may we
+ * write here at all?" the same way.
  */
-async function resolveWritableManagedRoot(agent: ReconcilableAgent): Promise<string | null> {
+export async function resolveWritableManagedRoot(agent: ReconcilableAgent): Promise<string | null> {
   const bundle = await agentInstructionsService().getBundle(agent);
   if (bundle.mode !== "managed") return null;
   if (!bundle.rootPath || bundle.rootPath !== bundle.managedRootPath) return null;
