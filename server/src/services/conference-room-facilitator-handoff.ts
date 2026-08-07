@@ -37,7 +37,10 @@ import {
   resolveLatestHumanMessage,
 } from "./conference-room-investigation-gate.js";
 import { detectUnbackedExecutionPromise } from "./conference-room-commitment-lint.js";
-import { resolveTreatAsInvestigationWithFinalize } from "./conference-room-responsibility-policy.js";
+import {
+  resolveGateTreatAsInvestigation,
+  resolveTreatAsInvestigationWithFinalize,
+} from "./conference-room-responsibility-policy.js";
 import { applyApprovalExecutionGates, detectPriorOwnedInvestigationAck } from "./conference-room-approval-gate.js";
 import { isAffirmativeUserReply, isSoftAckUserReply } from "./conference-room-facilitator-stream.js";
 import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
@@ -308,11 +311,7 @@ export async function runFacilitatorHandoffStream(input: {
     // %%RESPONSIBILITY%% block; the legacy heuristic is only the bridge for
     // turns without one. `false` from a valid block suppresses the heuristic,
     // so a structural ask phrased as a question keeps its card.
-    treatAsInvestigation: investigationResolution.treatAsInvestigation
-    ? true
-    : investigationResolution.blockValid
-    ? false
-    : undefined,
+    treatAsInvestigation: resolveGateTreatAsInvestigation(investigationResolution),
   });
   const historyForAffirmation = history.map((message) => ({
     id: message.id,

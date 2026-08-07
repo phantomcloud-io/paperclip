@@ -318,17 +318,27 @@ export function isInvestigationIntent(humanText: string): boolean {
   return false;
 }
 
-/** Remove task-theater sentences from facilitator prose on investigation turns. */
-export function stripTaskTheaterProse(assistantText: string): string {
+/**
+ * Remove task-theater sentences from facilitator prose on investigation turns.
+ *
+ * `allowOwnershipFallback` is false when a recommendation card survives the same
+ * turn: the fallback copy asserts the system could not start a look-up, which
+ * would contradict the card sitting under it.
+ */
+export function stripTaskTheaterProse(
+  assistantText: string,
+  options?: { allowOwnershipFallback?: boolean },
+): string {
+  const allowFallback = options?.allowOwnershipFallback ?? true;
   const text = assistantText.trim();
-  if (!text) return INVESTIGATION_OWNERSHIP_FALLBACK;
+  if (!text) return allowFallback ? INVESTIGATION_OWNERSHIP_FALLBACK : "";
 
   const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
   const kept = sentences.filter((sentence) => !isTheaterSentence(sentence));
   const result = kept.join(" ").trim();
 
   if (isWeakInvestigationReply(result)) {
-    return INVESTIGATION_OWNERSHIP_FALLBACK;
+    return allowFallback ? INVESTIGATION_OWNERSHIP_FALLBACK : result;
   }
 
   return result;
@@ -396,11 +406,20 @@ export function applyInvestigationQuietCompetenceGate(input: {
     };
   }
 
-  const assistantText = stripProse ? stripTaskTheaterProse(input.assistantText) : input.assistantText;
   const recommendation =
     dropRecommendation && shouldDropRecommendationForInvestigation(input.recommendation)
       ? null
       : input.recommendation;
+
+  // The ownership fallback says the system could not start a background look-up
+  // and asks the founder to retry. That is false when a card survives, and the
+  // pair reads as the system contradicting itself directly above the answer.
+  // Only reachable since the split, because previously either both effects ran
+  // or neither did. Strip the theater, but let the card speak rather than
+  // substitute a denial over it.
+  const assistantText = stripProse
+    ? stripTaskTheaterProse(input.assistantText, { allowOwnershipFallback: recommendation == null })
+    : input.assistantText;
 
   return { assistantText, recommendation };
 }

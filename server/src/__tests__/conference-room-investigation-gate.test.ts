@@ -365,4 +365,30 @@ describe("structured block governs the card, never the prose protection", () => 
     expect(out.recommendation).toBeNull();
     expect(out.assistantText).not.toContain("create a task");
   });
+
+  it("does not deny having started a look-up while a card survives", () => {
+    // Independent review 2026-08-06: reachable only since the split. The
+    // fallback copy asserts the system could not start a background look-up,
+    // which is false and self-contradicting directly above a valid card.
+    const out = applyInvestigationQuietCompetenceGate({
+      humanText: "Where should the Phantom Agent project live?",
+      assistantText: "Would you like me to create a project?",
+      recommendation: { title: "Create Phantom Agent", kind: "organization_change" } as never,
+      treatAsInvestigation: false,
+    });
+    expect(out.recommendation).not.toBeNull();
+    expect(out.assistantText).not.toContain("couldn't start");
+    expect(out.assistantText).not.toContain("try asking again");
+    expect(out.assistantText).not.toContain("Would you like me to create a project");
+  });
+
+  it("still uses the ownership fallback when no card survives", () => {
+    const out = applyInvestigationQuietCompetenceGate({
+      humanText: "What did we decide about the vendor?",
+      assistantText: "Would you like me to create a task to follow up?",
+      recommendation: null,
+      treatAsInvestigation: undefined,
+    });
+    expect(out.assistantText).toBe(INVESTIGATION_OWNERSHIP_FALLBACK);
+  });
 });

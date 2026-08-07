@@ -7396,7 +7396,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           // already recorded, so a notification failure must not undo it.
           let reviewNoticeRaised = false;
           try {
-            await issueThreadInteractionService(db).create(
+            const reviewNotice = await issueThreadInteractionService(db).create(
               { id: issue.id, companyId: issue.companyId },
               {
                 kind: "request_confirmation",
@@ -7423,6 +7423,31 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               // reassignment. This is a system notice, so it has no author.
               {},
             );
+            // Creating the row is NOT delivery. Push is driven by the plugin
+            // event `issue.thread_interaction.created`, which is emitted only
+            // through this activity action (activity-log.ts ACTIVITY_ACTION_TO_
+            // PLUGIN_EVENT); the interaction service never publishes it itself.
+            // planPushMessages also reads the category off the EVENT payload,
+            // not the DB column, so without this the founder is never told and
+            // the notice is silence in a different place.
+            await logActivity(db, {
+              companyId: issue.companyId,
+              actorType: "system",
+              actorId: "heartbeat",
+              agentId: run.agentId,
+              runId: run.id,
+              action: "issue.thread_interaction_created",
+              entityType: "issue",
+              entityId: issue.id,
+              details: {
+                interactionId: reviewNotice.id,
+                interactionKind: reviewNotice.kind,
+                interactionStatus: reviewNotice.status,
+                continuationPolicy: reviewNotice.continuationPolicy,
+                notificationCategory: reviewNotice.notificationCategory,
+                notificationUrgency: reviewNotice.notificationUrgency,
+              },
+            });
             reviewNoticeRaised = true;
           } catch (err) {
             logger.warn(

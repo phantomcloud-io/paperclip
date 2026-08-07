@@ -75,7 +75,9 @@ function resolveActorLabel(args: {
   if (userId) {
     return formatAssigneeUserLabel(userId, currentUserId, userLabelMap) ?? "Board";
   }
-  return "Unknown";
+  // A null/null author is a deliberate system notice, not a missing lookup.
+  // IssueChatThread already renders these as "System"; the two surfaces must agree.
+  return "System";
 }
 
 function statusLabel(status: IssueThreadInteraction["status"]) {

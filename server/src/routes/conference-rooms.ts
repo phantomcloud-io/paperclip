@@ -74,7 +74,10 @@ import {
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
 import { detectUnbackedExecutionPromise } from "../services/conference-room-commitment-lint.js";
-import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
+import {
+  resolveGateTreatAsInvestigation,
+  resolveTreatAsInvestigationWithFinalize,
+} from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
   buildSessionOpenBrief,
@@ -1069,11 +1072,7 @@ export function conferenceRoomRoutes(
         // %%RESPONSIBILITY%% block; the legacy heuristic is only the bridge for
         // turns without one. `false` from a valid block suppresses the heuristic,
         // so a structural ask phrased as a question keeps its card.
-        treatAsInvestigation: investigationResolution.treatAsInvestigation
-        ? true
-        : investigationResolution.blockValid
-        ? false
-        : undefined,
+        treatAsInvestigation: resolveGateTreatAsInvestigation(investigationResolution),
       });
       const userAffirmedWithoutPendingRec =
         !recommendationJustAccepted &&

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  activityLog,
   agents,
   authUsers,
   companies,
@@ -257,9 +258,24 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     expect(interactions).toHaveLength(1);
     expect(interactions[0]?.kind).toBe("request_confirmation");
     expect(interactions[0]?.status).toBe("pending");
-    // Derived server-side from kind; this is what drives delivery.
-    expect(interactions[0]?.notificationCategory).toBe("action_confirmation");
     expect(interactions[0]?.sourceRunId).toBe(terminalRun?.id);
+
+    // Writing the row is NOT delivery. Independent review 2026-08-06 found the
+    // first version asserted the notificationCategory COLUMN, which drives
+    // nothing on this path: push is triggered by the plugin event behind this
+    // activity action, and planPushMessages reads the category off the event
+    // payload. Assert the thing that actually reaches the device.
+    const activity = await db
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.entityId, issueId));
+    const created = activity.find(
+      (row) => row.action === "issue.thread_interaction_created",
+    );
+    expect(created).toBeTruthy();
+    const details = created!.details as Record<string, unknown>;
+    expect(details.interactionId).toBe(interactions[0]?.id);
+    expect(details.notificationCategory).toBe("action_confirmation");
   });
 
   it("accepting the review notice does not un-finalize the work", async () => {
