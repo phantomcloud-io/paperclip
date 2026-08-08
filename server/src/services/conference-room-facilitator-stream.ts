@@ -640,10 +640,10 @@ export function buildFacilitatorLlmMessages(
 }
 
 /**
- * DIAGNOSTIC (User Model salience): the exact prefix that frames the appended
- * turn-directive as approved behavioural guidance for THIS turn, not background
- * knowledge and not a fact to restate. Kept as an exported constant so tests can
- * assert the directive is present and correctly framed. NO em dashes by policy.
+ * User Model salience: the exact prefix that frames the appended turn-directive as
+ * approved behavioural guidance for THIS turn, not background knowledge and not a
+ * fact to restate. Exported so tests can assert the directive is present and
+ * correctly framed. NO em dashes by policy.
  */
 export const USER_MODEL_TURN_DIRECTIVE_PREFIX =
   "The following is approved behavioral guidance for how you respond on THIS " +
