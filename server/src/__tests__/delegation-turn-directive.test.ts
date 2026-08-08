@@ -280,7 +280,7 @@ describe("structural pins: the route wiring cannot be deleted quietly", () => {
     );
   });
 
-  it("the delegation directive wraps the user-model append, so it lands LAST", () => {
+  it("the delegation directive wraps the user-model append (offer settlement may stack after it)", () => {
     expect(routeSource).toMatch(
       /appendDelegationTurnDirective\(\s*messagesWithUserModel,\s*delegationIntent\?\.actorPhrase,?\s*\)/,
     );
@@ -291,7 +291,7 @@ describe("structural pins: the route wiring cannot be deleted quietly", () => {
       "userModelDirectivePresent: messagesWithUserModel !== llmMessages",
     );
     expect(routeSource).toContain(
-      "delegationDirectivePresent: facilitatorMessages !== messagesWithUserModel",
+      "delegationDirectivePresent: messagesWithDelegation !== messagesWithUserModel",
     );
   });
 });

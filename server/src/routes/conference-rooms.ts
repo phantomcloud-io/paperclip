@@ -48,6 +48,9 @@ import { issueService } from "../services/issues.js";
 import { hasDirectModelCredentials, modelProviderService } from "../services/model-providers.js";
 import {
   appendDelegationTurnDirective,
+  appendOfferSettlementTurnDirective,
+  detectAssignableWorkOffer,
+  detectOfferAffirmationSettlement,
   appendUserModelTurnDirective,
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
@@ -1163,6 +1166,25 @@ export function conferenceRoomRoutes(
           "conference room unbacked execution promise",
         );
       }
+      // Offer lint (log-only, sibling of the commitment lint): a prose offer
+      // of assignable work without an attached recommendation card is exactly
+      // the shape that stranded the founder's "Yes" on 2026-08-08. Measured
+      // first, then designed against.
+      if (postRecommendation == null && !recommendationJustAccepted) {
+        const proseOffer = detectAssignableWorkOffer(cleanedResponse ?? "");
+        if (proseOffer) {
+          logger.info(
+            {
+              companyId: room.companyId,
+              roomId,
+              userMessageId: userMessage.id,
+              offerPreview: proseOffer.sentence.slice(0, 80),
+              surface: "facilitator_stream",
+            },
+            "conference room prose work offer without card",
+          );
+        }
+      }
       const knowledgeReceipt = buildKnowledgeReceipt({
         companyId: room.companyId,
         query: understandingBundle.knowledge.query,
@@ -1364,24 +1386,48 @@ export function conferenceRoomRoutes(
     const delegationIntent = respondingToAdvisorHandoff
       ? null
       : detectDelegationIntent(messageBody);
+    // Offer-affirmation settlement: a founder "Yes" binds to Proxy's own
+    // immediately preceding PROSE offer of assignable work. Never on handoff
+    // turns (agent-authored text), never when another affirmation consumer
+    // already owns the turn (verbal card accept, its failure-honesty path, or
+    // a completed-issue summary), and never on retry/brainstorm event bodies.
+    const offerSettlement =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId
+        ? null
+        : detectOfferAffirmationSettlement({
+            history: historyForAffirmation,
+            userMessageBody: messageBody,
+            ceoAgentId,
+          });
     const messagesWithUserModel = appendUserModelTurnDirective(
       llmMessages,
       understandingPromptOptions.userModelMarkdown,
     );
-    const facilitatorMessages = appendDelegationTurnDirective(
+    const messagesWithDelegation = appendDelegationTurnDirective(
       messagesWithUserModel,
       delegationIntent?.actorPhrase,
     );
-    // Observability: role sequence of the final facilitator payload. Roles plus a
-    // boolean only, never message content, so no persona or insight text can leak
-    // into logs. appendUserModelTurnDirective returns a NEW array only when a
-    // directive was appended, so identity inequality is an exact "directive present
-    // as the final message" signal. Debug level: one line per facilitator turn.
-    logger.debug(
+    const facilitatorMessages = appendOfferSettlementTurnDirective(
+      messagesWithDelegation,
+      offerSettlement?.offerSentence,
+    );
+    // Observability: role sequence of the final facilitator payload. Roles plus
+    // booleans only, never message content, so no persona or insight text can
+    // leak into logs. Each append returns a NEW array only when a directive was
+    // appended, so identity inequality is an exact presence signal. Info level
+    // on purpose: hosted proofs read these booleans from production logs.
+    logger.info(
       {
         facilitatorPayloadRoles: facilitatorMessages.map((message) => message.role),
         userModelDirectivePresent: messagesWithUserModel !== llmMessages,
-        delegationDirectivePresent: facilitatorMessages !== messagesWithUserModel,
+        delegationDirectivePresent: messagesWithDelegation !== messagesWithUserModel,
+        offerSettlementDirectivePresent: facilitatorMessages !== messagesWithDelegation,
+        offerSettlementMessageId: offerSettlement?.offerMessageId ?? null,
       },
       "facilitator final payload ordering",
     );

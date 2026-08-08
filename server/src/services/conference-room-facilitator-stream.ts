@@ -774,3 +774,133 @@ export function appendDelegationTurnDirective(
   const directive = buildDelegationTurnDirective(actorPhrase);
   return directive ? [...messages, directive] : messages;
 }
+
+/**
+ * Offer-affirmation settlement (founder GO 2026-08-08, replay 4 trace): when
+ * Proxy makes a PROSE offer to perform assignable work ("I can assign the
+ * engineering team to investigate X") and the founder affirms, the affirmation
+ * must settle against that exact offer. Without this, "Yes" is a plain LLM
+ * turn and the model free-generates another unbacked promise (message
+ * da74bee4, commitment lint marker "i'll assign").
+ *
+ * The offer must be concrete enough to reconstruct the work: an offer lead
+ * ("I can", "would you like me to"), a governed-work verb (assign, have the
+ * team <do>, create a task), and a work description. "I can help with that"
+ * never settles into a task.
+ */
+const OFFER_LEAD_RE =
+  /\b(?:I can(?!['’]t\b|not\b)|I could|I(?:'|’)d be glad to|would you like me to|want me to|shall I)\b/i;
+
+/** Negations anywhere earlier in the offer sentence disqualify it. */
+const OFFER_NEGATION_RE = /\b(?:don't|do not|can't|cannot|won't|wouldn't|shouldn't|never|no longer)\b/i;
+
+/**
+ * Governed-work verb with a delegate actor or a durable work object. Bare
+ * "have a look"/"look into it" stay out: an offer of SELF-investigation is
+ * owned-work territory, not a task card.
+ */
+const OFFER_ACTOR = String.raw`(?:them|him|her|someone|the\s+[\w-]+(?:\s+[\w-]+){0,2}|@[\w-]+|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)`;
+const GOVERNED_WORK_RE = new RegExp(
+  [
+    String.raw`\b(?:[Aa]ssign|[Rr]eassign|[Dd]elegate|[Ss]taff)\b`,
+    String.raw`\b(?:[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+${OFFER_ACTOR}\b`,
+    String.raw`\b[Pp]ut\s+${OFFER_ACTOR}\s+on\b`,
+    String.raw`\b(?:[Cc]reate|[Ff]ile|[Oo]pen|[Ss]et\s+up|[Ss]pin\s+up|[Kk]ick\s+off)\s+(?:a|an|the|this|that|new)?\s*(?:task|issue|ticket|project|card|team|workstream)\b`,
+  ].join("|"),
+);
+
+/** Minimum work description after the governed verb: "I can create a task." is not reconstructable. */
+const OFFER_MIN_WORK_DESCRIPTION = 12;
+
+export type AssignableWorkOffer = { sentence: string };
+
+export function detectAssignableWorkOffer(body: string): AssignableWorkOffer | null {
+  const text = body?.trim();
+  if (!text || text.length > 4000) return null;
+  for (const rawSentence of text.split(/\n+|(?<=[.!?])\s+/)) {
+    const sentence = rawSentence.replace(/^[\s\-*>#•]+/, "").trim();
+    if (!sentence || sentence.length > 400) continue;
+    const lead = OFFER_LEAD_RE.exec(sentence);
+    if (!lead) continue;
+    if (OFFER_NEGATION_RE.test(sentence.slice(0, lead.index))) continue;
+    const afterLead = sentence.slice(lead.index + lead[0].length);
+    const verb = GOVERNED_WORK_RE.exec(afterLead);
+    if (!verb) continue;
+    const workDescription = afterLead.slice(verb.index + verb[0].length).replace(/[.!?\s]+$/, "");
+    if (workDescription.trim().length < OFFER_MIN_WORK_DESCRIPTION) continue;
+    return { sentence };
+  }
+  return null;
+}
+
+export type OfferAffirmationSettlement = { offerMessageId: string | null; offerSentence: string };
+
+/**
+ * Same immediacy contract as detectPendingRecommendationAffirmation: resolve
+ * the affirmation against the MOST RECENT Proxy turn before the founder's
+ * message and stop there. A stale offer (any Proxy turn in between, including
+ * a session-open greeting) never settles. A prior turn that already carries a
+ * pending recommendation belongs to the verbal-accept path, never to this one.
+ */
+export function detectOfferAffirmationSettlement(input: {
+  history: ReadonlyArray<RoomMessageForSummaryDetection>;
+  userMessageBody: string;
+  ceoAgentId: string;
+}): OfferAffirmationSettlement | null {
+  if (!isAffirmativeUserReply(input.userMessageBody)) return null;
+
+  let lastUserIndex = -1;
+  for (let index = input.history.length - 1; index >= 0; index -= 1) {
+    if (input.history[index]?.authorType === "user") {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  if (lastUserIndex <= 0) return null;
+
+  for (let index = lastUserIndex - 1; index >= 0; index -= 1) {
+    const message = input.history[index]!;
+    if (message.authorType !== "agent" || message.authorAgentId !== input.ceoAgentId) {
+      continue;
+    }
+    if (readRoomRecommendation(message.metadata)?.status === "pending") return null;
+    const offer = detectAssignableWorkOffer(message.body);
+    if (!offer) return null;
+    return { offerMessageId: message.id ?? null, offerSentence: offer.sentence };
+  }
+
+  return null;
+}
+
+export const OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX =
+  "Turn requirement for THIS reply. The founder just accepted the offer from " +
+  "your previous message:";
+
+export function buildOfferSettlementTurnDirective(
+  offerSentence: string | undefined | null,
+): LlmChatMessage | null {
+  const sentence = offerSentence?.trim().slice(0, 300);
+  if (!sentence) return null;
+  return {
+    role: "system",
+    content:
+      `${OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX} "${sentence}"\n` +
+      "Settle that exact offer now. Emit exactly ONE task recommendation for " +
+      "the offered work, preserving the actor, the work, and any project " +
+      "named in the offer. Classify the turn produce_work in the " +
+      "responsibility block.\n" +
+      "Do NOT re-offer, do NOT ask again, and do NOT answer from documents " +
+      "or retrieval in its place.\n" +
+      "In prose, say the work is ready for their Accept. Do not claim anyone " +
+      "is assigned or working until the card is accepted.",
+  };
+}
+
+/** Non-mutating, same contract as the other post-history directive appends. */
+export function appendOfferSettlementTurnDirective(
+  messages: LlmChatMessage[],
+  offerSentence: string | undefined | null,
+): LlmChatMessage[] {
+  const directive = buildOfferSettlementTurnDirective(offerSentence);
+  return directive ? [...messages, directive] : messages;
+}
