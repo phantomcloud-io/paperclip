@@ -730,3 +730,47 @@ export function appendUserModelTurnDirective(
   const directive = buildUserModelTurnDirective(userModelMarkdown);
   return directive ? [...messages, directive] : messages;
 }
+
+/**
+ * Delegation salience (founder GO 2026-08-08): mid-prompt delegation rules do
+ * not land on the production model (the same salience failure the User Model
+ * lane proved and solved with this seam), so an explicit founder delegation is
+ * carried as a post-history turn-directive. Deterministic upstream: the
+ * detector (understanding-sufficiency.detectDelegationIntent) only decides
+ * THAT work was delegated to another actor; agent, project, and scope stay
+ * with the model's judgment. Constrained to the missing transition: delegated
+ * work must not become self-investigation, and nothing may be claimed as
+ * assigned or running before durable evidence exists. NO em dashes by policy.
+ */
+export const DELEGATION_TURN_DIRECTIVE_PREFIX =
+  "Turn requirement for THIS reply. The founder just delegated work to " +
+  "another actor:";
+
+export function buildDelegationTurnDirective(
+  actorPhrase: string | undefined | null,
+): LlmChatMessage | null {
+  const actor = actorPhrase?.trim();
+  if (!actor) return null;
+  return {
+    role: "system",
+    content:
+      `${DELEGATION_TURN_DIRECTIVE_PREFIX} "${actor}".\n` +
+      "Do NOT investigate this yourself and do NOT answer from documents or " +
+      "retrieval in its place.\n" +
+      "Using your judgment and the roster in Live company state, emit exactly " +
+      "ONE task recommendation for this work assigned to an appropriate " +
+      "staffed agent (assigneeAgentName or assigneeRole), and classify the " +
+      "turn produce_work in the responsibility block.\n" +
+      "In prose, say the work is ready for their Accept. Do not claim anyone " +
+      "is assigned or working until the card is accepted.",
+  };
+}
+
+/** Non-mutating, same contract as appendUserModelTurnDirective. */
+export function appendDelegationTurnDirective(
+  messages: LlmChatMessage[],
+  actorPhrase: string | undefined | null,
+): LlmChatMessage[] {
+  const directive = buildDelegationTurnDirective(actorPhrase);
+  return directive ? [...messages, directive] : messages;
+}

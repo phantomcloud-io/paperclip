@@ -231,3 +231,203 @@ export function renderUnderstandingPostureMarkdown(
   }
   return lines.join("\n");
 }
+
+/**
+ * Deterministic delegation detection (Judgment/Execution lane, founder GO
+ * 2026-08-08). Detects that the founder directed work at ANOTHER ACTOR —
+ * a team, a functional role, or a named teammate — and nothing more: it
+ * never resolves which staffed agent, project, or resource scope applies
+ * (that stays Working Understanding / Judgment territory). Semantic and
+ * project-agnostic by contract: no dependence on discovery verbs, software
+ * vocabulary, or any specific team's name.
+ *
+ * Self-reference is never delegation: "can you look into it" addresses the
+ * facilitator itself and stays owned-investigation territory.
+ */
+// Precision doctrine (2026-08-08 adversarial review, two passes): a false
+// positive COMMANDS a task card, so every pattern requires REQUEST POSITION.
+// The delegation verb must open a clause (start, sentence punctuation, a new
+// line or bullet), follow a connective, or sit in a direct second-person
+// request ("can you ask ...", "I want you to ask ..."). Bare occurrences
+// elsewhere in a sentence ("Sarah suggested we ask the design team ...",
+// "Did you ask the team ...", "Every time we ask the team ...") never fire.
+// Everything before the verb stays OUTSIDE the actor capture.
+const CLAUSE_START = String.raw`(?:^|[\r\n])\s*(?:[-*•]\s+)?`;
+const IMPERATIVE_LEAD = String.raw`(?:${CLAUSE_START}|[.!?]\s+|\b(?:[Aa]lso|[Tt]hen|[Aa]nd|[Nn]ext|[Pp]lease)\s*,?\s+|\b(?:[Cc]an|[Cc]ould|[Ww]ill|[Ww]ould|[Ss]hould)\s+you\s+(?:please\s+)?|\b[Ii]\s+(?:want|need)\s+you\s+to\s+(?:please\s+)?)`;
+
+// assign/delegate/hand are unambiguous delegation verbs, so first-person
+// framings ("let's assign ...", "could we delegate ...") also count.
+const ASSIGN_LEAD = String.raw`(?:${CLAUSE_START}|[.!?]\s+|\b(?:[Aa]lso|[Tt]hen|[Aa]nd|[Nn]ext|[Pp]lease)\s*,?\s+|\b(?:[Cc]an|[Cc]ould|[Ww]ill|[Ww]ould|[Ss]hould)\s+(?:you|we)\s+(?:please\s+)?|\b[Ii]\s+(?:want|need)\s+you\s+to\s+(?:please\s+)?|\b[Ll]et'?s\s+)`;
+
+// Modal-question forms fire from clause-initial position ONLY: embedded and
+// reported speech ("A client asked: can the team handle SSO?") never fires.
+// "will" is deliberately absent: "Will the team fix this before launch?" is
+// a prediction question, not a request.
+const MODAL_LEAD = String.raw`(?:${CLAUSE_START}|[.!?]\s+)`;
+const MODAL = String.raw`(?:[Cc]an|[Cc]ould|[Ww]ould|[Ss]hould)`;
+
+// Words that end an actor noun phrase; keeps "operations by Friday" and
+// "procurement before the audit" from being quoted as the founder's actor.
+const ACTOR_STOP = String.raw`(?:by|before|after|since|today|tomorrow|tonight|now|first|then|next|please|asap|when|once|so|and|or|but|to|for|on|at|in|with|about|into|over|from|this|that|the)`;
+
+// "someone", optionally scoped to a group: "someone from support". The
+// lookaheads keep assignment targets ("someone on this") and infinitive
+// continuations ("someone from support to triage") out of the actor capture.
+const SOMEONE_ACTOR = String.raw`someone(?:\s+(?:from|on|in)\s+(?!(?:this|that|it)\b)[\w-]+(?:\s+(?!to\b)[\w-]+)?)?`;
+
+// The trailing (?!['’]) keeps possessives out: "get the team's take on
+// pricing" talks ABOUT the team, it does not task the team.
+const TEAM_ACTOR = String.raw`the\s+(?:[\w-]+\s+){0,2}team`;
+const NAME_ACTOR = String.raw`[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?`;
+// "to <base verb>", never "to the board" ("tell the truth to the board").
+const TO_VERB = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\b)[a-z]`;
+
+// Base verbs that merely END like participles.
+const ING_BASE_ALLOWLIST = /^(?:bring|ping|ring|sing|swing|spring|string|cling|fling|sting|wing)$/i;
+const ED_BASE_ALLOWLIST = /^(?:embed|shed|wed|shred|sled|speed|exceed|proceed|succeed|feed|need)$/i;
+
+function isParticipleLike(word: string | undefined): boolean {
+  if (!word) return false;
+  if (ING_BASE_ALLOWLIST.test(word) || ED_BASE_ALLOWLIST.test(word)) return false;
+  return /(?:ing|[^e]ed)$/i.test(word);
+}
+
+/**
+ * Ditransitive/state readings of "have/get the team <X>": the team is the
+ * BENEFICIARY, not the delegate ("Get the team some help", "Please get the
+ * team new laptops", "Have the team ready for the demo", "have the team in
+ * mind"). "on" stays allowed: "get the team on this" engages the team.
+ * Known residual: a bare-noun gift ("Get the team pizza") still fires; it is
+ * at least a real actionable request, and judgment shapes the card.
+ */
+const BENEFICIARY_VERB_RE =
+  /^(?:some|any|more|new|extra|another|a|an|their|our|his|her|its|my|your|fresh|free|ready|in|at|together|back|all|well)$/i;
+
+/** "Can you tell the team morale is low" perceives; it does not delegate. */
+const COPULA_RE = /^(?:is|are|was|were|has|had|seems|looks|feels|sounds)$/i;
+
+type DelegationGroups = { verb?: string; verb2?: string };
+
+type DelegationPattern = {
+  re: RegExp;
+  /** Return true to REJECT the match based on the captured continuation. */
+  reject?: (groups: DelegationGroups) => boolean;
+};
+
+const rejectParticipleContinuation = (g: DelegationGroups): boolean =>
+  isParticipleLike(g.verb) || isParticipleLike(g.verb2);
+
+const DELEGATION_ACTOR_PATTERNS: readonly DelegationPattern[] = [
+  // "Have/get the <words> team <do something> ..."
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>${TEAM_ACTOR})\b(?!['’])(?:\s+(?<verb>[\w-]+))?(?:\s+(?<verb2>[\w-]+))?`,
+    ),
+    reject: (g) =>
+      rejectParticipleContinuation(g) ||
+      BENEFICIARY_VERB_RE.test(g.verb ?? "") ||
+      COPULA_RE.test(g.verb ?? ""),
+  },
+  // "ask/tell/let the <words> team ...". The lexicon after the actor rejects
+  // relays and back-off statements ("let the team KNOW ...", "let the team
+  // breathe/rest"); the copula guard rejects perception ("can you tell the
+  // team morale IS low").
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Aa]sk|[Tt]ell|[Ll]et)\s+(?<actor>${TEAM_ACTOR})\b(?!['’])(?!\s+(?:know|breathe|rest|relax|recover|celebrate|unwind|catch)\b)(?:\s+(?<verb>[\w-]+))?(?:\s+(?<verb2>[\w-]+))?`,
+    ),
+    reject: (g) => COPULA_RE.test(g.verb ?? "") || COPULA_RE.test(g.verb2 ?? ""),
+  },
+  // "ask/tell/find someone (from|on|in <group>) ..."
+  {
+    re: new RegExp(IMPERATIVE_LEAD + String.raw`(?:[Aa]sk|[Tt]ell|[Ff]ind)\s+(?<actor>${SOMEONE_ACTOR})\b`),
+  },
+  // "Have/get someone <on this / from support> ..."
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>${SOMEONE_ACTOR})\b(?:\s+(?<verb>[\w-]+))?(?:\s+(?<verb2>[\w-]+))?`,
+    ),
+    reject: rejectParticipleContinuation,
+  },
+  // "assign/delegate/hand (this|it|that|the vendor review) (off) to <actor>"
+  {
+    re: new RegExp(
+      ASSIGN_LEAD +
+        String.raw`(?:[Aa]ssign|[Dd]elegate|[Hh]and)\s+(?:this|it|that|the\s+[\w-]+(?:\s+[\w-]+){0,2})?\s*(?:off\s+)?to\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+(?!${ACTOR_STOP}\b)[\w-]+){0,2})`,
+    ),
+  },
+  // "ask/tell the <role phrase> to <verb>" (role form, no fixed noun list).
+  // "have"/"get" are excluded on purpose: "I have the deck to review" and
+  // "get the tests to pass" are possession/causation about things.
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Aa]sk|[Tt]ell)\s+(?<actor>the\s+[\w-]+(?:\s+(?!to\b)[\w-]+){0,2})\s+${TO_VERB}`,
+    ),
+  },
+  // "have/ask/tell/get <Proper Name> to <verb>"
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD + String.raw`(?:[Hh]ave|[Aa]sk|[Tt]ell|[Gg]et)\s+(?<actor>${NAME_ACTOR})\s+${TO_VERB}`,
+    ),
+  },
+  // "Have <Proper Name> <bare verb> ..." (verb-only participle guard: "Have
+  // Sarah bring the numbers" delegates, "you have Sarah helping out" reports)
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Hh]ave|[Aa]sk|[Tt]ell)\s+(?<actor>${NAME_ACTOR})\s+(?!to\b)(?<verb>[a-z][\w-]*)`,
+    ),
+    reject: (g) => isParticipleLike(g.verb),
+  },
+  // "Can/could/... the <words> team <curated agentive verb> ...". Clause
+  // initial only; the verb list keeps "Will the team be at the offsite?" and
+  // "Will the team dinner be expensed?" out.
+  {
+    re: new RegExp(
+      MODAL_LEAD +
+        MODAL +
+        String.raw`\s+(?<actor>(?:the\s+)?(?:[\w-]+\s+){0,2}team)\s+(?:please\s+)?(?:investigate|handle|fix|build|review|own|triage|check|debug|update|draft|plan|prepare|look\s+into|dig\s+into|take\s+a\s+look)\b`,
+    ),
+  },
+  // "Can/could/... <actor> <strongly agentive verb>". Narrow on purpose:
+  // "would the fix work", "will the deploy fix it", and "could the migration
+  // take over a week" are questions about things, and generic verbs (or bare
+  // "take over"/"take care") pull them in.
+  {
+    re: new RegExp(
+      MODAL_LEAD +
+        MODAL +
+        String.raw`\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+(?!${ACTOR_STOP}\b)[\w-]+)?)\s+(?:please\s+)?(?:investigate|handle|triage|look\s+into|dig\s+into|own\s+(?:this|it|that)|take\s+a\s+look)\b`,
+    ),
+  },
+];
+
+/** Actors that are the facilitator or the speaker, never a delegate. */
+const NON_DELEGATE_ACTOR_RE =
+  /^(?:the\s+)?(?:you|yourself|me|myself|us|we|i|it|this|that|proxy)\b/i;
+
+/** "can't find someone", "don't ask the team" negate the delegation verb. */
+const TRAILING_NEGATION_RE =
+  /\b(?:can't|cannot|couldn't|don't|didn't|won't|wouldn't|shouldn't|mustn't|never|not)\s*$/i;
+
+export type DelegationIntent = { actorPhrase: string };
+
+/** Only THAT delegation occurred, plus the founder's own words for the actor. */
+export function detectDelegationIntent(utterance: string): DelegationIntent | null {
+  const text = utterance.trim();
+  if (!text || text.length > 600) return null;
+  for (const { re, reject } of DELEGATION_ACTOR_PATTERNS) {
+    const match = re.exec(text);
+    const actor = match?.groups?.actor?.trim();
+    if (!match || !actor) continue;
+    if (NON_DELEGATE_ACTOR_RE.test(actor)) continue;
+    if (TRAILING_NEGATION_RE.test(text.slice(0, match.index))) continue;
+    if (reject?.({ verb: match.groups?.verb, verb2: match.groups?.verb2 })) continue;
+    return { actorPhrase: actor };
+  }
+  return null;
+}
