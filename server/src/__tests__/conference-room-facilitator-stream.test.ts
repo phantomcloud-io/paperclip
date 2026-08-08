@@ -104,7 +104,7 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("A question creates an investigation, NOT a task");
     expect(prompt).toContain("Retrieval precedes delegation");
     expect(prompt).toContain("questions create ownership");
-    expect(prompt).toContain("do NOT invent a free-form");
+    expect(prompt).toContain("never promise follow-up the platform is not tracking");
     expect(prompt).toContain("durable background job is enqueued");
     expect(prompt).toContain("report OUTCOMES by default");
     expect(prompt).toContain("Approval ends discussion about execution");
