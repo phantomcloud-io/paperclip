@@ -957,6 +957,15 @@ export interface AskUserQuestionsPayload {
   title?: string | null;
   submitLabel?: string | null;
   supersedeOnUserComment?: boolean;
+  /**
+   * Sensitive-ceremony marker: when true, the free-text (`otherText`) answers to
+   * this interaction are a one-time authorization secret (e.g. a pasted OAuth
+   * code) and must NEVER be persisted in the interaction result, a comment, a
+   * log, telemetry, or any HTTP response. The raw value is diverted to the
+   * short-lived, single-use sensitive-input sink instead. See
+   * server/src/services/sensitive-interaction-inputs.ts.
+   */
+  sensitiveResponse?: boolean;
   questions: AskUserQuestionsQuestion[];
 }
 
@@ -974,6 +983,13 @@ export interface AskUserQuestionsResult {
   expirationReason?: "superseded_by_comment";
   commentId?: string | null;
   summaryMarkdown?: string | null;
+  /**
+   * Set on the persisted result of a `sensitiveResponse` interaction to record
+   * that an authorization response arrived, WITHOUT persisting its value. The
+   * raw pasted code lives only transiently in the sensitive-input sink; this
+   * durable marker never carries the secret.
+   */
+  authorizationResponseReceived?: boolean;
 }
 
 export interface RequestConfirmationIssueDocumentTarget {

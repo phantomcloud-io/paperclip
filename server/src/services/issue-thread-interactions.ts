@@ -53,7 +53,11 @@ import {
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { issueService, runWorkspaceIsFinalized } from "./issues.js";
+import { sensitiveInteractionInputService } from "./sensitive-interaction-inputs.js";
 import { isAssignableUser } from "./user-assignability.js";
+
+/** TTL for a pasted authorization secret diverted to the sensitive-input sink. */
+const SENSITIVE_INTERACTION_INPUT_TTL_MS = 10 * 60 * 1000;
 
 type InteractionActor = {
   agentId?: string | null;
@@ -1945,17 +1949,40 @@ export function issueThreadInteractionService(db: Db) {
         answers: input.answers,
       });
 
+      // Sensitive ceremony: the free-text answers are a one-time authorization
+      // secret. Redact them out of the durable result (drop every `otherText`,
+      // force `summaryMarkdown` null so the code cannot ride the summary) and
+      // divert the raw value(s) to the single-use sink inside the same tx as the
+      // status flip. The persisted result records only that a response arrived.
+      const isSensitive = interaction.payload.sensitiveResponse === true;
+      const sensitiveValues = isSensitive
+        ? normalizedAnswers
+            .map((answer) => answer.otherText?.trim() ?? "")
+            .filter((value) => value.length > 0)
+        : [];
+      const persistedResult = isSensitive
+        ? {
+            version: 1 as const,
+            answers: normalizedAnswers.map((answer) => ({
+              questionId: answer.questionId,
+              optionIds: answer.optionIds,
+            })),
+            authorizationResponseReceived: true,
+            summaryMarkdown: null,
+          }
+        : {
+            version: 1 as const,
+            answers: normalizedAnswers,
+            summaryMarkdown: input.summaryMarkdown ?? null,
+          };
+
       const now = new Date();
       const result = await db.transaction(async (tx) => {
         const [updated] = await tx
           .update(issueThreadInteractions)
           .set({
             status: "answered",
-            result: {
-              version: 1,
-              answers: normalizedAnswers,
-              summaryMarkdown: input.summaryMarkdown ?? null,
-            },
+            result: persistedResult,
             resolvedByAgentId: actor.agentId ?? null,
             resolvedByUserId: actor.userId ?? null,
             resolvedAt: now,
@@ -1969,6 +1996,16 @@ export function issueThreadInteractionService(db: Db) {
 
         if (!updated) {
           throw conflict("Interaction has already been resolved");
+        }
+
+        // Divert the raw secret to the sink, atomic with the answered-status CAS.
+        if (isSensitive && sensitiveValues.length > 0) {
+          await sensitiveInteractionInputService(tx as unknown as Db).put({
+            companyId: issue.companyId,
+            interactionId,
+            value: sensitiveValues.join("\n"),
+            ttlMs: SENSITIVE_INTERACTION_INPUT_TTL_MS,
+          });
         }
 
         // wake_assignee_on_respond: hand the ceremony issue back to the minting

@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { providerAuthenticationSessions, providerConnections } from "@paperclipai/db";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
+import { sensitiveInteractionInputService } from "./sensitive-interaction-inputs.js";
 
 /**
  * Control-plane service behind the "Sign in with <provider>" ceremony. Owns the
@@ -263,7 +264,25 @@ export function providerConnectionsService(db: Db) {
           ),
         )
         .returning();
-      if (transitioned) return toSessionDto(transitioned);
+      if (transitioned) {
+        // A cancel that actually transitioned the session destroys any pending
+        // one-time authorization secret bound to it (race-safe: only the winner
+        // of the atomic transition reaches here). Destroy by session and, if the
+        // session carries a ceremony interaction, by that interaction too — the
+        // code answered through the bound respond channel keys on interactionId.
+        const sink = sensitiveInteractionInputService(db);
+        await sink.destroyForSession({
+          companyId: input.companyId,
+          sessionId: transitioned.id,
+        });
+        if (transitioned.interactionId) {
+          await sink.destroyForInteraction({
+            companyId: input.companyId,
+            interactionId: transitioned.interactionId,
+          });
+        }
+        return toSessionDto(transitioned);
+      }
 
       // Already terminal (or not found): idempotent — return current state.
       const [current] = await db

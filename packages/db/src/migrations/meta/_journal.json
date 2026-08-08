@@ -1086,6 +1086,13 @@
       "when": 1785920000000,
       "tag": "0156_provider_connections",
       "breakpoints": true
+    },
+    {
+      "idx": 157,
+      "version": "7",
+      "when": 1785921000000,
+      "tag": "0157_sensitive_interaction_inputs",
+      "breakpoints": true
     }
   ]
 }
