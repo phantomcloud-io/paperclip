@@ -152,6 +152,15 @@ const STRIPE_BILLING_ENV_PASSTHROUGH = [
  */
 const HYDRATION_GRANT_ENV_PASSTHROUGH = [
   "PAPERCLIP_HYDRATION_GRANT_HMAC_KEY",
+  /**
+   * SEC-DEC-712 Phase-1 emit flag (default OFF). Same fork-boundary trap as
+   * the HMAC key above: the plugin worker gets a scrubbed env, so without
+   * this allowlist entry the host's PAPERCLIP_GRANT_TYPE_EMIT_ENABLED never
+   * reaches isGrantTypeEmitEnabled() in the phantomagent plugin and the
+   * operator flip silently does nothing — the exact "believed ON, actually
+   * OFF" failure the flag's own parse comment warns about.
+   */
+  "PAPERCLIP_GRANT_TYPE_EMIT_ENABLED",
 ];
 
 export function buildPluginWorkerEnv(input: {

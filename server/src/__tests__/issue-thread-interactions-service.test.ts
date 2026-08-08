@@ -1491,6 +1491,11 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       browserRuntimeId: "runtime-1",
       executionId: null,
       allowedOperation: "hydrate_profile",
+      // SEC-DEC-712 pair: must survive the acceptInteraction persist parse
+      // (hydrationGrantSchema, zod strip mode) — stripping MAC-bound fields
+      // here would break Nest MAC verification for every flag-ON grant.
+      type: "hydration" as const,
+      v: 1,
       issuerMac: "test-issuer-mac",
     };
 
@@ -1512,6 +1517,8 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
           grantId: grant.grantId,
           issuer: "paperclip",
           profileId: "profile-drive-demo",
+          type: "hydration",
+          v: 1,
           issuerMac: "test-issuer-mac",
         },
       },
