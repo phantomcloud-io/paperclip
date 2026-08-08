@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
-import { eq, inArray, and, desc } from "drizzle-orm";
+import { eq, inArray, and, desc, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   authUsers,
@@ -407,8 +407,22 @@ export function conferenceRoomRoutes(
         .where(eq(roomMessages.roomId, room.id))
         .orderBy(desc(roomMessages.createdAt))
         .limit(1);
+      // Server-authoritative first-use: the intro is delivered exactly once per room.
+      // Derive from persisted state (a prior first_use greeting) instead of trusting the
+      // client flag, so app reconnects, stale/fresh installs, or a client sending false
+      // can never replay the introduction. The client body flag is now only a hint.
+      const [priorFirstUse] = await db
+        .select({ id: roomMessages.id })
+        .from(roomMessages)
+        .where(
+          and(
+            eq(roomMessages.roomId, room.id),
+            sql`${roomMessages.metadata} ->> 'greetingKind' = 'first_use'`,
+          ),
+        )
+        .limit(1);
       const greetingKind = resolveGreetingKind({
-        firstUseIntroDelivered: body.firstUseIntroDelivered === true,
+        firstUseIntroDelivered: Boolean(priorFirstUse),
         unansweredGreeting: isSessionOpenGreetingMessage(latest),
       });
       const signals = await loadSessionOpenSignals(db, {
