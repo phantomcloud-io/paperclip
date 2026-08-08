@@ -1173,12 +1173,12 @@ export function conferenceRoomRoutes(
       if (postRecommendation == null && !recommendationJustAccepted) {
         const proseOffer = detectAssignableWorkOffer(cleanedResponse ?? "");
         if (proseOffer) {
+          // Booleans and ids only, like the commitment lint: never content.
           logger.info(
             {
               companyId: room.companyId,
               roomId,
               userMessageId: userMessage.id,
-              offerPreview: proseOffer.sentence.slice(0, 80),
               surface: "facilitator_stream",
             },
             "conference room prose work offer without card",

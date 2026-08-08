@@ -69,6 +69,27 @@ describe("detectAssignableWorkOffer: concrete offers of assignable work", () => 
     ["I can create a task."],
     ["Would you like me to proceed with that?"],
     [""],
+    // Non-governed "assign": no delegate and no durable work object.
+    ["I can assign more weight to the retention metrics in the next summary if you want."],
+    ["I can assign a rough probability to each risk if that helps."],
+    // Filler and anaphora are not reconstructable work.
+    ["I can create a task for you whenever you want."],
+    ["I can create a task for it if you'd like."],
+    // Thing-actors after have/get read as state, not delegation.
+    ["I can get the deck ready by Thursday."],
+    ["I can get the numbers together for Friday's board meeting."],
+    ["I can set up the team call for Monday if that helps."],
+    // Consult/relay continuations are not assignments.
+    ["I can ask the team's opinion later if useful."],
+    // Contrast after the offer clause withdraws it.
+    ["I could assign someone to investigate this, but I recommend we wait until the migration lands."],
+    ["Earlier I said I could assign someone to investigate this, but we decided to wait."],
+    ["You told me last week I could assign the team to this, but priorities changed."],
+    // Reported and hypothetical leads are not offers on the table.
+    ["The advisor suggested I could have Marcus handle the rollout next sprint."],
+    ["If we hired a PM, I could delegate the roadmap grooming to them."],
+    // Blockquoted prose is quoted history, never a live offer.
+    ["> I can assign them to investigate the refresh bug in the mobile app"],
   ])("rejects %j", (body) => {
     expect(detectAssignableWorkOffer(body)).toBeNull();
   });
@@ -180,6 +201,25 @@ describe("detectOfferAffirmationSettlement: founder-pinned scenarios", () => {
       user("Yes.", "u2"),
     ];
     expect(settle(history, "Yes.")).toBeNull();
+  });
+
+  it('an ACCEPTED card plus "go ahead" never re-settles into a duplicate', () => {
+    const history = [
+      user("staff it"),
+      ceo(
+        "If you'd like, I can assign the team to investigate the refresh defect across devices.",
+        "card-accepted",
+        {
+          recommendation: {
+            status: "accepted",
+            kind: "organization_change",
+            title: "Staff the team",
+          },
+        },
+      ),
+      user("go ahead", "u2"),
+    ];
+    expect(settle(history, "go ahead")).toBeNull();
   });
 
   it("a non-affirmative reply never settles even against a perfect offer", () => {

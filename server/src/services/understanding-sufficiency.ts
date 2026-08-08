@@ -286,7 +286,7 @@ const TO_VERB = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\b)[a-z]`;
 const ING_BASE_ALLOWLIST = /^(?:bring|ping|ring|sing|swing|spring|string|cling|fling|sting|wing)$/i;
 const ED_BASE_ALLOWLIST = /^(?:embed|shed|wed|shred|sled|speed|exceed|proceed|succeed|feed|need)$/i;
 
-function isParticipleLike(word: string | undefined): boolean {
+export function isParticipleLike(word: string | undefined): boolean {
   if (!word) return false;
   if (ING_BASE_ALLOWLIST.test(word) || ED_BASE_ALLOWLIST.test(word)) return false;
   return /(?:ing|[^e]ed)$/i.test(word);

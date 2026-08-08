@@ -10,6 +10,7 @@ import {
   type FacilitatorAccessibleRoom,
 } from "@paperclipai/shared";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
+import { isParticipleLike } from "./understanding-sufficiency.js";
 
 export function formatRoomPresenceForPrompt(
   participants: ReadonlyArray<Pick<RoomPresenceParticipant, "name" | "userId">>,
@@ -791,26 +792,76 @@ export function appendDelegationTurnDirective(
 const OFFER_LEAD_RE =
   /\b(?:I can(?!['’]t\b|not\b)|I could|I(?:'|’)d be glad to|would you like me to|want me to|shall I)\b/i;
 
-/** Negations anywhere earlier in the offer sentence disqualify it. */
+/**
+ * The lead must sit in OFFER POSITION: sentence start, or after a short
+ * second-person conditional or politeness intro. "The advisor suggested I
+ * could have Marcus handle the rollout" reports; "If we hired a PM, I could
+ * delegate grooming to them" hypothesizes; neither is an offer on the table.
+ */
+const OFFER_INTRO_RE =
+  /^(?:(?:if|when|whenever|once)\s+(?:you|it|that|helpful|useful)\b[^,.!?]{0,60},\s*|(?:of course|alternatively|also|or|and|otherwise|meanwhile|then|next|sure)[,:]?\s+)+$/i;
+
+/** Negations anywhere BEFORE the lead disqualify the sentence. */
 const OFFER_NEGATION_RE = /\b(?:don't|do not|can't|cannot|won't|wouldn't|shouldn't|never|no longer)\b/i;
 
 /**
- * Governed-work verb with a delegate actor or a durable work object. Bare
- * "have a look"/"look into it" stay out: an offer of SELF-investigation is
- * owned-work territory, not a task card.
+ * Contrast AFTER the offer clause withdraws it: "I could assign someone to
+ * investigate this, but I recommend we wait." An affirmation there agrees
+ * with waiting, never with the withdrawn clause.
  */
-const OFFER_ACTOR = String.raw`(?:them|him|her|someone|the\s+[\w-]+(?:\s+[\w-]+){0,2}|@[\w-]+|[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)`;
-const GOVERNED_WORK_RE = new RegExp(
-  [
-    String.raw`\b(?:[Aa]ssign|[Rr]eassign|[Dd]elegate|[Ss]taff)\b`,
-    String.raw`\b(?:[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+${OFFER_ACTOR}\b`,
-    String.raw`\b[Pp]ut\s+${OFFER_ACTOR}\s+on\b`,
-    String.raw`\b(?:[Cc]reate|[Ff]ile|[Oo]pen|[Ss]et\s+up|[Ss]pin\s+up|[Kk]ick\s+off)\s+(?:a|an|the|this|that|new)?\s*(?:task|issue|ticket|project|card|team|workstream)\b`,
-  ].join("|"),
+const OFFER_CONTRAST_RE = /\b(?:but|however|though|although)\b/i;
+
+// Person-shaped delegates. Plain "the <thing>" is NOT personish: "get the
+// numbers together" and "assign more weight to the retention metrics" talk
+// about things. The trailing (?!['’]) keeps "the team's opinion" out.
+const OFFER_TEAM_SRC = String.raw`the\s+(?:[\w-]+\s+){0,2}team\b(?!['’])`;
+const OFFER_PERSONISH_SRC = String.raw`(?:them|him|her|someone(?:\s+(?:from|on|in)\s+[\w-]+)?|@[\w-]+|[A-Z][\w-]+(?:\s+[A-Z][\w-]+)?|${OFFER_TEAM_SRC})`;
+/** "to <base verb>", never "to the board". */
+const OFFER_TO_VERB_SRC = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\b)[a-z][\w-]*`;
+
+// assign/delegate/staff need a personish delegate, directly or as
+// "<object> to <delegate>": "assign a rough probability to each risk" has
+// neither and stays out.
+const OFFER_ASSIGN_RE = new RegExp(
+  String.raw`\b(?:[Aa]ssign|[Rr]eassign|[Dd]elegate|[Ss]taff)\s+(?:${OFFER_PERSONISH_SRC}|(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,3}\s+to\s+${OFFER_PERSONISH_SRC})`,
+);
+const OFFER_HAVE_RE = new RegExp(
+  String.raw`\b(?:[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+(?<actor>${OFFER_PERSONISH_SRC}|the\s+[\w-]+(?:\s+(?!to\b)[\w-]+){0,2}\b(?!['’]))\s+(?:${OFFER_TO_VERB_SRC}|(?<verb>[a-z][\w-]*))`,
+);
+const OFFER_TEAM_EXACT_RE = new RegExp(`^${OFFER_TEAM_SRC}$`);
+const OFFER_PERSONISH_EXACT_RE = new RegExp(`^${OFFER_PERSONISH_SRC}$`);
+const OFFER_PUT_RE = new RegExp(String.raw`\b[Pp]ut\s+${OFFER_PERSONISH_SRC}\s+on\b`);
+// Durable work objects need an INDEFINITE article: "set up a project" creates
+// one; "set up the team call" schedules a meeting.
+const OFFER_CREATE_RE = new RegExp(
+  String.raw`\b(?:[Cc]reate|[Ff]ile|[Oo]pen|[Ss]et\s+up|[Ss]pin\s+up|[Kk]ick\s+off)\s+(?:a\s+new|a|an|new|another)\s+(?:task|issue|ticket|project|card|team|workstream)\b`,
 );
 
-/** Minimum work description after the governed verb: "I can create a task." is not reconstructable. */
-const OFFER_MIN_WORK_DESCRIPTION = 12;
+/**
+ * A THING actor after have/get reads as state, not delegation: "get the deck
+ * ready", "get the numbers together". Team actors reject relay/consult
+ * continuations: "ask the team about the roadmap" asks, it does not assign.
+ */
+const THING_CONTINUATION_STOP_RE =
+  /^(?:together|ready|done|sorted|right|back|over|out|in|up|at|by|with|from|for)$/i;
+const TEAM_CONTINUATION_STOP_RE = /^(?:about|for|whether|if|later|first|sometime)$/i;
+
+/**
+ * Reconstructability, not length: the words after the governed clause must
+ * contain at least one substantive token. "create a task for you whenever
+ * you want" and "have Michael look at it" carry only filler and anaphora.
+ */
+const OFFER_FILLER_TOKEN_RE =
+  /^(?:for|to|at|on|in|into|with|about|of|as|so|and|or|then|there|here|the|a|an|one|some|any|it|that|this|these|those|you|your|yourself|me|us|we|i|if|when|whenever|later|sometime|anytime|now|today|tomorrow|tonight|want|wants|wanted|like|liked|need|needed|help|helps|helpful|please|just|really|d|ll|s|re|would|will|can|could|should|sure|ok|okay|course|well|whatever|however)$/i;
+
+function hasReconstructableWork(description: string): boolean {
+  const tokens = description
+    .toLowerCase()
+    .replace(/['’]/g, " ")
+    .split(/[^a-z0-9-]+/)
+    .filter(Boolean);
+  return tokens.some((token) => !OFFER_FILLER_TOKEN_RE.test(token));
+}
 
 export type AssignableWorkOffer = { sentence: string };
 
@@ -818,16 +869,46 @@ export function detectAssignableWorkOffer(body: string): AssignableWorkOffer | n
   const text = body?.trim();
   if (!text || text.length > 4000) return null;
   for (const rawSentence of text.split(/\n+|(?<=[.!?])\s+/)) {
-    const sentence = rawSentence.replace(/^[\s\-*>#•]+/, "").trim();
+    // Blockquoted prose is quoted history, never a live offer.
+    if (rawSentence.trimStart().startsWith(">")) continue;
+    const sentence = rawSentence.replace(/^[\s\-*#•]+/, "").trim();
     if (!sentence || sentence.length > 400) continue;
     const lead = OFFER_LEAD_RE.exec(sentence);
     if (!lead) continue;
-    if (OFFER_NEGATION_RE.test(sentence.slice(0, lead.index))) continue;
+    const prefix = sentence.slice(0, lead.index);
+    if (prefix && !OFFER_INTRO_RE.test(prefix)) continue;
+    if (OFFER_NEGATION_RE.test(prefix)) continue;
     const afterLead = sentence.slice(lead.index + lead[0].length);
-    const verb = GOVERNED_WORK_RE.exec(afterLead);
-    if (!verb) continue;
-    const workDescription = afterLead.slice(verb.index + verb[0].length).replace(/[.!?\s]+$/, "");
-    if (workDescription.trim().length < OFFER_MIN_WORK_DESCRIPTION) continue;
+    if (OFFER_CONTRAST_RE.test(afterLead)) continue;
+
+    let matchEnd = -1;
+    const assign = OFFER_ASSIGN_RE.exec(afterLead);
+    if (assign) matchEnd = assign.index + assign[0].length;
+    if (matchEnd < 0) {
+      const have = OFFER_HAVE_RE.exec(afterLead);
+      if (have) {
+        const actor = have.groups?.actor ?? "";
+        const bareVerb = have.groups?.verb;
+        const isTeam = OFFER_TEAM_EXACT_RE.test(actor);
+        const thingActor = !isTeam && !OFFER_PERSONISH_EXACT_RE.test(actor);
+        const rejected =
+          bareVerb != null &&
+          (isParticipleLike(bareVerb) ||
+            (thingActor && THING_CONTINUATION_STOP_RE.test(bareVerb)) ||
+            (isTeam && TEAM_CONTINUATION_STOP_RE.test(bareVerb)));
+        if (!rejected) matchEnd = have.index + have[0].length;
+      }
+    }
+    if (matchEnd < 0) {
+      const put = OFFER_PUT_RE.exec(afterLead);
+      if (put) matchEnd = put.index + put[0].length;
+    }
+    if (matchEnd < 0) {
+      const create = OFFER_CREATE_RE.exec(afterLead);
+      if (create) matchEnd = create.index + create[0].length;
+    }
+    if (matchEnd < 0) continue;
+    if (!hasReconstructableWork(afterLead.slice(matchEnd))) continue;
     return { sentence };
   }
   return null;
@@ -863,7 +944,10 @@ export function detectOfferAffirmationSettlement(input: {
     if (message.authorType !== "agent" || message.authorAgentId !== input.ceoAgentId) {
       continue;
     }
-    if (readRoomRecommendation(message.metadata)?.status === "pending") return null;
+    // Any carded message, in ANY status, belongs to the card paths: a pending
+    // card takes verbal accept, and an accepted/dismissed card must never be
+    // re-settled into a duplicate by a trailing "go ahead".
+    if (readRoomRecommendation(message.metadata)) return null;
     const offer = detectAssignableWorkOffer(message.body);
     if (!offer) return null;
     return { offerMessageId: message.id ?? null, offerSentence: offer.sentence };
