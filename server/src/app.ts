@@ -580,7 +580,57 @@ export async function createApp(
       );
     }
   };
+  // Judgment/Execution lane Step 2: delegation tools are an instance-level
+  // guarantee. Without this plugin, assign_work / list_my_reports_status do
+  // not exist at runtime and the delegation doctrine (proxy/TOOLS.md) points
+  // at tools nothing installed — staffed agents are seats, not workers.
+  // Mirrors ensureBundledKubernetesPlugin exactly; non-fatal.
+  const ensureBundledProxyCoordinationPlugin = async (): Promise<void> => {
+    const PROXY_COORDINATION_PLUGIN_KEY = "paperclipai.plugin-proxy-coordination";
+    const pluginPath =
+      process.env["PAPERCLIP_PROXY_COORDINATION_PLUGIN_PATH"] ??
+      "/app/packages/plugins/proxy-coordination";
+    try {
+      const existing = await pluginRegistry.getByKey(PROXY_COORDINATION_PLUGIN_KEY);
+      if (existing) {
+        logger.info(
+          { pluginKey: PROXY_COORDINATION_PLUGIN_KEY, status: existing.status },
+          "proxy-coordination plugin already installed; skipping auto-install",
+        );
+        return;
+      }
+      if (!fs.existsSync(path.join(pluginPath, "dist", "manifest.js"))) {
+        logger.info(
+          { pluginPath },
+          "proxy-coordination plugin bundle not present; skipping auto-install",
+        );
+        return;
+      }
+      logger.info({ pluginPath }, "auto-installing bundled proxy-coordination plugin");
+      const discovered = await loader.installPlugin({ localPath: pluginPath });
+      if (!discovered.manifest) {
+        logger.error("proxy-coordination plugin installed but manifest is missing");
+        return;
+      }
+      const installed = await pluginRegistry.getByKey(discovered.manifest.id);
+      if (installed) {
+        await lifecycle.load(installed.id);
+        logger.info(
+          { pluginId: installed.id, pluginKey: installed.pluginKey },
+          "proxy-coordination plugin auto-installed and loaded (delegation tools live)",
+        );
+      } else {
+        logger.error("proxy-coordination plugin installed but not found in registry");
+      }
+    } catch (err) {
+      logger.error(
+        { err },
+        "Failed to auto-install the proxy-coordination plugin; continuing boot (degraded: delegation tools unavailable)",
+      );
+    }
+  };
   void ensureBundledKubernetesPlugin()
+    .then(() => ensureBundledProxyCoordinationPlugin())
     .then(() => loader.loadAll())
     .then((result) => {
     if (!result) return;

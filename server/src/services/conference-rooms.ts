@@ -2744,6 +2744,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           recommendation: { ...recommendation, title, description },
           actorUserId: actor.userId ?? null,
           facilitator,
+          sourceMessageId: message.id,
         });
 
         const updatedRecommendation: RoomRecommendationRecord = {

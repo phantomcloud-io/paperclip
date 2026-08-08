@@ -5,7 +5,7 @@
 
 import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agents } from "@paperclipai/db";
+import { agents, companies } from "@paperclipai/db";
 import {
   AGENT_ROLES,
   type AgentRole,
@@ -14,6 +14,7 @@ import {
 } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
+import { notifyHireApproved } from "./hire-hook.js";
 import { agentInstructionsService } from "./agent-instructions.js";
 import { agentService } from "./agents.js";
 import {
@@ -126,6 +127,21 @@ async function findAgentByName(
   );
 }
 
+/**
+ * Same budget policy the Wiki Maintainer staffing applies
+ * (capability-staffing.ts): 5% of the company monthly budget clamped to
+ * [1_000, 10_000] cents, or 5_000 when the company has none. A zero-budget
+ * seat is a stop-after-first-cent agent — a seat, not a worker.
+ */
+const DEFAULT_STAFFED_MEMBER_BUDGET_MONTHLY_CENTS = 5_000;
+export function resolveStaffedMemberBudgetCents(companyBudgetMonthlyCents: number): number {
+  if (companyBudgetMonthlyCents > 0) {
+    const proportional = Math.floor(companyBudgetMonthlyCents * 0.05);
+    return Math.min(Math.max(proportional, 1_000), 10_000);
+  }
+  return DEFAULT_STAFFED_MEMBER_BUDGET_MONTHLY_CENTS;
+}
+
 export async function staffTeamFromRecommendation(
   db: Db,
   input: {
@@ -134,6 +150,8 @@ export async function staffTeamFromRecommendation(
     actorUserId: string | null;
     /** Facilitator (Proxy) — reportsTo + adapter template. */
     facilitator: typeof agents.$inferSelect;
+    /** Accepted recommendation message — provenance for the hire hook. */
+    sourceMessageId?: string | null;
   },
 ): Promise<StaffTeamFromRecommendationResult> {
   const members = input.recommendation.members ?? [];
@@ -143,6 +161,13 @@ export async function staffTeamFromRecommendation(
   if (members.length > MAX_TEAM_MEMBERS) {
     throw unprocessable(`Team proposal is limited to ${MAX_TEAM_MEMBERS} members`);
   }
+
+  const company = await db
+    .select({ budgetMonthlyCents: companies.budgetMonthlyCents })
+    .from(companies)
+    .where(eq(companies.id, input.companyId))
+    .then((rows) => rows[0] ?? null);
+  const memberBudgetCents = resolveStaffedMemberBudgetCents(company?.budgetMonthlyCents ?? 0);
 
   const adapterType = input.facilitator.adapterType?.trim() || DEFAULT_ADAPTER_TYPE;
   const adapterConfig =
@@ -190,7 +215,7 @@ export async function staffTeamFromRecommendation(
       runtimeConfig: {},
       permissions: {},
       reportsTo: input.facilitator.id,
-      budgetMonthlyCents: 0,
+      budgetMonthlyCents: memberBudgetCents,
       spentMonthlyCents: 0,
       metadata: {
         hiredVia: "conference_room.staff_team",
@@ -214,6 +239,16 @@ export async function staffTeamFromRecommendation(
         source: "conference_room.staff_team.accept",
         teamTitle: input.recommendation.title,
       },
+    });
+
+    // Real hire, real hook: the founder's Accept IS the approval, so the new
+    // seat gets the same onHireApproved nudge an approval-gated hire gets
+    // ("your hire was approved — ask for a task"). Non-fatal by contract.
+    await notifyHireApproved(db, {
+      companyId: input.companyId,
+      agentId: materialized.id,
+      source: "approval",
+      sourceId: input.sourceMessageId ?? `staff_team:${input.recommendation.title ?? "team"}`,
     });
 
     staffed.push({
