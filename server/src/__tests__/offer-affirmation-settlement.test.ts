@@ -94,6 +94,20 @@ describe("detectAssignableWorkOffer: concrete offers of assignable work", () => 
         "Given the roadmap pressure, I can assign the team to derisk the launch.",
       ),
     ).toBeNull();
+    // The verb2 participle guard also trades away team/thing verb1+gerund
+    // complements. Silent recall misses (the turn behaves as before this
+    // seam existed); personish actors are exempt and still fire.
+    for (const missed of [
+      "I can have the platform team start debugging the webhook failures.",
+      "I can have the team keep testing the beta through Friday.",
+      "I can have the support team continue triaging the backlog.",
+      "I can have the growth team run pricing experiments next sprint.",
+    ]) {
+      expect(detectAssignableWorkOffer(missed)).toBeNull();
+    }
+    expect(
+      detectAssignableWorkOffer("I can have Michael keep digging into the churn data."),
+    ).not.toBeNull();
   });
 
   it("returns the offer sentence itself, not the surrounding message", () => {
