@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { providerAuthenticationSessions, providerConnections } from "@paperclipai/db";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
+import { secretService } from "./secrets.js";
 import { sensitiveInteractionInputService } from "./sensitive-interaction-inputs.js";
 
 /**
@@ -26,6 +27,17 @@ const LIVE_CONNECTION_STATUSES = ["pending", "active", "revoking", "reauth_requi
 const TERMINAL_SESSION_STATUSES = ["succeeded", "cancelled", "expired", "failed"] as const;
 
 /**
+ * Connection statuses from which a late credential attach must be rejected
+ * outright (a disconnect/failure already won). `active` is intentionally NOT
+ * here: it passes the load check but fails the atomic claim below, so a late
+ * attach can never re-activate an already-active connection.
+ */
+const ATTACH_BLOCKED_CONNECTION_STATUSES = ["revoked", "revoking", "failed"] as const;
+
+/** The only connection statuses a credential attach may transition to `active`. */
+const ATTACH_ELIGIBLE_CONNECTION_STATUSES = ["pending", "reauth_required"] as const;
+
+/**
  * Adapter selection: the provider fixes the ceremony completion mode. Anthropic
  * (`claude setup-token`) pastes a code back (code_entry); OpenAI
  * (`codex login --device-auth`) enters a code at the provider (device_poll).
@@ -36,6 +48,37 @@ const COMPLETION_BY_PROVIDER: Record<ProviderConnectionProvider, "code_entry" | 
 };
 
 type ProviderAuthenticationSessionRow = typeof providerAuthenticationSessions.$inferSelect;
+type ProviderConnectionRow = typeof providerConnections.$inferSelect;
+
+/**
+ * Internal rollback signal for {@link providerConnectionsService.attachCredential}:
+ * a conditional UPDATE matched 0 rows mid-transaction (a concurrent
+ * cancel/expire/revoke won the TOCTOU window). Thrown to roll the tx back; the
+ * caller catches it, destroys the independently-committed secret, and returns
+ * the mapped `reason` instead of letting the error escape.
+ */
+class AttachIneligible extends Error {
+  constructor(readonly reason: "connection_not_eligible" | "session_not_eligible") {
+    super(reason);
+    this.name = "AttachIneligible";
+  }
+}
+
+/**
+ * Map the connection's durable authentication method to the credentialRef `kind`
+ * recorded on custody. Both results are members of shared CREDENTIAL_REF_KINDS
+ * ("oauth_connection" | "llm_api_key"); anything else is a programming error.
+ */
+export function toCredentialRefKind(authenticationMethod: string): string {
+  switch (authenticationMethod) {
+    case "oauth":
+      return "oauth_connection";
+    case "api_key":
+      return "llm_api_key";
+    default:
+      throw badRequest(`Unsupported authentication method: ${authenticationMethod}`);
+  }
+}
 
 /** The exact wire shape the mobile `ProviderSignInSession` DTO parses. */
 export type ProviderSignInSessionDto = {
@@ -80,6 +123,7 @@ function isProviderAlreadyConnectedViolation(error: unknown): boolean {
 }
 
 export function providerConnectionsService(db: Db) {
+  const secrets = secretService(db);
   return {
     /**
      * Create the pending ProviderConnection shell for a company-default scope.
@@ -297,6 +341,168 @@ export function providerConnectionsService(db: Db) {
         )
         .limit(1);
       return current ? toSessionDto(current) : null;
+    },
+
+    /**
+     * Durable credential CUSTODY (Step 4): store an already-obtained credential
+     * `artifact` in the encrypted custody plane (companySecrets, local_encrypted)
+     * and attach an opaque `credentialRef` pointer to the connection — race-safely.
+     *
+     * The raw `artifact` is written ONLY to secretService (encrypted at rest). It
+     * is never logged, never persisted on the connection/session rows (which keep
+     * only the non-secret secretId/credentialRef pointer), and never returned in
+     * the result.
+     *
+     * Race-safety (checkpoint #14): a cancel/expire/revoke that landed first must
+     * win, and a late attach must neither resurrect nor activate anything, nor
+     * leave a stored secret dangling. Two guards enforce this:
+     *   - an optimistic eligibility read of the session + connection BEFORE any
+     *     secret is stored — the common race returns here having stored nothing; and
+     *   - atomic conditional UPDATEs (WHERE status IN eligible / NOT IN terminal)
+     *     that fail closed on the TOCTOU window: if either matches 0 rows the tx
+     *     rolls back and the just-stored secret is destroyed via `secrets.remove`.
+     *
+     * NOTE: secretService.create() runs on its own connection/transaction (it does
+     * not accept our `tx`), so the secret commits independently of this tx. That
+     * is precisely why the mid-tx ineligible paths must destroy it explicitly.
+     */
+    attachCredential: async (input: {
+      companyId: string;
+      connectionId: string;
+      sessionId: string;
+      artifact: string;
+      actor: { userId?: string | null };
+      providerAccountId?: string | null;
+      expiresAt?: Date | null;
+      providerMetadata?: Record<string, unknown> | null;
+    }): Promise<{
+      attached: boolean;
+      reason?: string;
+      connection?: ProviderConnectionRow;
+      secretId?: string;
+    }> => {
+      const now = new Date();
+      const actorRef = { userId: input.actor.userId ?? null, agentId: null as string | null };
+      // Carried out of the tx callback so a mid-tx rollback can destroy the
+      // independently-committed secret (see NOTE above).
+      let storedSecretId: string | null = null;
+
+      try {
+        return await db.transaction(async (tx) => {
+          // 1. Session must exist (company + connection scoped) and still be
+          //    non-terminal. A ceremony that already finished
+          //    (succeeded/cancelled/expired/failed) wins; we store nothing.
+          const [session] = await tx
+            .select()
+            .from(providerAuthenticationSessions)
+            .where(
+              and(
+                eq(providerAuthenticationSessions.id, input.sessionId),
+                eq(providerAuthenticationSessions.companyId, input.companyId),
+                eq(providerAuthenticationSessions.connectionId, input.connectionId),
+              ),
+            )
+            .limit(1);
+          if (
+            !session ||
+            (TERMINAL_SESSION_STATUSES as readonly string[]).includes(session.status)
+          ) {
+            return { attached: false, reason: "session_not_eligible" };
+          }
+
+          // 2. Connection must exist (company scoped) and not be a
+          //    revoked/revoking/failed row. Store nothing if ineligible.
+          const [connection] = await tx
+            .select()
+            .from(providerConnections)
+            .where(
+              and(
+                eq(providerConnections.id, input.connectionId),
+                eq(providerConnections.companyId, input.companyId),
+              ),
+            )
+            .limit(1);
+          if (
+            !connection ||
+            (ATTACH_BLOCKED_CONNECTION_STATUSES as readonly string[]).includes(connection.status)
+          ) {
+            return { attached: false, reason: "connection_not_eligible" };
+          }
+
+          // 3. Store the artifact in the encrypted custody plane, scoped to this
+          //    connection. Commits independently of this tx (see NOTE).
+          const kind = toCredentialRefKind(connection.authenticationMethod);
+          const created = await secrets.create(
+            input.companyId,
+            {
+              name: `provider-connection-${connection.provider}`,
+              key: `provider-connection-${connection.id}`,
+              provider: "local_encrypted",
+              value: input.artifact,
+              description: "Provider sign-in credential (Phantom BYOK)",
+              managedMode: "paperclip_managed",
+            },
+            actorRef,
+          );
+          storedSecretId = created.id;
+
+          // 4. Atomically claim the connection: only a still-eligible
+          //    (pending|reauth_required) row flips to active. 0 rows ⇒ a
+          //    concurrent cancel/revoke/activate won the TOCTOU window ⇒ roll
+          //    back and destroy the stored secret.
+          const [activated] = await tx
+            .update(providerConnections)
+            .set({
+              status: "active",
+              secretId: created.id,
+              credentialRef: { kind, secretId: created.id },
+              providerAccountId: input.providerAccountId ?? null,
+              expiresAt: input.expiresAt ?? null,
+              providerMetadata: input.providerMetadata ?? null,
+              lastValidatedAt: now,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(providerConnections.id, input.connectionId),
+                inArray(providerConnections.status, [...ATTACH_ELIGIBLE_CONNECTION_STATUSES]),
+              ),
+            )
+            .returning();
+          if (!activated) {
+            throw new AttachIneligible("connection_not_eligible");
+          }
+
+          // 5. Atomically finish the session: only a still-non-terminal session
+          //    flips to succeeded (providerRowId = the now-active connection). 0
+          //    rows ⇒ a concurrent cancel/expire won ⇒ roll back + destroy secret.
+          const [succeeded] = await tx
+            .update(providerAuthenticationSessions)
+            .set({ status: "succeeded", providerRowId: input.connectionId, updatedAt: now })
+            .where(
+              and(
+                eq(providerAuthenticationSessions.id, input.sessionId),
+                notInArray(providerAuthenticationSessions.status, [...TERMINAL_SESSION_STATUSES]),
+              ),
+            )
+            .returning();
+          if (!succeeded) {
+            throw new AttachIneligible("session_not_eligible");
+          }
+
+          return { attached: true, connection: activated, secretId: created.id };
+        });
+      } catch (error) {
+        if (error instanceof AttachIneligible) {
+          // The tx rolled back, but the secret committed independently, so
+          // destroy it now to avoid a dangling credential (checkpoint #14).
+          if (storedSecretId) {
+            await secrets.remove(storedSecretId);
+          }
+          return { attached: false, reason: error.reason };
+        }
+        throw error;
+      }
     },
   };
 }
