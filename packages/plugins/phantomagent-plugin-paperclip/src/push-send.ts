@@ -171,6 +171,13 @@ export type ResolvePushCopyContext = (
   interactionTitle: string | null;
   issueIdentifier: string | null;
   issueTitle: string | null;
+  /**
+   * `request_confirmation` payload actionType from the pending row —
+   * `"browser_takeover"` marks a grant-signing approval whose push body
+   * must carry the grant-class line (SEC-DEC-712 / AUTH-PLANE-S1 Stage 6).
+   * Optional so existing test doubles keep compiling; absent means unknown.
+   */
+  actionType?: string | null;
 }>;
 
 export interface PushSendDeps {
@@ -264,12 +271,28 @@ export async function planPushMessages(
         ? record.issueIdentifier
         : null;
   let issueTitle = typeof record.issueTitle === "string" ? record.issueTitle : null;
-  if (!interactionTitle || !issueIdentifier) {
+  // AUTH-PLANE-S1 Stage 6: browser_takeover confirmations at low/medium risk
+  // tier arrive as action_confirmation, and only the browser-access route
+  // embeds actionType in the event details — resolve it from the pending row
+  // otherwise so their push copy carries the grant-class line too.
+  // request_checkbox_confirmation can never be browser_takeover (no
+  // actionType field on its payload), so skip the extra lookup for it.
+  // security_sensitive needs no actionType: its class line is unconditional
+  // in buildNotificationCopy.
+  let actionType = typeof record.actionType === "string" ? record.actionType : null;
+  const interactionKind =
+    typeof record.interactionKind === "string" ? record.interactionKind : null;
+  const couldBeUntaggedTakeover =
+    category === "action_confirmation"
+    && actionType === null
+    && (interactionKind === null || interactionKind === "request_confirmation");
+  if (!interactionTitle || !issueIdentifier || couldBeUntaggedTakeover) {
     try {
       const resolved = await deps.resolvePushCopyContext(companyId, userId, issueId, interactionId);
       interactionTitle = interactionTitle ?? resolved.interactionTitle;
       issueIdentifier = issueIdentifier ?? resolved.issueIdentifier;
       issueTitle = issueTitle ?? resolved.issueTitle;
+      actionType = actionType ?? resolved.actionType ?? null;
     } catch (error) {
       deps.logWarn("push-send: failed to resolve copy context", {
         companyId,
@@ -284,6 +307,7 @@ export async function planPushMessages(
     interactionTitle,
     issueIdentifier,
     issueTitle,
+    actionType,
   });
   const devices = await deps.readDevices(companyId, userId);
   const messages: ExpoPushMessage[] = [];
@@ -853,6 +877,10 @@ export function pushSendDepsFromContext(
         interactionTitle: interaction?.title ?? null,
         issueIdentifier: issue?.identifier ?? interaction?.issueIdentifier ?? null,
         issueTitle: issue?.title ?? interaction?.issueTitle ?? null,
+        actionType:
+          interaction?.kind === "request_confirmation"
+            ? interaction.payload.actionType ?? null
+            : null,
       };
     },
     httpFetch: (url, init) => ctx.http.fetch(url, init),
