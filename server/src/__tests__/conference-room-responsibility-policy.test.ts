@@ -7,6 +7,7 @@ import {
   reconcileKnowledgeRetrievalResponsibility,
   resolveAssistantNeedsOwnedInvestigation,
   resolveTreatAsInvestigation,
+  resolveGateTreatAsInvestigation,
   resolveTreatAsInvestigationWithFinalize,
 } from "../services/conference-room-responsibility-policy.js";
 import { parseRoomResponsibility } from "@paperclipai/shared";
@@ -387,4 +388,27 @@ describe("conference-room-responsibility-policy", () => {
 
 });
 
+describe("resolveGateTreatAsInvestigation", () => {
+  // One helper because the expression was duplicated at the stream route and the
+  // advisor-handoff surface, and the handoff copy has no test file of its own.
+  it("returns true when the turn is classified an investigation", () => {
+    expect(
+      resolveGateTreatAsInvestigation({ treatAsInvestigation: true, blockValid: true }),
+    ).toBe(true);
+    expect(
+      resolveGateTreatAsInvestigation({ treatAsInvestigation: true, blockValid: false }),
+    ).toBe(true);
+  });
 
+  it("returns false only when a valid block says it is not an investigation", () => {
+    expect(
+      resolveGateTreatAsInvestigation({ treatAsInvestigation: false, blockValid: true }),
+    ).toBe(false);
+  });
+
+  it("returns undefined with no valid block so the legacy heuristic still runs", () => {
+    expect(
+      resolveGateTreatAsInvestigation({ treatAsInvestigation: false, blockValid: false }),
+    ).toBeUndefined();
+  });
+});

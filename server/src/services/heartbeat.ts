@@ -218,6 +218,7 @@ import {
 } from "./recovery/index.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
 import { isAssignableUser } from "./user-assignability.js";
+import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import {
   classifyPhantomFailure,
   decideDelegatedFailureReport,
@@ -7597,6 +7598,73 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             assigneeUserId: finalization.ownerUserId,
             actorAgentId: run.agentId,
           });
+          // Close the loop back to the human. A comment and a status change
+          // notify nobody: issue_thread_interactions is the primitive that
+          // carries a notificationCategory and reaches the app. Without this the
+          // founder still has to go looking, which is the same silence moved.
+          // Idempotent per source run, and best effort: the disposition above is
+          // already recorded, so a notification failure must not undo it.
+          let reviewNoticeRaised = false;
+          try {
+            const reviewNotice = await issueThreadInteractionService(db).create(
+              { id: issue.id, companyId: issue.companyId },
+              {
+                kind: "request_confirmation",
+                idempotencyKey: `delegated-run-review:${run.id}`,
+                sourceRunId: run.id,
+                title: "Delegated work finished",
+                summary: detectedProgressSummary ?? undefined,
+                continuationPolicy: "none",
+                payload: {
+                  version: 1,
+                  prompt: `${agent.name} finished this work and did not record a next step. Review the run summary and confirm the outcome.`,
+                  acceptLabel: "Reviewed",
+                  rejectLabel: "Needs more work",
+                  allowDeclineReason: true,
+                },
+              },
+              // Deliberately NO actor agent. `createdByAgentId` alone arms
+              // resolveAcceptedInteractionContinuationAgent: on Accept it would
+              // reassign the issue back to this agent as `todo` and clear the
+              // human owner, silently undoing the disposition recorded above,
+              // and reconcileStrandedAssignedIssues skips a succeeded `todo` run
+              // so nothing would ever pick it up again. `continuationPolicy`
+              // does NOT protect this: it only gates the wake, not the
+              // reassignment. This is a system notice, so it has no author.
+              {},
+            );
+            // Creating the row is NOT delivery. Push is driven by the plugin
+            // event `issue.thread_interaction.created`, which is emitted only
+            // through this activity action (activity-log.ts ACTIVITY_ACTION_TO_
+            // PLUGIN_EVENT); the interaction service never publishes it itself.
+            // planPushMessages also reads the category off the EVENT payload,
+            // not the DB column, so without this the founder is never told and
+            // the notice is silence in a different place.
+            await logActivity(db, {
+              companyId: issue.companyId,
+              actorType: "system",
+              actorId: "heartbeat",
+              agentId: run.agentId,
+              runId: run.id,
+              action: "issue.thread_interaction_created",
+              entityType: "issue",
+              entityId: issue.id,
+              details: {
+                interactionId: reviewNotice.id,
+                interactionKind: reviewNotice.kind,
+                interactionStatus: reviewNotice.status,
+                continuationPolicy: reviewNotice.continuationPolicy,
+                notificationCategory: reviewNotice.notificationCategory,
+                notificationUrgency: reviewNotice.notificationUrgency,
+              },
+            });
+            reviewNoticeRaised = true;
+          } catch (err) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id, err },
+              "delegated run review notification failed, the issue disposition still stands",
+            );
+          }
           await appendRunEvent(run, await nextRunEventSeq(run.id), {
             eventType: "lifecycle",
             stream: "system",
@@ -7605,6 +7673,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             payload: {
               reason: DELEGATED_RUN_FINALIZER_REASON,
               issueStatus: finalization.issueStatus,
+              // The audit trail must not claim the loop closed when the notice
+              // failed: the disposition stands either way, but the human may
+              // not have been told.
+              reviewNoticeRaised,
             },
           });
           await logActivity(db, {
@@ -7620,6 +7692,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               label: "Delegated run finalized for human review",
               sourceRunId: run.id,
               handoffReason: DELEGATED_RUN_FINALIZER_REASON,
+              reviewNoticeRaised,
               detectedProgressSummary,
               issue: issueUiLink(issue),
             },
