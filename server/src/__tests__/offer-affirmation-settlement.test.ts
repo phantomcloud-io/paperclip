@@ -45,6 +45,43 @@ describe("detectAssignableWorkOffer: concrete offers of assignable work", () => 
     expect(detectAssignableWorkOffer(body)).not.toBeNull();
   });
 
+  it("same-shape delegate offers detect coherently regardless of the noun", () => {
+    // Round-3 review caught "the contractor redo" missing while "the designer
+    // rework" fired; the minimal-actor fix makes both fire for the same reason.
+    expect(
+      detectAssignableWorkOffer("I can have the contractor redo the landing page copy."),
+    ).not.toBeNull();
+    expect(
+      detectAssignableWorkOffer("I can have the designer rework the hero section copy."),
+    ).not.toBeNull();
+  });
+
+  it("documented residual: single capitalized service names still read as personish", () => {
+    // Accepted with rationale: the founder affirmed this exact quoted work,
+    // the card is Accept-gated, and judgment maps the real assignee. If this
+    // pin starts failing, the residual got fixed; move these into the
+    // negative table.
+    expect(
+      detectAssignableWorkOffer("I can have Stripe retry the failed charges from Tuesday."),
+    ).not.toBeNull();
+  });
+
+  it("documented recall limits: caveated offers and unlisted intros stay out by doctrine", () => {
+    // High-precision tradeoffs, intentionally accepted: a contrast caveat
+    // withdraws the clause even when the offer is genuine, and context intros
+    // outside the whitelist do not anchor an offer.
+    expect(
+      detectAssignableWorkOffer(
+        "I can assign them to investigate the refresh bug, but it will take until Friday.",
+      ),
+    ).toBeNull();
+    expect(
+      detectAssignableWorkOffer(
+        "Given the roadmap pressure, I can assign the team to derisk the launch.",
+      ),
+    ).toBeNull();
+  });
+
   it("returns the offer sentence itself, not the surrounding message", () => {
     const body = `The engineering team is currently available and ready to take on new tasks.\n\n${TRACED_OFFER} Would you like to proceed with that?`;
     expect(detectAssignableWorkOffer(body)?.sentence).toBe(TRACED_OFFER);
@@ -90,6 +127,20 @@ describe("detectAssignableWorkOffer: concrete offers of assignable work", () => 
     ["If we hired a PM, I could delegate the roadmap grooming to them."],
     // Blockquoted prose is quoted history, never a live offer.
     ["> I can assign them to investigate the refresh bug in the mobile app"],
+    // Withdrawal between the lead and the governed clause.
+    ["I can no longer assign them to investigate the refresh bug."],
+    ["I can never assign them to investigate the refresh bug."],
+    // Everyday self-work: the state word after the minimal thing-actor is
+    // what the guards inspect now.
+    ["I can get the slides updated with the new numbers."],
+    ["I can have the report ready for the investors by Monday."],
+    ["I can get the deck polished before the board meeting."],
+    // Reported/recall past slipping through the conditional intro.
+    ["When you asked about it last week, I could have Marcus handle the rollout."],
+    ["If you recall, I could assign them to investigate this back in March."],
+    // Digit-bearing capitals are labels, never people.
+    ["I can assign Q3 priorities to the review agenda."],
+    ["I can get Q4 numbers ready by Friday."],
   ])("rejects %j", (body) => {
     expect(detectAssignableWorkOffer(body)).toBeNull();
   });

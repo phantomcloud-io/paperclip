@@ -799,7 +799,7 @@ const OFFER_LEAD_RE =
  * delegate grooming to them" hypothesizes; neither is an offer on the table.
  */
 const OFFER_INTRO_RE =
-  /^(?:(?:if|when|whenever|once)\s+(?:you|it|that|helpful|useful)\b[^,.!?]{0,60},\s*|(?:of course|alternatively|also|or|and|otherwise|meanwhile|then|next|sure)[,:]?\s+)+$/i;
+  /^(?:(?:if|when|whenever|once)\s+(?:you(?!\s+(?:asked|said|mentioned|recall|recalled|remember|remembered|suggested|told|noted|approved|raised|flagged)\b)|it|that|helpful|useful)\b[^,.!?]{0,60},\s*|(?:of course|alternatively|also|or|and|otherwise|meanwhile|then|next|sure)[,:]?\s+)+$/i;
 
 /** Negations anywhere BEFORE the lead disqualify the sentence. */
 const OFFER_NEGATION_RE = /\b(?:don't|do not|can't|cannot|won't|wouldn't|shouldn't|never|no longer)\b/i;
@@ -815,7 +815,12 @@ const OFFER_CONTRAST_RE = /\b(?:but|however|though|although)\b/i;
 // numbers together" and "assign more weight to the retention metrics" talk
 // about things. The trailing (?!['’]) keeps "the team's opinion" out.
 const OFFER_TEAM_SRC = String.raw`the\s+(?:[\w-]+\s+){0,2}team\b(?!['’])`;
-const OFFER_PERSONISH_SRC = String.raw`(?:them|him|her|someone(?:\s+(?:from|on|in)\s+[\w-]+)?|@[\w-]+|[A-Z][\w-]+(?:\s+[A-Z][\w-]+)?|${OFFER_TEAM_SRC})`;
+// Digit-bearing capitals (Q3, Q4) are labels, never people. Known documented
+// residual: single capitalized SERVICE names ("have Stripe retry the failed
+// charges") still read as personish; the founder did affirm that exact work,
+// the card stays Accept-gated, and judgment maps the real assignee, so the
+// harm is a mis-scoped card, not a fabricated commitment.
+const OFFER_PERSONISH_SRC = String.raw`(?:them|him|her|someone(?:\s+(?:from|on|in)\s+[\w-]+)?|@[\w-]+|(?![\w-]*\d)[A-Z][\w-]+(?:\s+(?![\w-]*\d)[A-Z][\w-]+)?|${OFFER_TEAM_SRC})`;
 /** "to <base verb>", never "to the board". */
 const OFFER_TO_VERB_SRC = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\b)[a-z][\w-]*`;
 
@@ -825,8 +830,14 @@ const OFFER_TO_VERB_SRC = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\
 const OFFER_ASSIGN_RE = new RegExp(
   String.raw`\b(?:[Aa]ssign|[Rr]eassign|[Dd]elegate|[Ss]taff)\s+(?:${OFFER_PERSONISH_SRC}|(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,3}\s+to\s+${OFFER_PERSONISH_SRC})`,
 );
+// The generic thing-actor is deliberately MINIMAL (one word after "the") so
+// the continuation guards inspect the word that actually follows it: in "get
+// the slides updated" the guarded word must be "updated", never a swallowed
+// tail. Multi-word roles still detect ("ask the frontend engineer to fix X"
+// binds "the frontend" + continuation "engineer"), because only the boolean
+// and the sentence leave this function, never actor bounds.
 const OFFER_HAVE_RE = new RegExp(
-  String.raw`\b(?:[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+(?<actor>${OFFER_PERSONISH_SRC}|the\s+[\w-]+(?:\s+(?!to\b)[\w-]+){0,2}\b(?!['’]))\s+(?:${OFFER_TO_VERB_SRC}|(?<verb>[a-z][\w-]*))`,
+  String.raw`\b(?:[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+(?<actor>${OFFER_PERSONISH_SRC}|the\s+[\w-]+\b(?!['’]))\s+(?:${OFFER_TO_VERB_SRC}|(?<verb>[a-z][\w-]*))`,
 );
 const OFFER_TEAM_EXACT_RE = new RegExp(`^${OFFER_TEAM_SRC}$`);
 const OFFER_PERSONISH_EXACT_RE = new RegExp(`^${OFFER_PERSONISH_SRC}$`);
@@ -843,7 +854,7 @@ const OFFER_CREATE_RE = new RegExp(
  * continuations: "ask the team about the roadmap" asks, it does not assign.
  */
 const THING_CONTINUATION_STOP_RE =
-  /^(?:together|ready|done|sorted|right|back|over|out|in|up|at|by|with|from|for)$/i;
+  /^(?:together|ready|done|sorted|right|back|over|out|in|up|on|off|at|by|with|from|for)$/i;
 const TEAM_CONTINUATION_STOP_RE = /^(?:about|for|whether|if|later|first|sometime)$/i;
 
 /**
@@ -881,9 +892,13 @@ export function detectAssignableWorkOffer(body: string): AssignableWorkOffer | n
     const afterLead = sentence.slice(lead.index + lead[0].length);
     if (OFFER_CONTRAST_RE.test(afterLead)) continue;
 
+    let matchStart = -1;
     let matchEnd = -1;
     const assign = OFFER_ASSIGN_RE.exec(afterLead);
-    if (assign) matchEnd = assign.index + assign[0].length;
+    if (assign) {
+      matchStart = assign.index;
+      matchEnd = assign.index + assign[0].length;
+    }
     if (matchEnd < 0) {
       const have = OFFER_HAVE_RE.exec(afterLead);
       if (have) {
@@ -896,18 +911,29 @@ export function detectAssignableWorkOffer(body: string): AssignableWorkOffer | n
           (isParticipleLike(bareVerb) ||
             (thingActor && THING_CONTINUATION_STOP_RE.test(bareVerb)) ||
             (isTeam && TEAM_CONTINUATION_STOP_RE.test(bareVerb)));
-        if (!rejected) matchEnd = have.index + have[0].length;
+        if (!rejected) {
+          matchStart = have.index;
+          matchEnd = have.index + have[0].length;
+        }
       }
     }
     if (matchEnd < 0) {
       const put = OFFER_PUT_RE.exec(afterLead);
-      if (put) matchEnd = put.index + put[0].length;
+      if (put) {
+        matchStart = put.index;
+        matchEnd = put.index + put[0].length;
+      }
     }
     if (matchEnd < 0) {
       const create = OFFER_CREATE_RE.exec(afterLead);
-      if (create) matchEnd = create.index + create[0].length;
+      if (create) {
+        matchStart = create.index;
+        matchEnd = create.index + create[0].length;
+      }
     }
     if (matchEnd < 0) continue;
+    // "I can NO LONGER assign them ..." withdraws between lead and verb.
+    if (OFFER_NEGATION_RE.test(afterLead.slice(0, matchStart))) continue;
     if (!hasReconstructableWork(afterLead.slice(matchEnd))) continue;
     return { sentence };
   }
