@@ -23,7 +23,7 @@ export const ADVISOR_GOVERNANCE_PROMPT = [
 export function truncateInstructionExcerpt(content: string, maxChars = ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS): string {
   const trimmed = content.trim();
   if (trimmed.length <= maxChars) return trimmed;
-  return `${trimmed.slice(0, maxChars)}\n\n[truncated for advisor stream token budget]`;
+  return `${trimmed.slice(0, maxChars)}\n\n[truncated for instruction excerpt token budget]`;
 }
 
 export function buildAdvisorSystemPrompt(input: {

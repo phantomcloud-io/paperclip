@@ -1193,6 +1193,28 @@ export type {
 export type { ServerGitInfo, ServerGitLocalChanges, ServerInfoSnapshot } from "./types/server-info.js";
 
 export {
+  REPOSITORY_DELIVERY_CONTRACT_VERSION,
+} from "./types/repository-delivery.js";
+export type {
+  RepositoryDeliveryItem,
+  RepositoryDeliverySpec,
+  RepositoryMaterializationStatus,
+  RepositoryMaterializationFailureKind,
+  RepositoryMaterializationResult,
+  RepositoryMaterializationReceipt,
+  IssueRepoScope,
+} from "./types/repository-delivery.js";
+export {
+  repositoryDeliveryItemSchema,
+  repositoryDeliverySpecSchema,
+  repositoryMaterializationResultSchema,
+  repositoryMaterializationReceiptSchema,
+  parseRepositoryMaterializationReceipt,
+  issueRepoScopeSchema,
+  parseIssueRepoScope,
+} from "./validators/repository-delivery.js";
+
+export {
   getClosedIsolatedExecutionWorkspaceMessage,
   isClosedIsolatedExecutionWorkspace,
 } from "./execution-workspace-guards.js";
@@ -1491,6 +1513,7 @@ export {
   agentInstructionsBundleModeSchema,
   updateAgentInstructionsBundleSchema,
   upsertAgentInstructionsFileSchema,
+  adoptAgentInstructionsFileSchema,
   updateAgentInstructionsPathSchema,
   agentApiKeyScopeSchema,
   normalizeAgentApiKeyScope,

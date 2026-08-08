@@ -1,11 +1,13 @@
 import type { Db } from "@paperclipai/db";
 import { companies } from "@paperclipai/db";
 import type { ModelProviderId } from "@paperclipai/shared";
+import { modelProviderStreamProtocol } from "@paperclipai/shared";
 import { eq } from "drizzle-orm";
 import type { LlmFundingBlockCode, PlatformFundingReason } from "./llm-funding.js";
 import { resolveLlmFunding } from "./llm-funding.js";
 import { PHANTOM_AGENT_PLUGIN_KEY } from "./phantom-execution-policy.js";
 import { pluginRegistryService } from "./plugin-registry.js";
+import { splitConversationAndSystem } from "./board-chat-llm-stream.js";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
 
 const PHANTOM_LLM_PROVIDER_IDS = new Set<ModelProviderId>(["anthropic", "openai"]);
@@ -204,12 +206,27 @@ export async function streamViaPhantom(input: PhantomStreamInput): Promise<void>
   const token = await authenticateApplicationClient(config);
   const tenantName = await resolveCompanyName(input.db, input.companyId);
 
+  // The Phantom platform forwards `messages` verbatim to the resolved provider
+  // and only the OpenAI-compatible format tolerates an inline system role. For
+  // wire formats without one (anthropic), fold any ephemeral system-role message
+  // into the top-level `system` field the platform already forwards, so the
+  // directive is delivered rather than rejected as an invalid role. OpenAI keeps
+  // it inline after history (the post-history diagnostic placement).
+  const foldSystemInline =
+    modelProviderStreamProtocol(input.provider) === "openai_chat_completions";
+  const { conversation, systemExtras } = foldSystemInline
+    ? { conversation: input.messages, systemExtras: [] as string[] }
+    : splitConversationAndSystem(input.messages);
+  const system = systemExtras.length
+    ? [input.systemPrompt, ...systemExtras].join("\n\n")
+    : input.systemPrompt;
+
   const requestBody: Record<string, unknown> = {
     applicationId: config.applicationClientId,
     tenantId: input.companyId,
     tenantName,
-    system: input.systemPrompt,
-    messages: input.messages.map((m) => ({ role: m.role, content: m.content })),
+    system,
+    messages: conversation.map((m) => ({ role: m.role, content: m.content })),
     provider: input.provider,
     model: input.model,
   };
