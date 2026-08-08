@@ -120,3 +120,28 @@ describe("structural pins — the honesty wiring cannot be deleted quietly", () 
     expect(serviceSource).toMatch(/repoScopeNote\s*\?\s*`\$\{formatWorkReceiptRoomBody\(receipt\)\}/);
   });
 });
+
+describe("delegation outranks self-investigation (the 2026-08-08 natural-path routing failure)", () => {
+  const testDir = new URL(".", import.meta.url).pathname;
+  const streamSource = readFileSync(
+    `${testDir}../services/conference-room-facilitator-stream.ts`,
+    "utf-8",
+  );
+
+  it("the operating principles carry the semantic delegation rule, not a single literal phrase", () => {
+    expect(streamSource).toContain("Delegation outranks self-investigation");
+    // Semantic breadth: team, role, and named-actor forms all present, so the
+    // rule cannot quietly narrow back to one sentence shape.
+    expect(streamSource).toContain("have the team look into");
+    expect(streamSource).toContain("ask the frontend engineer to");
+    expect(streamSource).toContain("can QA investigate");
+    expect(streamSource).toContain("even when the verb sounds like discovery");
+  });
+
+  it("the rule commands a task card and produce_work classification, forbidding replacement retrieval", () => {
+    const rule = streamSource.slice(streamSource.indexOf("Delegation outranks self-investigation"));
+    expect(rule.slice(0, 900)).toContain("ONE task recommendation");
+    expect(rule.slice(0, 900)).toContain("produce_work");
+    expect(rule.slice(0, 900)).toContain("do NOT open your own investigation");
+  });
+});
