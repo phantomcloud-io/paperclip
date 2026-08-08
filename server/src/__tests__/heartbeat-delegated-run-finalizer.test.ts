@@ -376,6 +376,10 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     const terminalRun = await waitForTerminalRun(agentId);
     expect(terminalRun).not.toBeNull();
     await waitForIssueComment(issueId);
+    // Settle before asserting: without this, the finalizer's writes race the
+    // negative assertions and a guard bypass can slip past green (independent
+    // review, 2026-08-08 — the exact failure mode this PR's history guards).
+    await settleFinalizer(agentId);
 
     const issue = await readIssue(issueId);
     expect(issue?.status).not.toBe("in_review");
