@@ -293,6 +293,28 @@ async function resolveAcceptedInteractionContinuationAgent(
   );
 }
 
+/**
+ * Continuation agent for `wake_assignee_on_respond` ask_user_questions
+ * interactions (provider sign-in ceremony). Mirrors the accept resolver's
+ * `createdByAgentId` fast path: the ceremony issue is human-owned for push
+ * visibility, and answering it hands the issue back to the agent that minted
+ * the interaction (already company-scoped by construction). Fails to null when
+ * the issue is not a live human-owned target, so a stray respond can't reassign.
+ */
+function resolveRespondContinuationAgent(args: {
+  issue: IssueResolutionContext;
+  current: IssueThreadInteractionRow;
+  actor: InteractionActor;
+}): string | null {
+  if (args.current.kind !== "ask_user_questions") return null;
+  if (args.current.continuationPolicy !== "wake_assignee_on_respond") return null;
+  if (!args.actor.userId) return null;
+  if (!args.issue.assigneeUserId) return null;
+  if (args.issue.assigneeAgentId) return null;
+  if (isTerminalIssueStatus(args.issue.status)) return null;
+  return args.current.createdByAgentId ?? null;
+}
+
 function shouldSupersedeInteractionOnUserComment(interaction: UserCommentSupersedableInteraction) {
   return interaction.payload.supersedeOnUserComment === true;
 }
@@ -1923,34 +1945,96 @@ export function issueThreadInteractionService(db: Db) {
         answers: input.answers,
       });
 
-      const [updated] = await db
-        .update(issueThreadInteractions)
-        .set({
-          status: "answered",
-          result: {
-            version: 1,
-            answers: normalizedAnswers,
-            summaryMarkdown: input.summaryMarkdown ?? null,
-          },
-          resolvedByAgentId: actor.agentId ?? null,
-          resolvedByUserId: actor.userId ?? null,
-          resolvedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(and(
-          eq(issueThreadInteractions.id, interactionId),
-          eq(issueThreadInteractions.status, "pending"),
-        ))
-        .returning();
+      const now = new Date();
+      const result = await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(issueThreadInteractions)
+          .set({
+            status: "answered",
+            result: {
+              version: 1,
+              answers: normalizedAnswers,
+              summaryMarkdown: input.summaryMarkdown ?? null,
+            },
+            resolvedByAgentId: actor.agentId ?? null,
+            resolvedByUserId: actor.userId ?? null,
+            resolvedAt: now,
+            updatedAt: now,
+          })
+          .where(and(
+            eq(issueThreadInteractions.id, interactionId),
+            eq(issueThreadInteractions.status, "pending"),
+          ))
+          .returning();
 
-      if (!updated) {
-        throw conflict("Interaction has already been resolved");
-      }
+        if (!updated) {
+          throw conflict("Interaction has already been resolved");
+        }
 
-      await touchIssue(db, issue.id);
-      const answered = hydrateInteraction(updated);
+        // wake_assignee_on_respond: hand the ceremony issue back to the minting
+        // agent inside the same tx as the answered-status CAS, mirroring accept.
+        let continuationIssue: IssueWakeTarget | null = null;
+        if (current.continuationPolicy === "wake_assignee_on_respond") {
+          const issueContext = await tx
+            .select({
+              id: issues.id,
+              companyId: issues.companyId,
+              status: issues.status,
+              assigneeAgentId: issues.assigneeAgentId,
+              assigneeUserId: issues.assigneeUserId,
+            })
+            .from(issues)
+            .where(eq(issues.id, issue.id))
+            .then((rows: IssueResolutionContext[]) => rows[0] ?? null);
+          if (!issueContext || issueContext.companyId !== issue.companyId) {
+            throw notFound("Issue not found");
+          }
+          const continuationAgentId = resolveRespondContinuationAgent({
+            issue: issueContext,
+            current,
+            actor,
+          });
+          if (continuationAgentId) {
+            const returnStatus = issueContext.status === "blocked" ? "blocked" : "todo";
+            const returnedIssue = await issueService(db).update(issue.id, {
+              status: returnStatus,
+              assigneeAgentId: continuationAgentId,
+              assigneeUserId: null,
+              actorAgentId: actor.agentId ?? null,
+              actorUserId: actor.userId ?? null,
+            }, tx);
+            if (!returnedIssue || returnedIssue.assigneeAgentId !== continuationAgentId) {
+              throw unprocessable(
+                "Failed to reassign issue to continuation agent after respond",
+                {
+                  code: "continuation_reassign_failed",
+                  continuationAgentId,
+                  returnedAssigneeAgentId: returnedIssue?.assigneeAgentId ?? null,
+                  returnedAssigneeUserId: returnedIssue?.assigneeUserId ?? null,
+                  interactionId: current.id,
+                  issueId: issue.id,
+                },
+              );
+            }
+            continuationIssue = {
+              id: returnedIssue.id,
+              assigneeAgentId: returnedIssue.assigneeAgentId ?? null,
+              assigneeUserId: returnedIssue.assigneeUserId ?? null,
+              status: returnedIssue.status,
+            };
+          } else {
+            await touchIssue(tx, issue.id);
+          }
+        } else {
+          await touchIssue(tx, issue.id);
+        }
+
+        return { updated, continuationIssue };
+      });
+
+      const answered = hydrateInteraction(result.updated);
       await emitInteractionResolvedTelemetry(db, answered);
-      return answered;
+      return { interaction: answered, continuationIssue: result.continuationIssue };
     },
 
     cancelQuestions: async (

@@ -2360,12 +2360,15 @@ export function buildHostServices(
         if (!actor.agentId && !actor.userId) {
           throw new Error("respondInteraction requires actorUserId or actorAgentId");
         }
-        const interaction = await issueThreadInteractionService(db).answerQuestions(
+        const { interaction, continuationIssue } = await issueThreadInteractionService(db).answerQuestions(
           issue,
           params.interactionId,
           params.input as RespondIssueThreadInteraction,
           actor,
         );
+        // wake_assignee_on_respond reassigns the issue to the continuation
+        // agent; wake that agent, not the stale pre-answer (human) snapshot.
+        const continuationWakeIssue = continuationIssue ?? issue;
 
         await logPluginActivity({
           companyId,
@@ -2380,12 +2383,13 @@ export function buildHostServices(
             interactionStatus: interaction.status,
             notificationCategory: interaction.notificationCategory,
             notificationUrgency: interaction.notificationUrgency,
+            continuationAssigneeAgentId: continuationWakeIssue.assigneeAgentId ?? null,
           },
         });
 
         queueResolvedInteractionContinuationWakeup({
           heartbeat,
-          issue,
+          issue: continuationWakeIssue,
           interaction,
           actor: { actorType: actor.userId ? "user" : "agent", actorId: actor.userId ?? actor.agentId ?? "" },
           source: "plugin.issue.interaction.respond",

@@ -255,31 +255,34 @@ describe.sequential("issue thread interaction routes", () => {
       resolvedAt: "2026-04-20T12:05:00.000Z",
     });
     mockInteractionService.answerQuestions.mockResolvedValue({
-      id: "interaction-2",
-      companyId: "company-1",
-      issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      kind: "ask_user_questions",
-      status: "answered",
-      continuationPolicy: "wake_assignee",
-      idempotencyKey: null,
-      sourceCommentId: "comment-2",
-      sourceRunId: "run-2",
-      payload: {
-        version: 1,
-        questions: [{
-          id: "scope",
-          prompt: "Scope?",
-          selectionMode: "single",
-          options: [{ id: "phase-1", label: "Phase 1" }],
-        }],
+      interaction: {
+        id: "interaction-2",
+        companyId: "company-1",
+        issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        kind: "ask_user_questions",
+        status: "answered",
+        continuationPolicy: "wake_assignee",
+        idempotencyKey: null,
+        sourceCommentId: "comment-2",
+        sourceRunId: "run-2",
+        payload: {
+          version: 1,
+          questions: [{
+            id: "scope",
+            prompt: "Scope?",
+            selectionMode: "single",
+            options: [{ id: "phase-1", label: "Phase 1" }],
+          }],
+        },
+        result: {
+          version: 1,
+          answers: [{ questionId: "scope", optionIds: ["phase-1"] }],
+        },
+        createdAt: "2026-04-20T12:00:00.000Z",
+        updatedAt: "2026-04-20T12:06:00.000Z",
+        resolvedAt: "2026-04-20T12:06:00.000Z",
       },
-      result: {
-        version: 1,
-        answers: [{ questionId: "scope", optionIds: ["phase-1"] }],
-      },
-      createdAt: "2026-04-20T12:00:00.000Z",
-      updatedAt: "2026-04-20T12:06:00.000Z",
-      resolvedAt: "2026-04-20T12:06:00.000Z",
+      continuationIssue: null,
     });
     mockInteractionService.cancelQuestions.mockResolvedValue({
       id: "interaction-2",
