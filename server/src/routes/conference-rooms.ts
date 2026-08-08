@@ -1247,35 +1247,38 @@ export function conferenceRoomRoutes(
           : undefined,
       },
     );
-    // DIAGNOSTIC (User Model salience): append the approved User Model behavioral
-    // guidance as ONE ephemeral, non-user (system) instruction at the final
-    // inference boundary. This rides only on the in-memory payload for the primary
-    // reply, appended AFTER the conversation history and AFTER the current user
-    // message was persisted (service.postMessage above, then reloaded into
-    // `history`). llmMessages (the history-derived array) is left untouched, so it
-    // is never re-persisted and the act-on-behalf synthesis payload stays clean.
-    // Recomputed each turn from the authorized user-model seam
+    // User Model salience: append the approved User Model behavioral guidance as
+    // ONE ephemeral, non-user (system) instruction at the final inference
+    // boundary. This rides only on the in-memory payload for the primary reply,
+    // appended AFTER the conversation history and AFTER the current user message
+    // was persisted (service.postMessage above, then reloaded into `history`).
+    // llmMessages (the history-derived array) is left untouched, so it is never
+    // re-persisted and the act-on-behalf synthesis payload stays clean. Recomputed
+    // each turn from the authorized user-model seam
     // (understandingPromptOptions.userModelMarkdown, via
     // loadUserModelMarkdownForFacilitatorTurn) and fires only when an approved
-    // insight was selected. PR #242's system-prompt block is intentionally kept in
-    // place for the Integration Lead's dedup evaluation, so any behavioral
-    // separation is attributable to this post-history directive.
+    // insight was selected. PR #242's in-system-prompt block is intentionally kept
+    // alongside this: on non-OpenAI providers this trailing system directive folds
+    // into the top-level system field after systemPrompt (stream-via-phantom.ts,
+    // splitConversationAndSystem), i.e. not literally post-history, so #242 is a
+    // second in-system copy there rather than dead weight. Harmless on OpenAI,
+    // where this directive stays inline post-history. Removing #242 is deferred
+    // pending a #243-only vs both isolation arm.
     const facilitatorMessages = appendUserModelTurnDirective(
       llmMessages,
       understandingPromptOptions.userModelMarkdown,
     );
-    // diag (temporary): prove from the hosted log that the directive occurs AFTER
-    // history at the final boundary. Roles + boolean only, never message content,
-    // to avoid leaking the persona or insight text into logs.
-    // appendUserModelTurnDirective returns a NEW array only when a directive was
-    // appended, so identity inequality is an exact "directive present and last"
-    // signal.
-    logger.info(
+    // Observability: role sequence of the final facilitator payload. Roles plus a
+    // boolean only, never message content, so no persona or insight text can leak
+    // into logs. appendUserModelTurnDirective returns a NEW array only when a
+    // directive was appended, so identity inequality is an exact "directive present
+    // as the final message" signal. Debug level: one line per facilitator turn.
+    logger.debug(
       {
         facilitatorPayloadRoles: facilitatorMessages.map((message) => message.role),
-        directiveIsLast: facilitatorMessages !== llmMessages,
+        userModelDirectivePresent: facilitatorMessages !== llmMessages,
       },
-      "diag: facilitator final payload ordering",
+      "facilitator final payload ordering",
     );
     try {
       if (useFacilitatorPhantom) {
