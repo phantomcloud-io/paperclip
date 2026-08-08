@@ -47,6 +47,7 @@ import { conferenceRoomService } from "../services/conference-rooms.js";
 import { issueService } from "../services/issues.js";
 import { hasDirectModelCredentials, modelProviderService } from "../services/model-providers.js";
 import {
+  appendUserModelTurnDirective,
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
   detectCompletedIssueSummaryAffirmation,
@@ -1246,13 +1247,43 @@ export function conferenceRoomRoutes(
           : undefined,
       },
     );
+    // DIAGNOSTIC (User Model salience): append the approved User Model behavioral
+    // guidance as ONE ephemeral, non-user (system) instruction at the final
+    // inference boundary. This rides only on the in-memory payload for the primary
+    // reply, appended AFTER the conversation history and AFTER the current user
+    // message was persisted (service.postMessage above, then reloaded into
+    // `history`). llmMessages (the history-derived array) is left untouched, so it
+    // is never re-persisted and the act-on-behalf synthesis payload stays clean.
+    // Recomputed each turn from the authorized user-model seam
+    // (understandingPromptOptions.userModelMarkdown, via
+    // loadUserModelMarkdownForFacilitatorTurn) and fires only when an approved
+    // insight was selected. PR #242's system-prompt block is intentionally kept in
+    // place for the Integration Lead's dedup evaluation, so any behavioral
+    // separation is attributable to this post-history directive.
+    const facilitatorMessages = appendUserModelTurnDirective(
+      llmMessages,
+      understandingPromptOptions.userModelMarkdown,
+    );
+    // diag (temporary): prove from the hosted log that the directive occurs AFTER
+    // history at the final boundary. Roles + boolean only, never message content,
+    // to avoid leaking the persona or insight text into logs.
+    // appendUserModelTurnDirective returns a NEW array only when a directive was
+    // appended, so identity inequality is an exact "directive present and last"
+    // signal.
+    logger.info(
+      {
+        facilitatorPayloadRoles: facilitatorMessages.map((message) => message.role),
+        directiveIsLast: facilitatorMessages !== llmMessages,
+      },
+      "diag: facilitator final payload ordering",
+    );
     try {
       if (useFacilitatorPhantom) {
         await streamViaPhantom({
           db,
           companyId: room.companyId,
           systemPrompt: facilitatorSystemPrompt,
-          messages: llmMessages,
+          messages: facilitatorMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
           provider: resolvedLlm.provider,
@@ -1270,7 +1301,7 @@ export function conferenceRoomRoutes(
           apiBaseUrl: resolvedLlm.apiBaseUrl,
           bedrock: resolvedLlm.bedrock,
           systemPrompt: facilitatorSystemPrompt,
-          messages: llmMessages,
+          messages: facilitatorMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
         });

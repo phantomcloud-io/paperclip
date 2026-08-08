@@ -638,3 +638,57 @@ export function buildFacilitatorLlmMessages(
     return { role: "user", content: `[${label}]: ${message.body}` };
   });
 }
+
+/**
+ * DIAGNOSTIC (User Model salience): the exact prefix that frames the appended
+ * turn-directive as approved behavioural guidance for THIS turn, not background
+ * knowledge and not a fact to restate. Kept as an exported constant so tests can
+ * assert the directive is present and correctly framed. NO em dashes by policy.
+ */
+export const USER_MODEL_TURN_DIRECTIVE_PREFIX =
+  "The following is approved behavioral guidance for how you respond on THIS " +
+  "turn. It is not background knowledge and not a fact to restate. Apply it to " +
+  "your reply, and keep its stated confidence level.";
+
+/**
+ * Build the ephemeral post-history turn-directive carrying the approved User
+ * Model behavioural guidance for this turn, or null when no insight was selected.
+ *
+ * Guarantees enforced here:
+ * - No impersonation: role is "system" (a non-user instruction role), never
+ *   "user"; the guidance is never attributed to the human.
+ * - Tier preservation: the caller's already-rendered markdown (which carries the
+ *   tier hedge, e.g. "Based on what you have shared so far:") is embedded
+ *   verbatim; nothing is stripped or rewritten here or in renderUserModelForPrompt.
+ * - Fires only with an approved insight: returns null when the markdown is absent
+ *   or blank, so the append is the natural A/B toggle.
+ *
+ * Non-persistence is a property of the CALL SITE (append to the in-memory model
+ * payload only, after the user message is saved) and is asserted there, not in
+ * this pure builder.
+ */
+export function buildUserModelTurnDirective(
+  userModelMarkdown: string | undefined | null,
+): LlmChatMessage | null {
+  const trimmed = userModelMarkdown?.trim();
+  if (!trimmed) return null;
+  return {
+    role: "system",
+    content: `${USER_MODEL_TURN_DIRECTIVE_PREFIX}\n\n${trimmed}`,
+  };
+}
+
+/**
+ * Return a NEW payload with the turn-directive appended as the final message when
+ * an approved insight is present, or the original array unchanged otherwise.
+ * Non-mutating on purpose: the history-derived array must stay clean (it also
+ * feeds the act-on-behalf synthesis call) and must never be the array persisted
+ * to room_messages.
+ */
+export function appendUserModelTurnDirective(
+  messages: LlmChatMessage[],
+  userModelMarkdown: string | undefined | null,
+): LlmChatMessage[] {
+  const directive = buildUserModelTurnDirective(userModelMarkdown);
+  return directive ? [...messages, directive] : messages;
+}
