@@ -45,6 +45,20 @@ describe("detectAssignableWorkOffer: concrete offers of assignable work", () => 
     expect(detectAssignableWorkOffer(body)).not.toBeNull();
   });
 
+  it("role and personish to-verb forms keep firing while thing-causation stays out", () => {
+    // Controls for the causation guard: ask/tell keep the role form, and
+    // personish actors keep have/get + to-verb.
+    expect(
+      detectAssignableWorkOffer("I can ask the vendor to expedite the shipment."),
+    ).not.toBeNull();
+    expect(
+      detectAssignableWorkOffer("I can get Sarah to sign off on the contract today."),
+    ).not.toBeNull();
+    expect(
+      detectAssignableWorkOffer("I can have the team set up the staging pipeline this week."),
+    ).not.toBeNull();
+  });
+
   it("same-shape delegate offers detect coherently regardless of the noun", () => {
     // Round-3 review caught "the contractor redo" missing while "the designer
     // rework" fired; the minimal-actor fix makes both fire for the same reason.
@@ -141,6 +155,18 @@ describe("detectAssignableWorkOffer: concrete offers of assignable work", () => 
     // Digit-bearing capitals are labels, never people.
     ["I can assign Q3 priorities to the review agenda."],
     ["I can get Q4 numbers ready by Friday."],
+    // Causation about things through "to <verb>": not delegation.
+    ["I can get the tests to pass before the release."],
+    ["I can get the build to work again by tonight."],
+    ["I can get the board to approve the budget this week."],
+    // Irregular participles and bare "to" after thing-actors.
+    ["I can get the deck sent to the investors tonight."],
+    ["I can get the invoice paid before month end."],
+    ["I can get the slides to the board by Friday."],
+    // Team compound-noun logistics: the participle sits one word later.
+    ["I can have the team standup moved to 9am if that helps."],
+    ["I can have the team sync moved to next week."],
+    ["I can get the team photo retaken at the offsite."],
   ])("rejects %j", (body) => {
     expect(detectAssignableWorkOffer(body)).toBeNull();
   });

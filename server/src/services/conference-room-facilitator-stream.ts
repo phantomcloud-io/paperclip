@@ -837,7 +837,7 @@ const OFFER_ASSIGN_RE = new RegExp(
 // binds "the frontend" + continuation "engineer"), because only the boolean
 // and the sentence leave this function, never actor bounds.
 const OFFER_HAVE_RE = new RegExp(
-  String.raw`\b(?:[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+(?<actor>${OFFER_PERSONISH_SRC}|the\s+[\w-]+\b(?!['’]))\s+(?:${OFFER_TO_VERB_SRC}|(?<verb>[a-z][\w-]*))`,
+  String.raw`\b(?<hverb>[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+(?<actor>${OFFER_PERSONISH_SRC}|the\s+[\w-]+\b(?!['’]))\s+(?:${OFFER_TO_VERB_SRC}|(?<verb>[a-z][\w-]*)(?:\s+(?<verb2>[\w-]+))?)`,
 );
 const OFFER_TEAM_EXACT_RE = new RegExp(`^${OFFER_TEAM_SRC}$`);
 const OFFER_PERSONISH_EXACT_RE = new RegExp(`^${OFFER_PERSONISH_SRC}$`);
@@ -854,8 +854,21 @@ const OFFER_CREATE_RE = new RegExp(
  * continuations: "ask the team about the roadmap" asks, it does not assign.
  */
 const THING_CONTINUATION_STOP_RE =
-  /^(?:together|ready|done|sorted|right|back|over|out|in|up|on|off|at|by|with|from|for)$/i;
+  /^(?:together|ready|done|sorted|right|back|over|out|in|up|on|off|at|by|with|from|for|to)$/i;
 const TEAM_CONTINUATION_STOP_RE = /^(?:about|for|whether|if|later|first|sometime)$/i;
+
+/**
+ * Irregular participles the -ing/-ed heuristic misses: "get the deck sent",
+ * "get the invoice paid", "the team photo retaken". Offer-side only; the
+ * shared isParticipleLike stays untouched because base readings ("have the
+ * team set up the pipeline") are legitimate on the delegation side and in
+ * team verb1 position here.
+ */
+const IRREGULAR_PARTICIPLE_RE =
+  /^(?:re)?(?:sent|paid|made|set|put|kept|built|taken|shown|drawn|done|held|left|sold|brought|bought|caught|taught|found|won|lost|read|cut|hit|split|spread|fed|led|met|laid|hung)$/i;
+
+const isStateOrParticiple = (word: string): boolean =>
+  isParticipleLike(word) || IRREGULAR_PARTICIPLE_RE.test(word);
 
 /**
  * Reconstructability, not length: the words after the governed clause must
@@ -902,15 +915,30 @@ export function detectAssignableWorkOffer(body: string): AssignableWorkOffer | n
     if (matchEnd < 0) {
       const have = OFFER_HAVE_RE.exec(afterLead);
       if (have) {
+        const hverb = have.groups?.hverb ?? "";
         const actor = have.groups?.actor ?? "";
         const bareVerb = have.groups?.verb;
+        const verb2 = have.groups?.verb2;
         const isTeam = OFFER_TEAM_EXACT_RE.test(actor);
         const thingActor = !isTeam && !OFFER_PERSONISH_EXACT_RE.test(actor);
-        const rejected =
-          bareVerb != null &&
-          (isParticipleLike(bareVerb) ||
-            (thingActor && THING_CONTINUATION_STOP_RE.test(bareVerb)) ||
-            (isTeam && TEAM_CONTINUATION_STOP_RE.test(bareVerb)));
+        let rejected: boolean;
+        if (bareVerb == null) {
+          // "to <verb>" after causative have/get with a thing actor is
+          // causation, not delegation: "get the tests to pass", "get the
+          // board to approve". ask/tell keep the role form ("ask the vendor
+          // to expedite"), personish actors keep have/get ("get Sarah to
+          // sign off").
+          rejected = thingActor && /^(?:have|get)$/i.test(hverb);
+        } else {
+          rejected =
+            isParticipleLike(bareVerb) ||
+            (thingActor &&
+              (THING_CONTINUATION_STOP_RE.test(bareVerb) || IRREGULAR_PARTICIPLE_RE.test(bareVerb))) ||
+            (isTeam && TEAM_CONTINUATION_STOP_RE.test(bareVerb)) ||
+            // Compound-noun logistics: "the team standup moved", "the team
+            // photo retaken" carry the participle one word later.
+            ((thingActor || isTeam) && verb2 != null && isStateOrParticiple(verb2));
+        }
         if (!rejected) {
           matchStart = have.index;
           matchEnd = have.index + have[0].length;
