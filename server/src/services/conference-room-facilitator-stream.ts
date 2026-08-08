@@ -423,14 +423,10 @@ export function buildFacilitatorSystemPrompt(
     parts.push("", opts.understandingPostureMarkdown.trim());
   }
 
-  if (opts.userModelMarkdown?.trim()) {
-    parts.push(
-      "",
-      "Apply the following about this person to how you respond this turn (it is authoritative, and overrides generic helpfulness):",
-      opts.userModelMarkdown.trim(),
-    );
-  }
-
+  // Merge-resolution note (#230 × salience): the user-model block owns the
+  // immediately-before-responsibility position — that placement is the
+  // behaviorally proven salience lever (A/B green) and is pinned by test.
+  // Commitment honesty is standing conduct and sits above it, verbatim.
   parts.push(
     "",
     "Commitment honesty (never commit to work you are not actually starting):",
@@ -444,6 +440,14 @@ export function buildFacilitatorSystemPrompt(
     "  tracked (the platform took the work and will report back) | blocked (exists, cannot continue, say what",
     "  unblocks it) | cannot (said plainly, with the nearest path you do own).",
   );
+
+  if (opts.userModelMarkdown?.trim()) {
+    parts.push(
+      "",
+      "Apply the following about this person to how you respond this turn (it is authoritative, and overrides generic helpfulness):",
+      opts.userModelMarkdown.trim(),
+    );
+  }
 
   parts.push(
     "",
