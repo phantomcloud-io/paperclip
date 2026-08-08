@@ -60,6 +60,12 @@ describe("detectDelegationIntent: delegation to another actor is detected", () =
     ["can QA investigate why uploads stall?", "QA"],
     ["could marketing handle the launch post?", "marketing"],
     ["would legal take a look at the new terms?", "legal"],
+    ["Would the design team review the new flow?", "the design team"],
+    ["Let the team decide on the stack", "the team"],
+    ["Context line one\nHave the team investigate the drop in signups", "the team"],
+    ["- have the design team fix the icons", "the design team"],
+    ["I want you to ask the team to pause deploys", "the team"],
+    ["Will you have Michael investigate the outage, please?", "Michael"],
   ])("detects %j", (utterance, actorPhrase) => {
     expect(detectDelegationIntent(utterance)).toEqual({ actorPhrase });
   });
@@ -149,6 +155,21 @@ describe("detectDelegationIntent: semantic boundaries (mutation pins)", () => {
     // Relaying information is not delegating work.
     "Let the team know I said thanks",
     "Let the design team know we're pushing the date",
+    // Back-off/permission statements are the opposite of a task card.
+    "Take it slow and let the team breathe",
+    "Let the team rest this weekend",
+    "Let the team celebrate the launch first",
+    "Let the team catch their breath",
+    // The team as BENEFICIARY of have/get, never the delegate.
+    "Get the team some help with QA",
+    "Please get the team new laptops",
+    "Have the team ready for Friday's demo",
+    "have the team in mind when planning",
+    "Then get the team's take on pricing",
+    // Perception "tell" and prediction "will" are not requests.
+    "Can you tell the team morale is low from the survey?",
+    "Can you tell the team is burned out?",
+    "Will the team fix this before launch?",
     // Non-actor noun phrases in delegation-shaped slots.
     "tell the truth to the board",
     // Negated delegation verbs.
