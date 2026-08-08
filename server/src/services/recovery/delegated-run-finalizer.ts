@@ -109,12 +109,39 @@ export function classifyPhantomFailure(input: {
   return "terminal";
 }
 
+/** Terminal status when knowledge upkeep finishes without founder review. */
+export const DELEGATED_RUN_AUTO_COMPLETE_STATUS = "done" as const;
+
+/**
+ * True for plugin-operation / wiki-maintainer upkeep the founder should not
+ * be asked to review (index refresh, lint, knowledge capture by Wiki Maintainer).
+ * Shared with push/work.ready skip sites that only have title/agent name.
+ */
+export function isKnowledgeUpkeepDelegatedWork(input: {
+  originKind?: string | null;
+  billingCode?: string | null;
+  agentName?: string | null;
+  issueTitle?: string | null;
+}): boolean {
+  const origin = input.originKind?.trim() ?? "";
+  if (/^plugin:[^:]+:operation(?::|$)/.test(origin)) return true;
+  const billing = input.billingCode?.trim() ?? "";
+  if (/plugin-llm-wiki|llm[- ]?wiki/i.test(billing)) return true;
+  const agent = input.agentName?.trim() ?? "";
+  if (/wiki\s*maintainer/i.test(agent)) return true;
+  const title = input.issueTitle?.trim() ?? "";
+  return /index-refresh|nightly-wiki-lint|cursor-window-processing|refresh\s+llm\s+wiki|llm\s+wiki\s+index|wiki\s+index\s+refresh/i.test(
+    title,
+  );
+}
+
 /**
  * Who finalizes a successful delegated run.
  *
  * PRECONDITION, enforced by the call site: every `decideSuccessfulRunHandoff`
  * guard has already passed and the system was about to enqueue a corrective
- * AGENT wake. This decision only redirects that action to a human.
+ * AGENT wake. This decision only redirects that action to a human — or, for
+ * knowledge upkeep, auto-completes without a phone interrupt.
  */
 export type DelegatedSuccessFinalizationDecision =
   | {
@@ -129,6 +156,11 @@ export type DelegatedSuccessFinalizationDecision =
       ownerUserId: string;
       reason: string;
     }
+  | {
+      kind: "auto_complete";
+      issueStatus: typeof DELEGATED_RUN_AUTO_COMPLETE_STATUS;
+      reason: string;
+    }
   | { kind: "skip"; reason: string };
 
 export function decideDelegatedSuccessFinalization(input: {
@@ -140,10 +172,22 @@ export function decideDelegatedSuccessFinalization(input: {
    * so without a human this must not transition at all.
    */
   humanReviewOwnerUserId: string | null;
+  /**
+   * Knowledge / plugin-operation upkeep — mark done with a comment, never mint
+   * "Delegated work finished" or a phone push.
+   */
+  isKnowledgeUpkeep?: boolean;
 }): DelegatedSuccessFinalizationDecision {
   if (!input.isPhantomRouted) {
     // A local agent can self-report; the corrective agent wake still applies.
     return { kind: "skip", reason: "run is not phantom routed" };
+  }
+  if (input.isKnowledgeUpkeep) {
+    return {
+      kind: "auto_complete",
+      issueStatus: DELEGATED_RUN_AUTO_COMPLETE_STATUS,
+      reason: "knowledge upkeep does not require founder review",
+    };
   }
   const ownerUserId = input.humanReviewOwnerUserId?.trim() ?? "";
   if (!ownerUserId) {

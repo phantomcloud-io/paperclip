@@ -682,6 +682,22 @@ export async function planWorkReadyPushMessages(
     return null;
   }
 
+  // Knowledge upkeep (Wiki Maintainer / index routines) must not heads-up.
+  // Prefer not emitting conference_room.work.ready; this is the push-send net.
+  const assigneeAgentName =
+    typeof record.assigneeAgentName === "string" ? record.assigneeAgentName : "";
+  const workTitle = typeof record.title === "string" ? record.title : "";
+  const recommendationTitle =
+    typeof record.recommendationTitle === "string" ? record.recommendationTitle : "";
+  if (
+    /wiki\s*maintainer/i.test(assigneeAgentName) ||
+    /index-refresh|nightly-wiki-lint|cursor-window-processing|refresh\s+llm\s+wiki|llm\s+wiki\s+index|wiki\s+index\s+refresh/i.test(
+      `${workTitle}\n${recommendationTitle}`,
+    )
+  ) {
+    return null;
+  }
+
   // Owned investigation follow-ups always attempt push. Issue-backed results
   // still honor the Results ready preference.
   if (!ownedWorkJobId) {

@@ -88,6 +88,10 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     adapterType?: string;
     issueStatus?: string;
     responsibleUserId?: string | null;
+    agentName?: string;
+    issueTitle?: string;
+    originKind?: string;
+    billingCode?: string | null;
   }) {
     const companyId = randomUUID();
     const agentId = randomUUID();
@@ -120,7 +124,7 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     await db.insert(agents).values({
       id: agentId,
       companyId,
-      name: "Phantom Worker",
+      name: input?.agentName ?? "Phantom Worker",
       role: "engineer",
       status: "idle",
       adapterType: input?.adapterType ?? "claude_code_phantom_agent",
@@ -131,7 +135,7 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     await db.insert(issues).values({
       id: issueId,
       companyId,
-      title: "Delegated work item",
+      title: input?.issueTitle ?? "Delegated work item",
       status: input?.issueStatus ?? "todo",
       priority: "medium",
       assigneeAgentId: agentId,
@@ -139,6 +143,8 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
         input?.responsibleUserId === undefined ? humanUserId : input.responsibleUserId,
       issueNumber: 1,
       identifier: `${issuePrefix}-1`,
+      originKind: input?.originKind ?? "manual",
+      billingCode: input?.billingCode ?? null,
     });
     return { companyId, agentId, issueId, humanUserId };
   }
@@ -276,6 +282,39 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
     const details = created!.details as Record<string, unknown>;
     expect(details.interactionId).toBe(interactions[0]?.id);
     expect(details.notificationCategory).toBe("action_confirmation");
+  });
+
+  it("auto-completes Wiki Maintainer upkeep without a phone review notice", async () => {
+    const { agentId, issueId } = await seedFixture({
+      agentName: "Wiki Maintainer",
+      issueTitle: "refresh llm wiki index",
+      originKind: "plugin:paperclipai.plugin-llm-wiki:operation",
+      billingCode: "plugin-llm-wiki:maintenance",
+    });
+    await driveRun(agentId, issueId);
+    const terminalRun = await waitForTerminalRun(agentId);
+    expect(terminalRun?.status).toBe("succeeded");
+
+    const issue = await waitForIssueStatus(issueId, "done");
+    expect(issue?.status).toBe("done");
+    expect(issue?.assigneeAgentId).toBeNull();
+    expect(issue?.assigneeUserId).toBeNull();
+    const comments = await readIssueComments(issueId);
+    expect(comments.length).toBeGreaterThan(0);
+
+    await settleFinalizer(agentId);
+    const interactions = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issueId));
+    expect(interactions).toHaveLength(0);
+
+    const activity = await db
+      .select()
+      .from(activityLog)
+      .where(eq(activityLog.entityId, issueId));
+    expect(activity.some((row) => row.action === "issue.thread_interaction_created")).toBe(false);
+    expect(activity.some((row) => row.action === "issue.delegated_run_auto_completed")).toBe(true);
   });
 
   it("accepting the review notice does not un-finalize the work", async () => {

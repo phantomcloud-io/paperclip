@@ -3,7 +3,9 @@ import {
   classifyPhantomFailure,
   decideDelegatedFailureReport,
   decideDelegatedSuccessFinalization,
+  DELEGATED_RUN_AUTO_COMPLETE_STATUS,
   DELEGATED_RUN_REVIEW_STATUS,
+  isKnowledgeUpkeepDelegatedWork,
 } from "./delegated-run-finalizer.js";
 
 describe("classifyPhantomFailure", () => {
@@ -92,6 +94,29 @@ describe("classifyPhantomFailure", () => {
   });
 });
 
+describe("isKnowledgeUpkeepDelegatedWork", () => {
+  it("matches plugin-operation origins and wiki maintainer agents", () => {
+    expect(
+      isKnowledgeUpkeepDelegatedWork({
+        originKind: "plugin:paperclipai.plugin-llm-wiki:operation",
+      }),
+    ).toBe(true);
+    expect(isKnowledgeUpkeepDelegatedWork({ agentName: "Wiki Maintainer" })).toBe(true);
+    expect(
+      isKnowledgeUpkeepDelegatedWork({
+        billingCode: "plugin-llm-wiki:maintenance",
+      }),
+    ).toBe(true);
+    expect(isKnowledgeUpkeepDelegatedWork({ issueTitle: "index-refresh" })).toBe(true);
+    expect(
+      isKnowledgeUpkeepDelegatedWork({
+        agentName: "Engineer",
+        issueTitle: "Ship hiring plan",
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("decideDelegatedSuccessFinalization", () => {
   it("hands the issue to the responsible human with a real reviewer path", () => {
     const decision = decideDelegatedSuccessFinalization({
@@ -102,6 +127,27 @@ describe("decideDelegatedSuccessFinalization", () => {
     if (decision.kind !== "handoff_to_human") throw new Error("unreachable");
     expect(decision.issueStatus).toBe(DELEGATED_RUN_REVIEW_STATUS);
     expect(decision.ownerUserId).toBe("user-7");
+  });
+
+  it("auto-completes knowledge upkeep without a human review notice", () => {
+    const decision = decideDelegatedSuccessFinalization({
+      isPhantomRouted: true,
+      humanReviewOwnerUserId: "user-7",
+      isKnowledgeUpkeep: true,
+    });
+    expect(decision.kind).toBe("auto_complete");
+    if (decision.kind !== "auto_complete") throw new Error("unreachable");
+    expect(decision.issueStatus).toBe(DELEGATED_RUN_AUTO_COMPLETE_STATUS);
+  });
+
+  it("auto-completes knowledge upkeep even when no human owner is available", () => {
+    expect(
+      decideDelegatedSuccessFinalization({
+        isPhantomRouted: true,
+        humanReviewOwnerUserId: null,
+        isKnowledgeUpkeep: true,
+      }).kind,
+    ).toBe("auto_complete");
   });
 
   it("leaves a non-phantom run to the corrective agent wake", () => {

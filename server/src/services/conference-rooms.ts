@@ -1542,24 +1542,31 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     }
 
     if (userId && resultMessage?.id) {
-      await logActivity(db, {
-        companyId: room.companyId,
-        actorType: "system",
-        actorId: "proxy-work-ready",
-        action: "conference_room.work.ready",
-        entityType: "room_message",
-        entityId: resultMessage.id,
-        details: {
-          roomId: room.id,
-          messageId: resultMessage.id,
-          issueId: input.id,
-          userId,
-          title: input.title,
-          issueIdentifier: input.identifier,
-          assigneeAgentName: assigneeName,
-          recommendationTitle: sourceRec?.title ?? null,
-        },
-      });
+      const wikiUpkeep =
+        /wiki\s*maintainer/i.test(assigneeName) ||
+        /index-refresh|nightly-wiki-lint|cursor-window-processing|refresh\s+llm\s+wiki|llm\s+wiki\s+index|wiki\s+index\s+refresh/i.test(
+          input.title,
+        );
+      if (!wikiUpkeep) {
+        await logActivity(db, {
+          companyId: room.companyId,
+          actorType: "system",
+          actorId: "proxy-work-ready",
+          action: "conference_room.work.ready",
+          entityType: "room_message",
+          entityId: resultMessage.id,
+          details: {
+            roomId: room.id,
+            messageId: resultMessage.id,
+            issueId: input.id,
+            userId,
+            title: input.title,
+            issueIdentifier: input.identifier,
+            assigneeAgentName: assigneeName,
+            recommendationTitle: sourceRec?.title ?? null,
+          },
+        });
+      }
     }
 
     return resultMessage;

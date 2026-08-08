@@ -224,6 +224,7 @@ import {
   decideDelegatedFailureReport,
   decideDelegatedSuccessFinalization,
   DELEGATED_RUN_FINALIZER_REASON,
+  isKnowledgeUpkeepDelegatedWork,
 } from "./recovery/delegated-run-finalizer.js";
 import {
   recoveryAssigneeAdapterOverrides,
@@ -7567,7 +7568,68 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         const finalization = decideDelegatedSuccessFinalization({
           isPhantomRouted: true,
           humanReviewOwnerUserId: reviewOwnerUserId,
+          // Narrowed issue row here lacks originKind/billingCode; agent + title
+          // cover Wiki Maintainer and index/lint routine copy.
+          isKnowledgeUpkeep: isKnowledgeUpkeepDelegatedWork({
+            agentName: agent.name,
+            issueTitle: issue.title,
+          }),
         });
+        if (finalization.kind === "auto_complete") {
+          // Wiki / plugin-operation upkeep: close the issue with a visible
+          // comment, never mint "Delegated work finished" or a phone push.
+          const notice = await addSuccessfulRunHandoffCommentOnce({
+            issue,
+            run,
+            agent,
+            detectedProgressSummary:
+              detectedProgressSummary ?? "The run reported progress, but did not choose a next step.",
+          });
+          const runComment = notice ?? (await findRunIssueComment(run.id, run.companyId, issue.id));
+          if (!runComment) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id },
+              "delegated run finalizer skipped auto-complete because nothing could be posted on the issue",
+            );
+            return;
+          }
+          await issuesSvc.update(issue.id, {
+            status: finalization.issueStatus,
+            assigneeAgentId: null,
+            assigneeUserId: null,
+            actorAgentId: run.agentId,
+          });
+          await appendRunEvent(run, await nextRunEventSeq(run.id), {
+            eventType: "lifecycle",
+            stream: "system",
+            level: "info",
+            message: "delegated knowledge upkeep auto-completed",
+            payload: {
+              reason: DELEGATED_RUN_FINALIZER_REASON,
+              issueStatus: finalization.issueStatus,
+              autoCompleteReason: finalization.reason,
+            },
+          });
+          await logActivity(db, {
+            companyId: issue.companyId,
+            actorType: "system",
+            actorId: "heartbeat",
+            agentId: run.agentId,
+            runId: run.id,
+            action: "issue.delegated_run_auto_completed",
+            entityType: "issue",
+            entityId: issue.id,
+            details: {
+              label: "Delegated knowledge upkeep auto-completed",
+              sourceRunId: run.id,
+              handoffReason: DELEGATED_RUN_FINALIZER_REASON,
+              autoCompleteReason: finalization.reason,
+              detectedProgressSummary,
+              issue: issueUiLink(issue),
+            },
+          });
+          return;
+        }
         if (finalization.kind === "handoff_to_human") {
           // Never silently done, never silently untouched: the run must be visible
           // on the issue BEFORE the status moves. If nothing can be posted, leave
