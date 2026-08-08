@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, or } from "drizzle-orm";
+import { logger } from "../middleware/logger.js";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -17,7 +18,9 @@ import {
   assets,
   issues as issuesTable,
   projects,
+  projectWorkspaces,
 } from "@paperclipai/db";
+import { resolveRepoScope } from "./repo-scope.js";
 import type {
   AssignDecision,
   CreateAgentRoomMessage,
@@ -121,7 +124,14 @@ type ConferenceRoomWakeup = (
 ) => Promise<unknown>;
 
 type ConferenceRoomServiceDeps = {
-  enqueueWakeup?: ConferenceRoomWakeup;
+  /**
+   * Wake path for issue assignment and CEO room turns. Omitted → the service
+   * lazily wires the real heartbeat wakeup itself, so an accept through ANY
+   * construction wakes the assigned agent (an accept that files work and
+   * silently never dispatches is a false promise). Pass `null` to explicitly
+   * disable waking (tests that assert enqueue behavior in isolation).
+   */
+  enqueueWakeup?: ConferenceRoomWakeup | null;
   /** Injectable for tests; defaults to the real instance-settings-backed check. */
   isCrossCompanyProjectRoomsEnabled?: () => Promise<boolean>;
 };
@@ -270,6 +280,17 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
   const issues = issueService(db);
   const projectsSvc = projectService(db);
 
+  /**
+   * Resolve the wake path: explicit dep wins; `null` disables; absent wires
+   * the real heartbeat wakeup lazily (dynamic import — heartbeat statically
+   * imports conference-room features, so a static import here would cycle).
+   */
+  async function resolveEnqueueWakeup(): Promise<ConferenceRoomWakeup | null> {
+    if (deps.enqueueWakeup !== undefined) return deps.enqueueWakeup;
+    const { heartbeatService } = await import("./heartbeat.js");
+    return heartbeatService(db).wakeup;
+  }
+
   async function resolveRecommendationParentIssueId(
     companyId: string,
     parentIssueIdentifier?: string | null,
@@ -284,6 +305,14 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
       )
       .limit(1)
       .then((rows) => rows[0] ?? null);
+    if (!parent) {
+      // Observable, never silent: the card named a parent the accept could
+      // not find — the subtask link is dropped, and that must be traceable.
+      logger.warn(
+        { companyId, parentIssueIdentifier: identifier },
+        "recommendation accept: parent issue not found; filing without a parent",
+      );
+    }
     return parent?.id ?? null;
   }
 
@@ -1003,7 +1032,8 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     message: typeof roomMessages.$inferSelect;
     actor: ActorContext;
   }) {
-    if (!deps.enqueueWakeup) return;
+    const enqueueWakeup = await resolveEnqueueWakeup();
+    if (!enqueueWakeup) return;
     if (input.message.authorType !== "user") return;
 
     const existingReply = await findAgentReplyToMessage(
@@ -1017,8 +1047,7 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     await ensureCeoParticipant(input.room, input.actor);
     const standingIssueId = await ensureStandingIssue(input.room, ceo);
 
-    await deps
-      .enqueueWakeup(ceo.id, {
+    await enqueueWakeup(ceo.id, {
         source: "on_demand",
         triggerDetail: "system",
         reason: CONFERENCE_ROOM_MESSAGE_WAKE_REASON,
@@ -1250,12 +1279,28 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
     }
 
     const engineer = await db
-      .select({ id: agents.id })
+      .select({ id: agents.id, name: agents.name })
       .from(agents)
       .where(and(eq(agents.companyId, companyId), eq(agents.role, "engineer")))
       .limit(1)
       .then((rows) => rows[0] ?? null);
-    if (engineer) return engineer.id;
+    if (engineer) {
+      if (recommendation.assigneeAgentName || recommendation.assigneeRole) {
+        // The card NAMED someone and we did not find them — the work is being
+        // silently rerouted to a different agent. Observable, never silent.
+        logger.warn(
+          {
+            companyId,
+            requestedName: recommendation.assigneeAgentName ?? null,
+            requestedRole: recommendation.assigneeRole ?? null,
+            fallbackAgentId: engineer.id,
+            fallbackAgentName: engineer.name,
+          },
+          "recommendation accept: named assignee not found; falling back to an engineer",
+        );
+      }
+      return engineer.id;
+    }
 
     throw unprocessable(
       "Recommendation has no resolvable assignee — specify assigneeAgentId or assigneeAgentName",
@@ -3059,9 +3104,10 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         .where(eq(roomMessages.id, message.id))
         .returning();
 
-      if (deps.enqueueWakeup && issue.assigneeAgentId) {
+      const acceptWakeup = issue.assigneeAgentId ? await resolveEnqueueWakeup() : null;
+      if (acceptWakeup && issue.assigneeAgentId) {
         await queueIssueAssignmentWakeup({
-          heartbeat: { wakeup: deps.enqueueWakeup },
+          heartbeat: { wakeup: acceptWakeup },
           issue: { id: issue.id, assigneeAgentId: issue.assigneeAgentId, status: issue.status },
           reason: "issue_assigned",
           mutation: "recommendation_accept",
@@ -3116,6 +3162,43 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         }
       }
 
+      // Repo-scope honesty: a task filed into a multi-repo project will BLOCK
+      // at dispatch until a repository is chosen. Say so on the receipt
+      // instead of letting the founder discover it as a silent stall.
+      let repoScopeNote: string | null = null;
+      if (issue.projectId) {
+        try {
+          const workspaceRows = await db
+            .select({
+              id: projectWorkspaces.id,
+              name: projectWorkspaces.name,
+              repoUrl: projectWorkspaces.repoUrl,
+              repoRef: projectWorkspaces.repoRef,
+              isPrimary: projectWorkspaces.isPrimary,
+            })
+            .from(projectWorkspaces)
+            .where(eq(projectWorkspaces.projectId, issue.projectId));
+          const scope = resolveRepoScope({ workspaces: workspaceRows, explicitWorkspaceIds: null });
+          if (scope.kind === "blocked" && scope.reason === "repository_scope_required") {
+            repoScopeNote = `Heads up: this project has ${scope.connectedRepoCount} connected repositories (${scope.connectedRepoNames.join(", ")}) — the task needs a repository choice before an agent can run it.`;
+            logger.warn(
+              {
+                companyId: room.companyId,
+                issueId: issue.id,
+                projectId: issue.projectId,
+                connectedRepoCount: scope.connectedRepoCount,
+              },
+              "recommendation accept: task filed into a multi-repo project without a repository scope; dispatch will block until one is chosen",
+            );
+          }
+        } catch (error) {
+          logger.warn(
+            { err: error, issueId: issue.id },
+            "recommendation accept: repo-scope check failed",
+          );
+        }
+      }
+
       // Shipping contract Gate D: Accept must leave a receipt the founder (and
       // the next facilitator turn) can use — never "I created it" with no body.
       let receiptMessage: typeof updatedMessage | null = null;
@@ -3132,7 +3215,9 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
           room,
           facilitator.id,
           {
-            body: formatWorkReceiptRoomBody(receipt),
+            body: repoScopeNote
+              ? `${formatWorkReceiptRoomBody(receipt)}\n\n${repoScopeNote}`
+              : formatWorkReceiptRoomBody(receipt),
             inReplyToRoomMessageId: message.id,
             extraMetadata: {
               workReceipt: receipt,

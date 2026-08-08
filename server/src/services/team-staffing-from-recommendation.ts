@@ -262,5 +262,8 @@ export function formatTeamStaffingReceiptBody(input: {
       : reused > 0
         ? `Those seats were already filled (${names}).`
         : `Onboarded **${input.members.length}**: ${names}.`;
-  return `Done — **${input.title}** is set. ${detail} They report to me; I'll put them to work next.`;
+  // Commitment honesty: no code auto-assigns work after staffing yet, so the
+  // receipt must not promise it. The truthful state is "ready for
+  // assignments" — the founder hands them work, or accepts a task card.
+  return `Done — **${input.title}** is set. ${detail} They report to me and are ready for assignments — tell me what to hand them first.`;
 }

@@ -875,6 +875,7 @@ export function conferenceRoomRoutes(
     let effectiveSummarizeIssueId = summarizeCompletedIssueId;
     let effectiveCompletionSummaryMessageId = completionSummaryMessageId;
     let recommendationJustAccepted = false;
+    let verbalAcceptFailed = false;
     const historyForAffirmation = history.map((message) => ({
       id: message.id,
       authorType: message.authorType,
@@ -894,6 +895,10 @@ export function conferenceRoomRoutes(
           await service.acceptRoomRecommendation(roomId, pendingRec.messageId, {}, actor);
           recommendationJustAccepted = true;
         } catch (error) {
+          // Surfaced, never swallowed: the founder said yes and nothing ran.
+          // The prompt gets an explicit failure note so the reply says so
+          // plainly instead of acknowledging work that never started.
+          verbalAcceptFailed = true;
           logger.warn(
             { err: error, roomId, messageId: pendingRec.messageId },
             "conference room verbal recommendation accept failed",
@@ -1032,6 +1037,17 @@ export function conferenceRoomRoutes(
       const parsedResponsibility = parseRoomResponsibility(processed.cleanedResponse);
       const { cleanedBody: afterResponsibility } = parsedResponsibility;
       const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
+      // Observable, never silent: the model emitted a recommendation block the
+      // parser could not read (bad JSON, missing title, invalid org change).
+      // Without this line, the card vanishes with no trace anywhere.
+      const recommendationParseFailed =
+        recommendation == null && afterResponsibility.includes("%%RECOMMENDATION%%");
+      if (recommendationParseFailed) {
+        logger.warn(
+          { roomId, triggerMessageId: userMessage.id },
+          "facilitator reply carried a recommendation block that failed to parse",
+        );
+      }
       const investigationResolution = resolveTreatAsInvestigationWithFinalize({
         parsed: parsedResponsibility,
         humanText: messageBody,
@@ -1155,6 +1171,8 @@ export function conferenceRoomRoutes(
                 : {}),
             ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
             ...(understandingReceipt ? { understandingReceipt } : {}),
+            ...(verbalAcceptFailed ? { verbalAcceptFailed: true } : {}),
+            ...(recommendationParseFailed ? { recommendationParseFailed: true } : {}),
             ...(ownedWorkGated.knowledgeDisposition === "answered_inline"
               ? {
                   knowledgeDisposition: "answered_inline" as const,
@@ -1188,6 +1206,24 @@ export function conferenceRoomRoutes(
                 { err: error, roomId, messageId: assistantMessageId },
                 "conference room auto-accept after prose-offer affirmation failed",
               );
+              // The reply already streamed; the founder's yes went nowhere.
+              // Say so in the room rather than leaving a silent dead card.
+              try {
+                await service.postFacilitatorReply(
+                  roomId,
+                  {
+                    body: "That filing didn't go through on my side — the card above is still waiting for your Accept.",
+                    inReplyToRoomMessageId: userMessage.id,
+                    extraMetadata: { verbalAcceptFailed: true },
+                  },
+                  actor,
+                );
+              } catch (noteError) {
+                logger.warn(
+                  { err: noteError, roomId },
+                  "conference room auto-accept failure note could not be posted",
+                );
+              }
             }
           }
         } catch {
@@ -1274,6 +1310,7 @@ export function conferenceRoomRoutes(
         respondingToAdvisorHandoff,
         completedIssueContext,
         recommendationJustAccepted,
+        verbalAcceptFailed,
         actOnBehalfEnabled,
         accessibleRooms,
         ...understandingPromptOptions,
