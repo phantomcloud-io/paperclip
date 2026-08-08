@@ -1208,12 +1208,17 @@ export function conferenceRoomRoutes(
               );
               // The reply already streamed; the founder's yes went nowhere.
               // Say so in the room rather than leaving a silent dead card.
+              // Reply to the ASSISTANT message, not the trigger: the CEO
+              // already replied to the trigger, and the same-trigger dedup in
+              // persistAgentRoomMessage would swallow the note silently —
+              // the exact failure mode this note exists to eliminate
+              // (independent review, 2026-08-08).
               try {
                 await service.postFacilitatorReply(
                   roomId,
                   {
                     body: "That filing didn't go through on my side — the card above is still waiting for your Accept.",
-                    inReplyToRoomMessageId: userMessage.id,
+                    inReplyToRoomMessageId: assistantMessageId,
                     extraMetadata: { verbalAcceptFailed: true },
                   },
                   actor,

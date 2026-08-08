@@ -4,6 +4,7 @@
  * receipt promises only what code does, and the failure states never leak
  * into turns that didn't earn them.
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildFacilitatorSystemPrompt } from "../services/conference-room-facilitator-stream.js";
 import {
@@ -77,5 +78,45 @@ describe("staff-team receipt honesty", () => {
     for (const body of [allNew, allReused]) {
       expect(body).not.toContain("I'll put them to work");
     }
+  });
+});
+
+describe("structural pins — the honesty wiring cannot be deleted quietly", () => {
+  const here = new URL(".", import.meta.url).pathname;
+  const routeSource = readFileSync(`${here}../routes/conference-rooms.ts`, "utf-8");
+  const serviceSource = readFileSync(`${here}../services/conference-rooms.ts`, "utf-8");
+
+  it("verbalAcceptFailed is assigned exactly once, inside the accept catch", () => {
+    const assignments = routeSource.match(/verbalAcceptFailed = true/g) ?? [];
+    expect(assignments).toHaveLength(1);
+    // Success and failure flags come from the same try/catch — success in the
+    // try, failure in the catch — so both can never be true for one turn.
+    expect(routeSource).toMatch(
+      /acceptRoomRecommendation\(roomId, pendingRec\.messageId[\s\S]{0,120}recommendationJustAccepted = true;[\s\S]{0,600}catch[\s\S]{0,400}verbalAcceptFailed = true;/,
+    );
+  });
+
+  it("the failure flag reaches assistant-message metadata", () => {
+    expect(routeSource).toMatch(/verbalAcceptFailed \? \{ verbalAcceptFailed: true \}/);
+  });
+
+  it("the failure note replies to the assistant message, never the trigger", () => {
+    const noteBlock = routeSource.slice(routeSource.indexOf("didn't go through on my side"));
+    expect(noteBlock).toMatch(/inReplyToRoomMessageId: assistantMessageId/);
+  });
+
+  it("explicit null disables the wakeup default; undefined wires the real one", () => {
+    expect(serviceSource).toMatch(
+      /if \(deps\.enqueueWakeup !== undefined\) return deps\.enqueueWakeup;/,
+    );
+    expect(serviceSource).toMatch(/await import\("\.\/heartbeat\.js"\)/);
+  });
+
+  it("the multi-repo dispatch stall is surfaced on the accept receipt", () => {
+    expect(serviceSource).toContain(
+      "needs a repository choice before an agent can run it",
+    );
+    expect(serviceSource).toMatch(/repository_scope_required/);
+    expect(serviceSource).toMatch(/repoScopeNote\s*\?\s*`\$\{formatWorkReceiptRoomBody\(receipt\)\}/);
   });
 });

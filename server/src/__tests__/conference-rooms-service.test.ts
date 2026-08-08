@@ -619,6 +619,78 @@ describe("conferenceRoomService", () => {
     expect(db._tables.roomMessages.filter((row) => row.authorType === "agent")).toHaveLength(1);
   });
 
+  it("the auto-accept failure note survives the same-trigger dedup by replying to the assistant message", async () => {
+    // Independent review 2026-08-08: a note replying to the TRIGGER message is
+    // swallowed by the dedup above — the exact silent failure it exists to
+    // eliminate. The route replies to the assistant message instead; this pins
+    // that a second facilitator message keyed that way really inserts.
+    const db = createMemoryDb();
+    db._tables.rooms.push({
+      id: "room-1",
+      companyId: "company-1",
+      title: "Conference Room",
+      kind: "conference",
+      status: "active",
+      standingIssueId: "standing-issue-1",
+      createdByUserId: "owner-1",
+    });
+    db._tables.roomParticipants.push({
+      id: "rp-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      participantType: "agent",
+      agentId: "ceo-1",
+      role: "facilitator",
+      leftAt: null,
+    });
+    db._tables.agents.push({
+      id: "ceo-1",
+      companyId: "company-1",
+      role: "ceo",
+      name: "CEO",
+    });
+    db._tables.roomMessages.push({
+      id: "human-msg-1",
+      roomId: "room-1",
+      companyId: "company-1",
+      authorType: "user",
+      authorUserId: "owner-1",
+      body: "Yes, do it.",
+      createdAt: new Date(),
+    });
+
+    const { conferenceRoomService } = await import("../services/conference-rooms.js");
+    const service = conferenceRoomService(db as any, { enqueueWakeup: mockEnqueueWakeup });
+    const actor = {
+      actorType: "user" as const,
+      actorId: "owner-1",
+      userId: "owner-1",
+      agentId: null,
+      membershipRole: "owner",
+      isLocalImplicit: false,
+    };
+
+    const assistant = await service.postFacilitatorReply(
+      "room-1",
+      { body: "Filed it.", inReplyToRoomMessageId: "human-msg-1" },
+      actor,
+    );
+    const note = await service.postFacilitatorReply(
+      "room-1",
+      {
+        body: "That filing didn't go through on my side — the card above is still waiting for your Accept.",
+        inReplyToRoomMessageId: assistant.id,
+        extraMetadata: { verbalAcceptFailed: true },
+      },
+      actor,
+    );
+
+    expect(note.id).not.toBe(assistant.id);
+    const agentRows = db._tables.roomMessages.filter((row) => row.authorType === "agent");
+    expect(agentRows).toHaveLength(2);
+    expect(agentRows.some((row) => String(row.body).includes("didn't go through"))).toBe(true);
+  });
+
   it("forbids operator from assigning to CEO", async () => {
     const db = createMemoryDb();
     db._tables.rooms.push({
