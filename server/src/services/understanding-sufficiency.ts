@@ -231,3 +231,108 @@ export function renderUnderstandingPostureMarkdown(
   }
   return lines.join("\n");
 }
+
+/**
+ * Deterministic delegation detection (Judgment/Execution lane, founder GO
+ * 2026-08-08). Detects that the founder directed work at ANOTHER ACTOR —
+ * a team, a functional role, or a named teammate — and nothing more: it
+ * never resolves which staffed agent, project, or resource scope applies
+ * (that stays Working Understanding / Judgment territory). Semantic and
+ * project-agnostic by contract: no dependence on discovery verbs, software
+ * vocabulary, or any specific team's name.
+ *
+ * Self-reference is never delegation: "can you look into it" addresses the
+ * facilitator itself and stays owned-investigation territory.
+ */
+// "have/get" also read as possession ("do we have the team for this", "I have
+// Metro running"), so those verbs only count when they open the clause or
+// follow a request word. Everything before the verb in these alternatives is
+// deliberately OUTSIDE the actor capture.
+const CLAUSE_LEAD = String.raw`(?:^|[.!?]\s+|[,;:]\s*|\b(?:[Yy]ou|[Pp]lease|[Aa]lso|[Tt]hen|[Aa]nd|[Ll]et'?s)\s+)`;
+
+type DelegationPattern = {
+  re: RegExp;
+  /**
+   * Bare-infinitive forms only: reject when the word after the actor is a
+   * participle. "Have Michael investigate the outage" delegates; "you have
+   * Metro running" reports state. Base-form verbs that end in "eed"
+   * ("proceed") stay accepted.
+   */
+  participleGuard?: boolean;
+};
+
+// "someone", optionally scoped to a group: "someone from support". The
+// lookaheads keep assignment targets ("someone on this") and infinitive
+// continuations ("someone from support to triage") out of the actor capture.
+const SOMEONE_ACTOR = String.raw`someone(?:\s+(?:from|on|in)\s+(?!(?:this|that|it)\b)[\w-]+(?:\s+(?!to\b)[\w-]+)?)?`;
+
+const DELEGATION_ACTOR_PATTERNS: readonly DelegationPattern[] = [
+  // "Have/get the <up to two words> team ..." (possession-guarded)
+  {
+    re: new RegExp(
+      CLAUSE_LEAD + String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>the\s+(?:[\w-]+\s+){0,2}team)\b`,
+    ),
+  },
+  // "ask/tell/let the <up to two words> team ..." (no possession reading)
+  { re: /\b(?:ask|tell|let)\s+(?<actor>the\s+(?:[\w-]+\s+){0,2}team)\b/i },
+  // "ask/tell/find someone (from|on|in <group>) ..."
+  { re: new RegExp(String.raw`\b(?:[Aa]sk|[Tt]ell|[Ff]ind)\s+(?<actor>${SOMEONE_ACTOR})\b`) },
+  // "Have/get someone ..." (possession-guarded: "do we have someone for
+  // design" is a staffing question, not a delegation)
+  {
+    re: new RegExp(CLAUSE_LEAD + String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>${SOMEONE_ACTOR})\b`),
+  },
+  // "assign/delegate/hand (this|it|that|the vendor review) (off) to <actor>"
+  {
+    re: /\b(?:assign|delegate|hand)\s+(?:this|it|that|the\s+[\w-]+(?:\s+[\w-]+){0,2})?\s*(?:off\s+)?to\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,2})/i,
+  },
+  // "ask/tell the <role phrase> to <verb>" (role form, no fixed noun list).
+  // "have"/"get" are excluded on purpose: "I have the deck to review" and
+  // "get the tests to pass" are possession/causation about things.
+  { re: /\b(?:ask|tell)\s+(?<actor>the\s+[\w-]+(?:\s+[\w-]+){0,2})\s+to\s+\w/i },
+  // "have/ask/tell/get <Proper Name> to <verb>"
+  { re: /\b(?:[Hh]ave|[Aa]sk|[Tt]ell|[Gg]et)\s+(?<actor>[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+to\s+\w/ },
+  // "Have <Proper Name> <bare verb> ..." (possession- and participle-guarded)
+  {
+    re: new RegExp(
+      CLAUSE_LEAD +
+        String.raw`(?:[Hh]ave|[Aa]sk|[Tt]ell)\s+(?<actor>[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?!to\b)(?<verb>[a-z][\w-]*)`,
+    ),
+    participleGuard: true,
+  },
+  // "can/could/will/would/should the <words> team <do anything>"
+  { re: /\b(?:can|could|will|would|should)\s+(?<actor>(?:the\s+)?(?:[\w-]+\s+){0,2}team)\s+\w/i },
+  // "can/could/... <actor> <strongly agentive verb>". The verb list is narrow
+  // on purpose: "would the fix work" and "will the deploy fix it" are
+  // questions about things, and generic verbs pull them in.
+  {
+    re: /\b(?:can|could|will|would|should)\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+[\w-]+)?)\s+(?:please\s+)?(?:investigate|handle|triage|look\s+into|dig\s+into|own\s+(?:this|it|that)|take\s+(?:a\s+look|this|it|that|over|care))\b/i,
+  },
+];
+
+/** Actors that are the facilitator or the speaker, never a delegate. */
+const NON_DELEGATE_ACTOR_RE =
+  /^(?:the\s+)?(?:you|yourself|me|myself|us|we|i|it|this|that|proxy)\b/i;
+
+/** "can't find someone", "don't ask the team" negate the delegation verb. */
+const TRAILING_NEGATION_RE = /\b(?:can't|cannot|couldn't|don't|didn't|won't|wouldn't|never|not)\s*$/i;
+
+const PARTICIPLE_RE = /(?:ing|[^e]ed)$/i;
+
+export type DelegationIntent = { actorPhrase: string };
+
+/** Only THAT delegation occurred, plus the founder's own words for the actor. */
+export function detectDelegationIntent(utterance: string): DelegationIntent | null {
+  const text = utterance.trim();
+  if (!text || text.length > 600) return null;
+  for (const { re, participleGuard } of DELEGATION_ACTOR_PATTERNS) {
+    const match = re.exec(text);
+    const actor = match?.groups?.actor?.trim();
+    if (!match || !actor) continue;
+    if (NON_DELEGATE_ACTOR_RE.test(actor)) continue;
+    if (TRAILING_NEGATION_RE.test(text.slice(0, match.index))) continue;
+    if (participleGuard && PARTICIPLE_RE.test(match.groups?.verb ?? "")) continue;
+    return { actorPhrase: actor };
+  }
+  return null;
+}

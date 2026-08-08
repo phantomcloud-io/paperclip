@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { rooms, agents, authUsers } from "@paperclipai/db";
 import {
   buildUserModelTurnDirective,
+  DELEGATION_TURN_DIRECTIVE_PREFIX,
   USER_MODEL_TURN_DIRECTIVE_PREFIX,
 } from "../services/conference-room-facilitator-stream.js";
 
@@ -318,6 +319,59 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
         USER_MODEL_TURN_DIRECTIVE_PREFIX,
       );
     }
+  });
+
+  it("a delegation turn stacks the delegation directive LAST, after the user-model directive, and persists neither", { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "- Prefers dates over vibes. How to act: Propose a date";
+    const delegationSentence =
+      "Have the engineering team look into why the organization view in the mobile app doesn't refresh after new agents are created.";
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({ body: delegationSentence });
+
+    expect(res.status).toBe(200);
+    expect(h.streamMock).toHaveBeenCalledTimes(1);
+    const payload = h.streamMock.mock.calls[0]![0] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const msgs = payload.messages;
+
+    // Both post-history directives, in seam order: user model, then the
+    // delegation turn requirement closest to the inference boundary.
+    const systems = msgs.filter((m) => m.role === "system");
+    expect(systems).toHaveLength(2);
+    expect(msgs[msgs.length - 2]!.content.startsWith(USER_MODEL_TURN_DIRECTIVE_PREFIX)).toBe(true);
+    const last = msgs[msgs.length - 1]!;
+    expect(last.role).toBe("system");
+    expect(last.content.startsWith(DELEGATION_TURN_DIRECTIVE_PREFIX)).toBe(true);
+    expect(last.content).toContain('"the engineering team"');
+
+    // Neither directive is ever persisted to room_messages.
+    for (const stored of h.store) {
+      expect(stored.body).not.toContain(DELEGATION_TURN_DIRECTIVE_PREFIX);
+      expect(stored.body).not.toContain(USER_MODEL_TURN_DIRECTIVE_PREFIX);
+      expect(stored.authorType).not.toBe("system");
+    }
+    const userStored = h.store.filter((m) => m.authorType === "user");
+    expect(userStored).toHaveLength(1);
+    expect(userStored[0]!.body).toBe(delegationSentence);
+  });
+
+  it("a non-delegation turn appends NO delegation directive", { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({ body: "can you look into why the organization view doesn't refresh?" });
+
+    expect(res.status).toBe(200);
+    const payload = h.streamMock.mock.calls[0]![0] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(payload.messages.some((m) => m.role === "system")).toBe(false);
   });
 
   it("appends NOTHING when no approved insight was selected (A/B off)", { timeout: 30_000 }, async () => {

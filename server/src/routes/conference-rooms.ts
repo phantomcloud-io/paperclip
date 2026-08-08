@@ -47,6 +47,7 @@ import { conferenceRoomService } from "../services/conference-rooms.js";
 import { issueService } from "../services/issues.js";
 import { hasDirectModelCredentials, modelProviderService } from "../services/model-providers.js";
 import {
+  appendDelegationTurnDirective,
   appendUserModelTurnDirective,
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
@@ -73,6 +74,7 @@ import {
 import { buildUnderstandingReceipt } from "../services/working-understanding-bundle.js";
 import {
   assessUnderstandingSufficiency,
+  detectDelegationIntent,
   renderUnderstandingPostureMarkdown,
 } from "../services/understanding-sufficiency.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
@@ -1355,9 +1357,20 @@ export function conferenceRoomRoutes(
     // second in-system copy there rather than dead weight. Harmless on OpenAI,
     // where this directive stays inline post-history. Removing #242 is deferred
     // pending a #243-only vs both isolation arm.
-    const facilitatorMessages = appendUserModelTurnDirective(
+    // Delegation salience rides the same post-history seam, LAST in the
+    // payload: the most immediate turn requirement sits closest to the
+    // inference boundary. Founder utterances only (handoff turns are
+    // agent-authored and compute no delegation).
+    const delegationIntent = respondingToAdvisorHandoff
+      ? null
+      : detectDelegationIntent(messageBody);
+    const messagesWithUserModel = appendUserModelTurnDirective(
       llmMessages,
       understandingPromptOptions.userModelMarkdown,
+    );
+    const facilitatorMessages = appendDelegationTurnDirective(
+      messagesWithUserModel,
+      delegationIntent?.actorPhrase,
     );
     // Observability: role sequence of the final facilitator payload. Roles plus a
     // boolean only, never message content, so no persona or insight text can leak
@@ -1367,7 +1380,8 @@ export function conferenceRoomRoutes(
     logger.debug(
       {
         facilitatorPayloadRoles: facilitatorMessages.map((message) => message.role),
-        userModelDirectivePresent: facilitatorMessages !== llmMessages,
+        userModelDirectivePresent: messagesWithUserModel !== llmMessages,
+        delegationDirectivePresent: facilitatorMessages !== messagesWithUserModel,
       },
       "facilitator final payload ordering",
     );
