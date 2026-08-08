@@ -217,6 +217,13 @@ import {
   readContinuationAttempt,
 } from "./recovery/index.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
+import { isAssignableUser } from "./user-assignability.js";
+import {
+  classifyPhantomFailure,
+  decideDelegatedFailureReport,
+  decideDelegatedSuccessFinalization,
+  DELEGATED_RUN_FINALIZER_REASON,
+} from "./recovery/delegated-run-finalizer.js";
 import {
   recoveryAssigneeAdapterOverrides,
   withRecoveryModelProfileHint,
@@ -7355,6 +7362,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         assigneeUserId: issues.assigneeUserId,
         executionState: issues.executionState,
         projectId: issues.projectId,
+        responsibleUserId: issues.responsibleUserId,
       })
       .from(issues)
       .where(and(eq(issues.id, issueId), eq(issues.companyId, run.companyId)))
@@ -7539,6 +7547,94 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     });
 
     if (decision.kind !== "enqueue" || !issue) return;
+
+    // Founder decision 5A. Every guard in decideSuccessfulRunHandoff has passed,
+    // so the system is about to ask THE AGENT to set a disposition. A
+    // phantom-routed agent cannot answer that (S2.5: no runtime env/skills), so
+    // the wake would leave the issue in_progress forever. Substitute a human
+    // handoff for the futile agent wake. This redirects the action only; it
+    // never bypasses a guard, because every guard already ran above.
+    if (isPhantomAgentAdapter(agent.adapterType)) {
+      try {
+        // The responsible user is only a usable reviewer if they are an active
+        // member: issue assignment enforces that, and a non-member would throw.
+        const responsibleUserId = issue.responsibleUserId ?? null;
+        const reviewOwnerUserId =
+          responsibleUserId && (await isAssignableUser(db, issue.companyId, responsibleUserId))
+            ? responsibleUserId
+            : null;
+        const finalization = decideDelegatedSuccessFinalization({
+          isPhantomRouted: true,
+          humanReviewOwnerUserId: reviewOwnerUserId,
+        });
+        if (finalization.kind === "handoff_to_human") {
+          // Never silently done, never silently untouched: the run must be visible
+          // on the issue BEFORE the status moves. If nothing can be posted, leave
+          // the transition undone rather than move the issue in silence.
+          const notice = await addSuccessfulRunHandoffCommentOnce({
+            issue,
+            run,
+            agent,
+            detectedProgressSummary:
+              detectedProgressSummary ?? "The run reported progress, but did not choose a next step.",
+          });
+          const runComment = notice ?? (await findRunIssueComment(run.id, run.companyId, issue.id));
+          if (!runComment) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id },
+              "delegated run finalizer skipped the review transition because nothing could be posted on the issue",
+            );
+            return;
+          }
+          // A real reviewer path. in_review with an agent assignee and no user
+          // owner is in_review_without_action_path in issue-graph-liveness, which
+          // would launder the stall into a different queue. The single-assignee
+          // invariant forbids holding both, and the agent is finished and cannot
+          // report, so ownership genuinely moves to the human.
+          await issuesSvc.update(issue.id, {
+            status: finalization.issueStatus,
+            assigneeAgentId: null,
+            assigneeUserId: finalization.ownerUserId,
+            actorAgentId: run.agentId,
+          });
+          await appendRunEvent(run, await nextRunEventSeq(run.id), {
+            eventType: "lifecycle",
+            stream: "system",
+            level: "info",
+            message: "delegated run handed to a human for review",
+            payload: {
+              reason: DELEGATED_RUN_FINALIZER_REASON,
+              issueStatus: finalization.issueStatus,
+            },
+          });
+          await logActivity(db, {
+            companyId: issue.companyId,
+            actorType: "system",
+            actorId: "heartbeat",
+            agentId: run.agentId,
+            runId: run.id,
+            action: "issue.delegated_run_handed_to_human",
+            entityType: "issue",
+            entityId: issue.id,
+            details: {
+              label: "Delegated run finalized for human review",
+              sourceRunId: run.id,
+              handoffReason: DELEGATED_RUN_FINALIZER_REASON,
+              detectedProgressSummary,
+              issue: issueUiLink(issue),
+            },
+          });
+          return;
+        }
+      } catch (err) {
+        // A finalizer failure must never break run finalization or strand the
+        // run: fall through to the existing corrective wake below.
+        logger.warn(
+          { runId: run.id, agentId: agent.id, issueId: issue.id, err },
+          "delegated run finalizer failed, falling back to the corrective handoff wake",
+        );
+      }
+    }
 
     const handoffRun = await enqueueWakeup(run.agentId, {
       source: "automation",
@@ -12685,6 +12781,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           },
         });
         const livenessRun = finalizedRun;
+        let delegatedTransientRetryQueued = false;
         await refreshContinuationSummaryForRun(livenessRun, agent);
         const skipRunIssueComment = parseObject(livenessRun.contextSnapshot).skipIssueComment === true;
         if (issueId && outcome === "succeeded" && !skipRunIssueComment) {
@@ -12730,7 +12827,69 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             });
           }
         } else if (outcome === "failed" && readTransientRecoveryContractFromRun(livenessRun)) {
-          await scheduleBoundedRetryForRun(livenessRun, agent);
+          const retry = await scheduleBoundedRetryForRun(livenessRun, agent);
+          delegatedTransientRetryQueued = retry?.outcome === "scheduled";
+        } else if (
+          outcome === "failed" &&
+          isPhantomAgentAdapter(agent.adapterType) &&
+          classifyPhantomFailure({
+            errorCode: runErrorCode,
+            errorMessage: runErrorMessage,
+          }) === "transient"
+        ) {
+          // Founder decision 5A: phantom failures carried no error family, so
+          // the transient contract above never matched and they never retried.
+          // Only a retry that was actually scheduled owns the next action; an
+          // exhausted or unschedulable retry must still be reported on the issue.
+          const retry = await scheduleBoundedRetryForRun(livenessRun, agent);
+          delegatedTransientRetryQueued = retry?.outcome === "scheduled";
+        }
+        // Founder decision 5A, failure/cancel half: before this, only successful
+        // runs produced a run-summary comment, so a terminal phantom failure left
+        // no trace on the issue. Never touches issue status: existing recovery
+        // paths own that. The success half lives in handleSuccessfulRunHandoff,
+        // where every disposition guard has already been applied.
+        if (issueId && outcome !== "succeeded") {
+          try {
+            const existingFinalizerComment = await findRunIssueComment(
+              livenessRun.id,
+              livenessRun.companyId,
+              issueId,
+            );
+            const failureReport = decideDelegatedFailureReport({
+              isPhantomRouted: isPhantomAgentAdapter(agent.adapterType),
+              outcome: outcome === "cancelled" ? "cancelled" : outcome === "timed_out" ? "timed_out" : "failed",
+              transientRetryQueued: delegatedTransientRetryQueued,
+              runSummaryCommentExists: existingFinalizerComment != null,
+              issueCommentsSuppressed: skipRunIssueComment,
+            });
+            if (failureReport.kind === "comment") {
+              const finalizerComment = sanitizeRunSummaryForIssueComment(persistedResultJson, {
+                status,
+                runId: livenessRun.id,
+                agentId: agent.id,
+                issueIdentifier: issueRef?.identifier ?? null,
+              });
+              if (finalizerComment) {
+                await issuesSvc.addComment(issueId, finalizerComment, {
+                  agentId: agent.id,
+                  runId: livenessRun.id,
+                });
+                await appendRunEvent(livenessRun, await nextRunEventSeq(livenessRun.id), {
+                  eventType: "lifecycle",
+                  stream: "system",
+                  level: "info",
+                  message: "delegated run failure reported on the issue",
+                  payload: { decision: failureReport.kind, reason: failureReport.reason },
+                });
+              }
+            }
+          } catch (err) {
+            logger.warn(
+              { runId: livenessRun.id, agentId: agent.id, issueId, err },
+              "delegated run failure report failed",
+            );
+          }
         }
         const issueCommentPolicyResult = await finalizeIssueCommentPolicy(livenessRun, agent);
         await releaseIssueExecutionAndPromote(livenessRun);

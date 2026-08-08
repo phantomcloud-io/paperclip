@@ -77,6 +77,7 @@ import {
 } from "../services/understanding-sufficiency.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
+import { detectUnbackedExecutionPromise } from "../services/conference-room-commitment-lint.js";
 import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
@@ -1038,10 +1039,17 @@ export function conferenceRoomRoutes(
         humanText: messageBody,
         assistantText: cleanedBody,
         recommendation,
-        forceInvestigation:
-          investigationResolution.source === "responsibility" ||
-          investigationResolution.source === "synthesized_default" ||
-          investigationResolution.source === "theater_rescue",
+        // Force the investigation gate from the CLASSIFICATION, not its
+        // provenance. Keying on source alone forced investigation on every
+        // turn carrying a valid %%RESPONSIBILITY%% block (mandatory on every
+        // reply), including the treatAsInvestigation:false kinds, and the gate
+        // then dropped recommendations of every kind - which made the only
+        // structural path Proxy has (an organization_change card the human
+        // accepts) unreachable. Equivalent on all other paths: synthesized
+        // defaults and theater rescue only resolve with treatAsInvestigation
+        // true, and the remaining sources reach the gate's own intent check
+        // with the same input.
+        forceInvestigation: investigationResolution.treatAsInvestigation,
       });
       const userAffirmedWithoutPendingRec =
         !recommendationJustAccepted &&
@@ -1096,6 +1104,26 @@ export function conferenceRoomRoutes(
       });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
+      // Observability only: count turns that promise execution with nothing
+      // backing them. Never blocks and never rewrites the reply.
+      const commitmentLint = detectUnbackedExecutionPromise({
+        assistantText: cleanedResponse,
+        hasRecommendation: postRecommendation != null,
+        hasActionRecord: ownedWorkGated.ownedWorkJobId != null || recommendationJustAccepted,
+      });
+      if (commitmentLint.flagged) {
+        logger.info(
+          {
+            companyId: room.companyId,
+            roomId,
+            userMessageId: userMessage.id,
+            marker: commitmentLint.marker,
+            promiseClass: commitmentLint.promiseClass,
+            surface: "facilitator_stream",
+          },
+          "conference room unbacked execution promise",
+        );
+      }
       const knowledgeReceipt = buildKnowledgeReceipt({
         companyId: room.companyId,
         query: understandingBundle.knowledge.query,

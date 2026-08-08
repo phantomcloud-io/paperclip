@@ -613,7 +613,7 @@
       "shipped": "2026-08-02",
       "commit": "64cbb3321",
       "ref": "origin/main",
-      "note": "feat(proxy): organization_change - recommend project → Accept → Working Context (#175)"
+      "note": "feat(proxy): organization_change - recommend project \u2192 Accept \u2192 Working Context (#175)"
     },
     {
       "version": "proxy-soul@v13",
@@ -631,8 +631,7 @@
       "shipped": "2026-08-05",
       "commit": "d4c878608",
       "ref": "origin/main",
-      "note": "feat(server): wire user-model selection into live facilitator prompts (S2)",
-      "current": true
+      "note": "feat(server): wire user-model selection into live facilitator prompts (S2)"
     },
     {
       "version": "proxy-soul@v15",
@@ -642,6 +641,16 @@
       "commit": "f4180bb20",
       "ref": "origin/fix/execution-integrity",
       "note": "feat(conference-rooms): honest-commitment contract plus log-only promise lint"
+    },
+    {
+      "version": "proxy-soul@v16",
+      "sha256": "e680e97fcd070961ee5c2139c13e97df6ac7f28d5c59e038800d393f9cde3865",
+      "bytes": 14687,
+      "shipped": "2026-08-08",
+      "commit": "16e3268c8",
+      "ref": "origin/main",
+      "note": "Commitment honesty section merged onto the v14 lineage (#230); ships to main with that PR",
+      "current": true
     }
   ],
   "proxy/TOOLS.md": [
@@ -688,7 +697,7 @@
       "shipped": "2026-08-04",
       "commit": "3913ea7af",
       "ref": "origin/main",
-      "note": "fix(browser): post-grant wake → Nest browser_navigate_read_title (#211)"
+      "note": "fix(browser): post-grant wake \u2192 Nest browser_navigate_read_title (#211)"
     },
     {
       "version": "proxy-tools@v6",

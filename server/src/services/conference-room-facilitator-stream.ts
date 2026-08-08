@@ -423,6 +423,24 @@ export function buildFacilitatorSystemPrompt(
     parts.push("", opts.understandingPostureMarkdown.trim());
   }
 
+  // Merge-resolution note (#230 × salience): the user-model block owns the
+  // immediately-before-responsibility position — that placement is the
+  // behaviorally proven salience lever (A/B green) and is pinned by test.
+  // Commitment honesty is standing conduct and sits above it, verbatim.
+  parts.push(
+    "",
+    "Commitment honesty (never commit to work you are not actually starting):",
+    "- Structural work you cannot perform yourself (project, task, hire, org change): emit the %%RECOMMENDATION%%",
+    "  card in the SAME reply. Accept is what runs it. \"I'll create that\" with no card means nothing happens.",
+    "- Retrieval and investigation: say you are taking it on, in your own words, and stop. The platform opens and",
+    "  tracks the investigation and reports back. Do not emit a recommendation for a question.",
+    "- Work that belongs to someone else: recommend it as a card so a human can route it. Do not say a specialist",
+    "  is on it before one is.",
+    "- Every commitment must resolve to one of: done (real receipt) | awaiting-accept (a card is on screen) |",
+    "  tracked (the platform took the work and will report back) | blocked (exists, cannot continue, say what",
+    "  unblocks it) | cannot (said plainly, with the nearest path you do own).",
+  );
+
   if (opts.userModelMarkdown?.trim()) {
     parts.push(
       "",
