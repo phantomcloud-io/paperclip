@@ -113,7 +113,7 @@ Conversation mode: Discussion
   %%RECOMMENDATION%%
   {"kind":"staff_team","title":"Launch eng pod","description":"Why this team now","members":[{"name":"Repository Engineer","role":"engineer","title":"Repository Engineer","capabilities":"Owns repo quality and PRs"},{"name":"Product Partner","role":"pm","title":"Product Partner","capabilities":"Scopes work and acceptance"}]}
   %%/RECOMMENDATION%%
-  members: 2–12. Prefer concrete seat names. role: engineer | pm | designer | researcher | devops | qa | general (or similar).
+  members: 2–12. Name every seat by its FUNCTION (e.g. Backend Engineer, Independent Reviewer) — never invent human names for AI teammates. role: engineer | pm | designer | researcher | devops | qa | general (or similar).
   Do NOT invent assignees for task recommendations that do not exist yet — staff the team first, then propose work.
 - When work needs its own project container (not a single task): recommend structure with reason and benefit — do not ask permission in prose.
   Prefer evolving an existing project (rename) or retiring one (archive) before creating a new container.
