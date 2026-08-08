@@ -1582,6 +1582,62 @@ export interface PluginIssuesClient {
 }
 
 /**
+ * The wire shape of an in-flight "Sign in with <provider>" ceremony, exactly as
+ * the mobile `ProviderSignInSession` DTO parses it. Status strings are the
+ * lowercase set: starting | waiting_for_url | waiting_for_user | finalizing |
+ * succeeded | cancelled | expired | failed.
+ */
+export interface ProviderSignInSessionDto {
+  sessionId: string;
+  connectionId: string | null;
+  interactionId: string | null;
+  issueId: string | null;
+  provider: string;
+  status: string;
+  completion: string;
+  authorizationUrl: string | null;
+  authorizationUrlExpiresAt: string | null;
+  userCode: string | null;
+  providerRowId: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+}
+
+/**
+ * `ctx.providerConnections` — the control-plane lifecycle behind the provider
+ * sign-in ceremony (ProviderConnection + authentication session). No CLI, no
+ * credential bytes. Tenancy (companyId / ownerUserId) is passed from the
+ * validated, server-derived route context, never a request body. Requires
+ * `provider.connections.manage`.
+ */
+export interface PluginProviderConnectionsClient {
+  createConnection(params: {
+    companyId: string;
+    ownerUserId: string;
+    provider: string;
+  }): Promise<{ id: string; provider: string; status: string; authenticationMethod: string }>;
+  startAuthenticationSession(params: {
+    companyId: string;
+    ownerUserId: string;
+    connectionId: string;
+  }): Promise<{ session: ProviderSignInSessionDto; resumed: boolean }>;
+  getSession(params: {
+    companyId: string;
+    connectionId: string;
+    sessionId: string;
+  }): Promise<ProviderSignInSessionDto | null>;
+  getActiveSession(params: {
+    companyId: string;
+    ownerUserId: string;
+  }): Promise<ProviderSignInSessionDto | null>;
+  cancelSession(params: {
+    companyId: string;
+    connectionId: string;
+    sessionId: string;
+  }): Promise<ProviderSignInSessionDto | null>;
+}
+
+/**
  * `ctx.agents` — read and manage agents.
  *
  * Requires `agents.read` for reads; `agents.pause` / `agents.resume` /
@@ -2007,6 +2063,9 @@ export interface PluginContext {
 
   /** Read and write issues, comments, and documents. Requires issue capabilities. */
   issues: PluginIssuesClient;
+
+  /** Provider sign-in ceremony lifecycle (ProviderConnection + auth session). Requires `provider.connections.manage`. */
+  providerConnections: PluginProviderConnectionsClient;
 
   /** Read and manage agents. Requires `agents.read` for reads; `agents.pause` / `agents.resume` / `agents.invoke` for write ops. */
   agents: PluginAgentsClient;

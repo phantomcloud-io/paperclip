@@ -221,6 +221,35 @@ export function isActorBillingExempt(opts: {
   return false;
 }
 
+/**
+ * Server-side provider sign-in entitlement — the exact precedence proxy-mobile
+ * applies (`src/api/entitlements.ts`): the server kill switch wins when set,
+ * otherwise Creator (billingExempt) is the whole audience today, otherwise no
+ * purchasable tier unlocks it. Keeping this in lockstep with the client is what
+ * lets the mobile pre-gate the UI while the worker stays the real authority.
+ */
+export function hasProviderSignInEntitlement(input: {
+  providerSignIn?: boolean;
+  billingExempt: boolean;
+}): boolean {
+  if (typeof input.providerSignIn === "boolean") return input.providerSignIn;
+  if (input.billingExempt) return true;
+  return false;
+}
+
+/**
+ * Operator kill switch for provider sign-in, read from `PROXY_PROVIDER_SIGN_IN`.
+ * "on"/"true" force-enable, "off"/"false" force-disable (beating even a Creator
+ * account); anything unset or unrecognised leaves the decision to entitlement
+ * precedence (returns undefined).
+ */
+export function readProviderSignInCapability(env: NodeJS.ProcessEnv = process.env): boolean | undefined {
+  const raw = env.PROXY_PROVIDER_SIGN_IN?.trim().toLowerCase();
+  if (raw === "on" || raw === "true") return true;
+  if (raw === "off" || raw === "false") return false;
+  return undefined;
+}
+
 function readStripeEnv(): StripeEnv | { error: string } {
   const secretKey = process.env.STRIPE_SECRET_KEY?.trim() ?? "";
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "";

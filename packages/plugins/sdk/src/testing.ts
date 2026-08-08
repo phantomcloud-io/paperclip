@@ -2065,6 +2065,25 @@ export function createTestHarness(options: TestHarnessOptions): TestHarness {
         },
       },
     },
+    providerConnections: {
+      // The provider sign-in ceremony has no in-memory host simulation; tests
+      // that exercise it override `ctx.providerConnections` with their own fake.
+      async createConnection() {
+        throw new Error("ctx.providerConnections.createConnection is not implemented in the test harness; override it in your test");
+      },
+      async startAuthenticationSession() {
+        throw new Error("ctx.providerConnections.startAuthenticationSession is not implemented in the test harness; override it in your test");
+      },
+      async getSession() {
+        throw new Error("ctx.providerConnections.getSession is not implemented in the test harness; override it in your test");
+      },
+      async getActiveSession() {
+        throw new Error("ctx.providerConnections.getActiveSession is not implemented in the test harness; override it in your test");
+      },
+      async cancelSession() {
+        throw new Error("ctx.providerConnections.cancelSession is not implemented in the test harness; override it in your test");
+      },
+    },
     agents: {
       async list(input) {
         requireCapability(manifest, capabilitySet, "agents.read");

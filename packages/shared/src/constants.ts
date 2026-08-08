@@ -1131,6 +1131,7 @@ export const PLUGIN_CAPABILITIES = [
   "issue.comments.create",
   "issue.interactions.create",
   "issue.interactions.resolve",
+  "provider.connections.manage",
   "issue.documents.write",
   "projects.managed",
   "routines.managed",

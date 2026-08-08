@@ -34,10 +34,12 @@ import {
   handleBillingPortal,
   handleBillingStatus,
   handleStripeWebhook,
+  hasProviderSignInEntitlement,
   initializeExemptBillingState,
   initializeTrialBillingState,
   isActorBillingExempt,
   parseSubscriptionTier,
+  readProviderSignInCapability,
   syncOuBudgetBestEffort,
   TIER_BUDGETS,
   type SubscriptionTier as BillingSubscriptionTier,
@@ -348,6 +350,38 @@ let pluginCtx: PluginContext | null = null;
 function requireCtx(): PluginContext {
   if (!pluginCtx) throw new Error("Plugin context is not ready");
   return pluginCtx;
+}
+
+/**
+ * Map an error thrown by a `ctx.providerConnections.*` call onto a
+ * mobile-shaped HTTP response. The control-plane service throws HttpError
+ * (status + details.code, e.g. 409 PROVIDER_ALREADY_CONNECTED); across the RPC
+ * bridge that same status/code rides the JSON-RPC error `data`. Either shape is
+ * surfaced so the mobile `ApiError` can read (status, message, code). Anything
+ * without a usable HTTP status falls back to 500.
+ */
+function providerConnectionErrorResponse(err: unknown): PluginApiResponse {
+  const record = err && typeof err === "object" ? (err as Record<string, unknown>) : {};
+  const data = record.data && typeof record.data === "object" ? (record.data as Record<string, unknown>) : {};
+  const statusRaw =
+    typeof record.status === "number"
+      ? record.status
+      : typeof data.status === "number"
+        ? data.status
+        : null;
+  const status = statusRaw !== null && statusRaw >= 400 && statusRaw <= 599 ? statusRaw : 500;
+  const detailsCode =
+    record.details && typeof record.details === "object"
+      ? (record.details as Record<string, unknown>).code
+      : undefined;
+  const code =
+    typeof detailsCode === "string" && detailsCode
+      ? detailsCode
+      : typeof data.code === "string" && data.code
+        ? data.code
+        : undefined;
+  const message = err instanceof Error ? err.message : String(err);
+  return { status, body: code ? { error: message, code } : { error: message } };
 }
 
 const plugin = definePlugin({
@@ -991,6 +1025,90 @@ const plugin = definePlugin({
           startUrl: stringField(body.startUrl) ?? undefined,
         });
         return { body: viewer };
+      }
+
+      case "create-provider-connection": {
+        const userId = requireBoardUser(input);
+        const body = isPlainRecord(input.body) ? input.body : {};
+        const provider = stringField(body.provider);
+        if (provider !== "anthropic" && provider !== "openai") {
+          return { status: 400, body: { error: "provider must be anthropic or openai" } };
+        }
+        // Entitlement is enforced BEFORE any control-plane call: the operator
+        // kill switch beats even a Creator (billingExempt) account.
+        const billingExempt = isActorBillingExempt({ email: input.actor.email, subjectId: userId });
+        if (!hasProviderSignInEntitlement({ providerSignIn: readProviderSignInCapability(), billingExempt })) {
+          return {
+            status: 403,
+            body: { error: "Provider sign-in is not enabled for this account.", code: "PROVIDER_SIGN_IN_REQUIRED" },
+          };
+        }
+        try {
+          const connection = await ctx.providerConnections.createConnection({
+            companyId: input.companyId,
+            ownerUserId: userId,
+            provider,
+          });
+          return { status: 201, body: connection };
+        } catch (err) {
+          return providerConnectionErrorResponse(err);
+        }
+      }
+
+      case "start-provider-auth-session": {
+        const userId = requireBoardUser(input);
+        try {
+          const result = await ctx.providerConnections.startAuthenticationSession({
+            companyId: input.companyId,
+            ownerUserId: userId,
+            connectionId: input.params.connectionId,
+          });
+          return { status: 202, body: result.session };
+        } catch (err) {
+          return providerConnectionErrorResponse(err);
+        }
+      }
+
+      case "get-provider-auth-session": {
+        requireBoardUser(input);
+        try {
+          const session = await ctx.providerConnections.getSession({
+            companyId: input.companyId,
+            connectionId: input.params.connectionId,
+            sessionId: input.params.sessionId,
+          });
+          if (!session) return { status: 404, body: { error: "Not found" } };
+          return { body: session };
+        } catch (err) {
+          return providerConnectionErrorResponse(err);
+        }
+      }
+
+      case "get-active-provider-auth-session": {
+        const userId = requireBoardUser(input);
+        try {
+          const session = await ctx.providerConnections.getActiveSession({
+            companyId: input.companyId,
+            ownerUserId: userId,
+          });
+          return { body: session };
+        } catch (err) {
+          return providerConnectionErrorResponse(err);
+        }
+      }
+
+      case "cancel-provider-auth-session": {
+        requireBoardUser(input);
+        try {
+          const session = await ctx.providerConnections.cancelSession({
+            companyId: input.companyId,
+            connectionId: input.params.connectionId,
+            sessionId: input.params.sessionId,
+          });
+          return { body: session };
+        } catch (err) {
+          return providerConnectionErrorResponse(err);
+        }
       }
 
       case "billing-status": {

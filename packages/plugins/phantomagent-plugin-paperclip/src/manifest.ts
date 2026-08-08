@@ -30,6 +30,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "companies.update",
     "issue.interactions.read",
     "issue.interactions.resolve",
+    "provider.connections.manage",
     "issues.read",
     "projects.read",
     "agents.read",
@@ -191,6 +192,48 @@ const manifest: PaperclipPluginManifestV1 = {
       // belong to alongside a sessionId belonging to a different company and
       // mint a viewer token for someone else's live browser session.
       companyResolution: { from: "browserSession", param: "sessionId" },
+    },
+    {
+      routeKey: "create-provider-connection",
+      method: "POST",
+      path: "/provider-connections",
+      auth: "proxy",
+      capability: "api.routes.register",
+      // Server-derived company from the authenticated actor: no companyId ever
+      // rides the provider sign-in request body or query.
+      companyResolution: { from: "actorCompany" },
+    },
+    {
+      routeKey: "start-provider-auth-session",
+      method: "POST",
+      path: "/provider-connections/:connectionId/authentication-sessions",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "actorCompany" },
+    },
+    {
+      routeKey: "get-provider-auth-session",
+      method: "GET",
+      path: "/provider-connections/:connectionId/authentication-sessions/:sessionId",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "actorCompany" },
+    },
+    {
+      routeKey: "get-active-provider-auth-session",
+      method: "GET",
+      path: "/provider-connections/authentication-sessions/active",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "actorCompany" },
+    },
+    {
+      routeKey: "cancel-provider-auth-session",
+      method: "POST",
+      path: "/provider-connections/:connectionId/authentication-sessions/:sessionId/cancel",
+      auth: "proxy",
+      capability: "api.routes.register",
+      companyResolution: { from: "actorCompany" },
     },
     {
       routeKey: "billing-status",

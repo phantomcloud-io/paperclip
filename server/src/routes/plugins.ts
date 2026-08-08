@@ -604,6 +604,11 @@ export function pluginRoutes(
       return typeof value === "string" ? value : null;
     }
 
+    if (resolution.from === "actorCompany") {
+      // Server-derived from the authenticated actor, never a client body/query.
+      return req.actor.companyId ?? (req.actor.companyIds?.length === 1 ? req.actor.companyIds[0] : null);
+    }
+
     if (resolution.from === "browserSession") {
       const sessionId = params[resolution.param ?? ""];
       if (!sessionId) return null;

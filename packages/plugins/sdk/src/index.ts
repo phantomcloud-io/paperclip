@@ -234,6 +234,8 @@ export type {
   PluginExecutionWorkspacesClient,
   PluginSkillsClient,
   PluginCompaniesClient,
+  PluginProviderConnectionsClient,
+  ProviderSignInSessionDto,
   PluginIssuesClient,
   PluginIssueMutationActor,
   PluginIssueRelationsClient,
