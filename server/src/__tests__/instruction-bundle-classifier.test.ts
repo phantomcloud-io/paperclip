@@ -96,14 +96,22 @@ describe("instruction bundle classifier", () => {
   });
 
   // ── negative: the downgrade trap ────────────────────────────────────────────
-  it("never marks the larger branch-only version reconcilable (downgrade trap)", async () => {
+  it("never marks the branch-only version reconcilable (downgrade trap)", async () => {
     const v15 = await fixture("proxy-soul-v15.md");
     const current = currentCanonicalVersion(SOUL)!;
 
     // The trap's preconditions, asserted rather than assumed: these bytes ARE a
-    // version the product shipped, they are NOT current, and they are bigger.
-    expect(lookupCanonicalVersion(SOUL, sha256OfContent(v15))?.version).toBe("proxy-soul@v15");
-    expect(v15.length).toBeGreaterThan(current.bytes);
+    // version the product shipped, they are NOT current, and they are a
+    // branch-only sibling of the lineage. (When this trap was written the
+    // sibling was also LARGER than current; since proxy-soul@v16 absorbed the
+    // Commitment honesty content onto the lineage it no longer is — but the
+    // rule is ref-based, never size-based, so the classification must not
+    // change: siblings are never auto-reconciled, whatever their size.)
+    const v15Entry = lookupCanonicalVersion(SOUL, sha256OfContent(v15));
+    expect(v15Entry?.version).toBe("proxy-soul@v15");
+    expect(v15Entry?.ref).not.toBe("origin/main");
+    expect(v15Entry?.current).not.toBe(true);
+    expect(current.version).not.toBe("proxy-soul@v15");
     expect(v15).toContain("Commitment honesty");
 
     const result = classifyInstructionFile({ assetPath: SOUL, liveContent: v15, record: null });
