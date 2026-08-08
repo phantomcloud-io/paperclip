@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { rooms, agents, authUsers } from "@paperclipai/db";
+import { rooms, agents, authUsers, roomMessages } from "@paperclipai/db";
 import {
   buildUserModelTurnDirective,
   DELEGATION_TURN_DIRECTIVE_PREFIX,
@@ -31,6 +31,9 @@ type StoredMessage = {
 
 const h = vi.hoisted(() => ({
   store: [] as StoredMessage[],
+  // Rows returned by the fake db for direct roomMessages selects (the
+  // handoff branch loads the advisor message straight from the db).
+  dbRoomMessages: [] as StoredMessage[],
   streamMock: vi.fn(),
   postFacilitatorReplyMock: vi.fn(),
   userModelMarkdown: "" as string,
@@ -206,6 +209,7 @@ function makeFakeDb() {
     if (table === rooms) return [ROOM];
     if (table === agents) return [AGENT_ROW];
     if (table === authUsers) return [USER_ROW];
+    if (table === roomMessages) return h.dbRoomMessages;
     return [];
   };
   const builder = () => {
@@ -252,6 +256,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
   }, 60_000);
   beforeEach(() => {
     h.store.length = 0;
+    h.dbRoomMessages.length = 0;
     // Pre-existing room history: one prior facilitator turn.
     h.store.push({
       id: "seed-agent-1",
@@ -371,6 +376,35 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     const payload = h.streamMock.mock.calls[0]![0] as {
       messages: Array<{ role: string; content: string }>;
     };
+    expect(payload.messages.some((m) => m.role === "system")).toBe(false);
+  });
+
+  it("an advisor-handoff turn NEVER computes delegation, even from delegation-shaped agent text", { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+    const advisorMsgId = "3f8a2e64-9a1b-4c2d-8e3f-5a6b7c8d9e0f";
+    const advisorMsg: StoredMessage = {
+      id: advisorMsgId,
+      roomId: "room-1",
+      authorType: "agent",
+      authorUserId: null,
+      authorAgentId: "advisor-1",
+      body: "Have the engineering team look into the checkout flow before we commit.",
+      metadata: null,
+    };
+    h.store.push(advisorMsg);
+    h.dbRoomMessages.push(advisorMsg);
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({ replyToAgentMessageId: advisorMsgId });
+
+    expect(res.status).toBe(200);
+    expect(h.streamMock).toHaveBeenCalledTimes(1);
+    const payload = h.streamMock.mock.calls[0]![0] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(payload.messages.some((m) => m.content.startsWith(DELEGATION_TURN_DIRECTIVE_PREFIX))).toBe(false);
     expect(payload.messages.some((m) => m.role === "system")).toBe(false);
   });
 

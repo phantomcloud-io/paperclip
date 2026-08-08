@@ -244,69 +244,129 @@ export function renderUnderstandingPostureMarkdown(
  * Self-reference is never delegation: "can you look into it" addresses the
  * facilitator itself and stays owned-investigation territory.
  */
-// "have/get" also read as possession ("do we have the team for this", "I have
-// Metro running"), so those verbs only count when they open the clause or
-// follow a request word. Everything before the verb in these alternatives is
-// deliberately OUTSIDE the actor capture.
-const CLAUSE_LEAD = String.raw`(?:^|[.!?]\s+|[,;:]\s*|\b(?:[Yy]ou|[Pp]lease|[Aa]lso|[Tt]hen|[Aa]nd|[Ll]et'?s)\s+)`;
+// Precision doctrine (2026-08-08 adversarial review): a false positive
+// COMMANDS a task card, so every pattern requires REQUEST POSITION. The
+// delegation verb must open a clause (imperative), follow a connective, or
+// sit in a direct second-person request ("can you ask ..."). Bare occurrences
+// elsewhere in a sentence ("Sarah suggested we ask the design team ...",
+// "Did you ask the team ...", "Every time we ask the team ...") never fire.
+// Everything before the verb stays OUTSIDE the actor capture.
+const IMPERATIVE_LEAD = String.raw`(?:^|[.!?]\s+|\b(?:[Aa]lso|[Tt]hen|[Aa]nd|[Nn]ext|[Pp]lease)\s*,?\s+|\b(?:[Cc]an|[Cc]ould|[Ww]ill|[Ww]ould|[Ss]hould)\s+you\s+(?:please\s+)?)`;
 
-type DelegationPattern = {
-  re: RegExp;
-  /**
-   * Bare-infinitive forms only: reject when the word after the actor is a
-   * participle. "Have Michael investigate the outage" delegates; "you have
-   * Metro running" reports state. Base-form verbs that end in "eed"
-   * ("proceed") stay accepted.
-   */
-  participleGuard?: boolean;
-};
+// assign/delegate/hand are unambiguous delegation verbs, so first-person
+// framings ("let's assign ...", "could we delegate ...") also count.
+const ASSIGN_LEAD = String.raw`(?:^|[.!?]\s+|\b(?:[Aa]lso|[Tt]hen|[Aa]nd|[Nn]ext|[Pp]lease)\s*,?\s+|\b(?:[Cc]an|[Cc]ould|[Ww]ill|[Ww]ould|[Ss]hould)\s+(?:you|we)\s+(?:please\s+)?|\b[Ll]et'?s\s+)`;
+
+// Modal-question forms fire from sentence-initial position ONLY: embedded and
+// reported speech ("A client asked: can the team handle SSO?") never fires.
+const MODAL_LEAD = String.raw`(?:^|[.!?]\s+)`;
+const MODAL = String.raw`(?:[Cc]an|[Cc]ould|[Ww]ill|[Ww]ould|[Ss]hould)`;
+
+// Words that end an actor noun phrase; keeps "operations by Friday" and
+// "procurement before the audit" from being quoted as the founder's actor.
+const ACTOR_STOP = String.raw`(?:by|before|after|since|today|tomorrow|tonight|now|first|then|next|please|asap|when|once|so|and|or|but|to|for|on|at|in|with|about|into|over|from|this|that|the)`;
 
 // "someone", optionally scoped to a group: "someone from support". The
 // lookaheads keep assignment targets ("someone on this") and infinitive
 // continuations ("someone from support to triage") out of the actor capture.
 const SOMEONE_ACTOR = String.raw`someone(?:\s+(?:from|on|in)\s+(?!(?:this|that|it)\b)[\w-]+(?:\s+(?!to\b)[\w-]+)?)?`;
 
+const TEAM_ACTOR = String.raw`the\s+(?:[\w-]+\s+){0,2}team`;
+const NAME_ACTOR = String.raw`[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?`;
+// "to <base verb>", never "to the board" ("tell the truth to the board").
+const TO_VERB = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\b)[a-z]`;
+
+type DelegationPattern = {
+  re: RegExp;
+  /**
+   * Bare-infinitive forms only: reject when the captured word(s) after the
+   * actor are participles. "Have Michael investigate the outage" delegates;
+   * "you have Metro running" reports state; "Have the team lunch catered"
+   * orders catering. Base verbs that merely end in -ing/-ed ("bring",
+   * "ping", "embed", "proceed") stay accepted via the allowlists below.
+   */
+  participleGuard?: boolean;
+};
+
 const DELEGATION_ACTOR_PATTERNS: readonly DelegationPattern[] = [
-  // "Have/get the <up to two words> team ..." (possession-guarded)
+  // "Have/get the <words> team <do something> ..."
   {
     re: new RegExp(
-      CLAUSE_LEAD + String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>the\s+(?:[\w-]+\s+){0,2}team)\b`,
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>${TEAM_ACTOR})\b(?:\s+(?<verb>[\w-]+))?(?:\s+(?<verb2>[\w-]+))?`,
+    ),
+    participleGuard: true,
+  },
+  // "ask/tell/let the <words> team ..." ("let the team KNOW ..." is a relay
+  // of information, not a delegation of work)
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD + String.raw`(?:[Aa]sk|[Tt]ell|[Ll]et)\s+(?<actor>${TEAM_ACTOR})\b(?!\s+know\b)`,
     ),
   },
-  // "ask/tell/let the <up to two words> team ..." (no possession reading)
-  { re: /\b(?:ask|tell|let)\s+(?<actor>the\s+(?:[\w-]+\s+){0,2}team)\b/i },
   // "ask/tell/find someone (from|on|in <group>) ..."
-  { re: new RegExp(String.raw`\b(?:[Aa]sk|[Tt]ell|[Ff]ind)\s+(?<actor>${SOMEONE_ACTOR})\b`) },
-  // "Have/get someone ..." (possession-guarded: "do we have someone for
-  // design" is a staffing question, not a delegation)
   {
-    re: new RegExp(CLAUSE_LEAD + String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>${SOMEONE_ACTOR})\b`),
+    re: new RegExp(IMPERATIVE_LEAD + String.raw`(?:[Aa]sk|[Tt]ell|[Ff]ind)\s+(?<actor>${SOMEONE_ACTOR})\b`),
+  },
+  // "Have/get someone <on this / from support> ..."
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Hh]ave|[Gg]et)\s+(?<actor>${SOMEONE_ACTOR})\b(?:\s+(?<verb>[\w-]+))?(?:\s+(?<verb2>[\w-]+))?`,
+    ),
+    participleGuard: true,
   },
   // "assign/delegate/hand (this|it|that|the vendor review) (off) to <actor>"
   {
-    re: /\b(?:assign|delegate|hand)\s+(?:this|it|that|the\s+[\w-]+(?:\s+[\w-]+){0,2})?\s*(?:off\s+)?to\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,2})/i,
+    re: new RegExp(
+      ASSIGN_LEAD +
+        String.raw`(?:[Aa]ssign|[Dd]elegate|[Hh]and)\s+(?:this|it|that|the\s+[\w-]+(?:\s+[\w-]+){0,2})?\s*(?:off\s+)?to\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+(?!${ACTOR_STOP}\b)[\w-]+){0,2})`,
+    ),
   },
   // "ask/tell the <role phrase> to <verb>" (role form, no fixed noun list).
   // "have"/"get" are excluded on purpose: "I have the deck to review" and
   // "get the tests to pass" are possession/causation about things.
-  { re: /\b(?:ask|tell)\s+(?<actor>the\s+[\w-]+(?:\s+[\w-]+){0,2})\s+to\s+\w/i },
-  // "have/ask/tell/get <Proper Name> to <verb>"
-  { re: /\b(?:[Hh]ave|[Aa]sk|[Tt]ell|[Gg]et)\s+(?<actor>[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+to\s+\w/ },
-  // "Have <Proper Name> <bare verb> ..." (possession- and participle-guarded)
   {
     re: new RegExp(
-      CLAUSE_LEAD +
-        String.raw`(?:[Hh]ave|[Aa]sk|[Tt]ell)\s+(?<actor>[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+(?!to\b)(?<verb>[a-z][\w-]*)`,
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Aa]sk|[Tt]ell)\s+(?<actor>the\s+[\w-]+(?:\s+(?!to\b)[\w-]+){0,2})\s+${TO_VERB}`,
+    ),
+  },
+  // "have/ask/tell/get <Proper Name> to <verb>"
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD + String.raw`(?:[Hh]ave|[Aa]sk|[Tt]ell|[Gg]et)\s+(?<actor>${NAME_ACTOR})\s+${TO_VERB}`,
+    ),
+  },
+  // "Have <Proper Name> <bare verb> ..." (verb-only participle guard: "Have
+  // Sarah bring the numbers" delegates, "you have Sarah helping out" reports)
+  {
+    re: new RegExp(
+      IMPERATIVE_LEAD +
+        String.raw`(?:[Hh]ave|[Aa]sk|[Tt]ell)\s+(?<actor>${NAME_ACTOR})\s+(?!to\b)(?<verb>[a-z][\w-]*)`,
     ),
     participleGuard: true,
   },
-  // "can/could/will/would/should the <words> team <do anything>"
-  { re: /\b(?:can|could|will|would|should)\s+(?<actor>(?:the\s+)?(?:[\w-]+\s+){0,2}team)\s+\w/i },
-  // "can/could/... <actor> <strongly agentive verb>". The verb list is narrow
-  // on purpose: "would the fix work" and "will the deploy fix it" are
-  // questions about things, and generic verbs pull them in.
+  // "Can/could/... the <words> team <curated agentive verb> ...". Sentence
+  // initial only; the verb list keeps "Will the team be at the offsite?" and
+  // "Will the team dinner be expensed?" out.
   {
-    re: /\b(?:can|could|will|would|should)\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+[\w-]+)?)\s+(?:please\s+)?(?:investigate|handle|triage|look\s+into|dig\s+into|own\s+(?:this|it|that)|take\s+(?:a\s+look|this|it|that|over|care))\b/i,
+    re: new RegExp(
+      MODAL_LEAD +
+        MODAL +
+        String.raw`\s+(?<actor>(?:the\s+)?(?:[\w-]+\s+){0,2}team)\s+(?:please\s+)?(?:investigate|handle|fix|build|review|own|triage|check|debug|update|draft|plan|prepare|look\s+into|dig\s+into|take\s+a\s+look)\b`,
+    ),
+  },
+  // "Can/could/... <actor> <strongly agentive verb>". Narrow on purpose:
+  // "would the fix work", "will the deploy fix it", and "could the migration
+  // take over a week" are questions about things, and generic verbs (or bare
+  // "take over"/"take care") pull them in.
+  {
+    re: new RegExp(
+      MODAL_LEAD +
+        MODAL +
+        String.raw`\s+(?<actor>(?:the\s+)?[\w-]+(?:\s+(?!${ACTOR_STOP}\b)[\w-]+)?)\s+(?:please\s+)?(?:investigate|handle|triage|look\s+into|dig\s+into|own\s+(?:this|it|that)|take\s+a\s+look)\b`,
+    ),
   },
 ];
 
@@ -315,9 +375,18 @@ const NON_DELEGATE_ACTOR_RE =
   /^(?:the\s+)?(?:you|yourself|me|myself|us|we|i|it|this|that|proxy)\b/i;
 
 /** "can't find someone", "don't ask the team" negate the delegation verb. */
-const TRAILING_NEGATION_RE = /\b(?:can't|cannot|couldn't|don't|didn't|won't|wouldn't|never|not)\s*$/i;
+const TRAILING_NEGATION_RE =
+  /\b(?:can't|cannot|couldn't|don't|didn't|won't|wouldn't|shouldn't|mustn't|never|not)\s*$/i;
 
-const PARTICIPLE_RE = /(?:ing|[^e]ed)$/i;
+// Base verbs that merely END like participles.
+const ING_BASE_ALLOWLIST = /^(?:bring|ping|ring|sing|swing|spring|string|cling|fling|sting|wing)$/i;
+const ED_BASE_ALLOWLIST = /^(?:embed|shed|wed|shred|sled|speed|exceed|proceed|succeed|feed|need)$/i;
+
+function isParticipleLike(word: string | undefined): boolean {
+  if (!word) return false;
+  if (ING_BASE_ALLOWLIST.test(word) || ED_BASE_ALLOWLIST.test(word)) return false;
+  return /(?:ing|[^e]ed)$/i.test(word);
+}
 
 export type DelegationIntent = { actorPhrase: string };
 
@@ -331,7 +400,12 @@ export function detectDelegationIntent(utterance: string): DelegationIntent | nu
     if (!match || !actor) continue;
     if (NON_DELEGATE_ACTOR_RE.test(actor)) continue;
     if (TRAILING_NEGATION_RE.test(text.slice(0, match.index))) continue;
-    if (participleGuard && PARTICIPLE_RE.test(match.groups?.verb ?? "")) continue;
+    if (
+      participleGuard &&
+      (isParticipleLike(match.groups?.verb) || isParticipleLike(match.groups?.verb2))
+    ) {
+      continue;
+    }
     return { actorPhrase: actor };
   }
   return null;
