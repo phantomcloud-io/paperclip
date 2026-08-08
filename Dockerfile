@@ -59,7 +59,8 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
   && test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1) \
   && test -f packages/plugins/plugin-llm-wiki/dist/manifest.js || (echo "ERROR: plugin-llm-wiki build output missing" && exit 1) \
   && test -f packages/plugins/phantomagent-plugin-paperclip/dist/worker.js || (echo "ERROR: phantomagent plugin build output missing" && exit 1) \
-  && test -f packages/plugins/proxy-coordination/dist/manifest.js || (echo "ERROR: proxy-coordination plugin build output missing" && exit 1)
+  && test -f packages/plugins/proxy-coordination/dist/manifest.js || (echo "ERROR: proxy-coordination plugin build output missing" && exit 1) \
+  && test -f packages/plugins/proxy-coordination/dist/worker.js || (echo "ERROR: proxy-coordination plugin worker output missing" && exit 1)
 
 # Cached separately from app builds — only rebuilds when CLI package list changes.
 FROM base AS agent-clis

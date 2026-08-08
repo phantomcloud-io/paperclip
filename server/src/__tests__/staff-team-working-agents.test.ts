@@ -48,10 +48,30 @@ describe("structural pins — working agents, not seats", () => {
     expect(staffingSource).toContain("budgetMonthlyCents: memberBudgetCents");
   });
 
-  it("every created member gets the real hire hook, with accept provenance", () => {
+  it("every created member gets the real hire hook, with accept provenance, never aborting the Accept", () => {
     expect(staffingSource).toMatch(/notifyHireApproved\(db, \{/);
     expect(staffingSource).toMatch(/source: "approval"/);
     expect(staffingSource).toMatch(/sourceMessageId/);
+    // Sequenced but non-fatal — same posture as both pre-existing call sites.
+    expect(staffingSource).toMatch(/\}\)\.catch\(\(\) => \{\}\);/);
+  });
+
+  it("created members get the enforced budget-policy row and route-hire grants, not just the display column", () => {
+    expect(staffingSource).toMatch(/budgets\.upsertPolicy\(/);
+    expect(staffingSource).toMatch(/scopeType: "agent"/);
+    expect(staffingSource).toMatch(/windowKind: "calendar_month_utc"/);
+    expect(staffingSource).toMatch(/ensureMembership\(input\.companyId, "agent"/);
+    expect(staffingSource).toMatch(/"tasks:assign"/);
+  });
+
+  it("reused zero-budget seats are topped up; funded seats are left alone; no hook on reuse", () => {
+    expect(staffingSource).toMatch(/existing\.budgetMonthlyCents \?\? 0\) <= 0/);
+    expect(staffingSource).toMatch(/staff-team-topup/);
+    const reuseBlock = staffingSource.slice(
+      staffingSource.indexOf("const existing = await findAgentByName"),
+      staffingSource.indexOf("const role = normalizeRole"),
+    );
+    expect(reuseBlock).not.toContain("notifyHireApproved");
   });
 
   it("the delegation plugin is an instance bootstrap guarantee, chained before loadAll", () => {
@@ -62,10 +82,13 @@ describe("structural pins — working agents, not seats", () => {
     expect(appSource).toContain('"paperclipai.plugin-proxy-coordination"');
   });
 
-  it("the Docker image builds and verifies the proxy-coordination plugin", () => {
+  it("the Docker image builds and verifies the proxy-coordination plugin, manifest and worker", () => {
     expect(dockerfile).toContain("--filter @paperclipai/plugin-proxy-coordination");
     expect(dockerfile).toContain(
       "test -f packages/plugins/proxy-coordination/dist/manifest.js",
+    );
+    expect(dockerfile).toContain(
+      "test -f packages/plugins/proxy-coordination/dist/worker.js",
     );
   });
 });

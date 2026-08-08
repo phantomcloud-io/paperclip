@@ -15,6 +15,8 @@ import {
 import { unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { notifyHireApproved } from "./hire-hook.js";
+import { accessService } from "./access.js";
+import { budgetService } from "./budgets.js";
 import { agentInstructionsService } from "./agent-instructions.js";
 import { agentService } from "./agents.js";
 import {
@@ -184,6 +186,8 @@ export async function staffTeamFromRecommendation(
   delete adapterConfig.bootstrapPromptTemplate;
 
   const agentsSvc = agentService(db);
+  const access = accessService(db);
+  const budgets = budgetService(db);
   const staffed: StaffedTeamMember[] = [];
 
   for (const seat of members as RoomTeamMemberProposal[]) {
@@ -191,6 +195,27 @@ export async function staffTeamFromRecommendation(
     if (!name) continue;
     const existing = await findAgentByName(db, input.companyId, name);
     if (existing) {
+      // Top-up, same as the Wiki Maintainer policy: a reused seat created by
+      // the pre-Step-2 code carries budget 0 and would stay a non-worker
+      // forever. Fund it and write the enforced policy row; leave any real
+      // budget alone. No hire hook on reuse — already hired.
+      if ((existing.budgetMonthlyCents ?? 0) <= 0) {
+        await agentsSvc.update(
+          existing.id,
+          { budgetMonthlyCents: memberBudgetCents },
+          { recordRevision: { source: "conference-room:staff-team-topup" } },
+        );
+        await budgets.upsertPolicy(
+          input.companyId,
+          {
+            scopeType: "agent",
+            scopeId: existing.id,
+            amount: memberBudgetCents,
+            windowKind: "calendar_month_utc",
+          },
+          input.actorUserId ?? null,
+        );
+      }
       staffed.push({
         id: existing.id,
         name: existing.name,
@@ -241,15 +266,40 @@ export async function staffTeamFromRecommendation(
       },
     });
 
+    // Parity with the route-hired path, so a staffed member is a WORKER:
+    // member access + tasks:assign (they can delegate onward), and the
+    // budget_policies row — which is what getInvocationBlock/evaluateCostEvent
+    // actually enforce; the agents column alone is display.
+    await access.ensureMembership(input.companyId, "agent", materialized.id, "member", "active");
+    await access.setPrincipalPermission(
+      input.companyId,
+      "agent",
+      materialized.id,
+      "tasks:assign",
+      true,
+      input.actorUserId ?? null,
+    );
+    await budgets.upsertPolicy(
+      input.companyId,
+      {
+        scopeType: "agent",
+        scopeId: materialized.id,
+        amount: memberBudgetCents,
+        windowKind: "calendar_month_utc",
+      },
+      input.actorUserId ?? null,
+    );
+
     // Real hire, real hook: the founder's Accept IS the approval, so the new
     // seat gets the same onHireApproved nudge an approval-gated hire gets
-    // ("your hire was approved — ask for a task"). Non-fatal by contract.
+    // ("your hire was approved — ask for a task"). Sequenced but never
+    // aborting the Accept — same posture as both existing call sites.
     await notifyHireApproved(db, {
       companyId: input.companyId,
       agentId: materialized.id,
       source: "approval",
       sourceId: input.sourceMessageId ?? `staff_team:${input.recommendation.title ?? "team"}`,
-    });
+    }).catch(() => {});
 
     staffed.push({
       id: materialized.id,
