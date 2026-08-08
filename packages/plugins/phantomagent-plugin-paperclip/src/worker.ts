@@ -3,6 +3,7 @@ import {
   getPaperclipHydrationGrantHmacKey,
   hostToSiteBindingSlug,
   HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+  isHydrationGrantTypeValue,
   normalizeHydrationGrantHost,
   PAPERCLIP_HYDRATION_GRANT_HMAC_ENV,
   verifyAndBuildHydrationGrant,
@@ -588,6 +589,21 @@ const plugin = definePlugin({
         if (!requestProfileId || !requestSiteBindingIds || requestSiteBindingIds.length === 0 || !requestNonce || !requestSignedAt) {
           return { status: 400, body: { error: "request.profileId, siteBindingIds, nonce, and signedAt are required" } };
         }
+        // SEC-DEC-712: pass through the optional grant-class pair when the
+        // device sent one (post-PR-C phones sign `type`/`v` inside the request
+        // bytes) — dropping the fields here would break the device signature,
+        // which covers them. Structural enum/integer validation only (mirrors
+        // Nest's parse discipline, fail closed on unknown values); the
+        // hydration/v1 class assertion and all-or-nothing pairing live at the
+        // issuance seam (buildHydrationGrant), after signature verification.
+        const requestType = requestBody.type;
+        if (requestType !== undefined && !isHydrationGrantTypeValue(requestType)) {
+          return { status: 400, body: { error: "request.type must be one of hydration | federated_cred | cli_cred when present" } };
+        }
+        const requestV = requestBody.v;
+        if (requestV !== undefined && !(typeof requestV === "number" && Number.isInteger(requestV))) {
+          return { status: 400, body: { error: "request.v must be an integer when present" } };
+        }
 
         // Revocation first: never touch key material or the interaction for a reported-lost device.
         if (await isDeviceRevoked(ctx, input.companyId, deviceId)) {
@@ -656,6 +672,8 @@ const plugin = definePlugin({
               : presentedCapabilities,
           nonce: requestNonce,
           signedAt: requestSignedAt,
+          ...(requestType !== undefined ? { type: requestType } : {}),
+          ...(requestV !== undefined ? { v: requestV } : {}),
         };
 
         // SEC-DEC-707 freeze claims for Nest Phase 2 consume: applicationClientId

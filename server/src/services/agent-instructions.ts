@@ -13,7 +13,35 @@ const PROMPT_KEY = "promptTemplate";
 const BOOTSTRAP_PROMPT_KEY = "bootstrapPromptTemplate";
 const LEGACY_PROMPT_TEMPLATE_PATH = "promptTemplate.legacy.md";
 const IGNORED_INSTRUCTIONS_FILE_NAMES = new Set([".DS_Store", "Thumbs.db", "Desktop.ini"]);
+/**
+ * Directory holding pre-adopt backups (written by `instruction-adopt.ts`, which
+ * re-exports this constant; it lives here because this module is the file
+ * surface that has to enforce the rule, and importing the other way would be a
+ * cycle).
+ *
+ * 🔒 A backup is the only copy of bytes the product cannot reproduce, so it is
+ * READ-ONLY through the ordinary file surface: excluded from listings, and
+ * rejected outright by `writeFile` and `deleteFile`. Hiding it alone was not
+ * enough, because both of those reach a file by explicit path, and a file
+ * nothing lists is precisely the one an operator or cleanup script can destroy
+ * without anyone noticing it existed. Reading one back by explicit path is
+ * still allowed, which is what a restore needs.
+ */
+export const INSTRUCTION_BACKUP_DIRECTORY = ".backup";
+
+/** Whether a bundle-relative path is a pre-adopt backup artifact. */
+export function isInstructionBackupPath(relativePath: string): boolean {
+  const normalized = relativePath.replace(/\\/g, "/").replace(/^\.?\//, "");
+  return normalized === INSTRUCTION_BACKUP_DIRECTORY
+    || normalized.startsWith(`${INSTRUCTION_BACKUP_DIRECTORY}/`);
+}
+
 const IGNORED_INSTRUCTIONS_DIRECTORY_NAMES = new Set([
+  // Excluded from the listing so a backup is never an editable node in the UI
+  // file tree, never travels in a company export, and can never be picked as
+  // the recovered entry file by the `files[0]` fallback below, which it would
+  // otherwise win by sorting first.
+  INSTRUCTION_BACKUP_DIRECTORY,
   ".git",
   ".nox",
   ".pytest_cache",
@@ -150,6 +178,18 @@ function resolveLegacyInstructionsPath(candidatePath: string, config: Record<str
     );
   }
   return path.resolve(cwd, candidatePath);
+}
+
+/**
+ * Guard for the two mutating file operations. Deliberately not applied to
+ * `readFile`: a restore reads the preserved bytes back through exactly that
+ * path, and reading cannot destroy them.
+ */
+function assertNotInstructionBackupPath(relativePath: string, verb: string): void {
+  if (!isInstructionBackupPath(normalizeRelativeFilePath(relativePath))) return;
+  throw unprocessable(
+    `Files under ${INSTRUCTION_BACKUP_DIRECTORY}/ preserve pre-adoption instruction content and cannot be ${verb}`,
+  );
 }
 
 async function statIfExists(targetPath: string) {
@@ -620,6 +660,8 @@ export function agentInstructionsService() {
       return { bundle, file, adapterConfig };
     }
 
+    assertNotInstructionBackupPath(relativePath, "written");
+
     const prepared = await ensureWritableBundle(agent, options);
     const absolutePath = resolvePathWithinRoot(prepared.state.rootPath!, relativePath);
     await fs.mkdir(path.dirname(absolutePath), { recursive: true });
@@ -643,6 +685,7 @@ export function agentInstructionsService() {
     }
     if (!state.rootPath) throw notFound("Agent instructions bundle is not configured");
     const normalizedPath = normalizeRelativeFilePath(relativePath);
+    assertNotInstructionBackupPath(normalizedPath, "deleted");
     if (normalizedPath === state.entryFile) {
       throw unprocessable("Cannot delete the bundle entry file");
     }
@@ -682,15 +725,36 @@ export function agentInstructionsService() {
     };
   }
 
+  /**
+   * Write a bundle from a set of files.
+   *
+   * Note what `replaceExisting: false` does and does NOT mean. It only skips the
+   * `rm -rf` of the managed root; every file in `files` is still written
+   * unconditionally, so a caller repairing ONE missing file would overwrite the
+   * tenant's copy of every other file in the set. `preserveExistingFiles` is the
+   * option that makes a repair file-granular.
+   */
   async function materializeManagedBundle(
     agent: AgentLike,
     files: Record<string, string>,
     options?: {
       clearLegacyPromptTemplate?: boolean;
       replaceExisting?: boolean;
+      /**
+       * Create only the files that are absent, and never rewrite one already on
+       * disk. For repair callers ("SOUL.md went missing, seed it"), where the
+       * other files in the bundle may hold tenant edits this bundle cannot
+       * reproduce.
+       */
+      preserveExistingFiles?: boolean;
       entryFile?: string;
     },
-  ): Promise<{ bundle: AgentInstructionsBundle; adapterConfig: Record<string, unknown> }> {
+  ): Promise<{
+    bundle: AgentInstructionsBundle;
+    adapterConfig: Record<string, unknown>;
+    /** Bundle-relative paths actually written, so a caller can record only those. */
+    writtenFiles: string[];
+  }> {
     const rootPath = resolveManagedInstructionsRoot(agent);
     const entryFile = options?.entryFile ? normalizeRelativeFilePath(options.entryFile) : ENTRY_FILE_DEFAULT;
 
@@ -703,13 +767,20 @@ export function agentInstructionsService() {
       normalizeRelativeFilePath(relativePath),
       content,
     ] as const);
+    const writtenFiles: string[] = [];
     for (const [relativePath, content] of normalizedEntries) {
       const absolutePath = resolvePathWithinRoot(rootPath, relativePath);
+      if (options?.preserveExistingFiles && await statIfExists(absolutePath)) continue;
       await fs.mkdir(path.dirname(absolutePath), { recursive: true });
       await fs.writeFile(absolutePath, content, "utf8");
+      writtenFiles.push(relativePath);
     }
     if (!normalizedEntries.some(([relativePath]) => relativePath === entryFile)) {
-      await fs.writeFile(resolvePathWithinRoot(rootPath, entryFile), "", "utf8");
+      const entryPath = resolvePathWithinRoot(rootPath, entryFile);
+      if (!options?.preserveExistingFiles || !(await statIfExists(entryPath))) {
+        await fs.writeFile(entryPath, "", "utf8");
+        writtenFiles.push(entryFile);
+      }
     }
 
     const adapterConfig = applyBundleConfig(asRecord(agent.adapterConfig), {
@@ -719,7 +790,7 @@ export function agentInstructionsService() {
       clearLegacyPromptTemplate: options?.clearLegacyPromptTemplate,
     });
     const bundle = await getBundle({ ...agent, adapterConfig });
-    return { bundle, adapterConfig };
+    return { bundle, adapterConfig, writtenFiles };
   }
 
   return {

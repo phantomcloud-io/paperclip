@@ -60,6 +60,14 @@ import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
 } from "./default-agent-instructions.js";
+import {
+  applyInstructionProvenanceStamps,
+  buildCanonicalMaterializeStamps,
+} from "./instruction-provenance.js";
+import {
+  reconcileAgentInstructionBundle,
+  resolveInstructionReconcileMode,
+} from "./instruction-bundle-reconcile.js";
 import { issueService } from "./issues.js";
 import {
   readRoomRecommendation,
@@ -715,31 +723,75 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
    */
   /**
    * Day-0 ensure historically created Proxy with empty adapterConfig and no
-   * instruction files — live chat then ran with no SOUL excerpt. Materialize
-   * the proxy bundle when SOUL.md is missing (never wipe a customized bundle).
+   * instruction files, so live chat then ran with no SOUL excerpt. Materialize
+   * the proxy bundle when SOUL.md is missing.
+   *
+   * The seed is file-granular (`preserveExistingFiles`), and that is load
+   * bearing rather than tidiness: the trigger is SOUL.md alone being
+   * unreadable, but a plain `replaceExisting: false` materialize still writes
+   * EVERY file in the bundle, so a customized AGENTS.md, HEARTBEAT.md or
+   * TOOLS.md was overwritten with canonical bytes by something as ordinary as
+   * listing rooms. Only the genuinely missing files are written now, and only
+   * those are stamped, so the provenance record never claims a write that did
+   * not happen.
    */
   async function ensureFacilitatorInstructionBundle(agent: typeof agents.$inferSelect) {
     const instructions = agentInstructionsService();
+    let soulPresent = false;
     try {
       await instructions.readFile(agent, "SOUL.md");
-      return agent;
+      soulPresent = true;
     } catch {
-      // Missing or unreadable — seed day-0 proxy persona.
+      // Missing or unreadable: seed day-0 proxy persona below.
+    }
+
+    if (soulPresent) {
+      // A readable SOUL.md used to end this check outright, which is exactly
+      // why a persona froze at creation: presence was treated as currency. Ask
+      // the reconcile whether the file is actually the version this build
+      // ships. Off by default, in which case this is a no-op and the historical
+      // early return is unchanged. Never allowed to fail a room touch, and
+      // never allowed to fall through to the seed path below, which would
+      // re-materialize a bundle that already exists.
+      const mode = resolveInstructionReconcileMode();
+      if (mode !== "off") {
+        try {
+          await reconcileAgentInstructionBundle(db, agent, mode);
+        } catch (error) {
+          console.warn(
+            "[conference-rooms] instruction bundle reconcile failed for facilitator",
+            agent.id,
+            error,
+          );
+        }
+      }
+      return agent;
     }
 
     try {
-      const files = await loadDefaultAgentInstructionsBundle(
-        resolveDefaultAgentInstructionsBundleRole(agent.role),
-      );
+      const assetRole = resolveDefaultAgentInstructionsBundleRole(agent.role);
+      const files = await loadDefaultAgentInstructionsBundle(assetRole);
       const materialized = await instructions.materializeManagedBundle(agent, files, {
         entryFile: "AGENTS.md",
         replaceExisting: false,
+        preserveExistingFiles: true,
         clearLegacyPromptTemplate: true,
       });
+      const seededFiles = Object.fromEntries(
+        materialized.writtenFiles
+          .filter((filePath) => files[filePath] !== undefined)
+          .map((filePath) => [filePath, files[filePath]!] as const),
+      );
       const [updated] = await db
         .update(agents)
         .set({
           adapterConfig: materialized.adapterConfig,
+          // Record which canonical version day-0 seeding wrote, so "is this
+          // agent behind?" is answerable later without hashing every host.
+          instructionsProvenance: applyInstructionProvenanceStamps(
+            agent.instructionsProvenance,
+            buildCanonicalMaterializeStamps(assetRole, seededFiles, "seed"),
+          ),
           updatedAt: new Date(),
         })
         .where(eq(agents.id, agent.id))

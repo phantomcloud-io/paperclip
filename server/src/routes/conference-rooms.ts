@@ -47,6 +47,7 @@ import { conferenceRoomService } from "../services/conference-rooms.js";
 import { issueService } from "../services/issues.js";
 import { hasDirectModelCredentials, modelProviderService } from "../services/model-providers.js";
 import {
+  appendUserModelTurnDirective,
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
   detectCompletedIssueSummaryAffirmation,
@@ -65,12 +66,15 @@ import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-
 import { tryAcquireConferenceRoomFloor } from "../services/conference-room-floor.js";
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
-import { composeFacilitatorPersona } from "../services/conference-room-facilitator-persona.js";
 import {
-  deriveFacilitatorRoomKind,
-  loadUserModelMarkdownForFacilitatorTurn,
-  resolveFacilitatorActOnBehalfForCompile,
-} from "../services/conference-room-user-model-context.js";
+  assembleWorkingUnderstanding,
+  buildFacilitatorPromptInputsFromBundle,
+} from "../services/working-understanding.js";
+import { buildUnderstandingReceipt } from "../services/working-understanding-bundle.js";
+import {
+  assessUnderstandingSufficiency,
+  renderUnderstandingPostureMarkdown,
+} from "../services/understanding-sufficiency.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
 import { detectUnbackedExecutionPromise } from "../services/conference-room-commitment-lint.js";
@@ -91,12 +95,6 @@ import {
   detectPriorOwnedInvestigationAck,
   detectPriorTaskOfferWithoutPendingRec,
 } from "../services/conference-room-approval-gate.js";
-import {
-  collectWorkReceiptsFromMessages,
-  formatWorkReceiptsForPrompt,
-} from "../services/conference-room-work-receipts.js";
-import { loadFacilitatorProjectPromptBlocks } from "../services/project-memory.js";
-import { preferProjectMatchedKnowledge } from "../services/investigation-retrieval.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
 import {
   streamViaPhantom,
@@ -107,15 +105,9 @@ import {
   PhantomCredentialMissingError,
 } from "../services/stream-via-phantom.js";
 import {
-  buildFacilitatorKnowledgeQuery,
-  assessKnowledgeAdequacy,
   buildKnowledgeReceipt,
-  formatFacilitatorKnowledgeMarkdown,
-  hashKnowledgeQuery,
   knowledgeReceiptDispositionForOutcome,
-  retrieveFacilitatorKnowledge,
 } from "../services/conference-room-knowledge-context.js";
-import { resolveFacilitatorMentionedSkillsMarkdown } from "../services/conference-room-facilitator-skills.js";
 import {
   listAccessibleRoomsForActor,
   processFacilitatorActOnBehalf,
@@ -843,44 +835,42 @@ export function conferenceRoomRoutes(
     const presentHumanParticipants = listRoomPresence(roomId);
     const conversationMode = room.conversationMode ?? "discussion";
     const modeObjective = room.modeObjective ?? null;
-    const knowledgeQuery = buildFacilitatorKnowledgeQuery(userMessage.body, room.title);
-    const [companyStateMarkdown, knowledgeResultRaw, mentionedSkillsMarkdown, projectPromptBlocks] =
-      await Promise.all([
-        companyStateService(db).snapshotMarkdown(room.companyId),
-        retrieveFacilitatorKnowledge(db, room.companyId, knowledgeQuery),
-        resolveFacilitatorMentionedSkillsMarkdown(db, room.companyId, messageBody),
-        loadFacilitatorProjectPromptBlocks(db, {
-          companyId: room.companyId,
-          roomMetadata: room.metadata as Record<string, unknown> | null,
-          roomProjectId: room.projectId,
-        }),
-      ]);
-    const knowledgeResult = preferProjectMatchedKnowledge(
-      knowledgeResultRaw,
-      projectPromptBlocks.turnHome?.projectName,
-    );
-    if (knowledgeQuery.trim()) {
-      const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-      logger.info(
-        {
-          companyId: room.companyId,
-          roomId,
-          queryHash: hashKnowledgeQuery(knowledgeQuery),
-          chunkIds: knowledgeResult?.citations.map((item) => item.chunkId) ?? [],
-          indexVersion: knowledgeResult?.indexVersion ?? null,
-          chunkCount: knowledgeResult?.chunks.length ?? 0,
-          adequate: knowledgeAdequacy.adequate,
-          topScore: knowledgeAdequacy.topScore,
-          turnHomeProjectId: projectPromptBlocks.turnHome?.projectId ?? null,
-          turnHomeSource: projectPromptBlocks.turnHome?.source ?? null,
-        },
-        "conference room CEO knowledge retrieval",
-      );
-    }
-    const knowledgeMarkdown = formatFacilitatorKnowledgeMarkdown(
-      knowledgeResult,
-      knowledgeQuery,
-    );
+    // Working Understanding: one assembler call replaces the inline fan-out.
+    // seatedAdvisors / ceoAgentRow / actOnBehalfEnabled hoist above it — all
+    // independent reads — because the assembler needs the persona row and the
+    // act-on-behalf capability flag for the compile boundary.
+    const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
+    const ceoAgentRow = await db
+      .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })
+      .from(agents)
+      .where(eq(agents.id, ceoAgentId))
+      .then((rows) => rows[0] ?? null);
+    const actOnBehalfEnabled =
+      room.projectId == null &&
+      seatedAdvisors.length === 0 &&
+      !endingBrainstorm &&
+      !replyToAgentMessageId;
+    const understandingBundle = await assembleWorkingUnderstanding(db, {
+      surface: "facilitator_stream",
+      companyId: room.companyId,
+      roomId,
+      roomTitle: room.title,
+      roomProjectId: room.projectId,
+      roomMetadata: room.metadata as Record<string, unknown> | null,
+      knowledgeUtterance: userMessage.body,
+      skillsUtterance: messageBody,
+      actorUserId: actor.userId,
+      ceoAgentRow,
+      actOnBehalfEnabled,
+      historyMetadata: history.map((message) => ({
+        metadata: message.metadata as Record<string, unknown> | null,
+      })),
+    });
+    const {
+      companyStateMarkdown,
+      knowledgeMarkdown,
+      promptOptions: understandingPromptOptions,
+    } = buildFacilitatorPromptInputsFromBundle(understandingBundle);
 
     let effectiveSummarizeIssueId = summarizeCompletedIssueId;
     let effectiveCompletionSummaryMessageId = completionSummaryMessageId;
@@ -954,12 +944,6 @@ export function conferenceRoomRoutes(
           ?? undefined
       : undefined;
 
-    const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
-    const ceoAgentRow = await db
-      .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })
-      .from(agents)
-      .where(eq(agents.id, ceoAgentId))
-      .then((rows) => rows[0] ?? null);
     const facilitatingSeatedAdvisors =
       !replyToAgentMessageId &&
       advisorMentionsAfterFacilitatorFirst({
@@ -1099,8 +1083,10 @@ export function conferenceRoomRoutes(
         approvalGated.recommendation,
         conversationMode,
       );
-      const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-      const ownedWorkProjectId = projectPromptBlocks.turnHome?.projectId;
+      // No-refetch rule: adequacy, query, and result come from the bundle the
+      // prompt was built from — never recomputed against a second retrieval.
+      const knowledgeAdequacy = understandingBundle.knowledge.adequacy;
+      const ownedWorkProjectId = understandingBundle.project.turnHome?.projectId;
       const ownedWorkGated = await applyOwnedWorkInvestigationEnqueue(db, {
         companyId: room.companyId,
         roomId,
@@ -1111,9 +1097,9 @@ export function conferenceRoomRoutes(
           authorType: message.authorType,
           body: message.body,
         })),
-        knowledgeResult,
+        knowledgeResult: understandingBundle.knowledge.result,
         knowledgeAdequacy,
-        knowledgeQuery,
+        knowledgeQuery: understandingBundle.knowledge.query,
         assistantText: approvalGated.assistantText,
         rawAssistantText: cleanedBody,
         recommendation: filteredRecommendation,
@@ -1121,6 +1107,7 @@ export function conferenceRoomRoutes(
         treatAsInvestigation: investigationResolution.treatAsInvestigation,
         responsibility: investigationResolution.responsibility,
         blockValid: investigationResolution.blockValid,
+        understandingVerdict: understanding?.verdict,
       });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
@@ -1146,11 +1133,14 @@ export function conferenceRoomRoutes(
       }
       const knowledgeReceipt = buildKnowledgeReceipt({
         companyId: room.companyId,
-        query: knowledgeQuery,
-        result: knowledgeResult,
+        query: understandingBundle.knowledge.query,
+        result: understandingBundle.knowledge.result,
         adequacy: knowledgeAdequacy,
         disposition: knowledgeReceiptDispositionForOutcome(ownedWorkGated.knowledgeOutcome),
       });
+      const understandingReceipt = understanding
+        ? buildUnderstandingReceipt(understandingBundle, understanding)
+        : undefined;
       let assistantMessageId: string | null = null;
       if ((cleanedResponse || postRecommendation) && !forceStopped) {
         try {
@@ -1164,6 +1154,7 @@ export function conferenceRoomRoutes(
                 ? { voiceDisposition: "idle" as const }
                 : {}),
             ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
+            ...(understandingReceipt ? { understandingReceipt } : {}),
             ...(ownedWorkGated.knowledgeDisposition === "answered_inline"
               ? {
                   knowledgeDisposition: "answered_inline" as const,
@@ -1250,63 +1241,25 @@ export function conferenceRoomRoutes(
       }
     };
 
-    const instructionExcerpt = await composeFacilitatorPersona(ceoAgentRow);
-
-    const actOnBehalfEnabled =
-      room.projectId == null &&
-      seatedAdvisors.length === 0 &&
-      !endingBrainstorm &&
-      !replyToAgentMessageId;
     const accessibleRooms = actOnBehalfEnabled
       ? await listAccessibleRoomsForActor(service, room.companyId, actor)
       : [];
 
-    // S2 user-model wiring. roomKind derives from the COMPANY audience, not
-    // room membership: owners/admins read projectless rooms with no member
-    // row (assertRoomAccess short-circuits before auto-join) and any eligible
-    // company member auto-joins on first access, so member rows cannot bound
-    // who reads this room. The shared helper classifies a projectless room
-    // private only when this company has exactly one active human member and
-    // it is this actor; project-bound rooms are multi_human outright.
-    // actOnBehalf: this turn can post into other rooms exactly when
-    // actOnBehalfEnabled is true (the same flag that just loaded the
-    // act-on-behalf room catalog above), so the compile boundary follows it.
-    // Subject identity is actor.userId: resolveBoardActorForRoom only ever
-    // returns board users, so the acting human is always attributable here.
-    const userModelRoomKind = await deriveFacilitatorRoomKind(db, {
-      companyId: room.companyId,
-      roomProjectId: room.projectId,
-      actorUserId: actor.userId,
-    });
-    // Compile boundary vs capability: actOnBehalfEnabled means Proxy *may*
-    // post into other rooms this turn. Doctrine omit act_on_behalf is for
-    // turns whose output can leave the private sole-human surface toward
-    // other humans — not for "capability available." When roomKind is
-    // already private (sole active human + actor + no projectId), every
-    // reachable act-on-behalf surface is still single-subject, so compile.
-    const userModelMarkdown = await loadUserModelMarkdownForFacilitatorTurn(db, {
-      companyId: room.companyId,
-      roomId,
-      userId: actor.userId,
-      roomKind: userModelRoomKind,
-      actOnBehalf: resolveFacilitatorActOnBehalfForCompile({
-        roomKind: userModelRoomKind,
-        actOnBehalfEnabled,
-      }),
-    });
-
-    const recentWorkReceiptsMarkdown = formatWorkReceiptsForPrompt(
-      collectWorkReceiptsFromMessages(
-        history.map((message) => ({
-          metadata: message.metadata as Record<string, unknown> | null,
-        })),
-      ),
-    );
-
-    let workingContextMarkdown: string | undefined;
-    let projectMemoryMarkdown: string | undefined;
-    workingContextMarkdown = projectPromptBlocks.workingContextMarkdown;
-    projectMemoryMarkdown = projectPromptBlocks.projectMemoryMarkdown;
+    // Working Understanding verdict for this turn. Computed after the accept
+    // affirmation settles (post-accept turns never steer) and rendered as the
+    // posture block; the same verdict later routes the owned-work enqueue and
+    // persists as the understanding receipt. Verdicts apply to FOUNDER
+    // utterances only: when this turn replies to an advisor message
+    // (replyToAgentMessageId), messageBody is agent-authored, so no verdict
+    // is computed — the same rule the advisor-handoff surface follows.
+    const understanding = respondingToAdvisorHandoff
+      ? undefined
+      : assessUnderstandingSufficiency(understandingBundle, {
+          utterance: messageBody,
+          conversationMode,
+          endingBrainstorm,
+          recommendationJustAccepted,
+        });
 
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
@@ -1316,20 +1269,51 @@ export function conferenceRoomRoutes(
         conversationMode,
         modeObjective,
         endingBrainstorm,
-        mentionedSkillsMarkdown,
         presentHumanParticipants,
         facilitatingSeatedAdvisors,
         respondingToAdvisorHandoff,
         completedIssueContext,
-        recentWorkReceiptsMarkdown: recentWorkReceiptsMarkdown || undefined,
-        workingContextMarkdown,
-        projectMemoryMarkdown,
-        userModelMarkdown,
         recommendationJustAccepted,
-        instructionExcerpt,
         actOnBehalfEnabled,
         accessibleRooms,
+        ...understandingPromptOptions,
+        understandingPostureMarkdown: understanding
+          ? renderUnderstandingPostureMarkdown(understanding)
+          : undefined,
       },
+    );
+    // User Model salience: append the approved User Model behavioral guidance as
+    // ONE ephemeral, non-user (system) instruction at the final inference
+    // boundary. This rides only on the in-memory payload for the primary reply,
+    // appended AFTER the conversation history and AFTER the current user message
+    // was persisted (service.postMessage above, then reloaded into `history`).
+    // llmMessages (the history-derived array) is left untouched, so it is never
+    // re-persisted and the act-on-behalf synthesis payload stays clean. Recomputed
+    // each turn from the authorized user-model seam
+    // (understandingPromptOptions.userModelMarkdown, via
+    // loadUserModelMarkdownForFacilitatorTurn) and fires only when an approved
+    // insight was selected. PR #242's in-system-prompt block is intentionally kept
+    // alongside this: on non-OpenAI providers this trailing system directive folds
+    // into the top-level system field after systemPrompt (stream-via-phantom.ts,
+    // splitConversationAndSystem), i.e. not literally post-history, so #242 is a
+    // second in-system copy there rather than dead weight. Harmless on OpenAI,
+    // where this directive stays inline post-history. Removing #242 is deferred
+    // pending a #243-only vs both isolation arm.
+    const facilitatorMessages = appendUserModelTurnDirective(
+      llmMessages,
+      understandingPromptOptions.userModelMarkdown,
+    );
+    // Observability: role sequence of the final facilitator payload. Roles plus a
+    // boolean only, never message content, so no persona or insight text can leak
+    // into logs. appendUserModelTurnDirective returns a NEW array only when a
+    // directive was appended, so identity inequality is an exact "directive present
+    // as the final message" signal. Debug level: one line per facilitator turn.
+    logger.debug(
+      {
+        facilitatorPayloadRoles: facilitatorMessages.map((message) => message.role),
+        userModelDirectivePresent: facilitatorMessages !== llmMessages,
+      },
+      "facilitator final payload ordering",
     );
     try {
       if (useFacilitatorPhantom) {
@@ -1337,7 +1321,7 @@ export function conferenceRoomRoutes(
           db,
           companyId: room.companyId,
           systemPrompt: facilitatorSystemPrompt,
-          messages: llmMessages,
+          messages: facilitatorMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
           provider: resolvedLlm.provider,
@@ -1355,7 +1339,7 @@ export function conferenceRoomRoutes(
           apiBaseUrl: resolvedLlm.apiBaseUrl,
           bedrock: resolvedLlm.bedrock,
           systemPrompt: facilitatorSystemPrompt,
-          messages: llmMessages,
+          messages: facilitatorMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
         });

@@ -37,6 +37,7 @@ import {
 import { multilineTextSchema } from "./text.js";
 import { lowTrustReviewPresetPolicySchema, trustAuthorizationPolicySchema } from "./trust-policy.js";
 import { hydrationGrantSchema } from "./hydration-grant.js";
+import { issueRepoScopeSchema } from "./repository-delivery.js";
 
 export const issueBlockedInboxStateSchema = z.enum([
   "needs_attention",
@@ -383,6 +384,13 @@ function withCreateIssueStatusDefault<T extends z.ZodRawShape>(schema: z.ZodObje
 const createIssueBaseSchema = z.object({
   projectId: z.string().uuid().optional().nullable(),
   projectWorkspaceId: z.string().uuid().optional().nullable(),
+  /**
+   * Deliberate multi-repo task scope with provenance. Unlike projectWorkspaceId
+   * (auto-filled from the project default), this proves the author intentionally
+   * scoped the task to specific connected repos. Consumed by the fail-closed
+   * repoScope resolver on dispatch. Never back-filled from a default.
+   */
+  repoScope: issueRepoScopeSchema.optional().nullable(),
   goalId: z.string().uuid().optional().nullable(),
   parentId: z.string().uuid().optional().nullable(),
   blockedByIssueIds: z.array(z.string().uuid()).optional(),

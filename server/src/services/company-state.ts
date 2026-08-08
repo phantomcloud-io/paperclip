@@ -437,9 +437,26 @@ export function companyStateService(db: Db) {
       companyId: string,
       opts: CompanyStateSnapshotOptions = {},
     ): Promise<string> => {
+      const { markdown } = await companyStateService(db).snapshotWithMarkdown(companyId, opts);
+      return markdown;
+    },
+
+    /**
+     * Snapshot plus its rendered markdown from one load, so consumers that
+     * need both (Working Understanding's bundle) never parse markdown back
+     * into structure and never load the snapshot twice. The markdown bytes
+     * are exactly snapshotMarkdown's — that method now delegates here.
+     */
+    snapshotWithMarkdown: async (
+      companyId: string,
+      opts: CompanyStateSnapshotOptions = {},
+    ): Promise<{ snapshot: CompanyStateSnapshot; markdown: string }> => {
       const snapshot = await companyStateService(db).snapshot(companyId, opts);
       const maxChars = opts.maxMarkdownChars ?? DEFAULT_MAX_MARKDOWN_CHARS;
-      return truncateMarkdown(formatCompanyStateSnapshotMarkdown(snapshot), maxChars);
+      return {
+        snapshot,
+        markdown: truncateMarkdown(formatCompanyStateSnapshotMarkdown(snapshot), maxChars),
+      };
     },
   };
 }

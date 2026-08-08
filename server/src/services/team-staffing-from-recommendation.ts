@@ -20,6 +20,10 @@ import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
 } from "./default-agent-instructions.js";
+import {
+  applyInstructionProvenanceStamps,
+  buildCanonicalMaterializeStamps,
+} from "./instruction-provenance.js";
 
 const MAX_TEAM_MEMBERS = 12;
 const DEFAULT_ADAPTER_TYPE = "claude_local";
@@ -75,9 +79,8 @@ async function materializeInstructions(
     // seed defaults
   }
   try {
-    const files = await loadDefaultAgentInstructionsBundle(
-      resolveDefaultAgentInstructionsBundleRole(agent.role),
-    );
+    const assetRole = resolveDefaultAgentInstructionsBundleRole(agent.role);
+    const files = await loadDefaultAgentInstructionsBundle(assetRole);
     const materialized = await instructions.materializeManagedBundle(agent, files, {
       entryFile: "AGENTS.md",
       replaceExisting: false,
@@ -87,6 +90,10 @@ async function materializeInstructions(
       .update(agents)
       .set({
         adapterConfig: materialized.adapterConfig,
+        instructionsProvenance: applyInstructionProvenanceStamps(
+          agent.instructionsProvenance,
+          buildCanonicalMaterializeStamps(assetRole, files, "seed"),
+        ),
         updatedAt: new Date(),
       })
       .where(eq(agents.id, agent.id))

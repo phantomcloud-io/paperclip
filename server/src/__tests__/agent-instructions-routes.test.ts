@@ -1,6 +1,9 @@
 import express from "express";
 import request from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { instructionProvenanceForFile } from "../services/instruction-provenance.js";
+import { sha256OfContent } from "../services/instruction-canonical-versions.js";
+import { classifyInstructionFile } from "../services/instruction-bundle-classifier.js";
 
 const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -287,6 +290,75 @@ describe("agent instructions bundle routes", () => {
       }),
       expect.any(Object),
     );
+  });
+
+  // The provenance stamp on this PUT is the ONLY signal that separates "a tenant
+  // edited this file" (customized) from "we have no idea what this is"
+  // (unknown_provenance) in the operator census. Deleting it used to pass the
+  // whole suite, because the write test above only asserts adapterConfig.
+  it("stamps a board-actor file edit as tenant provenance", async () => {
+    const res = await requestApp(await createApp(), (baseUrl) => request(baseUrl)
+      .put("/api/agents/11111111-1111-4111-8111-111111111111/instructions-bundle/file?companyId=company-1")
+      .send({ path: "AGENTS.md", content: "# Updated Agent\n" }));
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const lastUpdate = mockAgentService.update.mock.calls.at(-1);
+    expect(lastUpdate, "svc.update was never called").toBeDefined();
+    const patch = lastUpdate![1] as { instructionsProvenance?: unknown };
+    const record = instructionProvenanceForFile(patch.instructionsProvenance, "AGENTS.md");
+    expect(record, "the file PUT recorded no provenance for the edited file").not.toBeNull();
+    expect(record).toMatchObject({
+      // role "engineer" resolves to the `default` canonical bundle.
+      assetPath: "default/AGENTS.md",
+      origin: "user_edit",
+      // Hashed from the bytes the caller sent, never claimed by the caller.
+      sha256: sha256OfContent("# Updated Agent\n"),
+      canonicalVersion: null,
+    });
+
+    // The consequence, exercised through the real classifier: with the record the
+    // census reports an edit, without it the same bytes are indistinguishable
+    // from content of unknown origin.
+    expect(classifyInstructionFile({
+      assetPath: "default/AGENTS.md",
+      liveContent: "# Updated Agent\n",
+      record,
+    }).classification).toBe("customized");
+    expect(classifyInstructionFile({
+      assetPath: "default/AGENTS.md",
+      liveContent: "# Updated Agent\n",
+      record: null,
+    }).classification).toBe("unknown_provenance");
+  });
+
+  it("keeps an earlier provenance entry as the prior record on a second edit", async () => {
+    mockAgentService.getById.mockResolvedValue({
+      ...makeAgent(),
+      instructionsProvenance: {
+        version: 1,
+        files: {
+          "AGENTS.md": {
+            assetPath: "default/AGENTS.md",
+            canonicalVersion: "default-agents@v1",
+            sha256: sha256OfContent("# seeded\n"),
+            bytes: 10,
+            origin: "seed",
+            at: "2026-08-01T00:00:00.000Z",
+          },
+        },
+      },
+    });
+
+    const res = await requestApp(await createApp(), (baseUrl) => request(baseUrl)
+      .put("/api/agents/11111111-1111-4111-8111-111111111111/instructions-bundle/file?companyId=company-1")
+      .send({ path: "AGENTS.md", content: "# Updated Agent\n" }));
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const patch = mockAgentService.update.mock.calls.at(-1)![1] as { instructionsProvenance?: unknown };
+    expect(instructionProvenanceForFile(patch.instructionsProvenance, "AGENTS.md")).toMatchObject({
+      origin: "user_edit",
+      previous: { origin: "seed", canonicalVersion: "default-agents@v1" },
+    });
   });
 
   it("preserves managed instructions config when switching adapters", async () => {

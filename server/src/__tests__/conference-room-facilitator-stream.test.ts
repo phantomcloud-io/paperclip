@@ -1,15 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  appendUserModelTurnDirective,
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
+  buildUserModelTurnDirective,
   ceoOfferedToSummarizeCompletedWork,
   detectCompletedIssueSummaryAffirmation,
   detectPendingRecommendationAffirmation,
   formatRoomPresenceForPrompt,
   isAffirmativeUserReply,
   isSoftAckUserReply,
+  USER_MODEL_TURN_DIRECTIVE_PREFIX,
 } from "../services/conference-room-facilitator-stream.js";
-import { composeFacilitatorPersona } from "../services/conference-room-facilitator-persona.js";
+import { renderUserModelForPrompt } from "../services/user-model.js";
+import {
+  composeFacilitatorPersona,
+  FACILITATOR_PERSONA_MAX_CHARS,
+} from "../services/conference-room-facilitator-persona.js";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import {
   ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS,
   truncateInstructionExcerpt,
@@ -395,7 +404,7 @@ describe("conference-room-facilitator-stream", () => {
     ).toBeNull();
   });
 
-  it("injects the approved user model block into the system prompt", () => {
+  it("injects the approved user model block with the imperative salience header", () => {
     const prompt = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       userModelMarkdown: [
         "## What is known about this user (approved)",
@@ -403,26 +412,93 @@ describe("conference-room-facilitator-stream", () => {
         "- Commits fastest against hard external deadlines. How to act: Propose a concrete date when planning work",
       ].join("\n"),
     });
-    expect(prompt).toContain("Approved user context (person-scoped");
-    expect(prompt).toContain("insights this user explicitly approved");
+    // New imperative header: instructs the model to APPLY it this turn.
+    expect(prompt).toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
+    expect(prompt).toContain("overrides generic helpfulness");
+    // Old descriptive label is gone (salience reframe, not just a reposition).
+    expect(prompt).not.toContain("Approved user context (person-scoped");
+    // The render body (renderUserModelForPrompt doctrine) is passed through untouched.
     expect(prompt).toContain("What is known about this user (approved)");
     expect(prompt).toContain("Commits fastest against hard external deadlines");
   });
 
+  it("positions the user model block after company state and act-on-behalf and immediately before the responsibility block", () => {
+    const userModelMarkdown = [
+      "## What is known about this user (approved)",
+      "",
+      "- Commits fastest against hard external deadlines.",
+    ].join("\n");
+    const prompt = buildFacilitatorSystemPrompt(
+      "Proxy",
+      "### Integrations\n- github: connected",
+      undefined,
+      {
+        userModelMarkdown,
+        actOnBehalfEnabled: true,
+        understandingPostureMarkdown: "Understanding posture: ask before assuming.",
+      },
+    );
+
+    const userModelHeader = prompt.indexOf(
+      "Apply the following about this person to how you respond this turn",
+    );
+    const companyState = prompt.indexOf(
+      "Live company state (authoritative snapshot",
+    );
+    const actOnBehalf = prompt.indexOf(
+      "Act on behalf (private Proxy thread only):",
+    );
+    const understandingPosture = prompt.indexOf(
+      "Understanding posture: ask before assuming.",
+    );
+    const responsibilityBlock = prompt.indexOf(
+      "Structured responsibility (required on every reply",
+    );
+
+    // Every section is actually present in the assembled prompt.
+    expect(userModelHeader).toBeGreaterThan(-1);
+    expect(companyState).toBeGreaterThan(-1);
+    expect(actOnBehalf).toBeGreaterThan(-1);
+    expect(understandingPosture).toBeGreaterThan(-1);
+    expect(responsibilityBlock).toBeGreaterThan(-1);
+
+    // Salience contract: user model sits AFTER company state / act-on-behalf...
+    expect(userModelHeader).toBeGreaterThan(companyState);
+    expect(userModelHeader).toBeGreaterThan(actOnBehalf);
+    expect(userModelHeader).toBeGreaterThan(understandingPosture);
+    // ...and BEFORE the responsibility block.
+    expect(userModelHeader).toBeLessThan(responsibilityBlock);
+
+    // Immediacy: nothing sits between the user model body and the responsibility
+    // block; the responsibility block remains the final section.
+    expect(prompt).toContain(
+      `${userModelMarkdown}\n\nStructured responsibility (required on every reply`,
+    );
+    expect(prompt.trimEnd().endsWith("- general: everything else.")).toBe(true);
+  });
+
   it("omits the user model block cleanly when absent or empty", () => {
     const withoutOption = buildFacilitatorSystemPrompt("Proxy");
-    expect(withoutOption).not.toContain("Approved user context");
+    expect(withoutOption).not.toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
     expect(withoutOption).not.toContain("What is known about this user");
 
     const withEmpty = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       userModelMarkdown: "",
     });
-    expect(withEmpty).not.toContain("Approved user context");
+    expect(withEmpty).not.toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
 
     const withWhitespace = buildFacilitatorSystemPrompt("Proxy", undefined, undefined, {
       userModelMarkdown: "   \n  ",
     });
-    expect(withWhitespace).not.toContain("Approved user context");
+    expect(withWhitespace).not.toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
   });
 
   it("instructs a short on-it reply after verbal recommendation accept", () => {
@@ -443,33 +519,114 @@ describe("composeFacilitatorPersona", () => {
     adapterConfig: {},
   };
 
+  /**
+   * Path-aware bundle stub. compose reads two paths now (the product-owned
+   * SOUL.md and the tenant overlay at overlay/SOUL.md), so a path-blind
+   * mockResolvedValue would hand the same bytes back for both and invent an
+   * overlay every agent in these cases does not have.
+   */
+  function mockBundleFiles(files: Record<string, string>) {
+    readFileMock.mockImplementation(async (_agent: unknown, relativePath: string) => {
+      const content = files[relativePath];
+      if (content === undefined) throw new Error(`ENOENT ${relativePath}`);
+      return { content };
+    });
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it("passes a short SOUL.md through trimmed and untouched", async () => {
-    readFileMock.mockResolvedValue({ content: "  You are Proxy. Warm, direct.  \n" });
+    mockBundleFiles({ "SOUL.md": "  You are Proxy. Warm, direct.  \n" });
     await expect(composeFacilitatorPersona(agent)).resolves.toBe(
       "You are Proxy. Warm, direct.",
     );
     expect(readFileMock).toHaveBeenCalledWith(agent, "SOUL.md");
   });
 
-  it("truncates oversized personas identically to the replaced inline blocks", async () => {
+  // Was: "truncates oversized personas identically to the replaced inline
+  // blocks", which pinned parity with the ADVISOR budget. That parity WAS the
+  // defect: it discarded 68% of the shipped 12,540 char Proxy persona, so Voice
+  // and Tone, Taste, Boundaries, Quiet competence and Mid-meeting conduct never
+  // reached the model. The contract is now an explicit facilitator budget.
+  it("does NOT truncate a persona that only exceeds the advisor budget", async () => {
     const content = "P".repeat(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS + 500);
-    readFileMock.mockResolvedValue({ content });
+    mockBundleFiles({ "SOUL.md": content });
     const persona = await composeFacilitatorPersona(agent);
-    // Pinned literally (not only via the helper) so a helper change cannot
-    // silently rewrite this contract.
-    expect(persona).toBe(
-      `${content.slice(0, ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS)}\n\n[truncated for advisor stream token budget]`,
+    expect(persona).toBe(content);
+    expect(persona).not.toContain("[truncated");
+    expect(vi.mocked(logger.warn)).not.toHaveBeenCalled();
+  });
+
+  it("keeps the real shipped Proxy persona whole", async () => {
+    // The regression test that would have caught this: the ACTUAL onboarding
+    // asset, not a synthetic string, so growing the real file past the budget
+    // fails here instead of silently degrading Proxy in production.
+    const soulPath = fileURLToPath(
+      new URL("../onboarding-assets/proxy/SOUL.md", import.meta.url),
     );
-    expect(persona).toBe(truncateInstructionExcerpt(content));
+    const content = await readFile(soulPath, "utf8");
+    expect(content.trim().length).toBeGreaterThan(
+      ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS,
+    );
+    mockBundleFiles({ "SOUL.md": content });
+    const persona = await composeFacilitatorPersona(agent);
+    expect(persona).toBe(content.trim());
+    expect(persona).not.toContain("[truncated");
+    // Sections that live in the back half and were previously discarded.
+    for (const heading of [
+      "## Voice and Tone",
+      "## Boundaries",
+      "### Quiet competence",
+      "### Mid-meeting conduct",
+      "## Other rooms (act on behalf)",
+    ]) {
+      expect(persona).toContain(heading);
+    }
+  });
+
+  it("truncates and WARNS when a persona exceeds the facilitator budget", async () => {
+    const content = "P".repeat(FACILITATOR_PERSONA_MAX_CHARS + 500);
+    mockBundleFiles({ "SOUL.md": content });
+    const persona = await composeFacilitatorPersona(agent);
+    expect(persona).toBe(
+      `${content.slice(0, FACILITATOR_PERSONA_MAX_CHARS)}\n\n[truncated for instruction excerpt token budget]`,
+    );
+    expect(persona).toBe(
+      truncateInstructionExcerpt(content, FACILITATOR_PERSONA_MAX_CHARS),
+    );
+    // Losing behavioral doctrine must never be silent again.
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "agent-1",
+        companyId: "company-1",
+        personaChars: content.length,
+        maxChars: FACILITATOR_PERSONA_MAX_CHARS,
+      }),
+      "Facilitator persona exceeds its budget and will be truncated; behavioral doctrine may be lost",
+    );
   });
 
   it("returns null for a missing agent row without reading", async () => {
     await expect(composeFacilitatorPersona(null)).resolves.toBeNull();
     expect(readFileMock).not.toHaveBeenCalled();
+  });
+
+  // Sized against the FACILITATOR budget, not the advisor one: at 4,500 chars
+  // nothing truncates any more, so the old sizing proved only that append works,
+  // not that it survives a cut.
+  it("appends a tenant overlay after the persona budget, not inside it", async () => {
+    const content = "P".repeat(FACILITATOR_PERSONA_MAX_CHARS + 500);
+    mockBundleFiles({ "SOUL.md": content, "overlay/SOUL.md": "TENANT_MARKER_KEPT" });
+    const persona = await composeFacilitatorPersona(agent);
+    const marker = "[truncated for instruction excerpt token budget]";
+    expect(persona).toContain(marker);
+    expect(persona).toContain("TENANT_MARKER_KEPT");
+    expect(readFileMock).toHaveBeenCalledWith(agent, "overlay/SOUL.md");
+    // The overlay lands AFTER the truncation marker, i.e. outside the region the
+    // budget cut, which is the whole point of the ordering.
+    expect(persona!.indexOf("TENANT_MARKER_KEPT")).toBeGreaterThan(persona!.indexOf(marker));
   });
 
   it("warns and returns null persona when the persona file cannot be read", async () => {
@@ -484,11 +641,9 @@ describe("composeFacilitatorPersona", () => {
   it("emits userModelMarkdown OUTSIDE the persona excerpt truncation", async () => {
     // Oversized persona: composed excerpt ends in the truncation marker. The
     // user model block must still land intact in its own prompt region.
-    readFileMock.mockResolvedValue({
-      content: "persona ".repeat(ADVISOR_INSTRUCTION_EXCERPT_MAX_CHARS),
-    });
+    mockBundleFiles({ "SOUL.md": "p".repeat(FACILITATOR_PERSONA_MAX_CHARS + 1) });
     const instructionExcerpt = await composeFacilitatorPersona(agent);
-    const truncationMarker = "[truncated for advisor stream token budget]";
+    const truncationMarker = "[truncated for instruction excerpt token budget]";
     expect(instructionExcerpt).toContain(truncationMarker);
 
     const userModelMarkdown = [
@@ -507,6 +662,110 @@ describe("composeFacilitatorPersona", () => {
     expect(prompt.indexOf(userModelMarkdown)).toBeGreaterThan(
       prompt.indexOf(truncationMarker),
     );
-    expect(prompt).toContain("Approved user context (person-scoped");
+    expect(prompt).toContain(
+      "Apply the following about this person to how you respond this turn",
+    );
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// User Model post-history turn-directive (diagnostic). Exercises the REAL
+// assembly seam the facilitator route uses: base payload built by the real
+// buildFacilitatorLlmMessages, then the real appendUserModelTurnDirective. No
+// mocking of the seam under test.
+// ---------------------------------------------------------------------------
+describe("user-model post-history turn-directive assembly", () => {
+  const HISTORY = [
+    { authorType: "agent", authorUserId: null, authorAgentId: "ceo-1", body: "Hi." },
+    { authorType: "user", authorUserId: "user-1", authorAgentId: null, body: "Plan the launch." },
+  ];
+  const approvedMarkdown = [
+    "## What is known about this user (approved)",
+    "",
+    "- Commits fastest against hard external deadlines. How to act: Propose a concrete date",
+  ].join("\n");
+
+  function basePayload() {
+    return buildFacilitatorLlmMessages(HISTORY, "ceo-1", new Map([["user-1", "Ben"]]));
+  }
+
+  it("appends the directive as the LAST message with role system, after the current user message", () => {
+    const base = basePayload();
+    const out = appendUserModelTurnDirective(base, approvedMarkdown);
+
+    expect(out).toHaveLength(base.length + 1);
+    const last = out[out.length - 1]!;
+    expect(last.role).toBe("system");
+    expect(last.content.startsWith(USER_MODEL_TURN_DIRECTIVE_PREFIX)).toBe(true);
+    expect(last.content).toContain(approvedMarkdown);
+
+    // Strictly after the current user message in the assembled payload.
+    const userIdx = out.findIndex((m) => m.content === "[Ben]: Plan the launch.");
+    const directiveIdx = out.length - 1;
+    expect(userIdx).toBeGreaterThanOrEqual(0);
+    expect(directiveIdx).toBeGreaterThan(userIdx);
+  });
+
+  it("no-impersonation guard: the directive role is never \"user\" and its text is not attributed to the human", () => {
+    const directive = buildUserModelTurnDirective(approvedMarkdown)!;
+    expect(directive.role).toBe("system");
+    expect(directive.role).not.toBe("user");
+    // The directive is not shaped like a transcribed human turn ("[label]: ...").
+    expect(directive.content.startsWith("[")).toBe(false);
+  });
+
+  it("does not append and does not mutate the base payload when no approved insight is present", () => {
+    for (const empty of [undefined, null, "", "   \n  "]) {
+      const base = basePayload();
+      const snapshot = JSON.parse(JSON.stringify(base));
+      const out = appendUserModelTurnDirective(base, empty as string | undefined | null);
+      expect(out).toBe(base); // same reference, nothing appended
+      expect(base).toEqual(snapshot); // input untouched
+      expect(out.some((m) => m.role === "system")).toBe(false);
+    }
+  });
+
+  it("is non-mutating: the history-derived array (which feeds persistence and act-on-behalf) is never modified", () => {
+    const base = basePayload();
+    const snapshot = JSON.parse(JSON.stringify(base));
+    const out = appendUserModelTurnDirective(base, approvedMarkdown);
+    expect(out).not.toBe(base);
+    expect(base).toEqual(snapshot);
+    expect(base.some((m) => m.role === "system")).toBe(false);
+  });
+
+  it("preserves the tentative tier hedge verbatim from the real renderer (does not restate it as fact)", () => {
+    const tentativeMarkdown = renderUserModelForPrompt({
+      included: [
+        {
+          id: "insight-1",
+          statement: "Commits fastest against hard external deadlines",
+          category: "work_style",
+          implication: "Propose a concrete date when planning work",
+          tier: "tentative",
+        },
+      ],
+      omissions: [],
+      surface: "facilitator",
+      compiledAt: new Date().toISOString(),
+    });
+    expect(tentativeMarkdown).toContain("Based on what you have shared so far:");
+
+    const directive = buildUserModelTurnDirective(tentativeMarkdown)!;
+    // The hedge survives verbatim into the directive; nothing rewrites it to a
+    // factual claim.
+    expect(directive.content).toContain("Based on what you have shared so far:");
+    expect(directive.content).toContain(tentativeMarkdown);
+  });
+
+  it("frames the block as approved behavioral guidance for THIS turn, not background knowledge", () => {
+    const directive = buildUserModelTurnDirective(approvedMarkdown)!;
+    expect(directive.content).toContain("approved behavioral guidance");
+    expect(directive.content).toContain("THIS");
+    expect(directive.content).toContain("not background knowledge");
+    expect(directive.content).toContain("keep its stated confidence level");
+    // No em dashes (workspace policy).
+    expect(directive.content.includes("\u2014")).toBe(false);
   });
 });
