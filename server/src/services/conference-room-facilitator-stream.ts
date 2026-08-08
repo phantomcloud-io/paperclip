@@ -168,6 +168,12 @@ export type FacilitatorPromptOptions = {
   recentWorkReceiptsMarkdown?: string;
   /** Founder just said yes; pending recommendation was accepted this turn. */
   recommendationJustAccepted?: boolean;
+  /**
+   * Founder said yes to the pending recommendation but the accept FAILED on
+   * the platform side. The reply must say so plainly — never acknowledge work
+   * that did not start.
+   */
+  verbalAcceptFailed?: boolean;
   /** Working Context — current project focus after structure Accept (authoritative). */
   workingContextMarkdown?: string;
   /** Structured project memory for the focused project (authoritative). */
@@ -367,6 +373,15 @@ export function buildFacilitatorSystemPrompt(
       "The founder just affirmed your pending recommendation — it was accepted and filed this turn (a short receipt may already be in the room).",
       "Reply with at most ONE short sentence that work is underway (e.g. \"On it — I'll get back to you with the answer.\").",
       "Do NOT summarize the task. Do NOT say \"here's a task summary\". Do NOT paste the task title/description. Do NOT ask how to proceed. Do NOT append another recommendation.",
+    );
+  }
+
+  if (opts.verbalAcceptFailed) {
+    parts.push(
+      "",
+      "The founder just said yes to your pending recommendation, but filing it FAILED on the platform side.",
+      "Say so plainly in ONE sentence and point them at the card to try Accept again.",
+      "Do NOT claim the work started. Do NOT say \"On it\". Do NOT re-emit the recommendation block.",
     );
   }
 

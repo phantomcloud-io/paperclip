@@ -239,6 +239,14 @@ export async function runFacilitatorHandoffStream(input: {
   const parsedResponsibility = parseRoomResponsibility(strippedActions);
   const { cleanedBody: afterResponsibility } = parsedResponsibility;
   const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
+  if (recommendation == null && afterResponsibility.includes("%%RECOMMENDATION%%")) {
+    // Observable, never silent — same rule as the stream route: an emitted
+    // block the parser could not read must leave a trace.
+    logger.warn(
+      { roomId: input.roomId, triggerMessageId: input.replyToAgentMessageId },
+      "facilitator handoff reply carried a recommendation block that failed to parse",
+    );
+  }
   const latestHumanMessage = resolveLatestHumanMessage(history);
   const investigationResolution = resolveTreatAsInvestigationWithFinalize({
     parsed: parsedResponsibility,
