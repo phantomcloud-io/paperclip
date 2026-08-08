@@ -242,8 +242,8 @@ export function buildSessionOpenBrief(
 
   if (kind === "first_use") {
     const intro = name
-      ? `Hey ${name} — I'm Proxy. My job is to help you build and run your projects and companies. Let's start with what you're trying to accomplish.`
-      : `Hey — I'm Proxy. My job is to help you build and run your projects and companies. Let's start with what you're trying to accomplish.`;
+      ? `Hey ${name}. I'm Proxy. My job is to help you build and run your projects and companies. Let's start with what you're trying to accomplish.`
+      : `Hey, I'm Proxy. My job is to help you build and run your projects and companies. Let's start with what you're trying to accomplish.`;
     return {
       body: intro,
       voiceDisposition: "listen",
