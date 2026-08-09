@@ -1,34 +1,36 @@
 /**
- * Governed delegation materialization (founder GO 2026-08-09, replay-7 trace).
+ * Governed delegation materialization (founder GO 2026-08-09; judgment split
+ * and transport injection per the replay-8 directive).
  *
- * The invariant this enforces, together with the route's owned-work
- * suppression: delegation recognized -> Proxy self-execution prohibited ->
- * the governed delegation object either materializes or explicitly fails
- * with the unresolved requirement. There is no third state where Proxy says
- * it will delegate and creates nothing.
+ * Invariant (with the route's owned-work bypass): delegation recognized ->
+ * Proxy self-execution prohibited -> the governed delegation object either
+ * materializes or explicitly fails with the unresolved requirement. No third
+ * state.
  *
- * Replay 7 proved the conversational model can ignore even a post-history
- * directive when the transcript teaches the wrong continuation. This step is
- * NOT "ask the same model again and hope harder": it is a constrained
- * judgment call whose output contract is the task recommendation JSON, not
- * conversational prose. Judgment stays real inside the constraint: the
- * assignee is resolved from the live staffed roster, the project from the
- * known project names, and when a required decision cannot be resolved the
- * result surfaces that specific missing decision instead of inventing.
+ * Architecture, per founder direction: the model's job is JUDGMENT ONLY --
+ * which staffed worker (or functional role) should own the work, and whether
+ * the request clearly belongs to a known project. Once a valid judgment
+ * exists, the Task recommendation is constructed by ordinary deterministic
+ * code from the founder's own sentence. Card existence never depends on a
+ * conversational model emitting anything beyond a tiny judgment object.
+ *
+ * Transport is INJECTED: replay 8 failed twice in production with a 401
+ * because this service called the provider directly while the platform
+ * routes model traffic through its own transport. The route passes a `chat`
+ * closure that uses exactly the same routing as the primary facilitator
+ * call; this module never touches provider credentials.
  *
  * Nothing here is hard-coded to any team, sentence, or vendor.
  */
 import type { RoomRecommendationPayload } from "@paperclipai/shared";
-import { streamBoardChatLlm } from "./board-chat-llm-stream.js";
+import type { LlmChatMessage } from "./board-chat-llm-stream.js";
 import { logger } from "../middleware/logger.js";
 
-export type DelegationLlmConfig = {
-  provider: string;
-  model: string;
-  apiKey?: string;
-  apiBaseUrl?: string;
-  bedrock?: unknown;
-};
+/** Same transport as the primary facilitator call, injected by the route. */
+export type DelegationJudgmentChat = (
+  systemPrompt: string,
+  messages: LlmChatMessage[],
+) => Promise<string>;
 
 export type DelegationRosterMember = {
   name: string;
@@ -37,7 +39,6 @@ export type DelegationRosterMember = {
 };
 
 export type DelegationMaterializationInput = {
-  llm: DelegationLlmConfig;
   /** The founder's own words for the delegate ("the engineering team"). */
   actorPhrase: string;
   /** The founder's complete request, verbatim. */
@@ -46,7 +47,6 @@ export type DelegationMaterializationInput = {
   roster: ReadonlyArray<DelegationRosterMember>;
   /** Known project names; projectName may only be one of these. */
   projectNames?: ReadonlyArray<string>;
-  signal?: AbortSignal;
 };
 
 export type DelegationMaterializationResult =
@@ -74,30 +74,29 @@ function successProse(title: string, assignee: string): string {
   return `This is ready for your Accept: "${title}" for ${assignee}.`;
 }
 
-const MATERIALIZATION_SYSTEM_PROMPT = [
-  "You convert an explicit delegation request into exactly ONE governed task.",
+/**
+ * Judgment contract: pick the owner (and project when clear), or name the one
+ * unresolved decision. The model never authors the task itself.
+ */
+const JUDGMENT_SYSTEM_PROMPT = [
+  "You decide WHO should own one explicitly delegated piece of work.",
   "Reply with ONLY a single JSON object. No prose, no markdown, no code fences.",
   "",
-  "Schema when the task can be created:",
-  '{"canMaterialize": true, "title": "<short imperative task title>",',
-  ' "description": "<what the delegate must do, from the request>",',
+  "When an appropriate owner exists:",
+  '{"canResolve": true,',
   ' "assigneeAgentName": "<exact name from the roster>" OR "assigneeRole": "<functional role>",',
   ' "projectName": "<one of the known project names, ONLY if the request clearly belongs to it>"}',
   "",
-  "Schema when it cannot:",
-  '{"canMaterialize": false, "missingDecision": "<the one specific unresolved decision>"}',
+  "When it cannot be resolved:",
+  '{"canResolve": false, "missingDecision": "<the one specific unresolved decision>"}',
   "",
   "Rules:",
-  "- The assignee MUST be an appropriate worker for the requested work, chosen",
-  "  from the roster by role fit. When the delegate phrase names a team, pick",
-  "  the best-fit member (or use assigneeRole for the function).",
+  "- Choose from the roster by role fit for the requested work. When the",
+  "  delegate phrase names a team, pick the best-fit member, or use",
+  "  assigneeRole for the function.",
   "- Never invent names that are not on the roster.",
-  "- Never pick a project the request does not clearly belong to; omit",
-  "  projectName when unsure.",
-  "- The title and description must describe the requested work itself,",
-  "  never your own retrieval or this conversion step.",
-  "- If the roster has no appropriate worker, or the work cannot be",
-  "  reconstructed from the request, set canMaterialize false with the ONE",
+  "- Omit projectName when unsure; never guess.",
+  "- If no appropriate worker exists, set canResolve false and name the ONE",
   "  specific missing decision.",
 ].join("\n");
 
@@ -114,6 +113,51 @@ function sanitizeCardText(raw: string, maxChars: number): string {
     .slice(0, maxChars);
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Deterministic title: the work clause of the founder's sentence, with the
+ * delegation frame ("Have the engineering team ...") stripped when it leads.
+ * "Have the engineering team look into why X" -> "Look into why X".
+ */
+export function buildDelegationWorkTitle(userMessageBody: string, actorPhrase: string): string {
+  const sentence = sanitizeCardText(userMessageBody, 600);
+  const frame = new RegExp(
+    String.raw`^\s*(?:please\s+|can you\s+|could you\s+|i want you to\s+|i need you to\s+)?` +
+      String.raw`(?:have|ask|tell|get|let)\s+${escapeRegExp(actorPhrase)}\s+(?:to\s+)?`,
+    "i",
+  );
+  const stripped = sentence.replace(frame, "").trim();
+  const base = stripped.length >= 8 ? stripped : sentence;
+  const capitalized = base.charAt(0).toUpperCase() + base.slice(1);
+  return sanitizeCardText(capitalized.replace(/[.!?\s]+$/, ""), MAX_TITLE_CHARS);
+}
+
+/** Deterministic card construction from the sentence plus a valid judgment. */
+export function buildDelegationTaskRecommendation(input: {
+  userMessageBody: string;
+  actorPhrase: string;
+  assigneeAgentName?: string;
+  assigneeRole?: string;
+  projectName?: string;
+}): RoomRecommendationPayload {
+  const title = buildDelegationWorkTitle(input.userMessageBody, input.actorPhrase);
+  return {
+    title,
+    description: sanitizeCardText(
+      `Delegated by the founder to ${input.actorPhrase}. Request, verbatim: ${input.userMessageBody}`,
+      MAX_DESCRIPTION_CHARS,
+    ),
+    kind: "task",
+    assigneeAgentName: input.assigneeAgentName,
+    assigneeRole: input.assigneeAgentName ? undefined : input.assigneeRole,
+    projectName: input.projectName,
+    sourceExcerpt: input.userMessageBody.slice(0, 200),
+  };
+}
+
 function parseJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   const start = trimmed.indexOf("{");
@@ -127,13 +171,22 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-export async function materializeDelegationRecommendation(
+export type DelegationJudgment =
+  | { canResolve: true; assigneeAgentName?: string; assigneeRole?: string; projectName?: string }
+  | { canResolve: false; missingDecision: string };
+
+/**
+ * Judgment call plus validation; never throws. `canResolve: null` means the
+ * judgment step itself failed (transport, parse, or validation) and the
+ * caller must surface an honest error.
+ */
+export async function judgeDelegationAssignment(
+  chat: DelegationJudgmentChat,
   input: DelegationMaterializationInput,
-): Promise<DelegationMaterializationResult> {
+): Promise<DelegationJudgment | { canResolve: null }> {
   const activeRoster = input.roster.filter(
     (member) => member.status !== "terminated" && member.name.trim().length > 0,
   );
-
   const rosterLines = activeRoster.map(
     (member) => `- ${member.name} (${member.role || "unknown role"}, ${member.status})`,
   );
@@ -151,46 +204,26 @@ export async function materializeDelegationRecommendation(
 
   let raw = "";
   try {
-    raw = await streamBoardChatLlm({
-      provider: input.llm.provider,
-      model: input.llm.model,
-      apiKey: input.llm.apiKey,
-      apiBaseUrl: input.llm.apiBaseUrl,
-      bedrock: input.llm.bedrock as never,
-      systemPrompt: MATERIALIZATION_SYSTEM_PROMPT,
-      messages: [{ role: "user", content: userPayload }],
-      signal: input.signal,
-      onChunk: () => {},
-    } as Parameters<typeof streamBoardChatLlm>[0]);
+    raw = await chat(JUDGMENT_SYSTEM_PROMPT, [{ role: "user", content: userPayload }]);
   } catch (error) {
-    logger.warn({ err: error }, "delegation materialization llm call failed");
-    return { outcome: "error", prose: errorProse(input.actorPhrase) };
+    logger.warn({ err: error }, "delegation judgment llm call failed");
+    return { canResolve: null };
   }
 
   const parsed = parseJsonObject(raw);
   if (!parsed) {
-    logger.warn({ rawLength: raw.length }, "delegation materialization output unparseable");
-    return { outcome: "error", prose: errorProse(input.actorPhrase) };
+    logger.warn({ rawLength: raw.length }, "delegation judgment output unparseable");
+    return { canResolve: null };
   }
 
-  if (parsed.canMaterialize === false) {
+  if (parsed.canResolve === false) {
     const missing =
       typeof parsed.missingDecision === "string" && parsed.missingDecision.trim()
-        ? parsed.missingDecision.trim()
+        ? sanitizeCardText(parsed.missingDecision, 300)
         : "which worker should own this";
-    return {
-      outcome: "missing_decision",
-      missing,
-      prose: missingDecisionProse(input.actorPhrase, missing),
-    };
+    return { canResolve: false, missingDecision: missing };
   }
 
-  const title =
-    typeof parsed.title === "string" ? sanitizeCardText(parsed.title, MAX_TITLE_CHARS) : "";
-  const description =
-    typeof parsed.description === "string"
-      ? sanitizeCardText(parsed.description, MAX_DESCRIPTION_CHARS)
-      : "";
   // Case-insensitive resolution back to the roster's canonical casing: the
   // right person with the wrong casing is not a failure.
   const rosterByLowerName = new Map(
@@ -202,38 +235,53 @@ export async function materializeDelegationRecommendation(
       : undefined;
   const assigneeRole =
     typeof parsed.assigneeRole === "string" && parsed.assigneeRole.trim()
-      ? parsed.assigneeRole.trim()
+      ? sanitizeCardText(parsed.assigneeRole, 80)
       : undefined;
-  const knownProjects = new Set(projectLines);
+  const knownProjects = new Map(projectLines.map((name) => [name.toLowerCase(), name]));
   const projectName =
-    typeof parsed.projectName === "string" && knownProjects.has(parsed.projectName.trim())
-      ? parsed.projectName.trim()
+    typeof parsed.projectName === "string"
+      ? knownProjects.get(parsed.projectName.trim().toLowerCase())
       : undefined;
 
-  if (!title || (!assigneeAgentName && !assigneeRole)) {
-    logger.warn(
-      {
-        hasTitle: Boolean(title),
-        hasAssignee: Boolean(assigneeAgentName || assigneeRole),
-      },
-      "delegation materialization output failed validation",
-    );
-    return { outcome: "error", prose: errorProse(input.actorPhrase) };
+  if (!assigneeAgentName && !assigneeRole) {
+    logger.warn({}, "delegation judgment output failed validation");
+    return { canResolve: null };
   }
 
-  const recommendation: RoomRecommendationPayload = {
-    title,
-    description: description || undefined,
-    kind: "task",
-    assigneeAgentName,
-    assigneeRole: assigneeAgentName ? undefined : assigneeRole,
-    projectName,
-    sourceExcerpt: input.userMessageBody.slice(0, 200),
-  };
+  return { canResolve: true, assigneeAgentName, assigneeRole, projectName };
+}
+
+export async function materializeDelegationRecommendation(
+  chat: DelegationJudgmentChat,
+  input: DelegationMaterializationInput,
+): Promise<DelegationMaterializationResult> {
+  const judgment = await judgeDelegationAssignment(chat, input);
+
+  if (judgment.canResolve === null) {
+    return { outcome: "error", prose: errorProse(input.actorPhrase) };
+  }
+  if (judgment.canResolve === false) {
+    return {
+      outcome: "missing_decision",
+      missing: judgment.missingDecision,
+      prose: missingDecisionProse(input.actorPhrase, judgment.missingDecision),
+    };
+  }
+
+  const recommendation = buildDelegationTaskRecommendation({
+    userMessageBody: input.userMessageBody,
+    actorPhrase: input.actorPhrase,
+    assigneeAgentName: judgment.assigneeAgentName,
+    assigneeRole: judgment.assigneeRole,
+    projectName: judgment.projectName,
+  });
 
   return {
     outcome: "materialized",
     recommendation,
-    prose: successProse(title, assigneeAgentName ?? assigneeRole ?? input.actorPhrase),
+    prose: successProse(
+      recommendation.title,
+      judgment.assigneeAgentName ?? judgment.assigneeRole ?? input.actorPhrase,
+    ),
   };
 }

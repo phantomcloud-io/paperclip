@@ -100,7 +100,7 @@ import {
   detectPriorOwnedInvestigationAck,
   detectPriorTaskOfferWithoutPendingRec,
 } from "../services/conference-room-approval-gate.js";
-import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
+import { streamBoardChatLlm, type LlmChatMessage } from "../services/board-chat-llm-stream.js";
 import { materializeDelegationRecommendation } from "../services/delegation-materialization.js";
 import {
   streamViaPhantom,
@@ -1141,14 +1141,47 @@ export function conferenceRoomRoutes(
         if (filteredRecommendation) {
           delegationOutcome = "primary";
         } else {
-          const materialization = await materializeDelegationRecommendation({
-            llm: {
+          // Same transport routing as the primary facilitator call. Replay 8
+          // failed twice with a provider 401 because the recovery call went
+          // direct while production routes model traffic through the
+          // platform transport.
+          const judgmentChat = async (
+            judgmentSystemPrompt: string,
+            judgmentMessages: LlmChatMessage[],
+          ): Promise<string> => {
+            if (useFacilitatorPhantom) {
+              let collected = "";
+              await streamViaPhantom({
+                db,
+                companyId: room.companyId,
+                systemPrompt: judgmentSystemPrompt,
+                messages: judgmentMessages,
+                signal: abortController.signal,
+                onChunk: (text) => {
+                  collected += text;
+                },
+                provider: resolvedLlm.provider,
+                model: resolvedLlm.model,
+                platformFundingReason:
+                  phantomRouteFacilitator.route === "phantom_platform"
+                    ? phantomRouteFacilitator.platformFundingReason
+                    : undefined,
+              });
+              return collected;
+            }
+            return streamBoardChatLlm({
               provider: resolvedLlm.provider,
               model: resolvedLlm.model,
               apiKey: resolvedLlm.apiKey,
               apiBaseUrl: resolvedLlm.apiBaseUrl,
               bedrock: resolvedLlm.bedrock,
-            },
+              systemPrompt: judgmentSystemPrompt,
+              messages: judgmentMessages,
+              signal: abortController.signal,
+              onChunk: () => {},
+            });
+          };
+          const materialization = await materializeDelegationRecommendation(judgmentChat, {
             actorPhrase: delegationIntent.actorPhrase,
             userMessageBody: messageBody,
             roster: (understandingBundle.company.snapshot?.agents ?? []).map((agent) => ({
@@ -1162,7 +1195,6 @@ export function conferenceRoomRoutes(
             projectNames: understandingBundle.project.turnHome
               ? [understandingBundle.project.turnHome.projectName]
               : undefined,
-            signal: abortController.signal,
           });
           delegationOutcome = materialization.outcome;
           delegationAssistantText = materialization.prose;
