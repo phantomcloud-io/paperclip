@@ -115,6 +115,29 @@ describeEmbeddedPostgres("providerConnectionsService.attachCredential (custody)"
       );
   }
 
+  async function loadSecret(id: string) {
+    const [row] = await db
+      .select()
+      .from(companySecrets)
+      .where(eq(companySecrets.id, id))
+      .limit(1);
+    return row ?? null;
+  }
+
+  /**
+   * A custody plane that behaves exactly like the real one except every
+   * `remove` throws — used to exercise the fail-safe compensating-destroy path
+   * (the orphan must survive without the attach throwing).
+   */
+  function secretsWithThrowingRemove(): ReturnType<typeof secretService> {
+    return {
+      ...secrets,
+      remove: async (_secretId: string) => {
+        throw new Error("simulated secrets.remove failure");
+      },
+    };
+  }
+
   it("stores the artifact in custody, activates the connection, and never leaks the raw artifact", async () => {
     const company = await seedCompany();
     const { connection, sessionId } = await seedPendingConnectionWithSession(company);
@@ -212,5 +235,176 @@ describeEmbeddedPostgres("providerConnectionsService.attachCredential (custody)"
 
     const stored = await connectionSecrets(company.id, connection.id);
     expect(stored).toHaveLength(0);
+  });
+
+  it("orphan-unusable invariant: a rolled-back attach whose remove failed leaves an unreferenced secret", async () => {
+    const company = await seedCompany();
+    const { connection, sessionId } = await seedPendingConnectionWithSession(company);
+
+    // A concurrent winner activated the connection after the eligibility read
+    // window: it now passes the load check but fails the atomic pending-claim,
+    // forcing a mid-tx rollback AFTER the artifact was stored.
+    await db
+      .update(providerConnections)
+      .set({ status: "active", updatedAt: new Date() })
+      .where(eq(providerConnections.id, connection.id));
+
+    // The compensating destroy keeps failing, so the just-stored orphan cannot
+    // be cleaned up inline.
+    const svcBrokenRemove = providerConnectionsService(db, {
+      secrets: secretsWithThrowingRemove(),
+    });
+
+    const result = await svcBrokenRemove.attachCredential({
+      companyId: company.id,
+      connectionId: connection.id,
+      sessionId,
+      artifact: ARTIFACT,
+      actor: { userId: "local-board" },
+    });
+
+    // Not attached, and the failing remove never masked that outcome.
+    expect(result).toEqual({ attached: false, reason: "connection_not_eligible" });
+
+    // The orphan survived (remove failed)…
+    const stored = await connectionSecrets(company.id, connection.id);
+    expect(stored).toHaveLength(1);
+    const orphan = stored[0];
+
+    // …but no live connection references it: it is provably unusable at runtime.
+    const conn = await loadConnection(connection.id);
+    expect(conn.status).toBe("active");
+    expect(conn.secretId).toBeNull();
+    expect(conn.secretId).not.toBe(orphan.id);
+    expect(conn.credentialRef).toBeNull();
+  });
+
+  it("failed remove() is fail-safe: attach still returns not-attached, and the leftover is purgeable", async () => {
+    const company = await seedCompany();
+    const { connection, sessionId } = await seedPendingConnectionWithSession(company);
+
+    // Same forced mid-tx rollback as above (active connection loses the claim).
+    await db
+      .update(providerConnections)
+      .set({ status: "active", updatedAt: new Date() })
+      .where(eq(providerConnections.id, connection.id));
+
+    const svcBrokenRemove = providerConnectionsService(db, {
+      secrets: secretsWithThrowingRemove(),
+    });
+
+    // The attach must not throw over the not-attached result despite remove
+    // throwing on every retry.
+    const result = await svcBrokenRemove.attachCredential({
+      companyId: company.id,
+      connectionId: connection.id,
+      sessionId,
+      artifact: ARTIFACT,
+      actor: { userId: "local-board" },
+    });
+    expect(result).toEqual({ attached: false, reason: "connection_not_eligible" });
+
+    // The connection is untouched by the failed attach (never bound to the orphan).
+    const conn = await loadConnection(connection.id);
+    expect(conn.secretId).toBeNull();
+    expect(conn.credentialRef).toBeNull();
+
+    // The orphan is left behind…
+    const before = await connectionSecrets(company.id, connection.id);
+    expect(before).toHaveLength(1);
+
+    // …and the GC sweep (with a working remove) reclaims it.
+    const purge = await svc.purgeOrphanedProviderConnectionSecrets(company.id);
+    expect(purge.purged).toBe(1);
+    const after = await connectionSecrets(company.id, connection.id);
+    expect(after).toHaveLength(0);
+  });
+
+  it("a pre-existing orphan under the connection's key does not block a later legitimate attach", async () => {
+    const company = await seedCompany();
+    const { connection, sessionId } = await seedPendingConnectionWithSession(company);
+
+    // Seed a leftover orphan under the connection's fixed custody key (as if a
+    // prior attach's compensating remove had failed).
+    const orphan = await secrets.create(
+      company.id,
+      {
+        name: `provider-connection-${connection.provider}`,
+        key: `provider-connection-${connection.id}`,
+        provider: "local_encrypted",
+        value: "STALE-ORPHAN-BYTES",
+        managedMode: "paperclip_managed",
+      },
+      { userId: "local-board", agentId: null },
+    );
+
+    // A fresh, legitimate attach for the same connection must still succeed — a
+    // colliding create would have thrown; instead the orphan is reused (rotated).
+    const result = await svc.attachCredential({
+      companyId: company.id,
+      connectionId: connection.id,
+      sessionId,
+      artifact: ARTIFACT,
+      actor: { userId: "local-board" },
+    });
+
+    expect(result.attached).toBe(true);
+    expect(result.secretId).toBe(orphan.id);
+
+    const conn = await loadConnection(connection.id);
+    expect(conn.status).toBe("active");
+    expect(conn.secretId).toBe(orphan.id);
+
+    // Exactly one live secret under the key (the reused orphan), now carrying
+    // the fresh artifact — not the stale bytes.
+    const stored = await connectionSecrets(company.id, connection.id);
+    expect(stored).toHaveLength(1);
+    const resolved = await secrets.resolveSecretValue(company.id, orphan.id, "latest");
+    expect(resolved).toBe(ARTIFACT);
+  });
+
+  it("purgeOrphanedProviderConnectionSecrets removes unreferenced secrets and keeps active-connection ones", async () => {
+    const company = await seedCompany();
+    const { connection } = await seedPendingConnectionWithSession(company);
+
+    // A fully attached connection: its secret is referenced and must survive.
+    const attach = await svc.attachCredential({
+      companyId: company.id,
+      connectionId: connection.id,
+      sessionId: (await svc.getActiveSession({ companyId: company.id, ownerUserId: "local-board" }))!.sessionId,
+      artifact: ARTIFACT,
+      actor: { userId: "local-board" },
+    });
+    expect(attach.attached).toBe(true);
+    const referencedSecretId = attach.secretId!;
+
+    // An unreferenced provider-connection secret (no live connection points at it).
+    const orphan = await secrets.create(
+      company.id,
+      {
+        name: `provider-connection-orphan-${randomUUID().slice(0, 8)}`,
+        key: `provider-connection-${randomUUID()}`,
+        provider: "local_encrypted",
+        value: "ORPHAN-BYTES",
+        managedMode: "paperclip_managed",
+      },
+      { userId: "local-board", agentId: null },
+    );
+
+    const first = await svc.purgeOrphanedProviderConnectionSecrets(company.id);
+    expect(first.purged).toBe(1);
+
+    // Referenced secret and its active connection are intact.
+    expect(await loadSecret(referencedSecretId)).not.toBeNull();
+    const conn = await loadConnection(connection.id);
+    expect(conn.status).toBe("active");
+    expect(conn.secretId).toBe(referencedSecretId);
+
+    // The orphan is gone.
+    expect(await loadSecret(orphan.id)).toBeNull();
+
+    // Idempotent: a second sweep finds nothing to purge.
+    const second = await svc.purgeOrphanedProviderConnectionSecrets(company.id);
+    expect(second.purged).toBe(0);
   });
 });

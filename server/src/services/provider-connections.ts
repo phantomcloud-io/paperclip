@@ -1,7 +1,8 @@
-import { and, desc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, like, ne, notInArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { providerAuthenticationSessions, providerConnections } from "@paperclipai/db";
+import { companySecrets, providerAuthenticationSessions, providerConnections } from "@paperclipai/db";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
+import { logger } from "../middleware/logger.js";
 import { secretService } from "./secrets.js";
 import { sensitiveInteractionInputService } from "./sensitive-interaction-inputs.js";
 
@@ -122,8 +123,59 @@ function isProviderAlreadyConnectedViolation(error: unknown): boolean {
   return /provider_connections_active_scope_uq/.test(message);
 }
 
-export function providerConnectionsService(db: Db) {
-  const secrets = secretService(db);
+/**
+ * The fixed custody key a connection's credential artifact is stored under. It
+ * is derived from the (immutable) connectionId so the encrypted secret is
+ * addressable across reauth/rotation, and so a leftover orphan is recognizable
+ * as belonging to exactly one connection. The `provider-connection-` prefix is
+ * unique to this service (runtime-provider secrets use `paperclip_runtime_*`),
+ * which is what makes {@link providerConnectionsService.purgeOrphanedProviderConnectionSecrets}
+ * able to sweep only these secrets.
+ */
+function providerConnectionSecretKey(connectionId: string): string {
+  return `provider-connection-${connectionId}`;
+}
+
+export function providerConnectionsService(
+  db: Db,
+  // Test seam: the custody plane can be injected to exercise the fail-safe
+  // compensating-destroy path (a `secrets.remove` that keeps throwing). Prod
+  // constructs the real service.
+  deps?: { secrets?: ReturnType<typeof secretService> },
+) {
+  const secrets = deps?.secrets ?? secretService(db);
+
+  /**
+   * Compensating destroy for a secret that committed independently of a
+   * rolled-back attach tx. Fail-safe, never fail-masking: a transient
+   * `secrets.remove` failure is retried a bounded number of times and, if it
+   * still fails, is swallowed with a secret-free warning (only the non-secret
+   * secretId + connectionId are logged, NEVER the credential artifact) rather
+   * than thrown over the already-decided not-attached outcome. The leftover is
+   * provably unusable at runtime — no active connection references it (the
+   * conditional connection UPDATE rolled back) — and is reclaimed later by
+   * {@link purgeOrphanedProviderConnectionSecrets}.
+   */
+  async function destroyStoredSecretBestEffort(
+    secretId: string,
+    connectionId: string,
+  ): Promise<void> {
+    const maxAttempts = 3; // initial attempt + 2 retries
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await secrets.remove(secretId);
+        return;
+      } catch (error) {
+        if (attempt < maxAttempts) continue;
+        logger.warn(
+          { err: error, secretId, connectionId },
+          "failed to destroy orphaned provider-connection secret after a rolled-back attach; leaving it for the GC sweep",
+        );
+        return;
+      }
+    }
+  }
+
   return {
     /**
      * Create the pending ProviderConnection shell for a company-default scope.
@@ -360,11 +412,17 @@ export function providerConnectionsService(db: Db) {
      *     secret is stored — the common race returns here having stored nothing; and
      *   - atomic conditional UPDATEs (WHERE status IN eligible / NOT IN terminal)
      *     that fail closed on the TOCTOU window: if either matches 0 rows the tx
-     *     rolls back and the just-stored secret is destroyed via `secrets.remove`.
+     *     rolls back and the just-stored secret is destroyed (fail-safe: see
+     *     {@link destroyStoredSecretBestEffort} — a destroy that keeps failing is
+     *     swallowed and the unreferenced orphan is left for the GC sweep, never
+     *     thrown over the not-attached outcome).
      *
-     * NOTE: secretService.create() runs on its own connection/transaction (it does
-     * not accept our `tx`), so the secret commits independently of this tx. That
-     * is precisely why the mid-tx ineligible paths must destroy it explicitly.
+     * NOTE: secretService.create()/rotate() run on their own connection/transaction
+     * (they do not accept our `tx`), so the secret commits independently of this
+     * tx. That is precisely why the mid-tx ineligible paths must destroy it
+     * explicitly. A pre-existing orphan under the connection's fixed custody key
+     * is reused via rotate rather than a colliding create, so a legitimate attach
+     * always succeeds (see step 3).
      */
     attachCredential: async (input: {
       companyId: string;
@@ -432,19 +490,56 @@ export function providerConnectionsService(db: Db) {
           // 3. Store the artifact in the encrypted custody plane, scoped to this
           //    connection. Commits independently of this tx (see NOTE).
           const kind = toCredentialRefKind(connection.authenticationMethod);
-          const created = await secrets.create(
-            input.companyId,
-            {
-              name: `provider-connection-${connection.provider}`,
-              key: `provider-connection-${connection.id}`,
-              provider: "local_encrypted",
-              value: input.artifact,
-              description: "Provider sign-in credential (Phantom BYOK)",
-              managedMode: "paperclip_managed",
-            },
-            actorRef,
-          );
-          storedSecretId = created.id;
+          const secretKey = providerConnectionSecretKey(connection.id);
+
+          // A leftover orphan — a live secret already under this connection's
+          // fixed custody key, e.g. from a prior attach whose compensating
+          // remove failed — would make a fresh secrets.create collide on the
+          // unique (company, key) index and block this legitimate attach. Reuse
+          // it via rotate (mirroring runtime-providers' storeProviderSecret
+          // "rotate if the key already exists" pattern): its bytes are replaced
+          // in place and the orphan is simultaneously reclaimed.
+          const [existingSecret] = await tx
+            .select({ id: companySecrets.id })
+            .from(companySecrets)
+            .where(
+              and(
+                eq(companySecrets.companyId, input.companyId),
+                eq(companySecrets.scope, "company"),
+                eq(companySecrets.key, secretKey),
+                ne(companySecrets.status, "deleted"),
+              ),
+            )
+            .limit(1);
+
+          let secretId: string;
+          if (existingSecret) {
+            await secrets.rotate(existingSecret.id, { value: input.artifact }, actorRef);
+            secretId = existingSecret.id;
+            // Schedule the compensating destroy only when the reused secret is
+            // NOT already this connection's live credential. A rolled-back
+            // attach must destroy a true orphan (nothing else points at it) but
+            // must never destroy the secret an active/reauth connection still
+            // references.
+            if (existingSecret.id !== connection.secretId) {
+              storedSecretId = secretId;
+            }
+          } else {
+            const created = await secrets.create(
+              input.companyId,
+              {
+                name: `provider-connection-${connection.provider}`,
+                key: secretKey,
+                provider: "local_encrypted",
+                value: input.artifact,
+                description: "Provider sign-in credential (Phantom BYOK)",
+                managedMode: "paperclip_managed",
+              },
+              actorRef,
+            );
+            secretId = created.id;
+            storedSecretId = created.id;
+          }
 
           // 4. Atomically claim the connection: only a still-eligible
           //    (pending|reauth_required) row flips to active. 0 rows ⇒ a
@@ -454,8 +549,8 @@ export function providerConnectionsService(db: Db) {
             .update(providerConnections)
             .set({
               status: "active",
-              secretId: created.id,
-              credentialRef: { kind, secretId: created.id },
+              secretId,
+              credentialRef: { kind, secretId },
               providerAccountId: input.providerAccountId ?? null,
               expiresAt: input.expiresAt ?? null,
               providerMetadata: input.providerMetadata ?? null,
@@ -490,19 +585,78 @@ export function providerConnectionsService(db: Db) {
             throw new AttachIneligible("session_not_eligible");
           }
 
-          return { attached: true, connection: activated, secretId: created.id };
+          return { attached: true, connection: activated, secretId };
         });
       } catch (error) {
         if (error instanceof AttachIneligible) {
           // The tx rolled back, but the secret committed independently, so
-          // destroy it now to avoid a dangling credential (checkpoint #14).
+          // destroy it now to avoid a dangling credential (checkpoint #14). The
+          // destroy is fail-safe: a transient remove failure is retried and, if
+          // still failing, swallowed with a secret-free warning so it can never
+          // mask the not-attached outcome — the unreferenced orphan it leaves is
+          // reclaimed by purgeOrphanedProviderConnectionSecrets.
           if (storedSecretId) {
-            await secrets.remove(storedSecretId);
+            await destroyStoredSecretBestEffort(storedSecretId, input.connectionId);
           }
           return { attached: false, reason: error.reason };
         }
         throw error;
       }
+    },
+
+    /**
+     * GC sweep (best-effort, idempotent): destroy provider-connection custody
+     * secrets that no live connection references. A secret becomes orphaned when
+     * a mid-tx attach rolls back and its compensating remove failed (fail-safe
+     * path above). Scoped to `companyId` when given, otherwise all companies.
+     * Returns the number of secrets purged. Safe to call repeatedly — a secret
+     * that fails to remove is simply retried on the next sweep.
+     */
+    purgeOrphanedProviderConnectionSecrets: async (
+      companyId?: string,
+    ): Promise<{ purged: number }> => {
+      // secretIds still claimed by a live connection must be preserved.
+      const liveRefs = await db
+        .select({ secretId: providerConnections.secretId })
+        .from(providerConnections)
+        .where(
+          and(
+            inArray(providerConnections.status, [...LIVE_CONNECTION_STATUSES]),
+            companyId ? eq(providerConnections.companyId, companyId) : undefined,
+          ),
+        );
+      const referenced = new Set(
+        liveRefs.map((row) => row.secretId).filter((id): id is string => id != null),
+      );
+
+      const candidates = await db
+        .select({ id: companySecrets.id })
+        .from(companySecrets)
+        .where(
+          and(
+            eq(companySecrets.scope, "company"),
+            like(companySecrets.key, "provider-connection-%"),
+            ne(companySecrets.status, "deleted"),
+            companyId ? eq(companySecrets.companyId, companyId) : undefined,
+          ),
+        );
+
+      let purged = 0;
+      for (const candidate of candidates) {
+        if (referenced.has(candidate.id)) continue;
+        try {
+          await secrets.remove(candidate.id);
+          purged += 1;
+        } catch (error) {
+          // Secret-free: only the non-secret secretId is logged, never any
+          // artifact. Left in place for the next sweep.
+          logger.warn(
+            { err: error, secretId: candidate.id },
+            "failed to purge orphaned provider-connection secret; will retry on the next sweep",
+          );
+        }
+      }
+      return { purged };
     },
   };
 }
