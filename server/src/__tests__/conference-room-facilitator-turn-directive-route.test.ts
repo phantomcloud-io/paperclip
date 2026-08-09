@@ -566,16 +566,11 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
         (c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
       ),
     ).toBe(true);
-    // Owned-work was called with delegation dominance: never investigation.
-    expect(h.ownedWorkMock).toHaveBeenCalledTimes(1);
-    const ownedArgs = h.ownedWorkMock.mock.calls[0]![0] as {
-      treatAsInvestigation?: boolean;
-      recommendation: { title?: string } | null;
-      assistantText: string;
-    };
-    expect(ownedArgs.treatAsInvestigation).toBe(false);
-    expect(ownedArgs.recommendation?.title).toContain("Organization view");
-    expect(ownedArgs.assistantText).toContain("ready for your Accept");
+    // Delegation dominance: the owned-work gate has no jurisdiction and is
+    // never even called on a delegation turn (its fail-closed branch would
+    // clobber the governed outcome; pinned against the REAL gate in
+    // delegation-dominance.test.ts).
+    expect(h.ownedWorkMock).not.toHaveBeenCalled();
     // The persisted reply is the recovery prose + card, with the receipt.
     expect(h.postFacilitatorReplyMock).toHaveBeenCalledTimes(1);
     const posted = h.postFacilitatorReplyMock.mock.calls[0]![0] as {
@@ -630,12 +625,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
       });
 
     expect(res.status).toBe(200);
-    const ownedArgs = h.ownedWorkMock.mock.calls[0]![0] as {
-      treatAsInvestigation?: boolean;
-      recommendation: unknown;
-    };
-    expect(ownedArgs.treatAsInvestigation).toBe(false);
-    expect(ownedArgs.recommendation).toBeNull();
+    expect(h.ownedWorkMock).not.toHaveBeenCalled();
     const posted = h.postFacilitatorReplyMock.mock.calls[0]![0] as {
       body: string;
       extraMetadata?: Record<string, unknown>;

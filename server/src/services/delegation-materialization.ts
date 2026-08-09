@@ -101,6 +101,19 @@ const MATERIALIZATION_SYSTEM_PROMPT = [
   "  specific missing decision.",
 ].join("\n");
 
+const MAX_TITLE_CHARS = 160;
+const MAX_DESCRIPTION_CHARS = 2000;
+
+/** Strip platform block markers and control chars; collapse whitespace. */
+function sanitizeCardText(raw: string, maxChars: number): string {
+  return raw
+    .replace(/%%[A-Z_/]+%%/g, " ")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxChars);
+}
+
 function parseJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   const start = trimmed.indexOf("{");
@@ -172,13 +185,20 @@ export async function materializeDelegationRecommendation(
     };
   }
 
-  const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+  const title =
+    typeof parsed.title === "string" ? sanitizeCardText(parsed.title, MAX_TITLE_CHARS) : "";
   const description =
-    typeof parsed.description === "string" ? parsed.description.trim() : "";
-  const rosterNames = new Set(activeRoster.map((member) => member.name));
+    typeof parsed.description === "string"
+      ? sanitizeCardText(parsed.description, MAX_DESCRIPTION_CHARS)
+      : "";
+  // Case-insensitive resolution back to the roster's canonical casing: the
+  // right person with the wrong casing is not a failure.
+  const rosterByLowerName = new Map(
+    activeRoster.map((member) => [member.name.toLowerCase(), member.name]),
+  );
   const assigneeAgentName =
-    typeof parsed.assigneeAgentName === "string" && rosterNames.has(parsed.assigneeAgentName.trim())
-      ? parsed.assigneeAgentName.trim()
+    typeof parsed.assigneeAgentName === "string"
+      ? rosterByLowerName.get(parsed.assigneeAgentName.trim().toLowerCase())
       : undefined;
   const assigneeRole =
     typeof parsed.assigneeRole === "string" && parsed.assigneeRole.trim()

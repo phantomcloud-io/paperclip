@@ -9,7 +9,11 @@
  */
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { shouldEnqueueOwnedWorkInvestigation } from "../services/owned-work-investigation.js";
+import {
+  applyOwnedWorkInvestigationEnqueue,
+  INVESTIGATION_ENQUEUE_GAP_STRING,
+  shouldEnqueueOwnedWorkInvestigation,
+} from "../services/owned-work-investigation.js";
 
 const h = vi.hoisted(() => ({
   llmOutput: "" as string,
@@ -127,6 +131,34 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
     expect(result.recommendation.projectName).toBeUndefined();
   });
 
+  it("resolves roster names case-insensitively back to canonical casing", async () => {
+    h.llmOutput = JSON.stringify({
+      canMaterialize: true,
+      title: "T",
+      assigneeAgentName: "michaeldavis",
+    });
+    const result = await materializeDelegationRecommendation(baseInput());
+    expect(result.outcome).toBe("materialized");
+    if (result.outcome !== "materialized") throw new Error("unreachable");
+    expect(result.recommendation.assigneeAgentName).toBe("MichaelDavis");
+  });
+
+  it("sanitizes card text: platform markers stripped, lengths capped", async () => {
+    h.llmOutput = JSON.stringify({
+      canMaterialize: true,
+      title: "%%RECOMMENDATION%% Fix the refresh " + "x".repeat(500),
+      description: "%%RESPONSIBILITY%% do the work\u0000now",
+      assigneeRole: "engineer",
+    });
+    const result = await materializeDelegationRecommendation(baseInput());
+    expect(result.outcome).toBe("materialized");
+    if (result.outcome !== "materialized") throw new Error("unreachable");
+    expect(result.recommendation.title).not.toContain("%%");
+    expect(result.recommendation.title.length).toBeLessThanOrEqual(160);
+    expect(result.recommendation.description).not.toContain("%%");
+    expect(result.recommendation.description).toContain("do the work now");
+  });
+
   it("surfaces the specific missing decision instead of inventing", async () => {
     h.llmOutput = JSON.stringify({
       canMaterialize: false,
@@ -153,7 +185,7 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
   });
 });
 
-describe("A: delegation suppresses Proxy-owned investigation deterministically", () => {
+describe("A: the owned-work gate has NO jurisdiction on delegation turns", () => {
   it("treatAsInvestigation false blocks the enqueue even for investigation-shaped text with no card", () => {
     expect(
       shouldEnqueueOwnedWorkInvestigation({
@@ -174,6 +206,35 @@ describe("A: delegation suppresses Proxy-owned investigation deterministically",
       }),
     ).toBe(true);
   });
+
+  it("WHY the route bypasses the gate entirely: the REAL gate's fail-closed branch clobbers a materialized outcome when the raw primary prose was a deferral (review B1, run-proven)", async () => {
+    // A db that throws on ANY access proves no database path is reached.
+    const throwingDb = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error("db must not be touched");
+        },
+      },
+    ) as never;
+    const result = await applyOwnedWorkInvestigationEnqueue(throwingDb, {
+      companyId: "c1",
+      roomId: "r1",
+      triggerMessageId: "m1",
+      humanText: REQUEST,
+      assistantText: 'This is ready for your Accept: "Investigate stale Organization view" for MichaelDavis.',
+      rawAssistantText:
+        "I'll look into why the organization view isn't refreshing and get back to you shortly.",
+      recommendation: { title: "Investigate stale Organization view", kind: "task" },
+      treatAsInvestigation: false,
+    });
+    // The gate destroys the governed outcome: gap string, card gone. THIS is
+    // why delegation turns must never enter this function. If this pin ever
+    // fails because the gate became delegation-aware, the route bypass can be
+    // reconsidered; until then it is load-bearing.
+    expect(result.assistantText).toBe(INVESTIGATION_ENQUEUE_GAP_STRING);
+    expect(result.recommendation).toBeNull();
+  });
 });
 
 describe("structural pins: the route enforces the invariant and it cannot be deleted quietly", () => {
@@ -187,15 +248,15 @@ describe("structural pins: the route enforces the invariant and it cannot be del
     expect(routeSource.match(/const delegationIntent =/g)).toHaveLength(1);
   });
 
-  it("delegation wins over investigation in the owned-work call", () => {
+  it("the owned-work gate is BYPASSED on delegation turns, never merely flagged", () => {
     expect(routeSource).toMatch(
-      /treatAsInvestigation: delegationIntent\s*\?\s*false\s*:\s*investigationResolution\.treatAsInvestigation/,
+      /const ownedWorkGated[\s\S]{0,200}=\s*delegationIntent\s*\?\s*\{\s*assistantText: delegationAssistantText,\s*recommendation: delegationRecommendation,\s*ownedWorkJobId: null,\s*knowledgeOutcome: "passthrough",\s*\}\s*:\s*await applyOwnedWorkInvestigationEnqueue\(/,
     );
   });
 
-  it("materialization runs exactly when delegation fired and the primary response carried no card", () => {
+  it("materialization runs exactly when delegation fired, the finalize is not errored, and the primary response carried no card", () => {
     expect(routeSource).toMatch(
-      /if \(delegationIntent && !forceStopped\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{\s*const materialization = await materializeDelegationRecommendation\(/,
+      /if \(delegationIntent && !forceStopped && !errorMessage\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{\s*const materialization = await materializeDelegationRecommendation\(/,
     );
   });
 

@@ -1137,7 +1137,7 @@ export function conferenceRoomRoutes(
         | null = null;
       let delegationRecommendation = filteredRecommendation;
       let delegationAssistantText = approvalGated.assistantText;
-      if (delegationIntent && !forceStopped) {
+      if (delegationIntent && !forceStopped && !errorMessage) {
         if (filteredRecommendation) {
           delegationOutcome = "primary";
         } else {
@@ -1179,32 +1179,42 @@ export function conferenceRoomRoutes(
       // prompt was built from — never recomputed against a second retrieval.
       const knowledgeAdequacy = understandingBundle.knowledge.adequacy;
       const ownedWorkProjectId = understandingBundle.project.turnHome?.projectId;
-      const ownedWorkGated = await applyOwnedWorkInvestigationEnqueue(db, {
-        companyId: room.companyId,
-        roomId,
-        triggerMessageId: userMessage.id,
-        userId: actor.userId,
-        humanText: messageBody,
-        messages: historyForAffirmation.map((message) => ({
-          authorType: message.authorType,
-          body: message.body,
-        })),
-        knowledgeResult: understandingBundle.knowledge.result,
-        knowledgeAdequacy,
-        knowledgeQuery: understandingBundle.knowledge.query,
-        assistantText: delegationAssistantText,
-        rawAssistantText: cleanedBody,
-        recommendation: delegationRecommendation,
-        projectId: ownedWorkProjectId,
-        // Delegation and Proxy-owned investigation are mutually exclusive
-        // execution modes; delegation wins deterministically.
-        treatAsInvestigation: delegationIntent
-          ? false
-          : investigationResolution.treatAsInvestigation,
-        responsibility: investigationResolution.responsibility,
-        blockValid: investigationResolution.blockValid,
-        understandingVerdict: understanding?.verdict,
-      });
+      // Delegation dominance means the owned-work gate has NO jurisdiction on
+      // a delegation turn: it is bypassed entirely, not merely flagged. Its
+      // fail-closed branch reads rawAssistantText (the primary model's
+      // deferral prose) with no delegation awareness and would clobber the
+      // governed outcome with the "couldn't start a background look-up" gap
+      // string on exactly the replay-7 shape (review finding B1, run-proven).
+      const ownedWorkGated: Awaited<ReturnType<typeof applyOwnedWorkInvestigationEnqueue>> =
+        delegationIntent
+          ? {
+              assistantText: delegationAssistantText,
+              recommendation: delegationRecommendation,
+              ownedWorkJobId: null,
+              knowledgeOutcome: "passthrough",
+            }
+          : await applyOwnedWorkInvestigationEnqueue(db, {
+              companyId: room.companyId,
+              roomId,
+              triggerMessageId: userMessage.id,
+              userId: actor.userId,
+              humanText: messageBody,
+              messages: historyForAffirmation.map((message) => ({
+                authorType: message.authorType,
+                body: message.body,
+              })),
+              knowledgeResult: understandingBundle.knowledge.result,
+              knowledgeAdequacy,
+              knowledgeQuery: understandingBundle.knowledge.query,
+              assistantText: delegationAssistantText,
+              rawAssistantText: cleanedBody,
+              recommendation: delegationRecommendation,
+              projectId: ownedWorkProjectId,
+              treatAsInvestigation: investigationResolution.treatAsInvestigation,
+              responsibility: investigationResolution.responsibility,
+              blockValid: investigationResolution.blockValid,
+              understandingVerdict: understanding?.verdict,
+            });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
       // Observability only: count turns that promise execution with nothing
