@@ -457,6 +457,119 @@ describe.sequential("plugin scoped API routes", () => {
     expect(workerManager.call).not.toHaveBeenCalled();
   });
 
+  it("resolves actorCompany from the single-company proxy actor and forwards it to the worker", async () => {
+    const apiRoutes = manifest([
+      {
+        routeKey: "connections.list",
+        method: "GET",
+        path: "/connections",
+        auth: "proxy",
+        capability: "api.routes.register",
+        companyResolution: { from: "actorCompany" },
+      },
+    ]);
+    const { app, workerManager } = await createApp({
+      actor: {
+        type: "board",
+        userId: "user-1",
+        companyIds: [companyId],
+        memberships: [{ companyId, membershipRole: "owner", status: "active" }],
+        source: "proxy_jwt",
+      },
+      plugin: {
+        id: pluginId,
+        pluginKey: apiRoutes.id,
+        status: "ready",
+        manifestJson: apiRoutes,
+      },
+      workerResult: { status: 200, body: { connections: [] } },
+    });
+
+    const res = await request(app).get(`/api/plugins/${pluginId}/api/connections`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ connections: [] });
+    // The resolved company must be the actor's single company, derived server-side.
+    expect(workerManager.call).toHaveBeenCalledWith(pluginId, "handleApiRequest", expect.objectContaining({
+      routeKey: "connections.list",
+      companyId,
+      actor: expect.objectContaining({ actorType: "user", actorId: "user-1" }),
+    }));
+  });
+
+  it("denies actorCompany routes for a proxy actor with zero companies (fails closed)", async () => {
+    const apiRoutes = manifest([
+      {
+        routeKey: "connections.list",
+        method: "GET",
+        path: "/connections",
+        auth: "proxy",
+        capability: "api.routes.register",
+        companyResolution: { from: "actorCompany" },
+      },
+    ]);
+    const { app, workerManager } = await createApp({
+      actor: {
+        type: "board",
+        userId: "user-1",
+        companyIds: [],
+        memberships: [],
+        source: "proxy_jwt",
+      },
+      plugin: {
+        id: pluginId,
+        pluginKey: apiRoutes.id,
+        status: "ready",
+        manifestJson: apiRoutes,
+      },
+    });
+
+    const res = await request(app).get(`/api/plugins/${pluginId}/api/connections`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Unable to resolve company");
+    expect(workerManager.call).not.toHaveBeenCalled();
+  });
+
+  it("denies actorCompany routes for a proxy actor with multiple companies, never silently the first", async () => {
+    const otherCompanyId = "66666666-6666-4666-8666-666666666666";
+    const apiRoutes = manifest([
+      {
+        routeKey: "connections.list",
+        method: "GET",
+        path: "/connections",
+        auth: "proxy",
+        capability: "api.routes.register",
+        companyResolution: { from: "actorCompany" },
+      },
+    ]);
+    const { app, workerManager } = await createApp({
+      actor: {
+        type: "board",
+        userId: "user-1",
+        companyIds: [companyId, otherCompanyId],
+        memberships: [
+          { companyId, membershipRole: "owner", status: "active" },
+          { companyId: otherCompanyId, membershipRole: "owner", status: "active" },
+        ],
+        source: "proxy_jwt",
+      },
+      plugin: {
+        id: pluginId,
+        pluginKey: apiRoutes.id,
+        status: "ready",
+        manifestJson: apiRoutes,
+      },
+    });
+
+    const res = await request(app).get(`/api/plugins/${pluginId}/api/connections`);
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("Unable to resolve company");
+    // Must not have silently picked the first company and dispatched.
+    expect(workerManager.call).not.toHaveBeenCalled();
+  });
+
   it("rejects manifest routes that try to claim core API paths", () => {
     const result = pluginManifestV1Schema.safeParse(manifest([
       {
