@@ -28,6 +28,7 @@ import {
   companyMemberships,
   createDb,
   instanceSettings,
+  issueComments,
   issues,
   ownedWorkJobs,
   projects,
@@ -425,6 +426,296 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     const metadata = reply!.metadata as Record<string, any>;
     expect(metadata.recommendation?.assigneeAgentName).toBe("JamesSmith");
     expect(metadata.delegationReceipt?.outcome).toBe("materialized");
+  });
+
+  it("RESUMPTION (founder acceptance case): a greeting-referenced continuation ADVANCES the existing work; zero duplicates; receipts for every action", async () => {
+    const { app, company, room, userId } = await seedCompany("resume");
+    const shirley = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.name, "ShirleyNguyen")))
+      .then((rows) => rows[0]!);
+    // The VAN-241 shape: parked in review on the founder, no agent assignee.
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-241",
+        title: "Look into why the organization view doesn’t refresh after new agents are created",
+        status: "in_review",
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    // The last worker who actually touched it (executor fallback source).
+    await db.insert(issueComments).values({
+      companyId: company.id,
+      issueId: issue.id,
+      authorAgentId: shirley.id,
+      body: "Run summary: found the cache invalidation path; verification blocked.",
+    });
+    // The greeting that solicited continuation, carrying the durable target.
+    await db.insert(roomMessages).values({
+      roomId: room.id,
+      companyId: company.id,
+      authorType: "agent",
+      authorAgentId: (await db
+        .select()
+        .from(agents)
+        .where(and(eq(agents.companyId, company.id), eq(agents.role, "ceo")))
+        .then((rows) => rows[0]!)).id,
+      body: "Still here. Want to keep going on the organization view work?",
+      metadata: {
+        sessionOpen: true,
+        greetingKind: "soft_reopen",
+        hideInTranscript: true,
+        referencedWork: { issueId: issue.id, identifier: "DH-241", title: issue.title },
+      },
+    });
+    mockStreamLlm.mockImplementation(async (input: { onChunk?: (t: string) => void }) => {
+      input.onChunk?.("I'll delegate the investigation to the engineering team right away.");
+      return "I'll delegate the investigation to the engineering team right away.";
+    });
+
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: "Yes, please continue with that work" });
+    expect(res.status).toBe(200);
+
+    // Zero duplicates: still exactly one issue, and no card anywhere.
+    const issueRows = await db.select().from(issues).where(eq(issues.companyId, company.id));
+    expect(issueRows.length).toBe(1);
+    const reply = await latestAgentMessage(room.id);
+    const metadata = reply!.metadata as Record<string, any>;
+    expect(metadata.recommendation).toBeUndefined();
+    expect(metadata.resumeReceipt).toEqual({ issueId: issue.id, outcome: "resumed" });
+    // The model's theater was discarded for the deterministic resume prose.
+    expect(reply!.body).toContain("resuming it rather than creating a duplicate");
+    expect(reply!.body).toContain("ShirleyNguyen");
+    expect(reply!.body).not.toContain("I'll delegate the investigation");
+    // The EXISTING work advanced: reassigned to the last real worker, todo,
+    // founder ownership released, wake queued.
+    const updated = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(updated.status).toBe("todo");
+    expect(updated.assigneeAgentId).toBe(shirley.id);
+    expect(updated.assigneeUserId).toBeNull();
+    expect(mockWakeup).toHaveBeenCalledWith(shirley.id, expect.anything());
+    // The commitment spine adopted the pre-spine work with receipts.
+    const record = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.companyId, company.id))
+      .then((rows) => rows[0]!);
+    expect(record.kind).toBe("delegation");
+    expect(record.issueId).toBe(issue.id);
+    expect(record.completionState).toBe("work_created");
+    expect(record.evidence.some((e) => e.refType === "issue_resumed" && e.tier === "verified_result")).toBe(true);
+    expect(await ownedWorkRowCount(company.id)).toBe(0);
+  });
+
+  it("RESUMPTION with a genuinely pending decision surfaces THAT decision and touches nothing", async () => {
+    const { app, company, room, userId } = await seedCompany("resume-blocked");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-242",
+        title: "Ship the billing reconciliation report",
+        status: "in_review",
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { issueThreadInteractions } = await import("@paperclipai/db");
+    await db.insert(issueThreadInteractions).values({
+      companyId: company.id,
+      issueId: issue.id,
+      kind: "request_confirmation",
+      idempotencyKey: `harness-pending:${issue.id}`,
+      status: "pending",
+      title: "Delegated work finished",
+      continuationPolicy: "none",
+      notificationCategory: "action_confirmation",
+      notificationUrgency: "normal",
+      payload: { version: 1, prompt: "Review the run summary and confirm the outcome." },
+    });
+    const ceo = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.role, "ceo")))
+      .then((rows) => rows[0]!);
+    await db.insert(roomMessages).values({
+      roomId: room.id,
+      companyId: company.id,
+      authorType: "agent",
+      authorAgentId: ceo.id,
+      body: "Still here. Want to keep going on the billing report work?",
+      metadata: {
+        sessionOpen: true,
+        greetingKind: "soft_reopen",
+        hideInTranscript: true,
+        referencedWork: { issueId: issue.id, identifier: "DH-242", title: issue.title },
+      },
+    });
+    mockStreamLlm.mockImplementation(async (input: { onChunk?: (t: string) => void }) => {
+      input.onChunk?.("Sure, continuing.");
+      return "Sure, continuing.";
+    });
+
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: "yes continue" });
+    expect(res.status).toBe(200);
+
+    const reply = await latestAgentMessage(room.id);
+    const metadata = reply!.metadata as Record<string, any>;
+    expect(metadata.resumeReceipt?.outcome).toBe("decision_needed");
+    expect(reply!.body).toContain("Review the run summary and confirm the outcome.");
+    // Nothing moved: the decision is the blocker, not the dispatch.
+    const untouched = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(untouched.status).toBe("in_review");
+    expect(untouched.assigneeUserId).toBe(userId);
+    expect(mockWakeup).not.toHaveBeenCalled();
+    const issueRows = await db.select().from(issues).where(eq(issues.companyId, company.id));
+    expect(issueRows.length).toBe(1);
+  });
+
+  it("RESUMPTION guards (review B2/B4/S1): founder_input blocks and finished work surface decisions; wake failure is receipted and honest", async () => {
+    const { company, room, userId } = await seedCompany("resume-guards");
+    const { resumeCommitmentWork } = await import("../services/commitment-resume.js");
+
+    // B4: blocked(founder_input) is a decision, never a silent re-dispatch.
+    const blocked = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-301",
+        title: "Rework the pricing page",
+        status: "blocked",
+        blockedReasonType: "founder_input",
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const blockedOutcome = await resumeCommitmentWork(db, {
+      companyId: company.id,
+      roomId: room.id,
+      target: { issueId: blocked.id, identifier: "DH-301", title: blocked.title, greetingMessageId: null },
+      continuationMessageId: (await db
+        .insert(roomMessages)
+        .values({ roomId: room.id, companyId: company.id, authorType: "user", authorUserId: userId, body: "yes continue" })
+        .returning()
+        .then((rows) => rows[0]!)).id,
+      continuationBody: "yes continue",
+      actorUserId: userId,
+      updateIssue: async () => {
+        throw new Error("must not be called");
+      },
+      queueWake: async () => {
+        throw new Error("must not be called");
+      },
+    });
+    expect(blockedOutcome.kind).toBe("decision_needed");
+    expect(
+      (await db.select().from(issues).where(eq(issues.id, blocked.id)).then((r) => r[0]!)).status,
+    ).toBe("blocked");
+
+    // S1: done work is a reopen decision, not existing authority.
+    const done = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-302",
+        title: "Write the launch email",
+        status: "done",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const originMsg = await db
+      .insert(roomMessages)
+      .values({ roomId: room.id, companyId: company.id, authorType: "user", authorUserId: userId, body: "keep going" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const doneOutcome = await resumeCommitmentWork(db, {
+      companyId: company.id,
+      roomId: room.id,
+      target: { issueId: done.id, identifier: "DH-302", title: done.title, greetingMessageId: null },
+      continuationMessageId: originMsg.id,
+      continuationBody: "keep going",
+      actorUserId: userId,
+      updateIssue: async () => {
+        throw new Error("must not be called");
+      },
+      queueWake: async () => {
+        throw new Error("must not be called");
+      },
+    });
+    expect(doneOutcome.kind).toBe("decision_needed");
+    if (doneOutcome.kind !== "decision_needed") throw new Error("unreachable");
+    expect(doneOutcome.prose).toContain("already done");
+
+    // B2: wake failure after reassignment is receipted and HONEST — the
+    // prose admits the reassignment instead of denying it.
+    const shirley = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.name, "ShirleyNguyen")))
+      .then((rows) => rows[0]!);
+    const wakeIssue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-303",
+        title: "Fix the export job",
+        status: "in_review",
+        assigneeAgentId: shirley.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const wakeMsg = await db
+      .insert(roomMessages)
+      .values({ roomId: room.id, companyId: company.id, authorType: "user", authorUserId: userId, body: "resume it" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const wakeOutcome = await resumeCommitmentWork(db, {
+      companyId: company.id,
+      roomId: room.id,
+      target: { issueId: wakeIssue.id, identifier: "DH-303", title: wakeIssue.title, greetingMessageId: null },
+      continuationMessageId: wakeMsg.id,
+      continuationBody: "resume it",
+      actorUserId: userId,
+      updateIssue: async (issueId, data) => {
+        await db
+          .update(issues)
+          .set({ status: data.status, assigneeAgentId: data.assigneeAgentId, assigneeUserId: data.assigneeUserId })
+          .where(eq(issues.id, issueId));
+      },
+      queueWake: async () => {
+        throw new Error("wake transport down");
+      },
+    });
+    expect(wakeOutcome.kind).toBe("resumed");
+    if (wakeOutcome.kind !== "resumed") throw new Error("unreachable");
+    expect(wakeOutcome.prose).toContain("couldn't");
+    expect(wakeOutcome.prose).toContain("reassigned");
+    expect(wakeOutcome.prose).not.toContain("Nothing was changed");
+    const mutated = await db.select().from(issues).where(eq(issues.id, wakeIssue.id)).then((r) => r[0]!);
+    expect(mutated.status).toBe("todo");
+    const record = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.issueId, wakeIssue.id))
+      .then((rows) => rows[0]!);
+    expect(record.evidence.some((e) => e.refType === "issue_resumed" && e.tier === "verified_result")).toBe(true);
+    expect(record.evidence.some((e) => e.refType === "issue_resume_wake_failed" && e.tier === "blocker")).toBe(true);
   });
 
   it("non-delegation turns keep today's owned-work routing (control)", async () => {
