@@ -157,6 +157,8 @@ export function loadConferenceRoomFacilitatorSkill(): string {
 }
 
 export type FacilitatorPromptOptions = {
+  /** Rendered receipts block for recently finished delegated work (P2b). */
+  commitmentBriefingMarkdown?: string;
   conversationMode?: ConversationMode | string;
   modeObjective?: string | null;
   endingBrainstorm?: boolean;
@@ -427,6 +429,12 @@ export function buildFacilitatorSystemPrompt(
 
   if (knowledgeMarkdown?.trim()) {
     parts.push("", knowledgeMarkdown.trim());
+  }
+
+  // P2b: durable receipts for recently finished delegated work. Optional and
+  // absent by default, so existing prompts stay byte-identical.
+  if (opts.commitmentBriefingMarkdown?.trim()) {
+    parts.push("", opts.commitmentBriefingMarkdown.trim());
   }
 
   if (opts.mentionedSkillsMarkdown?.trim()) {

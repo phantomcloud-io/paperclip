@@ -104,6 +104,11 @@ import { streamBoardChatLlm, type LlmChatMessage } from "../services/board-chat-
 import { materializeDelegationRecommendation } from "../services/delegation-materialization.js";
 import { commitmentRecordService, observeCommitment } from "../services/commitment-records.js";
 import {
+  loadReturnBriefs,
+  markBriefsDelivered,
+  renderCommitmentBriefingMarkdown,
+} from "../services/commitment-briefing.js";
+import {
   detectContinuationSettlement,
   resumeCommitmentWork,
 } from "../services/commitment-resume.js";
@@ -455,6 +460,9 @@ export function conferenceRoomRoutes(
         },
         actor,
       );
+      if (brief.deliveredBriefs?.length) {
+        await markBriefsDelivered(db, brief.deliveredBriefs, message.id);
+      }
       res.status(201).json(message);
     },
   );
@@ -1570,11 +1578,19 @@ export function conferenceRoomRoutes(
           recommendationJustAccepted,
         });
 
+    const commitmentBriefingMarkdown = renderCommitmentBriefingMarkdown(
+      await loadReturnBriefs(db, {
+        companyId: room.companyId,
+        deliveryStates: ["delivery_pending", "delivered"],
+        limit: 3,
+      }),
+    );
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
       companyStateMarkdown,
       knowledgeMarkdown,
       {
+        commitmentBriefingMarkdown,
         conversationMode,
         modeObjective,
         endingBrainstorm,

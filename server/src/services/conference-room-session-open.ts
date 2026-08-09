@@ -6,6 +6,7 @@
  */
 import { and, desc, eq, gte, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
+import { loadReturnBriefs, renderReturnBriefGreetingLine, type ReturnBrief } from "./commitment-briefing.js";
 import {
   authUsers,
   issueThreadInteractions,
@@ -44,6 +45,8 @@ export type SessionOpenBriefSignals = {
    * Never fabricated.
    */
   openTaskTitles?: readonly string[];
+  /** Finished delegated work the founder has not been briefed on (P2b). */
+  returnBriefs?: readonly ReturnBrief[];
   /** Durable references behind openTaskTitles: the greeting must be able to
    * say WHICH work it is soliciting continuation of (proxy resumption). */
   openTaskRefs?: readonly SessionOpenWorkRef[];
@@ -65,6 +68,8 @@ export type SessionOpenBrief = {
   /** The durable work this greeting solicits continuation of, when it names
    * one. A founder affirmative resolves against THIS, deterministically. */
   referencedWork?: SessionOpenWorkRef;
+  /** Return briefs presented in this greeting; the poster marks them delivered. */
+  deliveredBriefs?: readonly ReturnBrief[];
   usedSignals: {
     hasName: boolean;
     hasWorkingContext: boolean;
@@ -309,7 +314,12 @@ export function buildSessionOpenBrief(
 
   const parts: string[] = [greeting];
 
-  if (completedTitles.length > 0 && openTitles.length === 0) {
+  const briefs = signals.returnBriefs ?? [];
+  if (briefs.length > 0) {
+    // P2b non-negotiable: this line comes from the CommitmentRecord and its
+    // receipts, never from stitched titles or chat history.
+    parts.push(`While you were away: ${renderReturnBriefGreetingLine(briefs[0]!)}`);
+  } else if (completedTitles.length > 0 && openTitles.length === 0) {
     parts.push(`While you were away, I finished looking into the ${completedTitles[0]}.`);
   }
 
@@ -353,14 +363,24 @@ export function buildSessionOpenBrief(
   }
 
   const body = parts.join(" ").replace(/\s+/g, " ").trim();
+  const briefRef =
+    briefs.length > 0 && briefs[0]!.issueId && briefs[0]!.issueTitle
+      ? {
+          issueId: briefs[0]!.issueId,
+          identifier: briefs[0]!.issueIdentifier,
+          title: briefs[0]!.issueTitle,
+        }
+      : null;
   return {
     body,
     voiceDisposition: "listen",
     greetingKind: "session_open",
     hideInTranscript: true,
     usedSignals,
+    deliveredBriefs: briefs.length > 0 ? briefs : undefined,
     referencedWork:
-      openTitles.length === 0 && openTasks.length > 0 ? primaryTaskRef ?? undefined : undefined,
+      briefRef ??
+      (openTitles.length === 0 && openTasks.length > 0 ? primaryTaskRef ?? undefined : undefined),
   };
 }
 
@@ -380,6 +400,7 @@ export async function loadSessionOpenSignals(
 ): Promise<LoadedSessionOpenSignals> {
   const founderDisplayName = await loadFounderDisplayName(db, input.userId);
   const working = await loadFreshWorkingContextProject(db, input.roomMetadata);
+  const returnBriefs = await loadReturnBriefs(db, { companyId: input.companyId });
   const [openInvestigationTitles, recentlyCompletedInvestigationTitles, openTaskRefs, pendingApprovalsCount] =
     await Promise.all([
       loadOpenInvestigationTitles(db, {
@@ -404,6 +425,7 @@ export async function loadSessionOpenSignals(
     recentlyCompletedInvestigationTitles,
     openTaskTitles: openTaskRefs.map((ref) => ref.title),
     openTaskRefs,
+    returnBriefs,
     pendingApprovalsCount,
   };
 }
