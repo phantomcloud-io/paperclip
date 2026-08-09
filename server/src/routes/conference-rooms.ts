@@ -104,6 +104,11 @@ import { streamBoardChatLlm, type LlmChatMessage } from "../services/board-chat-
 import { materializeDelegationRecommendation } from "../services/delegation-materialization.js";
 import { commitmentRecordService, observeCommitment } from "../services/commitment-records.js";
 import {
+  detectContinuationSettlement,
+  resumeCommitmentWork,
+} from "../services/commitment-resume.js";
+import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
+import {
   streamViaPhantom,
   resolvePhantomRouting,
   isPhantomChatRoute,
@@ -443,7 +448,10 @@ export function conferenceRoomRoutes(
         roomId,
         {
           body: brief.body,
-          extraMetadata: sessionOpenMessageMetadata(body.channel, brief.greetingKind),
+          extraMetadata: {
+            ...sessionOpenMessageMetadata(body.channel, brief.greetingKind),
+            ...(brief.referencedWork ? { referencedWork: brief.referencedWork } : {}),
+          },
         },
         actor,
       );
@@ -1138,6 +1146,41 @@ export function conferenceRoomRoutes(
         | null = null;
       let delegationRecommendation = filteredRecommendation;
       let delegationAssistantText = approvalGated.assistantText;
+      // Continuation resumption (P2a): the founder said "continue"; the only
+      // legitimate outcomes are advancing the EXISTING work, surfacing its
+      // one genuine blocker, or an honest error. Never a card, never a
+      // duplicate, never prose theater — the model's output is discarded.
+      let resumeOutcomeKind: string | null = null;
+      let resumeIssueId: string | null = null;
+      if (continuationTarget && !forceStopped && !errorMessage) {
+        const resume = await resumeCommitmentWork(db, {
+          companyId: room.companyId,
+          roomId,
+          target: continuationTarget,
+          continuationMessageId: userMessage.id,
+          continuationBody: messageBody,
+          actorUserId: actor.userId ?? null,
+          updateIssue: (issueId, data) => issueService(db).update(issueId, data),
+          queueWake: async (issue) =>
+            queueIssueAssignmentWakeup({
+              heartbeat,
+              issue,
+              reason: "issue_assigned",
+              mutation: "commitment_resume",
+              contextSource: "conference_room.continuation.resume",
+              requestedByActorType: "user",
+              requestedByActorId: actor.userId ?? null,
+            }),
+        });
+        resumeOutcomeKind = resume.kind;
+        resumeIssueId = "issueId" in resume ? resume.issueId : null;
+        delegationAssistantText = resume.prose;
+        delegationRecommendation = null;
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, resumeOutcome: resume.kind },
+          "continuation resume outcome",
+        );
+      }
       if (delegationIntent && !forceStopped && !errorMessage) {
         if (filteredRecommendation) {
           delegationOutcome = "primary";
@@ -1219,7 +1262,7 @@ export function conferenceRoomRoutes(
       // governed outcome with the "couldn't start a background look-up" gap
       // string on exactly the replay-7 shape (review finding B1, run-proven).
       const ownedWorkGated: Awaited<ReturnType<typeof applyOwnedWorkInvestigationEnqueue>> =
-        delegationIntent
+        delegationIntent || continuationTarget
           ? {
               assistantText: delegationAssistantText,
               recommendation: delegationRecommendation,
@@ -1317,6 +1360,14 @@ export function conferenceRoomRoutes(
                   delegationReceipt: {
                     actorPhrase: delegationIntent!.actorPhrase,
                     outcome: delegationOutcome,
+                  },
+                }
+              : {}),
+            ...(resumeOutcomeKind
+              ? {
+                  resumeReceipt: {
+                    issueId: resumeIssueId,
+                    outcome: resumeOutcomeKind,
                   },
                 }
               : {}),
@@ -1568,6 +1619,24 @@ export function conferenceRoomRoutes(
       effectiveSummarizeIssueId
         ? null
         : detectOfferAffirmationSettlement({
+            history: historyForAffirmation,
+            userMessageBody: messageBody,
+            ceoAgentId,
+          });
+    // Continuation settlement (P2a): a founder affirmative after a greeting
+    // that referenced durable work RESUMES that work. Deterministic target:
+    // the greeting's referencedWork metadata, never the model's improvisation.
+    const continuationTarget =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId ||
+      offerSettlement ||
+      delegationIntent
+        ? null
+        : detectContinuationSettlement({
             history: historyForAffirmation,
             userMessageBody: messageBody,
             ceoAgentId,

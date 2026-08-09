@@ -18,6 +18,12 @@ import {
   readWorkingContext,
 } from "./conference-room-working-context.js";
 
+export type SessionOpenWorkRef = {
+  issueId: string;
+  identifier: string | null;
+  title: string;
+};
+
 export type SessionOpenChannel = "voice" | "text";
 
 /** Conduct modes — first intro, meaning brief, or short remic after unanswered greet. */
@@ -38,6 +44,9 @@ export type SessionOpenBriefSignals = {
    * Never fabricated.
    */
   openTaskTitles?: readonly string[];
+  /** Durable references behind openTaskTitles: the greeting must be able to
+   * say WHICH work it is soliciting continuation of (proxy resumption). */
+  openTaskRefs?: readonly SessionOpenWorkRef[];
   /**
    * Real pending-approval count when known.
    * `null` / `undefined` = unknown (omit from copy); never invent a number.
@@ -53,6 +62,9 @@ export type SessionOpenBrief = {
   greetingKind: GreetingKind;
   /** Greetings are conduct, not transcript — clients hide these bubbles. */
   hideInTranscript: true;
+  /** The durable work this greeting solicits continuation of, when it names
+   * one. A founder affirmative resolves against THIS, deterministically. */
+  referencedWork?: SessionOpenWorkRef;
   usedSignals: {
     hasName: boolean;
     hasWorkingContext: boolean;
@@ -220,9 +232,18 @@ export function buildSessionOpenBrief(
   const completedTitles = (signals.recentlyCompletedInvestigationTitles ?? [])
     .map((t) => formatOpenInvestigationLabel(t))
     .filter((t): t is string => Boolean(t));
-  const openTasks = (signals.openTaskTitles ?? [])
-    .map((t) => formatOpenTaskLabel(t))
-    .filter((t): t is string => Boolean(t));
+  const openTaskRefs = (signals.openTaskRefs ?? [])
+    .map((ref) => {
+      const label = formatOpenTaskLabel(ref.title);
+      return label ? { ref, label } : null;
+    })
+    .filter((entry): entry is { ref: SessionOpenWorkRef; label: string } => Boolean(entry));
+  const openTasks = openTaskRefs.length
+    ? openTaskRefs.map((entry) => entry.label)
+    : (signals.openTaskTitles ?? [])
+        .map((t) => formatOpenTaskLabel(t))
+        .filter((t): t is string => Boolean(t));
+  const primaryTaskRef = openTaskRefs[0]?.ref ?? null;
   const approvals =
     typeof signals.pendingApprovalsCount === "number" &&
     Number.isFinite(signals.pendingApprovalsCount) &&
@@ -270,6 +291,9 @@ export function buildSessionOpenBrief(
       greetingKind: "soft_reopen",
       hideInTranscript: true,
       usedSignals,
+      // The greeting must know WHICH work it solicited: a founder "yes"
+      // resolves against this instead of the model improvising (resumption).
+      referencedWork: openTasks.length > 0 ? primaryTaskRef ?? undefined : undefined,
     };
   }
 
@@ -335,6 +359,8 @@ export function buildSessionOpenBrief(
     greetingKind: "session_open",
     hideInTranscript: true,
     usedSignals,
+    referencedWork:
+      openTitles.length === 0 && openTasks.length > 0 ? primaryTaskRef ?? undefined : undefined,
   };
 }
 
@@ -354,7 +380,7 @@ export async function loadSessionOpenSignals(
 ): Promise<LoadedSessionOpenSignals> {
   const founderDisplayName = await loadFounderDisplayName(db, input.userId);
   const working = await loadFreshWorkingContextProject(db, input.roomMetadata);
-  const [openInvestigationTitles, recentlyCompletedInvestigationTitles, openTaskTitles, pendingApprovalsCount] =
+  const [openInvestigationTitles, recentlyCompletedInvestigationTitles, openTaskRefs, pendingApprovalsCount] =
     await Promise.all([
       loadOpenInvestigationTitles(db, {
         companyId: input.companyId,
@@ -364,7 +390,7 @@ export async function loadSessionOpenSignals(
         companyId: input.companyId,
         roomId: input.roomId,
       }),
-      loadOpenTaskTitles(db, { companyId: input.companyId }),
+      loadOpenTaskRefs(db, { companyId: input.companyId }),
       loadPendingApprovalsCount(db, {
         companyId: input.companyId,
       }),
@@ -376,7 +402,8 @@ export async function loadSessionOpenSignals(
     workingContextProjectId: working?.id ?? null,
     openInvestigationTitles,
     recentlyCompletedInvestigationTitles,
-    openTaskTitles,
+    openTaskTitles: openTaskRefs.map((ref) => ref.title),
+    openTaskRefs,
     pendingApprovalsCount,
   };
 }
@@ -471,13 +498,15 @@ async function loadRecentlyCompletedInvestigationTitles(
  * Real open company work for session-open (not plugin/routine churn).
  * Prefer in-flight + founder-blocked; include assigned todo.
  */
-async function loadOpenTaskTitles(
+async function loadOpenTaskRefs(
   db: Db,
   input: { companyId: string },
-): Promise<string[]> {
+): Promise<SessionOpenWorkRef[]> {
   try {
     const rows = await db
       .select({
+        id: issues.id,
+        identifier: issues.identifier,
         title: issues.title,
         status: issues.status,
         blockedReasonType: issues.blockedReasonType,
@@ -512,7 +541,7 @@ async function loadOpenTaskTitles(
       .limit(20);
 
     const seen = new Set<string>();
-    const titles: string[] = [];
+    const refs: SessionOpenWorkRef[] = [];
     for (const row of rows) {
       const title = row.title?.trim();
       if (!title) continue;
@@ -521,10 +550,10 @@ async function loadOpenTaskTitles(
       const key = title.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      titles.push(title);
-      if (titles.length >= 5) break;
+      refs.push({ issueId: row.id, identifier: row.identifier ?? null, title });
+      if (refs.length >= 5) break;
     }
-    return titles;
+    return refs;
   } catch {
     return [];
   }
