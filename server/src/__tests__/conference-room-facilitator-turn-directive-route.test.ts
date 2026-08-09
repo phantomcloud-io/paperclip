@@ -5,6 +5,7 @@ import { rooms, agents, authUsers, roomMessages } from "@paperclipai/db";
 import {
   buildUserModelTurnDirective,
   DELEGATION_TURN_DIRECTIVE_PREFIX,
+  OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX,
   USER_MODEL_TURN_DIRECTIVE_PREFIX,
 } from "../services/conference-room-facilitator-stream.js";
 
@@ -36,6 +37,7 @@ const h = vi.hoisted(() => ({
   dbRoomMessages: [] as StoredMessage[],
   streamMock: vi.fn(),
   postFacilitatorReplyMock: vi.fn(),
+  acceptRecMock: vi.fn(),
   userModelMarkdown: "" as string,
 }));
 
@@ -98,7 +100,7 @@ vi.mock("../services/conference-rooms.js", () => ({
       h.store.push(msg);
       return msg;
     }),
-    acceptRoomRecommendation: vi.fn(),
+    acceptRoomRecommendation: h.acceptRecMock,
     updateRoomMode: vi.fn(),
   }),
 }));
@@ -269,6 +271,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     });
     h.streamMock.mockClear();
     h.postFacilitatorReplyMock.mockClear();
+    h.acceptRecMock.mockClear();
   });
   afterEach(() => {
     vi.clearAllMocks();
@@ -405,6 +408,116 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
       messages: Array<{ role: string; content: string }>;
     };
     expect(payload.messages.some((m) => m.content.startsWith(DELEGATION_TURN_DIRECTIVE_PREFIX))).toBe(false);
+    expect(payload.messages.some((m) => m.role === "system")).toBe(false);
+  });
+
+  it('"Yes." after Proxy\'s own prose offer appends the settlement directive LAST with the offer quoted, and persists nothing', { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+    const offer =
+      "If you'd like, I can assign them to investigate why the organization view in the Proxy mobile app isn't refreshing after new agents are created.";
+    h.store.push(
+      {
+        id: "seed-user-q",
+        roomId: "room-1",
+        authorType: "user",
+        authorUserId: "user-1",
+        authorAgentId: null,
+        body: "How are the engineering team?",
+        metadata: null,
+      },
+      {
+        id: "seed-offer-1",
+        roomId: "room-1",
+        authorType: "agent",
+        authorUserId: null,
+        authorAgentId: "ceo-1",
+        body: `The engineering team is currently available and ready to take on new tasks.\n\n${offer} Would you like to proceed with that?`,
+        metadata: null,
+      },
+    );
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({ body: "Yes." });
+
+    expect(res.status).toBe(200);
+    const payload = h.streamMock.mock.calls[0]![0] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const last = payload.messages[payload.messages.length - 1]!;
+    expect(last.role).toBe("system");
+    expect(last.content.startsWith(OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX)).toBe(true);
+    expect(last.content).toContain(`"${offer}"`);
+    // The bare "Yes." itself never reads as delegation.
+    expect(payload.messages.some((m) => m.content.startsWith(DELEGATION_TURN_DIRECTIVE_PREFIX))).toBe(false);
+    for (const stored of h.store) {
+      expect(stored.body).not.toContain(OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX);
+      expect(stored.authorType).not.toBe("system");
+    }
+  });
+
+  it('"Yes." with a PENDING recommendation card uses the existing verbal-accept path and never double-settles', { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+    h.store.push(
+      {
+        id: "seed-user-q",
+        roomId: "room-1",
+        authorType: "user",
+        authorUserId: "user-1",
+        authorAgentId: null,
+        body: "staff the team",
+        metadata: null,
+      },
+      {
+        id: "seed-card-1",
+        roomId: "room-1",
+        authorType: "agent",
+        authorUserId: null,
+        authorAgentId: "ceo-1",
+        body: "If you'd like, I can assign the team to investigate the refresh defect. The plan is ready for your approval.",
+        metadata: {
+          recommendation: {
+            status: "pending",
+            kind: "organization_change",
+            title: "Staff the investigation team",
+          },
+        },
+      },
+    );
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({ body: "Yes." });
+
+    expect(res.status).toBe(200);
+    expect(h.acceptRecMock).toHaveBeenCalledWith(
+      "room-1",
+      "seed-card-1",
+      expect.anything(),
+      expect.anything(),
+    );
+    const payload = h.streamMock.mock.calls[0]![0] as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(
+      payload.messages.some((m) => m.content.startsWith(OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX)),
+    ).toBe(false);
+  });
+
+  it('an ordinary conversational "Yes." with no prior offer appends nothing', { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+    // Seed history ends with a plain Proxy pleasantry (the default seed).
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({ body: "Yes." });
+
+    expect(res.status).toBe(200);
+    const payload = h.streamMock.mock.calls[0]![0] as {
+      messages: Array<{ role: string; content: string }>;
+    };
     expect(payload.messages.some((m) => m.role === "system")).toBe(false);
   });
 
