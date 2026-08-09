@@ -101,6 +101,7 @@ import {
   detectPriorTaskOfferWithoutPendingRec,
 } from "../services/conference-room-approval-gate.js";
 import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
+import { materializeDelegationRecommendation } from "../services/delegation-materialization.js";
 import {
   streamViaPhantom,
   resolvePhantomRouting,
@@ -980,6 +981,12 @@ export function conferenceRoomRoutes(
         })),
       }).length > 0;
     const respondingToAdvisorHandoff = Boolean(replyToAgentMessageId);
+    // Deterministic delegation recognition, computed once for the whole turn:
+    // the directive seam reads it pre-stream and the finalize path enforces
+    // delegation dominance post-stream. Founder utterances only.
+    const delegationIntent = respondingToAdvisorHandoff
+      ? null
+      : detectDelegationIntent(messageBody);
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -1118,6 +1125,56 @@ export function conferenceRoomRoutes(
         approvalGated.recommendation,
         conversationMode,
       );
+      // Delegation dominance (founder invariant, replay-7): once delegation is
+      // deterministically recognized, Proxy self-execution is prohibited for
+      // the turn. The governed delegation object must either materialize or
+      // explicitly fail with the unresolved requirement. No third state.
+      let delegationOutcome:
+        | "primary"
+        | "materialized"
+        | "missing_decision"
+        | "error"
+        | null = null;
+      let delegationRecommendation = filteredRecommendation;
+      let delegationAssistantText = approvalGated.assistantText;
+      if (delegationIntent && !forceStopped) {
+        if (filteredRecommendation) {
+          delegationOutcome = "primary";
+        } else {
+          const materialization = await materializeDelegationRecommendation({
+            llm: {
+              provider: resolvedLlm.provider,
+              model: resolvedLlm.model,
+              apiKey: resolvedLlm.apiKey,
+              apiBaseUrl: resolvedLlm.apiBaseUrl,
+              bedrock: resolvedLlm.bedrock,
+            },
+            actorPhrase: delegationIntent.actorPhrase,
+            userMessageBody: messageBody,
+            roster: (understandingBundle.company.snapshot?.agents ?? []).map((agent) => ({
+              name: agent.name,
+              role: agent.role,
+              status: agent.status,
+            })),
+            // Only the resolved turn-home project is offered; the request
+            // must clearly belong to it or the card carries no project and
+            // the existing accept path owns scope resolution.
+            projectNames: understandingBundle.project.turnHome
+              ? [understandingBundle.project.turnHome.projectName]
+              : undefined,
+            signal: abortController.signal,
+          });
+          delegationOutcome = materialization.outcome;
+          delegationAssistantText = materialization.prose;
+          if (materialization.outcome === "materialized") {
+            delegationRecommendation = materialization.recommendation;
+          }
+        }
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, delegationOutcome },
+          "delegation turn outcome",
+        );
+      }
       // No-refetch rule: adequacy, query, and result come from the bundle the
       // prompt was built from — never recomputed against a second retrieval.
       const knowledgeAdequacy = understandingBundle.knowledge.adequacy;
@@ -1135,11 +1192,15 @@ export function conferenceRoomRoutes(
         knowledgeResult: understandingBundle.knowledge.result,
         knowledgeAdequacy,
         knowledgeQuery: understandingBundle.knowledge.query,
-        assistantText: approvalGated.assistantText,
+        assistantText: delegationAssistantText,
         rawAssistantText: cleanedBody,
-        recommendation: filteredRecommendation,
+        recommendation: delegationRecommendation,
         projectId: ownedWorkProjectId,
-        treatAsInvestigation: investigationResolution.treatAsInvestigation,
+        // Delegation and Proxy-owned investigation are mutually exclusive
+        // execution modes; delegation wins deterministically.
+        treatAsInvestigation: delegationIntent
+          ? false
+          : investigationResolution.treatAsInvestigation,
         responsibility: investigationResolution.responsibility,
         blockValid: investigationResolution.blockValid,
         understandingVerdict: understanding?.verdict,
@@ -1208,6 +1269,14 @@ export function conferenceRoomRoutes(
                 ? { voiceDisposition: "idle" as const }
                 : {}),
             ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
+            ...(delegationOutcome
+              ? {
+                  delegationReceipt: {
+                    actorPhrase: delegationIntent!.actorPhrase,
+                    outcome: delegationOutcome,
+                  },
+                }
+              : {}),
             ...(understandingReceipt ? { understandingReceipt } : {}),
             ...(verbalAcceptFailed ? { verbalAcceptFailed: true } : {}),
             ...(recommendationParseFailed ? { recommendationParseFailed: true } : {}),
@@ -1383,9 +1452,6 @@ export function conferenceRoomRoutes(
     // payload: the most immediate turn requirement sits closest to the
     // inference boundary. Founder utterances only (handoff turns are
     // agent-authored and compute no delegation).
-    const delegationIntent = respondingToAdvisorHandoff
-      ? null
-      : detectDelegationIntent(messageBody);
     // Offer-affirmation settlement: a founder "Yes" binds to Proxy's own
     // immediately preceding PROSE offer of assignable work. Never on handoff
     // turns (agent-authored text), never when another affirmation consumer

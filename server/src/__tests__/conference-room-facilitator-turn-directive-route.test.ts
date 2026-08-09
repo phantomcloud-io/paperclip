@@ -38,7 +38,12 @@ const h = vi.hoisted(() => ({
   streamMock: vi.fn(),
   postFacilitatorReplyMock: vi.fn(),
   acceptRecMock: vi.fn(),
+  ownedWorkMock: vi.fn(),
   userModelMarkdown: "" as string,
+  /** Main facilitator stream output (default: empty = no reply persisted). */
+  mainStreamOutput: "" as string,
+  /** Constrained materialization call output (JSON string). */
+  materializationOutput: "" as string,
 }));
 
 vi.mock("node:child_process", () => ({
@@ -131,9 +136,12 @@ vi.mock("../services/stream-via-phantom.js", () => ({
 vi.mock("../services/board-chat-llm-stream.js", () => ({
   // Capture the ACTUAL assembled payload; produce no output so finalize skips
   // the assistant-reply persistence (keeps the store to pre-existing history).
-  streamBoardChatLlm: (input: unknown) => {
+  streamBoardChatLlm: (input: { systemPrompt?: string }) => {
     h.streamMock(input);
-    return Promise.resolve("");
+    if (input.systemPrompt?.includes("exactly ONE governed task")) {
+      return Promise.resolve(h.materializationOutput);
+    }
+    return Promise.resolve(h.mainStreamOutput);
   },
 }));
 
@@ -169,9 +177,10 @@ vi.mock("../services/conference-room-facilitator-actions.js", async (importOrigi
 
 vi.mock("../services/owned-work-investigation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../services/owned-work-investigation.js")>()),
-  applyOwnedWorkInvestigationEnqueue: vi.fn(async (_db: unknown, input: { assistantText: string }) => ({
+  applyOwnedWorkInvestigationEnqueue: vi.fn(async (_db: unknown, input: { assistantText: string; recommendation: unknown }) => ({
+    ...(h.ownedWorkMock(input) ?? {}),
     assistantText: input.assistantText ?? "",
-    recommendation: null,
+    recommendation: input.recommendation ?? null,
     knowledgeOutcome: "none",
     knowledgeDisposition: "none",
     ownedWorkJobId: null,
@@ -272,6 +281,9 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     h.streamMock.mockClear();
     h.postFacilitatorReplyMock.mockClear();
     h.acceptRecMock.mockClear();
+    h.ownedWorkMock.mockClear();
+    h.mainStreamOutput = "";
+    h.materializationOutput = "";
   });
   afterEach(() => {
     vi.clearAllMocks();
@@ -340,8 +352,9 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
       .send({ body: delegationSentence });
 
     expect(res.status).toBe(200);
-    expect(h.streamMock).toHaveBeenCalledTimes(1);
-    const payload = h.streamMock.mock.calls[0]![0] as {
+    const payload = h.streamMock.mock.calls.find(
+      (c) => !(c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+    )![0] as {
       messages: Array<{ role: string; content: string }>;
     };
     const msgs = payload.messages;
@@ -519,6 +532,120 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
       messages: Array<{ role: string; content: string }>;
     };
     expect(payload.messages.some((m) => m.role === "system")).toBe(false);
+  });
+
+  it("replay-7 shape: delegation turn where the model defers is RECOVERED into a governed card, never owned investigation", { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+    h.mainStreamOutput =
+      "I don't have a definitive answer yet. I'll look into it and get back to you once I do.";
+    h.materializationOutput = JSON.stringify({
+      canMaterialize: true,
+      title: "Investigate stale Organization view after agent creation",
+      description: "Find out why the Organization view does not refresh after new agents are created.",
+      assigneeRole: "Backend Engineer",
+    });
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({
+        body: "Have the engineering team look into why the organization view doesn't refresh after new agents are created",
+      });
+
+    expect(res.status).toBe(200);
+    // The delegation directive rode the primary payload.
+    const primary = h.streamMock.mock.calls.find(
+      (c) => !(c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+    )![0] as { messages: Array<{ role: string; content: string }> };
+    expect(
+      primary.messages.some((m) => m.content.startsWith(DELEGATION_TURN_DIRECTIVE_PREFIX)),
+    ).toBe(true);
+    // The materialization call ran (model deferred, no card).
+    expect(
+      h.streamMock.mock.calls.some((c) =>
+        (c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+      ),
+    ).toBe(true);
+    // Owned-work was called with delegation dominance: never investigation.
+    expect(h.ownedWorkMock).toHaveBeenCalledTimes(1);
+    const ownedArgs = h.ownedWorkMock.mock.calls[0]![0] as {
+      treatAsInvestigation?: boolean;
+      recommendation: { title?: string } | null;
+      assistantText: string;
+    };
+    expect(ownedArgs.treatAsInvestigation).toBe(false);
+    expect(ownedArgs.recommendation?.title).toContain("Organization view");
+    expect(ownedArgs.assistantText).toContain("ready for your Accept");
+    // The persisted reply is the recovery prose + card, with the receipt.
+    expect(h.postFacilitatorReplyMock).toHaveBeenCalledTimes(1);
+    const posted = h.postFacilitatorReplyMock.mock.calls[0]![0] as {
+      body: string;
+      recommendation?: { title?: string } | null;
+      extraMetadata?: Record<string, unknown>;
+    };
+    expect(posted.body).toContain("ready for your Accept");
+    expect(posted.body).not.toContain("I'll look into it");
+    expect(posted.recommendation?.title).toContain("Organization view");
+    expect(posted.extraMetadata?.delegationReceipt).toEqual({
+      actorPhrase: "the engineering team",
+      outcome: "materialized",
+    });
+  });
+
+  it("a NON-delegation turn keeps today's owned-work routing untouched", { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+    h.mainStreamOutput = "Here is a plain answer.";
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({ body: "What did we decide about onboarding last week?" });
+
+    expect(res.status).toBe(200);
+    expect(h.ownedWorkMock).toHaveBeenCalledTimes(1);
+    const ownedArgs = h.ownedWorkMock.mock.calls[0]![0] as { treatAsInvestigation?: boolean };
+    expect(ownedArgs.treatAsInvestigation).not.toBe(false);
+    // No materialization call on non-delegation turns.
+    expect(
+      h.streamMock.mock.calls.some((c) =>
+        (c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+      ),
+    ).toBe(false);
+    const posted = h.postFacilitatorReplyMock.mock.calls[0]![0] as {
+      extraMetadata?: Record<string, unknown>;
+    };
+    expect(posted.extraMetadata?.delegationReceipt).toBeUndefined();
+  });
+
+  it("materialization failure surfaces honestly: explicit failure prose, no card, no investigation", { timeout: 30_000 }, async () => {
+    h.userModelMarkdown = "";
+    h.mainStreamOutput = "I'll get the team on it.";
+    h.materializationOutput = "not json at all";
+
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/conference-rooms/room-1/facilitator/stream")
+      .send({
+        body: "Have the engineering team look into why the organization view doesn't refresh after new agents are created",
+      });
+
+    expect(res.status).toBe(200);
+    const ownedArgs = h.ownedWorkMock.mock.calls[0]![0] as {
+      treatAsInvestigation?: boolean;
+      recommendation: unknown;
+    };
+    expect(ownedArgs.treatAsInvestigation).toBe(false);
+    expect(ownedArgs.recommendation).toBeNull();
+    const posted = h.postFacilitatorReplyMock.mock.calls[0]![0] as {
+      body: string;
+      extraMetadata?: Record<string, unknown>;
+    };
+    expect(posted.body).toContain("Nothing was filed yet");
+    expect(posted.body).not.toContain("I'll get the team on it");
+    expect(posted.extraMetadata?.delegationReceipt).toEqual({
+      actorPhrase: "the engineering team",
+      outcome: "error",
+    });
   });
 
   it("appends NOTHING when no approved insight was selected (A/B off)", { timeout: 30_000 }, async () => {
