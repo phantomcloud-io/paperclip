@@ -23,7 +23,7 @@ import {
   type Db,
 } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
-import { commitmentRecordService } from "./commitment-records.js";
+import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
 import {
   isAffirmativeUserReply,
   type RoomMessageForSummaryDetection,
@@ -45,10 +45,23 @@ export type ContinuationTarget = {
 const CONTINUATION_REPLY_RE =
   /^(?:yes|yeah|yep|sure|ok(?:ay)?)?[,.!\s]*(?:please\s+)?(?:continue|keep going|keep at it|resume|carry on|proceed)\b/i;
 
+/**
+ * Everything AFTER the verb must stay target-neutral: questions, deferrals,
+ * refusals, and alternate targets are not continuations. "continue? I'm not
+ * sure" and "keep going with the OTHER thing" must never re-dispatch the
+ * greeting's work (review B1, run-proven false resumptions).
+ */
+const CONTINUATION_REMAINDER_REJECT_RE =
+  /\?|\b(?:not|instead|other|another|else|different|tomorrow|later|tonight|but|though|although|hold|pause|stop|wait|caution|don'?t|cannot|can'?t)\b/i;
+
 export function isContinuationReply(body: string): boolean {
   const trimmed = body.trim();
   if (!trimmed || trimmed.length > 120) return false;
-  return isAffirmativeUserReply(trimmed) || CONTINUATION_REPLY_RE.test(trimmed);
+  if (isAffirmativeUserReply(trimmed)) return true;
+  const match = CONTINUATION_REPLY_RE.exec(trimmed);
+  if (!match) return false;
+  const remainder = trimmed.slice(match.index + match[0].length);
+  return !CONTINUATION_REMAINDER_REJECT_RE.test(remainder);
 }
 
 function readReferencedWork(
@@ -215,18 +228,47 @@ export async function resumeCommitmentWork(
       };
     }
 
+    // Issue-level founder blockers and finished work outrank re-dispatch
+    // (review B4/S1): a founder_input block IS a recorded decision need, and
+    // reopening done/cancelled work is a new boundary, not existing authority.
+    if (issue.status === "blocked" && issue.blockedReasonType === "founder_input") {
+      return {
+        kind: "decision_needed",
+        issueId: issue.id,
+        missing: "this work is blocked on input from you",
+        prose:
+          "That work is blocked on input from you before it can continue. " +
+          "What would you like to do?",
+      };
+    }
+    if (issue.status === "done" || issue.status === "cancelled") {
+      return {
+        kind: "decision_needed",
+        issueId: issue.id,
+        missing: `that work is already ${issue.status}; reopen it?`,
+        prose:
+          `That work is already ${issue.status}. One decision is needed: ` +
+          "do you want me to reopen it?",
+      };
+    }
+
     // Executor: the assignee, else the commitment's recorded executor, else
     // the last agent who actually worked the issue.
     let executorAgentId: string | null = issue.assigneeAgentId ?? record.executorAgentId ?? null;
     if (!executorAgentId) {
-      const lastAgentComment = await db
-        .select({ authorAgentId: issueComments.authorAgentId })
+      // Skip upkeep authors: the wiki maintainer commenting last must never
+      // become the executor of engineering work (review S2, run-proven).
+      const commentRows = await db
+        .select({ authorAgentId: issueComments.authorAgentId, role: agents.role })
         .from(issueComments)
+        .leftJoin(agents, eq(agents.id, issueComments.authorAgentId))
         .where(eq(issueComments.issueId, issue.id))
         .orderBy(desc(issueComments.createdAt))
-        .limit(20)
-        .then((rows) => rows.find((row) => row.authorAgentId)?.authorAgentId ?? null);
-      executorAgentId = lastAgentComment;
+        .limit(20);
+      executorAgentId =
+        commentRows.find(
+          (row) => row.authorAgentId && row.role !== "knowledge-maintainer",
+        )?.authorAgentId ?? null;
     }
     if (!executorAgentId) {
       return {
@@ -268,27 +310,47 @@ export async function resumeCommitmentWork(
     }
 
     // Proceed under existing authority: the founder already accepted this
-    // work; resuming it is reversible and crosses no new boundary.
+    // work; resuming it is reversible and crosses no new boundary. Every
+    // step is receipted AS IT LANDS: a later failure must never let the
+    // prose deny a mutation that already happened (review B2).
     await input.updateIssue(issue.id, {
       status: "todo",
       assigneeAgentId: executorAgentId,
       assigneeUserId: null,
       actorUserId: input.actorUserId,
     });
-    await input.queueWake({ id: issue.id, assigneeAgentId: executorAgentId, status: "todo" });
-
-    await commitments.appendEvidence(record.id, {
-      refType: "issue_resumed",
-      refId: issue.id,
-      tier: "verified_result",
-      label: `resumed by founder continuation, reassigned to ${executorName}`,
-    });
-    if (record.completionState === "blocked") {
-      await commitments.transitionCompletion(record.id, "executing", {
+    await observeCommitment(
+      commitments.appendEvidence(record.id, {
         refType: "issue_resumed",
         refId: issue.id,
         tier: "verified_result",
-      });
+        label: `resumed by founder continuation, reassigned to ${executorName}`,
+      }),
+    );
+
+    let wakeQueued = true;
+    try {
+      await input.queueWake({ id: issue.id, assigneeAgentId: executorAgentId, status: "todo" });
+    } catch (wakeError) {
+      wakeQueued = false;
+      logger.warn({ err: wakeError, issueId: issue.id }, "resume wake failed after reassignment");
+      await observeCommitment(
+        commitments.appendEvidence(record.id, {
+          refType: "issue_resume_wake_failed",
+          refId: issue.id,
+          tier: "blocker",
+          label: "reassigned but wake failed; stranded-issue reconciliation will retry",
+        }),
+      );
+    }
+    if (record.completionState === "blocked") {
+      await observeCommitment(
+        commitments.transitionCompletion(record.id, "executing", {
+          refType: "issue_resumed",
+          refId: issue.id,
+          tier: "verified_result",
+        }),
+      );
     }
 
     logger.info(
@@ -302,7 +364,11 @@ export async function resumeCommitmentWork(
       identifier: issue.identifier ?? null,
       executorAgentId,
       executorName,
-      prose: resumedProse(issue.title, issue.identifier ?? null, executorName),
+      prose: wakeQueued
+        ? resumedProse(issue.title, issue.identifier ?? null, executorName)
+        : `I reassigned "${issue.title}" back to ${executorName}, but couldn't ` +
+          "wake them just now. The platform's reconciliation will pick it up; " +
+          "I'll update you when there's a result.",
       wake: { issueId: issue.id, assigneeAgentId: executorAgentId, status: "todo" },
     };
   } catch (error) {

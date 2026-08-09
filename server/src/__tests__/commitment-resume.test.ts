@@ -63,6 +63,16 @@ describe("isContinuationReply", () => {
     "What's the status of the migration?",
     "continue is a strange word when you think about it, linguistically speaking, and this message is far too long to be a continuation reply because it rambles on",
     "no, stop that work",
+    // Review B1 shapes, run-proven false resumptions before the fix: the
+    // remainder after the verb must stay target-neutral.
+    "continue? I'm not sure",
+    "keep going with the OTHER thing",
+    "continue the other task instead",
+    "resume tomorrow, not today",
+    "proceed with caution though",
+    "don't continue",
+    "do not continue",
+    "please don't proceed",
   ])("rejects %j", (body) => {
     expect(isContinuationReply(body)).toBe(false);
   });

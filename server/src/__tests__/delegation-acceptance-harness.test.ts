@@ -588,6 +588,136 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     expect(issueRows.length).toBe(1);
   });
 
+  it("RESUMPTION guards (review B2/B4/S1): founder_input blocks and finished work surface decisions; wake failure is receipted and honest", async () => {
+    const { company, room, userId } = await seedCompany("resume-guards");
+    const { resumeCommitmentWork } = await import("../services/commitment-resume.js");
+
+    // B4: blocked(founder_input) is a decision, never a silent re-dispatch.
+    const blocked = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-301",
+        title: "Rework the pricing page",
+        status: "blocked",
+        blockedReasonType: "founder_input",
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const blockedOutcome = await resumeCommitmentWork(db, {
+      companyId: company.id,
+      roomId: room.id,
+      target: { issueId: blocked.id, identifier: "DH-301", title: blocked.title, greetingMessageId: null },
+      continuationMessageId: (await db
+        .insert(roomMessages)
+        .values({ roomId: room.id, companyId: company.id, authorType: "user", authorUserId: userId, body: "yes continue" })
+        .returning()
+        .then((rows) => rows[0]!)).id,
+      continuationBody: "yes continue",
+      actorUserId: userId,
+      updateIssue: async () => {
+        throw new Error("must not be called");
+      },
+      queueWake: async () => {
+        throw new Error("must not be called");
+      },
+    });
+    expect(blockedOutcome.kind).toBe("decision_needed");
+    expect(
+      (await db.select().from(issues).where(eq(issues.id, blocked.id)).then((r) => r[0]!)).status,
+    ).toBe("blocked");
+
+    // S1: done work is a reopen decision, not existing authority.
+    const done = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-302",
+        title: "Write the launch email",
+        status: "done",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const originMsg = await db
+      .insert(roomMessages)
+      .values({ roomId: room.id, companyId: company.id, authorType: "user", authorUserId: userId, body: "keep going" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const doneOutcome = await resumeCommitmentWork(db, {
+      companyId: company.id,
+      roomId: room.id,
+      target: { issueId: done.id, identifier: "DH-302", title: done.title, greetingMessageId: null },
+      continuationMessageId: originMsg.id,
+      continuationBody: "keep going",
+      actorUserId: userId,
+      updateIssue: async () => {
+        throw new Error("must not be called");
+      },
+      queueWake: async () => {
+        throw new Error("must not be called");
+      },
+    });
+    expect(doneOutcome.kind).toBe("decision_needed");
+    if (doneOutcome.kind !== "decision_needed") throw new Error("unreachable");
+    expect(doneOutcome.prose).toContain("already done");
+
+    // B2: wake failure after reassignment is receipted and HONEST — the
+    // prose admits the reassignment instead of denying it.
+    const shirley = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.name, "ShirleyNguyen")))
+      .then((rows) => rows[0]!);
+    const wakeIssue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-303",
+        title: "Fix the export job",
+        status: "in_review",
+        assigneeAgentId: shirley.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const wakeMsg = await db
+      .insert(roomMessages)
+      .values({ roomId: room.id, companyId: company.id, authorType: "user", authorUserId: userId, body: "resume it" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const wakeOutcome = await resumeCommitmentWork(db, {
+      companyId: company.id,
+      roomId: room.id,
+      target: { issueId: wakeIssue.id, identifier: "DH-303", title: wakeIssue.title, greetingMessageId: null },
+      continuationMessageId: wakeMsg.id,
+      continuationBody: "resume it",
+      actorUserId: userId,
+      updateIssue: async (issueId, data) => {
+        await db
+          .update(issues)
+          .set({ status: data.status, assigneeAgentId: data.assigneeAgentId, assigneeUserId: data.assigneeUserId })
+          .where(eq(issues.id, issueId));
+      },
+      queueWake: async () => {
+        throw new Error("wake transport down");
+      },
+    });
+    expect(wakeOutcome.kind).toBe("resumed");
+    if (wakeOutcome.kind !== "resumed") throw new Error("unreachable");
+    expect(wakeOutcome.prose).toContain("couldn't");
+    expect(wakeOutcome.prose).toContain("reassigned");
+    expect(wakeOutcome.prose).not.toContain("Nothing was changed");
+    const mutated = await db.select().from(issues).where(eq(issues.id, wakeIssue.id)).then((r) => r[0]!);
+    expect(mutated.status).toBe("todo");
+    const record = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.issueId, wakeIssue.id))
+      .then((rows) => rows[0]!);
+    expect(record.evidence.some((e) => e.refType === "issue_resumed" && e.tier === "verified_result")).toBe(true);
+    expect(record.evidence.some((e) => e.refType === "issue_resume_wake_failed" && e.tier === "blocker")).toBe(true);
+  });
+
   it("non-delegation turns keep today's owned-work routing (control)", async () => {
     const { app, company, room } = await seedCompany("control");
     mockStreamLlm.mockImplementation(
