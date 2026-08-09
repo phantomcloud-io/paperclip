@@ -489,6 +489,10 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     const metadata = reply!.metadata as Record<string, any>;
     expect(metadata.recommendation).toBeUndefined();
     expect(metadata.resumeReceipt).toEqual({ issueId: issue.id, outcome: "resumed" });
+    // Async handoff ends the synchronous conversation (founder rule): the
+    // resumed reply carries the session-closing disposition the client
+    // already honors.
+    expect(metadata.voiceDisposition).toBe("idle");
     // The model's theater was discarded for the deterministic resume prose.
     expect(reply!.body).toContain("resuming it rather than creating a duplicate");
     expect(reply!.body).toContain("ShirleyNguyen");
@@ -574,6 +578,8 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     const reply = await latestAgentMessage(room.id);
     const metadata = reply!.metadata as Record<string, any>;
     expect(metadata.resumeReceipt?.outcome).toBe("decision_needed");
+    // A pending question keeps the floor open: no session-closing disposition.
+    expect(metadata.voiceDisposition).toBeUndefined();
     expect(reply!.body).toContain("Review the run summary and confirm the outcome.");
     // Nothing moved: the decision is the blocker, not the dispatch.
     const untouched = await db

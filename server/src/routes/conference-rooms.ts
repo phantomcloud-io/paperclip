@@ -1351,8 +1351,16 @@ export function conferenceRoomRoutes(
                   voiceDisposition: "idle" as const,
                   ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
                 }
-              : userAffirmedAfterInvestigationAck
-                ? { voiceDisposition: "idle" as const }
+              : userAffirmedAfterInvestigationAck ||
+                  resumeOutcomeKind === "resumed" ||
+                  resumeOutcomeKind === "already_running"
+                ? // Async handoff ends the synchronous conversation (founder
+                  // rule, live-resume finding 2): once the work is durably
+                  // resumed and Proxy said it will return with the result,
+                  // the session closes instead of cycling listen/think.
+                  // decision_needed and error keep the floor open: a question
+                  // is pending.
+                  { voiceDisposition: "idle" as const }
                 : {}),
             ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
             ...(delegationOutcome
