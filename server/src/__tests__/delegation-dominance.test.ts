@@ -15,24 +15,24 @@ import {
   shouldEnqueueOwnedWorkInvestigation,
 } from "../services/owned-work-investigation.js";
 
-const h = vi.hoisted(() => ({
+const h = {
   llmOutput: "" as string,
-  llmCalls: [] as Array<{ systemPrompt?: string; messages: Array<{ role: string; content: string }> }>,
+  llmCalls: [] as Array<{ systemPrompt: string; messages: Array<{ role: string; content: string }> }>,
   llmError: null as Error | null,
-}));
+};
 
-vi.mock("../services/board-chat-llm-stream.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../services/board-chat-llm-stream.js")>()),
-  streamBoardChatLlm: vi.fn(async (input: { systemPrompt?: string; messages: Array<{ role: string; content: string }> }) => {
-    h.llmCalls.push({ systemPrompt: input.systemPrompt, messages: input.messages });
-    if (h.llmError) throw h.llmError;
-    return h.llmOutput;
-  }),
-}));
+/** Injected transport, exactly as the route provides it. */
+const fakeChat = async (systemPrompt: string, messages: Array<{ role: "user"; content: string }>) => {
+  h.llmCalls.push({ systemPrompt, messages });
+  if (h.llmError) throw h.llmError;
+  return h.llmOutput;
+};
 
-const { materializeDelegationRecommendation } = await import(
-  "../services/delegation-materialization.js"
-);
+const {
+  buildDelegationTaskRecommendation,
+  buildDelegationWorkTitle,
+  materializeDelegationRecommendation,
+} = await import("../services/delegation-materialization.js");
 
 const ROSTER = [
   { name: "MichaelDavis", role: "engineer", status: "idle" },
@@ -61,17 +61,19 @@ beforeEach(() => {
 describe("materializeDelegationRecommendation: governed recovery contract", () => {
   it("materializes a task card from valid constrained output", async () => {
     h.llmOutput = JSON.stringify({
-      canMaterialize: true,
-      title: "Investigate stale Organization view after agent creation",
-      description: "Find out why the Organization view does not refresh after new agents are created.",
+      canResolve: true,
       assigneeAgentName: "MichaelDavis",
       projectName: "Phantom Agent",
     });
-    const result = await materializeDelegationRecommendation(baseInput());
+    const result = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(result.outcome).toBe("materialized");
     if (result.outcome !== "materialized") throw new Error("unreachable");
     expect(result.recommendation.kind).toBe("task");
-    expect(result.recommendation.title).toContain("Organization view");
+    // Deterministic title: the work clause of the founder's own sentence.
+    expect(result.recommendation.title).toBe(
+      "Look into why the organization view doesn't refresh after new agents are created",
+    );
+    expect(result.recommendation.description).toContain("Delegated by the founder to the engineering team");
     expect(result.recommendation.assigneeAgentName).toBe("MichaelDavis");
     expect(result.recommendation.projectName).toBe("Phantom Agent");
     expect(result.recommendation.sourceExcerpt).toContain("Have the engineering team");
@@ -81,13 +83,12 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
 
   it("keeps judgment inside the constraint: roster and projects ride in the call, nothing hard-coded", async () => {
     h.llmOutput = JSON.stringify({
-      canMaterialize: true,
-      title: "T",
+      canResolve: true,
       assigneeRole: "engineer",
     });
-    await materializeDelegationRecommendation(baseInput());
+    await materializeDelegationRecommendation(fakeChat, baseInput());
     const call = h.llmCalls[0]!;
-    expect(call.systemPrompt).toContain("exactly ONE governed task");
+    expect(call.systemPrompt).toContain("WHO should own");
     expect(call.systemPrompt).not.toMatch(/engineering team|organization view/i);
     const payload = call.messages[0]!.content;
     expect(payload).toContain("MichaelDavis (engineer, idle)");
@@ -98,8 +99,8 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
 
   it("accepts code-fenced JSON and role-only assignees", async () => {
     h.llmOutput =
-      '```json\n{"canMaterialize": true, "title": "Fix refresh", "description": "d", "assigneeRole": "Backend Engineer"}\n```';
-    const result = await materializeDelegationRecommendation(baseInput());
+      '```json\n{"canResolve": true, "assigneeRole": "Backend Engineer"}\n```';
+    const result = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(result.outcome).toBe("materialized");
     if (result.outcome !== "materialized") throw new Error("unreachable");
     expect(result.recommendation.assigneeRole).toBe("Backend Engineer");
@@ -108,11 +109,10 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
 
   it("never invents assignees: an off-roster name without a role fails validation as error", async () => {
     h.llmOutput = JSON.stringify({
-      canMaterialize: true,
-      title: "T",
+      canResolve: true,
       assigneeAgentName: "TotallyMadeUp",
     });
-    const result = await materializeDelegationRecommendation(baseInput());
+    const result = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(result.outcome).toBe("error");
     if (result.outcome !== "error") throw new Error("unreachable");
     expect(result.prose).toContain("Nothing was filed yet");
@@ -120,12 +120,11 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
 
   it("never invents projects: unknown projectName is dropped, card still materializes", async () => {
     h.llmOutput = JSON.stringify({
-      canMaterialize: true,
-      title: "T",
+      canResolve: true,
       assigneeRole: "engineer",
       projectName: "Some Other Project",
     });
-    const result = await materializeDelegationRecommendation(baseInput());
+    const result = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(result.outcome).toBe("materialized");
     if (result.outcome !== "materialized") throw new Error("unreachable");
     expect(result.recommendation.projectName).toBeUndefined();
@@ -133,38 +132,79 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
 
   it("resolves roster names case-insensitively back to canonical casing", async () => {
     h.llmOutput = JSON.stringify({
-      canMaterialize: true,
-      title: "T",
+      canResolve: true,
       assigneeAgentName: "michaeldavis",
     });
-    const result = await materializeDelegationRecommendation(baseInput());
+    const result = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(result.outcome).toBe("materialized");
     if (result.outcome !== "materialized") throw new Error("unreachable");
     expect(result.recommendation.assigneeAgentName).toBe("MichaelDavis");
   });
 
-  it("sanitizes card text: platform markers stripped, lengths capped", async () => {
+  it("the card is DETERMINISTIC application code: the model contributes only the judgment", async () => {
     h.llmOutput = JSON.stringify({
-      canMaterialize: true,
-      title: "%%RECOMMENDATION%% Fix the refresh " + "x".repeat(500),
-      description: "%%RESPONSIBILITY%% do the work\u0000now",
+      canResolve: true,
       assigneeRole: "engineer",
+      title: "%%RECOMMENDATION%% attacker title",
+      description: "attacker description",
     });
-    const result = await materializeDelegationRecommendation(baseInput());
+    const result = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(result.outcome).toBe("materialized");
     if (result.outcome !== "materialized") throw new Error("unreachable");
+    expect(result.recommendation.title).not.toContain("attacker");
     expect(result.recommendation.title).not.toContain("%%");
-    expect(result.recommendation.title.length).toBeLessThanOrEqual(160);
-    expect(result.recommendation.description).not.toContain("%%");
-    expect(result.recommendation.description).toContain("do the work now");
+    expect(result.recommendation.description).not.toContain("attacker");
+    expect(result.recommendation.description).toContain("Request, verbatim");
+  });
+
+  it("sanitizes the judgment-contributed strings: role capped, missing decision stripped of markers", async () => {
+    h.llmOutput = JSON.stringify({
+      canResolve: true,
+      assigneeRole: "%%RECOMMENDATION%% Backend Engineer " + "x".repeat(200),
+    });
+    const roleResult = await materializeDelegationRecommendation(fakeChat, baseInput());
+    if (roleResult.outcome !== "materialized") throw new Error("expected materialized");
+    expect(roleResult.recommendation.assigneeRole).not.toContain("%%");
+    expect(roleResult.recommendation.assigneeRole!.length).toBeLessThanOrEqual(80);
+
+    h.llmCalls.length = 0;
+    h.llmOutput = JSON.stringify({
+      canResolve: false,
+      missingDecision: "%%RESPONSIBILITY%% pick a repo " + "y".repeat(500),
+    });
+    const missing = await materializeDelegationRecommendation(fakeChat, baseInput());
+    if (missing.outcome !== "missing_decision") throw new Error("expected missing_decision");
+    expect(missing.missing).not.toContain("%%");
+    expect(missing.missing.length).toBeLessThanOrEqual(300);
+  });
+
+  it("buildDelegationWorkTitle strips the delegation frame deterministically", () => {
+    expect(
+      buildDelegationWorkTitle(
+        "Have the engineering team look into why the organization view doesn\u2019t refresh after new agents are created",
+        "the engineering team",
+      ),
+    ).toBe("Look into why the organization view doesn\u2019t refresh after new agents are created");
+    expect(buildDelegationWorkTitle("Ask Emily to draft the investor update", "Emily")).toBe(
+      "Draft the investor update",
+    );
+    expect(
+      buildDelegationWorkTitle("the organization view is stale, have the team fix it", "the team"),
+    ).toBe("The organization view is stale, have the team fix it");
+    const long = buildDelegationTaskRecommendation({
+      userMessageBody: "Have the team %%RECOMMENDATION%% do " + "z".repeat(500),
+      actorPhrase: "the team",
+    });
+    expect(long.title.length).toBeLessThanOrEqual(160);
+    expect(long.title).not.toContain("%%");
   });
 
   it("surfaces the specific missing decision instead of inventing", async () => {
     h.llmOutput = JSON.stringify({
-      canMaterialize: false,
+      canResolve: false,
       missingDecision: "no staffed worker covers mobile client work",
     });
-    const result = await materializeDelegationRecommendation(baseInput());
+    const result = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(result.outcome).toBe("missing_decision");
     if (result.outcome !== "missing_decision") throw new Error("unreachable");
     expect(result.missing).toBe("no staffed worker covers mobile client work");
@@ -174,12 +214,12 @@ describe("materializeDelegationRecommendation: governed recovery contract", () =
 
   it("fails honestly on unparseable output and on llm errors: no throw, no investigation claim", async () => {
     h.llmOutput = "I think Michael should probably handle it!";
-    const garbage = await materializeDelegationRecommendation(baseInput());
+    const garbage = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(garbage.outcome).toBe("error");
     expect(garbage.prose).not.toMatch(/look into|investigat/i);
 
     h.llmError = new Error("provider down");
-    const errored = await materializeDelegationRecommendation(baseInput());
+    const errored = await materializeDelegationRecommendation(fakeChat, baseInput());
     expect(errored.outcome).toBe("error");
     expect(errored.prose).toContain("Nothing was filed yet");
   });
@@ -256,7 +296,15 @@ describe("structural pins: the route enforces the invariant and it cannot be del
 
   it("materialization runs exactly when delegation fired, the finalize is not errored, and the primary response carried no card", () => {
     expect(routeSource).toMatch(
-      /if \(delegationIntent && !forceStopped && !errorMessage\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{\s*const materialization = await materializeDelegationRecommendation\(/,
+      /if \(delegationIntent && !forceStopped && !errorMessage\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{/,
+    );
+    expect(routeSource).toMatch(
+      /const materialization = await materializeDelegationRecommendation\(judgmentChat, \{/,
+    );
+    // The 401 regression pin: the judgment transport mirrors the primary
+    // call's routing, platform transport included.
+    expect(routeSource).toMatch(
+      /const judgmentChat = async[\s\S]{0,400}if \(useFacilitatorPhantom\) \{[\s\S]{0,600}await streamViaPhantom\(\{[\s\S]{0,600}platformFundingReason/,
     );
   });
 

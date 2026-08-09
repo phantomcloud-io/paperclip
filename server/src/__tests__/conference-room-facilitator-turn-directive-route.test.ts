@@ -138,7 +138,7 @@ vi.mock("../services/board-chat-llm-stream.js", () => ({
   // the assistant-reply persistence (keeps the store to pre-existing history).
   streamBoardChatLlm: (input: { systemPrompt?: string }) => {
     h.streamMock(input);
-    if (input.systemPrompt?.includes("exactly ONE governed task")) {
+    if (input.systemPrompt?.includes("WHO should own")) {
       return Promise.resolve(h.materializationOutput);
     }
     return Promise.resolve(h.mainStreamOutput);
@@ -353,7 +353,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
 
     expect(res.status).toBe(200);
     const payload = h.streamMock.mock.calls.find(
-      (c) => !(c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+      (c) => !(c[0] as { systemPrompt?: string }).systemPrompt?.includes("WHO should own"),
     )![0] as {
       messages: Array<{ role: string; content: string }>;
     };
@@ -539,9 +539,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     h.mainStreamOutput =
       "I don't have a definitive answer yet. I'll look into it and get back to you once I do.";
     h.materializationOutput = JSON.stringify({
-      canMaterialize: true,
-      title: "Investigate stale Organization view after agent creation",
-      description: "Find out why the Organization view does not refresh after new agents are created.",
+      canResolve: true,
       assigneeRole: "Backend Engineer",
     });
 
@@ -555,7 +553,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     expect(res.status).toBe(200);
     // The delegation directive rode the primary payload.
     const primary = h.streamMock.mock.calls.find(
-      (c) => !(c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+      (c) => !(c[0] as { systemPrompt?: string }).systemPrompt?.includes("WHO should own"),
     )![0] as { messages: Array<{ role: string; content: string }> };
     expect(
       primary.messages.some((m) => m.content.startsWith(DELEGATION_TURN_DIRECTIVE_PREFIX)),
@@ -563,7 +561,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     // The materialization call ran (model deferred, no card).
     expect(
       h.streamMock.mock.calls.some((c) =>
-        (c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+        (c[0] as { systemPrompt?: string }).systemPrompt?.includes("WHO should own"),
       ),
     ).toBe(true);
     // Delegation dominance: the owned-work gate has no jurisdiction and is
@@ -580,7 +578,9 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     };
     expect(posted.body).toContain("ready for your Accept");
     expect(posted.body).not.toContain("I'll look into it");
-    expect(posted.recommendation?.title).toContain("Organization view");
+    expect(posted.recommendation?.title).toBe(
+      "Look into why the organization view doesn't refresh after new agents are created",
+    );
     expect(posted.extraMetadata?.delegationReceipt).toEqual({
       actorPhrase: "the engineering team",
       outcome: "materialized",
@@ -603,7 +603,7 @@ describe("facilitator/stream route: post-history turn-directive persistence proo
     // No materialization call on non-delegation turns.
     expect(
       h.streamMock.mock.calls.some((c) =>
-        (c[0] as { systemPrompt?: string }).systemPrompt?.includes("exactly ONE governed task"),
+        (c[0] as { systemPrompt?: string }).systemPrompt?.includes("WHO should own"),
       ),
     ).toBe(false);
     const posted = h.postFacilitatorReplyMock.mock.calls[0]![0] as {

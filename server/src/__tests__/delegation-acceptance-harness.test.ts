@@ -1,0 +1,414 @@
+/**
+ * Delegation acceptance harness (founder directive, replay 8).
+ *
+ * Exercises the REAL facilitator route + REAL conference-room service + REAL
+ * Postgres rows with the exact production replay fixture. Only the model
+ * transports are faked. Assertions are on DURABLE STATE, never prose alone.
+ *
+ * Only two results are legitimate for a delegation turn:
+ *   1. a governed task recommendation referencing a real active agent (or
+ *      functional role), with a delegationReceipt saying which path made it;
+ *   2. a structured missing_decision naming the one unresolved requirement.
+ * Everything else fails the harness: owned-work self-investigation rows,
+ * canned investigation acks, empty promises, or silent nothing.
+ *
+ * The Accept chain is exercised through the real accept mutation to durable
+ * issue rows and the heartbeat wake seam (heartbeat execution itself is
+ * covered by the serialized heartbeat suites with fake adapters).
+ */
+import { randomUUID } from "node:crypto";
+import express from "express";
+import request from "supertest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
+import {
+  agents,
+  companies,
+  companyMemberships,
+  createDb,
+  instanceSettings,
+  issues,
+  ownedWorkJobs,
+  projects,
+  roomMessages,
+  rooms,
+} from "@paperclipai/db";
+import {
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
+} from "./helpers/embedded-postgres.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+const mockStreamLlm = vi.hoisted(() => vi.fn());
+const mockStreamViaPhantom = vi.hoisted(() => vi.fn());
+const mockResolvePhantomRouting = vi.hoisted(() => vi.fn());
+const mockWakeup = vi.hoisted(() => vi.fn());
+
+vi.mock("../services/board-chat-llm-stream.js", () => ({
+  streamBoardChatLlm: mockStreamLlm,
+}));
+
+vi.mock("../services/model-providers.js", () => ({
+  modelProviderService: () => ({
+    resolveDefaultForConcierge: async () => ({
+      provider: "openai",
+      model: "gpt-test",
+      // Deliberately credential-less, mirroring production platform routing:
+      // the replay-8 401 happened because a recovery call went direct.
+      apiKey: undefined,
+      apiBaseUrl: undefined,
+      bedrock: undefined,
+    }),
+  }),
+  hasDirectModelCredentials: () => true,
+}));
+
+vi.mock("../services/stream-via-phantom.js", () => ({
+  resolvePhantomRouting: mockResolvePhantomRouting,
+  streamViaPhantom: mockStreamViaPhantom,
+  isPhantomChatRoute: (result: { route: string }) =>
+    result.route === "phantom_platform" || result.route === "phantom_byok",
+  llmFundingBlockedHttpBody: (code: string) => ({ error: code, code }),
+  PhantomTrialExhaustedError: class PhantomTrialExhaustedError extends Error {},
+  PhantomCredentialMissingError: class PhantomCredentialMissingError extends Error {},
+}));
+
+vi.mock("../services/heartbeat.js", () => ({
+  heartbeatService: () => ({ wakeup: mockWakeup }),
+}));
+
+type Db = ReturnType<typeof createDb>;
+
+const REPLAY_SENTENCE =
+  "Have the engineering team look into why the organization view doesn’t refresh after new agents are created";
+
+const DEFERRAL_PROSE =
+  "I don't have a definitive answer yet. I'll look into it and get back to you once I do.";
+
+const JUDGMENT_MARKER = "WHO should own";
+
+function boardActor(input: { userId: string; companyIds: string[] }): Express.Request["actor"] {
+  return {
+    type: "board",
+    userId: input.userId,
+    companyIds: input.companyIds,
+    source: "session",
+    isInstanceAdmin: false,
+    memberships: input.companyIds.map((companyId) => ({
+      companyId,
+      status: "active",
+      membershipRole: "owner",
+    })),
+  };
+}
+
+async function createApp(db: Db, actor: Express.Request["actor"]) {
+  const { conferenceRoomRoutes } = await import("../routes/conference-rooms.js");
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.actor = actor;
+    next();
+  });
+  app.use("/api", conferenceRoomRoutes(db));
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(err.status ?? 500).json({ error: err.message ?? "Internal server error" });
+  });
+  return app;
+}
+
+if (!embeddedPostgresSupport.supported) {
+  console.warn(
+    `Skipping delegation acceptance harness on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
+  );
+}
+
+describeEmbeddedPostgres("delegation acceptance harness (real route, durable state)", () => {
+  let db!: Db;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-delegation-harness-");
+    db = createDb(tempDb.connectionString);
+    await db
+      .update(instanceSettings)
+      .set({ experimental: { enableConferenceRoomMultiplayer: true } });
+  }, 30_000);
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  beforeEach(() => {
+    mockStreamLlm.mockReset();
+    mockStreamViaPhantom.mockReset();
+    mockResolvePhantomRouting.mockReset();
+    mockResolvePhantomRouting.mockResolvedValue({ route: "direct" });
+    mockWakeup.mockReset();
+    mockWakeup.mockImplementation(async () => {});
+  });
+
+  /** Primary model defers; judgment resolves per `judgmentOutput`. */
+  function primeDirectTransport(judgmentOutput: string | Error) {
+    mockStreamLlm.mockImplementation(
+      async (input: { systemPrompt?: string; onChunk?: (text: string) => void }) => {
+        if (input.systemPrompt?.includes(JUDGMENT_MARKER)) {
+          if (judgmentOutput instanceof Error) throw judgmentOutput;
+          return judgmentOutput;
+        }
+        input.onChunk?.(DEFERRAL_PROSE);
+        return DEFERRAL_PROSE;
+      },
+    );
+  }
+
+  async function seedCompany(label: string) {
+    const userId = `user-${randomUUID()}`;
+    const company = await db
+      .insert(companies)
+      .values({
+        name: `Delegation ${label}`,
+        issuePrefix: `DH${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    await db.insert(companyMemberships).values({
+      companyId: company.id,
+      principalType: "user",
+      principalId: userId,
+      status: "active",
+      membershipRole: "owner",
+    });
+    const room = await db
+      .insert(rooms)
+      .values({
+        companyId: company.id,
+        title: "Proxy",
+        kind: "conference",
+        status: "active",
+        createdByUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const engineerNames = ["MichaelDavis", "ShirleyNguyen", "SophiaGarcia", "JamesSmith"];
+    for (const name of engineerNames) {
+      await db.insert(agents).values({
+        companyId: company.id,
+        name,
+        role: "engineer",
+        title: "Engineer",
+        status: "idle",
+        adapterType: "claude_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+        budgetMonthlyCents: 5000,
+        spentMonthlyCents: 0,
+      });
+    }
+    const actor = boardActor({ userId, companyIds: [company.id] });
+    const app = await createApp(db, actor);
+    // First room open auto-creates the CEO facilitator.
+    const roomRes = await request(app).get(`/api/conference-rooms/${room.id}`);
+    expect(roomRes.status).toBe(200);
+    return { app, company, room, userId };
+  }
+
+  async function latestAgentMessage(roomId: string) {
+    const rows = await db.select().from(roomMessages).where(eq(roomMessages.roomId, roomId));
+    const agentRows = rows
+      .filter((row) => row.authorType === "agent")
+      .sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    return agentRows[agentRows.length - 1] ?? null;
+  }
+
+  async function ownedWorkRowCount(companyId: string) {
+    const rows = await db
+      .select()
+      .from(ownedWorkJobs)
+      .where(eq(ownedWorkJobs.companyId, companyId));
+    return rows.length;
+  }
+
+  it("replay fixture, success path: deferral is RECOVERED into a governed card referencing a real active agent; no self-investigation exists", async () => {
+    const { app, company, room } = await seedCompany("success");
+    primeDirectTransport(JSON.stringify({ canResolve: true, assigneeAgentName: "MichaelDavis" }));
+
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: REPLAY_SENTENCE });
+    expect(res.status).toBe(200);
+
+    const reply = await latestAgentMessage(room.id);
+    expect(reply).toBeTruthy();
+    const metadata = reply!.metadata as Record<string, any>;
+    // Durable governed object, deterministic title, real active assignee.
+    expect(metadata.recommendation?.kind).toBe("task");
+    expect(metadata.recommendation?.status).toBe("pending");
+    expect(metadata.recommendation?.title).toBe(
+      "Look into why the organization view doesn’t refresh after new agents are created",
+    );
+    expect(metadata.recommendation?.assigneeAgentName).toBe("MichaelDavis");
+    const assignee = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.name, "MichaelDavis")))
+      .then((rows) => rows[0]!);
+    expect(assignee.status).not.toBe("terminated");
+    expect(metadata.delegationReceipt).toEqual({
+      actorPhrase: "the engineering team",
+      outcome: "materialized",
+    });
+    // Delegation dominance: no Proxy-owned investigation was created and the
+    // canned ack never replaced the reply.
+    expect(await ownedWorkRowCount(company.id)).toBe(0);
+    expect(reply!.body).toContain("ready for your Accept");
+    expect(reply!.body).not.toContain("I'll look into it");
+  });
+
+  it("Accept chain: the recovered card flows through the REAL accept mutation into a durable issue", async () => {
+    const { app, company, room } = await seedCompany("accept");
+    primeDirectTransport(JSON.stringify({ canResolve: true, assigneeAgentName: "ShirleyNguyen" }));
+
+    await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: REPLAY_SENTENCE });
+    const cardMessage = await latestAgentMessage(room.id);
+    expect((cardMessage!.metadata as Record<string, any>).recommendation?.status).toBe("pending");
+
+    const acceptRes = await request(app).post(
+      `/api/conference-rooms/${room.id}/messages/${cardMessage!.id}/recommendation/accept`,
+    );
+    expect(acceptRes.status).toBe(200);
+
+    // Durable state: recommendation accepted, issue row exists with the
+    // deterministic title, and the work is attributed to the delegate.
+    const updated = await db
+      .select()
+      .from(roomMessages)
+      .where(eq(roomMessages.id, cardMessage!.id))
+      .then((rows) => rows[0]!);
+    expect((updated.metadata as Record<string, any>).recommendation?.status).toBe("accepted");
+
+    const issueRows = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.companyId, company.id));
+    expect(issueRows.length).toBe(1);
+    expect(issueRows[0]!.title).toBe(
+      "Look into why the organization view doesn’t refresh after new agents are created",
+    );
+    // Assignment resolution: the issue references the chosen engineer.
+    const shirley = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.name, "ShirleyNguyen")))
+      .then((rows) => rows[0]!);
+    expect(issueRows[0]!.assigneeAgentId).toBe(shirley.id);
+  });
+
+  it("governed failure: missing_decision surfaces the one unresolved requirement; nothing else is created", async () => {
+    const { app, company, room } = await seedCompany("missing");
+    primeDirectTransport(
+      JSON.stringify({
+        canResolve: false,
+        missingDecision: "no staffed worker covers mobile client work",
+      }),
+    );
+
+    await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: REPLAY_SENTENCE });
+
+    const reply = await latestAgentMessage(room.id);
+    const metadata = reply!.metadata as Record<string, any>;
+    expect(metadata.recommendation).toBeUndefined();
+    expect(metadata.delegationReceipt).toEqual({
+      actorPhrase: "the engineering team",
+      outcome: "missing_decision",
+    });
+    expect(reply!.body).toContain("no staffed worker covers mobile client work");
+    expect(await ownedWorkRowCount(company.id)).toBe(0);
+    const issueRows = await db.select().from(issues).where(eq(issues.companyId, company.id));
+    expect(issueRows.length).toBe(0);
+  });
+
+  it("replay-8 reproduction: judgment transport failure ends in an explicit honest error, never self-investigation", async () => {
+    const { app, company, room } = await seedCompany("transport");
+    primeDirectTransport(new Error("Model provider API error (401): no key"));
+
+    await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: REPLAY_SENTENCE });
+
+    const reply = await latestAgentMessage(room.id);
+    const metadata = reply!.metadata as Record<string, any>;
+    expect(metadata.delegationReceipt).toEqual({
+      actorPhrase: "the engineering team",
+      outcome: "error",
+    });
+    expect(reply!.body).toContain("Nothing was filed yet");
+    expect(reply!.body).not.toContain("I'll look into it");
+    expect(await ownedWorkRowCount(company.id)).toBe(0);
+  });
+
+  it("401 regression pin: with platform routing, the judgment call rides the SAME transport as the primary call, never direct", async () => {
+    const { app, room } = await seedCompany("phantom");
+    mockResolvePhantomRouting.mockResolvedValue({
+      route: "phantom_platform",
+      platformFundingReason: "trial",
+    });
+    mockStreamViaPhantom.mockImplementation(
+      async (input: { systemPrompt: string; onChunk: (text: string) => void }) => {
+        if (input.systemPrompt.includes(JUDGMENT_MARKER)) {
+          input.onChunk(JSON.stringify({ canResolve: true, assigneeAgentName: "JamesSmith" }));
+          return;
+        }
+        input.onChunk(DEFERRAL_PROSE);
+      },
+    );
+
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: REPLAY_SENTENCE });
+    expect(res.status).toBe(200);
+
+    // The direct transport was NEVER used: primary and judgment both rode
+    // the platform route (this is the exact replay-8 failure, inverted).
+    expect(mockStreamLlm).not.toHaveBeenCalled();
+    const judgmentCalls = mockStreamViaPhantom.mock.calls.filter((call) =>
+      (call[0] as { systemPrompt: string }).systemPrompt.includes(JUDGMENT_MARKER),
+    );
+    expect(judgmentCalls.length).toBe(1);
+
+    const reply = await latestAgentMessage(room.id);
+    const metadata = reply!.metadata as Record<string, any>;
+    expect(metadata.recommendation?.assigneeAgentName).toBe("JamesSmith");
+    expect(metadata.delegationReceipt?.outcome).toBe("materialized");
+  });
+
+  it("non-delegation turns keep today's owned-work routing (control)", async () => {
+    const { app, company, room } = await seedCompany("control");
+    mockStreamLlm.mockImplementation(
+      async (input: { onChunk?: (text: string) => void }) => {
+        input.onChunk?.(DEFERRAL_PROSE);
+        return DEFERRAL_PROSE;
+      },
+    );
+
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: "What did we decide about onboarding last week?" });
+    expect(res.status).toBe(200);
+
+    const reply = await latestAgentMessage(room.id);
+    const metadata = reply!.metadata as Record<string, any>;
+    expect(metadata.delegationReceipt).toBeUndefined();
+    // The legacy investigation path is intact for genuine discovery turns.
+    expect(await ownedWorkRowCount(company.id)).toBeGreaterThan(0);
+  });
+});
