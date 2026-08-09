@@ -724,6 +724,111 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     expect(record.evidence.some((e) => e.refType === "issue_resume_wake_failed" && e.tier === "blocker")).toBe(true);
   });
 
+  it("P2b: the greeting briefs from the RECORD (receipts, tiers, referencedWork), marks delivered, and the facilitator prompt carries the receipts block", async () => {
+    const { app, company, room } = await seedCompany("briefing");
+    const shirley = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.name, "ShirleyNguyen")))
+      .then((rows) => rows[0]!);
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-401",
+        title: "Look into why the organization view doesn’t refresh after new agents are created",
+        status: "in_review",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const origin = await db
+      .insert(roomMessages)
+      .values({ roomId: room.id, companyId: company.id, authorType: "user", authorUserId: "u", body: "have the engineering team look into it" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { commitmentRecordService } = await import("../services/commitment-records.js");
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId: company.id,
+      kind: "delegation",
+      idempotencyKey: `p2b-fixture:${issue.id}`,
+      originRoomId: room.id,
+      originMessageId: origin.id,
+      requestExcerpt: "have the engineering team look into it",
+      requestedAt: new Date(),
+      executorAgentId: shirley.id,
+    });
+    await svc.linkIssue(record.id, issue.id, shirley.id);
+    await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue", refId: issue.id, tier: "verified_result", label: "DH-401",
+    });
+    await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run", refId: issue.id, tier: "verified_result", label: "worker run",
+    });
+    await svc.transitionCompletion(record.id, "work_completed", {
+      refType: "heartbeat_run_output", refId: issue.id, tier: "unverified_worker_claim",
+      label: "found the stale cache path; verification blocked by the worker environment",
+    });
+    await svc.transitionDelivery(record.id, "delivery_pending", {
+      refType: "issue_thread_interaction", refId: issue.id,
+    });
+
+    // A prior first-use greeting exists, so this open resolves session_open.
+    await db.insert(roomMessages).values({
+      roomId: room.id,
+      companyId: company.id,
+      authorType: "agent",
+      body: "Hey, I'm Proxy.",
+      metadata: { greetingKind: "first_use", sessionOpen: true, hideInTranscript: true },
+    });
+    // The founder answered, so the next open resolves session_open (not a
+    // soft_reopen nudge).
+    await db.insert(roomMessages).values({
+      roomId: room.id,
+      companyId: company.id,
+      authorType: "user",
+      authorUserId: "u",
+      body: "thanks",
+    });
+    // Session-open: the greeting comes from the record, not stitched titles.
+    const openRes = await request(app)
+      .post(`/api/companies/${company.id}/conference-rooms/${room.id}/session-open`)
+      .send({ channel: "voice" });
+    expect(openRes.status).toBe(201);
+    const greeting = await latestAgentMessage(room.id);
+    expect(greeting!.body).toContain("ShirleyNguyen reports finishing");
+    expect(greeting!.body).toContain("DH-401");
+    expect(greeting!.body).toContain("Ask me what happened for the details.");
+    const gmeta = greeting!.metadata as Record<string, any>;
+    expect(gmeta.referencedWork?.issueId).toBe(issue.id);
+    // Delivered, with the greeting as the receipt.
+    const after = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.id, record.id))
+      .then((rows) => rows[0]!);
+    expect(after.deliveryState).toBe("delivered");
+    expect(after.evidence.some((e) => e.refType === "room_message" && e.refId === greeting!.id)).toBe(true);
+
+    // Facilitator turn: the receipts block rides the system prompt, so
+    // "what happened?" is answerable from durable truth.
+    mockStreamLlm.mockImplementation(async (input: { onChunk?: (t: string) => void }) => {
+      input.onChunk?.("Here is what happened.");
+      return "Here is what happened.";
+    });
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: "What happened with the organization view work?" });
+    expect(res.status).toBe(200);
+    const streamCall = mockStreamLlm.mock.calls.find((c) =>
+      ((c[0] as { systemPrompt?: string }).systemPrompt ?? "").includes("Recent delegated work results"),
+    );
+    expect(streamCall).toBeTruthy();
+    const prompt = (streamCall![0] as { systemPrompt: string }).systemPrompt;
+    expect(prompt).toContain('Worker REPORTED (unverified; say "reported", never assert): found the stale cache path');
+    expect(prompt).toContain("worked by ShirleyNguyen");
+  });
+
   it("non-delegation turns keep today's owned-work routing (control)", async () => {
     const { app, company, room } = await seedCompany("control");
     mockStreamLlm.mockImplementation(
