@@ -23,6 +23,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { and, eq } from "drizzle-orm";
 import {
   agents,
+  commitmentRecords,
   companies,
   companyMemberships,
   createDb,
@@ -268,6 +269,27 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     expect(await ownedWorkRowCount(company.id)).toBe(0);
     expect(reply!.body).toContain("ready for your Accept");
     expect(reply!.body).not.toContain("I'll look into it");
+
+    // CommitmentRecord P1: the promise became a durable record that OWNS the
+    // return address.
+    const records = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.companyId, company.id));
+    expect(records.length).toBe(1);
+    const record = records[0]!;
+    expect(record.kind).toBe("delegation");
+    expect(record.completionState).toBe("promised");
+    expect(record.deliveryState).toBe("undelivered");
+    expect(record.recommendationMessageId).toBe(reply!.id);
+    expect(record.returnAddress.roomId).toBe(room.id);
+    expect(record.returnAddress.requestExcerpt).toContain("Have the engineering team");
+    const userRows = await db
+      .select()
+      .from(roomMessages)
+      .where(eq(roomMessages.roomId, room.id));
+    const founderMessage = userRows.find((row) => row.authorType === "user")!;
+    expect(record.originMessageId).toBe(founderMessage.id);
   });
 
   it("Accept chain: the recovered card flows through the REAL accept mutation into a durable issue", async () => {
@@ -309,6 +331,20 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
       .where(and(eq(agents.companyId, company.id), eq(agents.name, "ShirleyNguyen")))
       .then((rows) => rows[0]!);
     expect(issueRows[0]!.assigneeAgentId).toBe(shirley.id);
+
+    // CommitmentRecord P1: Accept linked the durable work and recorded the
+    // transition with platform-fact evidence and the real executor.
+    const record = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.companyId, company.id))
+      .then((rows) => rows[0]!);
+    expect(record.completionState).toBe("work_created");
+    expect(record.issueId).toBe(issueRows[0]!.id);
+    expect(record.executorAgentId).toBe(shirley.id);
+    const issueEvidence = record.evidence.find((e) => e.refType === "issue");
+    expect(issueEvidence?.tier).toBe("verified_result");
+    expect(issueEvidence?.refId).toBe(issueRows[0]!.id);
   });
 
   it("governed failure: missing_decision surfaces the one unresolved requirement; nothing else is created", async () => {
@@ -410,5 +446,16 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     expect(metadata.delegationReceipt).toBeUndefined();
     // The legacy investigation path is intact for genuine discovery turns.
     expect(await ownedWorkRowCount(company.id)).toBeGreaterThan(0);
+
+    // CommitmentRecord P1: even Proxy's own investigation is a commitment,
+    // work_created with the enqueued job as platform-fact evidence.
+    const record = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.companyId, company.id))
+      .then((rows) => rows[0]);
+    expect(record?.kind).toBe("self_investigation");
+    expect(record?.completionState).toBe("work_created");
+    expect(record?.evidence.some((e) => e.refType === "owned_work_job" && e.tier === "verified_result")).toBe(true);
   });
 });
