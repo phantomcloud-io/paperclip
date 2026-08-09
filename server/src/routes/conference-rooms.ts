@@ -1360,7 +1360,7 @@ export function conferenceRoomRoutes(
                   originRoomId: roomId,
                   originMessageId: userMessage.id,
                   requestExcerpt: messageBody,
-                  requestedAt: new Date(),
+                  requestedAt: new Date(userMessage.createdAt),
                   executorRole: postRecommendation.assigneeRole ?? null,
                   recommendationMessageId: assistantMessageId,
                 }),
@@ -1374,7 +1374,7 @@ export function conferenceRoomRoutes(
                   originRoomId: roomId,
                   originMessageId: userMessage.id,
                   requestExcerpt: offerSettlement.offerSentence,
-                  requestedAt: new Date(),
+                  requestedAt: new Date(userMessage.createdAt),
                   executorRole: postRecommendation.assigneeRole ?? null,
                   recommendationMessageId: assistantMessageId,
                 }),
@@ -1391,7 +1391,7 @@ export function conferenceRoomRoutes(
                     originRoomId: roomId,
                     originMessageId: userMessage.id,
                     requestExcerpt: messageBody,
-                    requestedAt: new Date(),
+                    requestedAt: new Date(userMessage.createdAt),
                     executorAgentId: ceoAgentId,
                   })
                   .then((record) =>

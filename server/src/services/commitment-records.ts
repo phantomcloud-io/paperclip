@@ -15,7 +15,7 @@
  *   unverified_worker_claim, never promoted here;
  * - the record OWNS the return address.
  */
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   commitmentRecords,
   type CommitmentEvidenceRef,
@@ -189,6 +189,9 @@ export function commitmentRecordService(db: Db) {
         .where(eq(commitmentRecords.id, id));
     },
 
+    /** dispositionInteractionId is last-wins: P1 has exactly one disposition
+     * per record (the delegated-run-review confirmation). Revisit in P2 if a
+     * record can carry several concurrent dispositions. */
     appendInteraction: async (id: string, interactionId: string): Promise<void> => {
       await db
         .update(commitmentRecords)
@@ -239,6 +242,9 @@ export function commitmentRecordService(db: Db) {
         return null;
       }
       const entry: CommitmentEvidenceRef = { ...evidence, at: new Date().toISOString() };
+      // CAS on the from-state: concurrent finalizers must not both win (a
+      // run-proven race let work_completed and blocked apply in parallel).
+      // Zero rows updated = refused, same as an illegal transition.
       const updated = await db
         .update(commitmentRecords)
         .set({
@@ -246,10 +252,14 @@ export function commitmentRecordService(db: Db) {
           evidence: sql`${commitmentRecords.evidence} || ${JSON.stringify([entry])}::jsonb`,
           updatedAt: new Date(),
         })
-        .where(eq(commitmentRecords.id, id))
+        .where(and(eq(commitmentRecords.id, id), eq(commitmentRecords.completionState, from)))
         .returning()
         .then((rows) => rows[0] ?? null);
-      if (updated) logTransition(updated, "completion");
+      if (!updated) {
+        logger.warn({ commitmentRecordId: id, from, to }, "commitment completion transition lost race");
+        return null;
+      }
+      logTransition(updated, "completion");
       return updated;
     },
 
@@ -281,10 +291,14 @@ export function commitmentRecordService(db: Db) {
           evidence: sql`${commitmentRecords.evidence} || ${JSON.stringify([entry])}::jsonb`,
           updatedAt: new Date(),
         })
-        .where(eq(commitmentRecords.id, id))
+        .where(and(eq(commitmentRecords.id, id), eq(commitmentRecords.deliveryState, from)))
         .returning()
         .then((rows) => rows[0] ?? null);
-      if (updated) logTransition(updated, "delivery");
+      if (!updated) {
+        logger.warn({ commitmentRecordId: id, from, to }, "commitment delivery transition lost race");
+        return null;
+      }
+      logTransition(updated, "delivery");
       return updated;
     },
   };

@@ -182,6 +182,52 @@ describeEmbeddedPostgres("commitment record service contract", () => {
     expect(delivered?.deliveryState).toBe("delivered");
   });
 
+  it("CAS: concurrent transitions from the same state let exactly ONE win (review S1 race shape)", async () => {
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("race-1");
+    await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue",
+      refId: randomUUID(),
+      tier: "verified_result",
+    });
+    await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run",
+      refId: randomUUID(),
+      tier: "verified_result",
+    });
+    const [a, b] = await Promise.all([
+      svc.transitionCompletion(record.id, "work_completed", {
+        refType: "heartbeat_run_output",
+        refId: randomUUID(),
+        tier: "unverified_worker_claim",
+      }),
+      svc.transitionCompletion(record.id, "blocked", {
+        refType: "note",
+        refId: randomUUID(),
+        tier: "blocker",
+      }),
+    ]);
+    const winners = [a, b].filter(Boolean);
+    expect(winners).toHaveLength(1);
+    const finalRow = await svc.getById(record.id);
+    expect(finalRow?.completionState).toBe(winners[0]!.completionState);
+    // The loser appended no evidence: 2 chain steps + exactly 1 winner ref.
+    expect(finalRow?.evidence).toHaveLength(3);
+
+    // Same guarantee on the delivery machine.
+    const [c, d] = await Promise.all([
+      svc.transitionDelivery(record.id, "delivery_pending", {
+        refType: "issue_thread_interaction",
+        refId: randomUUID(),
+      }),
+      svc.transitionDelivery(record.id, "delivery_pending", {
+        refType: "issue_thread_interaction",
+        refId: randomUUID(),
+      }),
+    ]);
+    expect([c, d].filter(Boolean)).toHaveLength(1);
+  });
+
   it("appendRun and appendInteraction deduplicate and set the disposition", async () => {
     const svc = commitmentRecordService(db);
     const record = await baseCreate("links-1");

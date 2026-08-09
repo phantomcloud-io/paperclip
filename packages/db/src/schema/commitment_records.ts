@@ -80,6 +80,8 @@ export const commitmentRecords = pgTable(
     evidence: jsonb("evidence").$type<CommitmentEvidenceRef[]>().notNull().default([]),
     completionState: text("completion_state").notNull().default("promised"),
     deliveryState: text("delivery_state").notNull().default("undelivered"),
+    // Deliberately no FK: interactions live in a hot table and the spine must
+    // survive interaction pruning; referential reads go through interactionIds.
     dispositionInteractionId: uuid("disposition_interaction_id"),
     returnAddress: jsonb("return_address").$type<CommitmentReturnAddress>().notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
