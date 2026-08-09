@@ -10,7 +10,7 @@ import {
   type FacilitatorAccessibleRoom,
 } from "@paperclipai/shared";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
-import { isParticipleLike } from "./understanding-sufficiency.js";
+import { isParticipleLike } from "./participle-heuristics.js";
 
 export function formatRoomPresenceForPrompt(
   participants: ReadonlyArray<Pick<RoomPresenceParticipant, "name" | "userId">>,

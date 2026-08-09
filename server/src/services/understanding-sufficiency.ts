@@ -35,6 +35,7 @@
  *   and observability; no verdict rule reads it.
  */
 import { isInvestigationIntent } from "./conference-room-investigation-gate.js";
+import { isParticipleLike } from "./participle-heuristics.js";
 import {
   derivePersonContextSignal,
   type UnderstandingSufficiency,
@@ -282,15 +283,7 @@ const NAME_ACTOR = String.raw`[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?`;
 // "to <base verb>", never "to the board" ("tell the truth to the board").
 const TO_VERB = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\b)[a-z]`;
 
-// Base verbs that merely END like participles.
-const ING_BASE_ALLOWLIST = /^(?:bring|ping|ring|sing|swing|spring|string|cling|fling|sting|wing)$/i;
-const ED_BASE_ALLOWLIST = /^(?:embed|shed|wed|shred|sled|speed|exceed|proceed|succeed|feed|need)$/i;
 
-export function isParticipleLike(word: string | undefined): boolean {
-  if (!word) return false;
-  if (ING_BASE_ALLOWLIST.test(word) || ED_BASE_ALLOWLIST.test(word)) return false;
-  return /(?:ing|[^e]ed)$/i.test(word);
-}
 
 /**
  * Ditransitive/state readings of "have/get the team <X>": the team is the
