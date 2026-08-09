@@ -796,7 +796,7 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
       .send({ channel: "voice" });
     expect(openRes.status).toBe(201);
     const greeting = await latestAgentMessage(room.id);
-    expect(greeting!.body).toContain("ShirleyNguyen finished");
+    expect(greeting!.body).toContain("ShirleyNguyen reports finishing");
     expect(greeting!.body).toContain("DH-401");
     expect(greeting!.body).toContain("Ask me what happened for the details.");
     const gmeta = greeting!.metadata as Record<string, any>;

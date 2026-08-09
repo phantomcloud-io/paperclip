@@ -41,11 +41,26 @@ export type ReturnBrief = {
 };
 
 const LABEL_MAX = 90;
+const TITLE_MAX = 160;
+
+/**
+ * Render-time hardening (review should-fix 2): everything printed into the
+ * greeting or the system prompt is stripped of platform markers, control
+ * characters, and newlines, and capped — regardless of source. Today's
+ * sources are our own strings and roster names; this holds when they widen.
+ */
+function cleanForRender(raw: string | null | undefined, maxChars: number): string | null {
+  const text = raw
+    ?.replace(/%%[A-Z_/]+%%/g, " ")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return null;
+  return text.slice(0, maxChars);
+}
 
 function labelOf(ref: CommitmentEvidenceRef): string | null {
-  const label = ref.label?.trim();
-  if (!label) return null;
-  return label.slice(0, LABEL_MAX);
+  return cleanForRender(ref.label, LABEL_MAX);
 }
 
 /** Records whose completion finished but whose story the founder hasn't heard. */
@@ -110,17 +125,19 @@ export async function loadReturnBriefs(
  * surfaced, nothing is asserted beyond the platform facts.
  */
 export function renderReturnBriefGreetingLine(brief: ReturnBrief): string {
-  const who = brief.executorName ?? "The assigned worker";
-  const what = brief.issueTitle
-    ? `"${brief.issueTitle}"${brief.issueIdentifier ? ` (${brief.issueIdentifier})` : ""}`
+  const who = cleanForRender(brief.executorName, 60) ?? "The assigned worker";
+  const cleanTitle = cleanForRender(brief.issueTitle, TITLE_MAX);
+  const what = cleanTitle
+    ? `"${cleanTitle}"${brief.issueIdentifier ? ` (${cleanForRender(brief.issueIdentifier, 20)})` : ""}`
     : "the delegated work";
+  // Tier doctrine in the verb itself: work_completed is stamped from the
+  // worker's own run output, so completion is REPORTED, never asserted.
   const finished =
     brief.completionState === "blocked"
       ? `${who} hit a blocker on ${what}.`
-      : `${who} finished ${what}.`;
-  const blocker = brief.blockerLabels[0]
-    ? ` One blocker was reported: ${brief.blockerLabels[0]}.`
-    : "";
+      : `${who} reports finishing ${what}.`;
+  const blockerLabel = cleanForRender(brief.blockerLabels[0], LABEL_MAX);
+  const blocker = blockerLabel ? ` One blocker was reported: ${blockerLabel}.` : "";
   return `${finished}${blocker} Ask me what happened for the details.`;
 }
 
@@ -132,22 +149,30 @@ export function renderReturnBriefGreetingLine(brief: ReturnBrief): string {
 export function renderCommitmentBriefingMarkdown(briefs: readonly ReturnBrief[]): string | undefined {
   if (!briefs.length) return undefined;
   const lines: string[] = [
-    "Recent delegated work results (durable receipts — the ONLY source of truth for what happened; never invent beyond these):",
+    "Recent delegated work results (durable receipts, the ONLY source of truth for what happened; never invent beyond these):",
   ];
   for (const brief of briefs) {
-    const title = brief.issueTitle
-      ? `"${brief.issueTitle}"${brief.issueIdentifier ? ` (${brief.issueIdentifier})` : ""}`
+    const cleanTitle = cleanForRender(brief.issueTitle, TITLE_MAX);
+    const title = cleanTitle
+      ? `"${cleanTitle}"${brief.issueIdentifier ? ` (${cleanForRender(brief.issueIdentifier, 20)})` : ""}`
       : "(untitled work)";
     lines.push(
-      `- ${title}: ${brief.completionState === "blocked" ? "BLOCKED" : "completed"}, worked by ${brief.executorName ?? "an assigned worker"}.`,
+      `- ${title}: ${brief.completionState === "blocked" ? "BLOCKED" : "reported complete by the worker (unverified)"}, worked by ${cleanForRender(brief.executorName, 60) ?? "an assigned worker"}.`,
     );
-    for (const label of brief.verifiedLabels.slice(0, 3)) {
+    // Labels are re-cleaned here, not just at load: renderers must be safe
+    // against any caller-constructed brief (review should-fix 2).
+    const clean = (labels: readonly string[]) =>
+      labels
+        .slice(0, 3)
+        .map((label) => cleanForRender(label, LABEL_MAX))
+        .filter((label): label is string => Boolean(label));
+    for (const label of clean(brief.verifiedLabels)) {
       lines.push(`  - Platform fact: ${label}`);
     }
-    for (const label of brief.reportedLabels.slice(0, 3)) {
+    for (const label of clean(brief.reportedLabels)) {
       lines.push(`  - Worker REPORTED (unverified; say "reported", never assert): ${label}`);
     }
-    for (const label of brief.blockerLabels.slice(0, 3)) {
+    for (const label of clean(brief.blockerLabels)) {
       lines.push(`  - Blocker: ${label}`);
     }
   }
