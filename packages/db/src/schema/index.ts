@@ -23,6 +23,12 @@ export {
   decisionAssignments,
 } from "./rooms.js";
 export { ownedWorkJobs } from "./owned_work_jobs.js";
+export {
+  commitmentRecords,
+  type CommitmentEvidenceRef,
+  type CommitmentEvidenceTier,
+  type CommitmentReturnAddress,
+} from "./commitment_records.js";
 export { companyUserSidebarPreferences } from "./company_user_sidebar_preferences.js";
 export { userModelItems } from "./user_model_items.js";
 export { principalPermissionGrants } from "./principal_permission_grants.js";

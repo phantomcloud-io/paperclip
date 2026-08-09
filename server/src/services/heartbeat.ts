@@ -63,6 +63,7 @@ import type { ConferenceRoomWakeContext } from "../features/conference-room/wake
 import { recordTerminalHeartbeatRunCogsMetric } from "../metrics/cogs-metrics-hooks.js";
 import { runWakeContextEnrichers } from "./lifecycle-hooks/wake-context-enrichers.js";
 import { logger } from "../middleware/logger.js";
+import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
 import {
   buildAgentKnowledgeQuery,
   formatKnowledgeContextForPrompt,
@@ -7721,6 +7722,35 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               },
             });
             reviewNoticeRaised = true;
+            // CommitmentRecord P1 (observe-only): the run and its disposition
+            // attach to the commitment. Run OUTPUT is an unverified worker
+            // claim by doctrine; the run row itself is a platform fact.
+            await observeCommitment(
+              commitmentRecordService(db)
+                .findByIssueId(issue.id)
+                .then(async (record) => {
+                  if (!record) return;
+                  const commitments = commitmentRecordService(db);
+                  await commitments.appendRun(record.id, run.id);
+                  await commitments.transitionCompletion(record.id, "executing", {
+                    refType: "heartbeat_run",
+                    refId: run.id,
+                    tier: "verified_result",
+                    label: "worker run",
+                  });
+                  await commitments.transitionCompletion(record.id, "work_completed", {
+                    refType: "heartbeat_run_output",
+                    refId: run.id,
+                    tier: "unverified_worker_claim",
+                    label: "run finished without a recorded next step",
+                  });
+                  await commitments.appendInteraction(record.id, reviewNotice.id);
+                  await commitments.transitionDelivery(record.id, "delivery_pending", {
+                    refType: "issue_thread_interaction",
+                    refId: reviewNotice.id,
+                  });
+                }),
+            );
           } catch (err) {
             logger.warn(
               { runId: run.id, agentId: agent.id, issueId: issue.id, err },

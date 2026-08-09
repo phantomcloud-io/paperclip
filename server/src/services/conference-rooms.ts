@@ -58,6 +58,7 @@ import {
 } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
+import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
 import { agentInstructionsService } from "./agent-instructions.js";
 import {
   loadDefaultAgentInstructionsBundle,
@@ -3112,6 +3113,24 @@ export function conferenceRoomService(db: Db, deps: ConferenceRoomServiceDeps = 
         .where(eq(roomMessages.id, message.id))
         .returning();
 
+      // CommitmentRecord P1 (observe-only): the founder's Accept turns the
+      // promise into durable work. Link the issue and record the transition
+      // with the platform-fact evidence; never disturb the accept path.
+      await observeCommitment(
+        commitmentRecordService(db)
+          .findByRecommendationMessageId(message.id)
+          .then(async (record) => {
+            if (!record) return;
+            const commitments = commitmentRecordService(db);
+            await commitments.linkIssue(record.id, issue.id, issue.assigneeAgentId ?? null);
+            await commitments.transitionCompletion(record.id, "work_created", {
+              refType: "issue",
+              refId: issue.id,
+              tier: "verified_result",
+              label: issue.identifier ?? "issue created",
+            });
+          }),
+      );
       const acceptWakeup = issue.assigneeAgentId ? await resolveEnqueueWakeup() : null;
       if (acceptWakeup && issue.assigneeAgentId) {
         await queueIssueAssignmentWakeup({

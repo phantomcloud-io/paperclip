@@ -102,6 +102,7 @@ import {
 } from "../services/conference-room-approval-gate.js";
 import { streamBoardChatLlm, type LlmChatMessage } from "../services/board-chat-llm-stream.js";
 import { materializeDelegationRecommendation } from "../services/delegation-materialization.js";
+import { commitmentRecordService, observeCommitment } from "../services/commitment-records.js";
 import {
   streamViaPhantom,
   resolvePhantomRouting,
@@ -1345,6 +1346,65 @@ export function conferenceRoomRoutes(
             actor,
           );
           assistantMessageId = assistantMessage.id;
+          // CommitmentRecord P1 (observe-only): promises become durable
+          // records at the seams where they become visible. Fire-and-forget;
+          // never disturbs the reply path.
+          {
+            const commitments = commitmentRecordService(db);
+            if (delegationIntent && postRecommendation && assistantMessageId) {
+              await observeCommitment(
+                commitments.create({
+                  companyId: room.companyId,
+                  kind: "delegation",
+                  idempotencyKey: `delegation:${userMessage.id}`,
+                  originRoomId: roomId,
+                  originMessageId: userMessage.id,
+                  requestExcerpt: messageBody,
+                  requestedAt: new Date(),
+                  executorRole: postRecommendation.assigneeRole ?? null,
+                  recommendationMessageId: assistantMessageId,
+                }),
+              );
+            } else if (offerSettlement && postRecommendation && assistantMessageId) {
+              await observeCommitment(
+                commitments.create({
+                  companyId: room.companyId,
+                  kind: "offer",
+                  idempotencyKey: `offer:${userMessage.id}`,
+                  originRoomId: roomId,
+                  originMessageId: userMessage.id,
+                  requestExcerpt: offerSettlement.offerSentence,
+                  requestedAt: new Date(),
+                  executorRole: postRecommendation.assigneeRole ?? null,
+                  recommendationMessageId: assistantMessageId,
+                }),
+              );
+            }
+            if (ownedWorkGated.ownedWorkJobId && !delegationIntent) {
+              const jobId = ownedWorkGated.ownedWorkJobId;
+              await observeCommitment(
+                commitments
+                  .create({
+                    companyId: room.companyId,
+                    kind: "self_investigation",
+                    idempotencyKey: `self_investigation:${jobId}`,
+                    originRoomId: roomId,
+                    originMessageId: userMessage.id,
+                    requestExcerpt: messageBody,
+                    requestedAt: new Date(),
+                    executorAgentId: ceoAgentId,
+                  })
+                  .then((record) =>
+                    commitments.transitionCompletion(record.id, "work_created", {
+                      refType: "owned_work_job",
+                      refId: jobId,
+                      tier: "verified_result",
+                      label: "background investigation enqueued",
+                    }),
+                  ),
+              );
+            }
+          }
           // Founder already said yes to a prose-only offer; if this turn finally
           // emitted a recommendation, Accept immediately — don't ask again.
           if (userAffirmedWithoutPendingRec && postRecommendation && assistantMessageId) {

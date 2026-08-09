@@ -1,0 +1,225 @@
+/**
+ * CommitmentRecord P1 service contract (design §2, founder rulings §9).
+ * Real Postgres rows; the state machines, evidence gating, idempotency, and
+ * tier preservation are the invariants a later phase will lean on.
+ */
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import {
+  companies,
+  createDb,
+  roomMessages,
+  rooms,
+} from "@paperclipai/db";
+import {
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
+} from "./helpers/embedded-postgres.js";
+import { commitmentRecordService } from "../services/commitment-records.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+type Db = ReturnType<typeof createDb>;
+
+if (!embeddedPostgresSupport.supported) {
+  console.warn(
+    `Skipping commitment record tests on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
+  );
+}
+
+describeEmbeddedPostgres("commitment record service contract", () => {
+  let db!: Db;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let companyId!: string;
+  let roomId!: string;
+  let originMessageId!: string;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-commitment-records-");
+    db = createDb(tempDb.connectionString);
+    const company = await db
+      .insert(companies)
+      .values({ name: "Commitment Co", issuePrefix: "CR" })
+      .returning()
+      .then((rows) => rows[0]!);
+    companyId = company.id;
+    const room = await db
+      .insert(rooms)
+      .values({
+        companyId,
+        title: "Proxy",
+        kind: "conference",
+        status: "active",
+        createdByUserId: "user-1",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    roomId = room.id;
+    const message = await db
+      .insert(roomMessages)
+      .values({
+        roomId,
+        companyId,
+        authorType: "user",
+        authorUserId: "user-1",
+        body: "Have the engineering team look into the refresh bug",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    originMessageId = message.id;
+  }, 30_000);
+
+  afterAll(async () => {
+    await tempDb?.cleanup();
+  });
+
+  function baseCreate(key: string) {
+    return commitmentRecordService(db).create({
+      companyId,
+      kind: "delegation",
+      idempotencyKey: key,
+      originRoomId: roomId,
+      originMessageId,
+      requestExcerpt: "Have the engineering team look into the refresh bug",
+      requestedAt: new Date(),
+    });
+  }
+
+  it("create is idempotent on idempotencyKey", async () => {
+    const a = await baseCreate("idem-1");
+    const b = await baseCreate("idem-1");
+    expect(b.id).toBe(a.id);
+    expect(a.completionState).toBe("promised");
+    expect(a.deliveryState).toBe("undelivered");
+    expect(a.returnAddress.originMessageId).toBe(originMessageId);
+  });
+
+  it("walks the legal completion chain, appending tiered evidence at every step", async () => {
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("chain-1");
+    const created = await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue",
+      refId: randomUUID(),
+      tier: "verified_result",
+      label: "CR-1",
+    });
+    expect(created?.completionState).toBe("work_created");
+    const executing = await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run",
+      refId: randomUUID(),
+      tier: "verified_result",
+    });
+    expect(executing?.completionState).toBe("executing");
+    const done = await svc.transitionCompletion(record.id, "work_completed", {
+      refType: "heartbeat_run_output",
+      refId: randomUUID(),
+      tier: "unverified_worker_claim",
+      label: "worker report",
+    });
+    expect(done?.completionState).toBe("work_completed");
+    expect(done?.evidence).toHaveLength(3);
+    // Tier preservation: the worker claim is stored at its tier, never promoted.
+    expect(done?.evidence[2]?.tier).toBe("unverified_worker_claim");
+    expect(done?.evidence.map((e) => e.tier)).toEqual([
+      "verified_result",
+      "verified_result",
+      "unverified_worker_claim",
+    ]);
+  });
+
+  it("refuses illegal completion transitions and appends nothing", async () => {
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("illegal-1");
+    const skipped = await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run",
+      refId: randomUUID(),
+      tier: "verified_result",
+    });
+    expect(skipped).toBeNull();
+    const after = await svc.getById(record.id);
+    expect(after?.completionState).toBe("promised");
+    expect(after?.evidence).toHaveLength(0);
+
+    // Terminal states are terminal.
+    await svc.transitionCompletion(record.id, "cannot", {
+      refType: "note",
+      refId: randomUUID(),
+      tier: "blocker",
+    });
+    const revived = await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue",
+      refId: randomUUID(),
+      tier: "verified_result",
+    });
+    expect(revived).toBeNull();
+  });
+
+  it("delivery is a separate machine with its own legal chain", async () => {
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("delivery-1");
+    // Cannot jump to delivered.
+    expect(
+      await svc.transitionDelivery(record.id, "delivered", {
+        refType: "room_message",
+        refId: randomUUID(),
+      }),
+    ).toBeNull();
+    const pending = await svc.transitionDelivery(record.id, "delivery_pending", {
+      refType: "issue_thread_interaction",
+      refId: randomUUID(),
+    });
+    expect(pending?.deliveryState).toBe("delivery_pending");
+    // Completion state untouched by delivery transitions.
+    expect(pending?.completionState).toBe("promised");
+    const delivered = await svc.transitionDelivery(record.id, "delivered", {
+      refType: "room_message",
+      refId: randomUUID(),
+    });
+    expect(delivered?.deliveryState).toBe("delivered");
+  });
+
+  it("appendRun and appendInteraction deduplicate and set the disposition", async () => {
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("links-1");
+    const runId = randomUUID();
+    await svc.appendRun(record.id, runId);
+    await svc.appendRun(record.id, runId);
+    const interactionId = randomUUID();
+    await svc.appendInteraction(record.id, interactionId);
+    const row = await svc.getById(record.id);
+    expect(row?.runIds).toEqual([runId]);
+    expect(row?.interactionIds).toEqual([interactionId]);
+    expect(row?.dispositionInteractionId).toBe(interactionId);
+  });
+});
+
+describe("structural pins: the observe-only seams cannot be deleted quietly", () => {
+  const here = new URL(".", import.meta.url).pathname;
+
+  it("the heartbeat handoff seam attaches run, tiers, disposition, and delivery_pending", () => {
+    const heartbeat = readFileSync(`${here}../services/heartbeat.ts`, "utf-8");
+    const seam = heartbeat.slice(heartbeat.indexOf("delegated-run-review:"));
+    expect(seam).toContain("appendRun(record.id, run.id)");
+    expect(seam).toContain('"unverified_worker_claim"');
+    expect(seam).toContain('transitionDelivery(record.id, "delivery_pending"');
+    expect(seam).toContain("appendInteraction(record.id, reviewNotice.id)");
+  });
+
+  it("the accept seam links the issue with the real executor and platform-fact evidence", () => {
+    const service = readFileSync(`${here}../services/conference-rooms.ts`, "utf-8");
+    expect(service).toMatch(
+      /findByRecommendationMessageId\(message\.id\)[\s\S]{0,600}linkIssue\(record\.id, issue\.id, issue\.assigneeAgentId \?\? null\)[\s\S]{0,400}"work_created"/,
+    );
+  });
+
+  it("the route seams create delegation, offer, and self_investigation records", () => {
+    const route = readFileSync(`${here}../routes/conference-rooms.ts`, "utf-8");
+    expect(route).toContain('idempotencyKey: `delegation:${userMessage.id}`');
+    expect(route).toContain('idempotencyKey: `offer:${userMessage.id}`');
+    expect(route).toContain("idempotencyKey: `self_investigation:${jobId}`");
+  });
+});
