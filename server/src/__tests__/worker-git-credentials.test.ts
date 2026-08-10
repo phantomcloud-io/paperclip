@@ -139,6 +139,10 @@ describeEmbeddedPostgres("buildWorkerGitPushEnv (real rows)", () => {
     expect(result!.env.GIT_TERMINAL_PROMPT).toBe("0");
     // The credential-bearing key is named for redaction.
     expect(result!.secretEnvKeys).toEqual(["GIT_CONFIG_VALUE_0"]);
+    // Raw credential VALUES are enumerated for run-log scrubbing (review
+    // #274): the raw token and its basic-auth form.
+    expect(result!.scrubValues).toContain("ghs_test_installation_token");
+    expect(result!.scrubValues.some((v) => result!.env.GIT_CONFIG_VALUE_0.includes(v) && v !== "ghs_test_installation_token")).toBe(true);
     // The raw token never appears outside the basic-auth header value.
     expect(JSON.stringify(result!.env.GIT_CONFIG_KEY_0)).not.toContain("ghs_");
   });
@@ -225,23 +229,42 @@ describeEmbeddedPostgres("buildWorkerGitPushEnv (real rows)", () => {
 });
 
 describe("structural pins: the handoff is wired and cannot be deleted quietly", () => {
-  it("heartbeat injects after the fingerprint, local targets only, never under low_trust_review, with redaction registration", async () => {
+  it("heartbeat injects after the fingerprint, allowlisted local adapters only, never under low_trust_review, with redaction registration", async () => {
     const { readFileSync } = await import("node:fs");
     const heartbeat = readFileSync(
       new URL("../services/heartbeat.ts", import.meta.url),
       "utf8",
     );
+    // Review #274 BLOCK: the adapter-family allowlist sits between the
+    // execution-target check and the trust gate — cursor_cloud (uploads env
+    // to a third party) and acpx_local (persists env to a wrapper file)
+    // both pass the target check and MUST be excluded here.
     expect(heartbeat).toMatch(
-      /executionTargetKindForGitPush === "local" &&\s*trustPreset\?\.kind !== "low_trust_review"/,
+      /executionTargetKindForGitPush === "local" &&[\s\S]{0,400}?GIT_PUSH_ENV_ADAPTER_ALLOWLIST\.has\(agent\.adapterType\) &&\s*trustPreset\?\.kind !== "low_trust_review"/,
+    );
+    // Run-log value scrub is registered and applied inside onLog.
+    expect(heartbeat).toMatch(/runLogSecretValues\.push\(\.\.\.gitPushEnv\.scrubValues\);/);
+    expect(heartbeat).toMatch(/scrubRunLogSecretValues\(redactCurrentUserText\(chunk/);
+    // Defensive copy: injection can never mutate the fingerprint-fed object.
+    expect(heartbeat).toMatch(
+      /const adapterRuntimeConfig = \{\s*\.\.\.\(await mergeAdapterDefaultsFromPlugin\(db, adapter, runtimeConfig\)\),\s*\};/,
     );
     expect(heartbeat).toMatch(
       /for \(const key of gitPushEnv\.secretEnvKeys\) secretKeys\.add\(key\);/,
     );
     // Injection sits AFTER mergeAdapterDefaultsFromPlugin (post-fingerprint).
-    const mergeIndex = heartbeat.indexOf("const adapterRuntimeConfig = await mergeAdapterDefaultsFromPlugin(");
+    const mergeIndex = heartbeat.indexOf("await mergeAdapterDefaultsFromPlugin(db, adapter, runtimeConfig)");
     const injectIndex = heartbeat.indexOf("buildWorkerGitPushEnv(db,");
     expect(mergeIndex).toBeGreaterThan(0);
     expect(injectIndex).toBeGreaterThan(mergeIndex);
+  });
+
+  it("the adapter allowlist contains ONLY the proven in-process families", async () => {
+    const { GIT_PUSH_ENV_ADAPTER_ALLOWLIST } = await import("../services/worker-git-credentials.js");
+    expect([...GIT_PUSH_ENV_ADAPTER_ALLOWLIST].sort()).toEqual(["claude_local", "codex_local"]);
+    // The review's run-proven leak families must never appear here.
+    expect(GIT_PUSH_ENV_ADAPTER_ALLOWLIST.has("cursor_cloud")).toBe(false);
+    expect(GIT_PUSH_ENV_ADAPTER_ALLOWLIST.has("acpx_local")).toBe(false);
   });
 
   it("the mint request carries repositories narrowing in the POST body", async () => {

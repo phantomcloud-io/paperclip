@@ -33,9 +33,28 @@ export type WorkerGitPushEnv = {
   /** Keys whose values carry the credential — callers MUST redact these
    * from any logged env (heartbeat adds them to the run's secretKeys). */
   secretEnvKeys: string[];
+  /** Raw credential VALUES (token + basic-auth form) — callers MUST scrub
+   * these from run logs: a child echoing its env (GIT_TRACE, `env`,
+   * `git config --list`) would otherwise persist them verbatim
+   * (review #274 should-fix). */
+  scrubValues: string[];
   /** Repository names the minted token is narrowed to. */
   repositories: string[];
 };
+
+/**
+ * Adapter families PROVEN to keep the composed env inside the local child
+ * process (spawned via runChildProcess, no env re-export). Review #274
+ * BLOCK, run-proven counterexamples pinned in the test: cursor_cloud
+ * uploads the entire adapter env to a third-party API, and acpx_local
+ * writes it to a wrapper .env file that outlives the run. "Local execution
+ * target" is NOT the same predicate as "env stays in this process" — only
+ * allowlisted adapters may receive the push credential.
+ */
+export const GIT_PUSH_ENV_ADAPTER_ALLOWLIST: ReadonlySet<string> = new Set([
+  "claude_local",
+  "codex_local",
+]);
 
 const GITHUB_HTTPS_REPO_RE =
   /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
@@ -154,6 +173,9 @@ export async function buildWorkerGitPushEnv(
   return {
     env,
     secretEnvKeys,
+    // The clone-path builder already enumerates the credential-bearing
+    // values (raw token + the derived basic form); reuse them verbatim.
+    scrubValues: built.secrets.filter((value) => typeof value === "string" && value.length > 0),
     repositories: owned.map((entry) => `${entry.owner}/${entry.repo}`),
   };
 }

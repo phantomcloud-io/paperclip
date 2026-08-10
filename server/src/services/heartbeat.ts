@@ -65,7 +65,7 @@ import { runWakeContextEnrichers } from "./lifecycle-hooks/wake-context-enricher
 import { logger } from "../middleware/logger.js";
 import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
 import { bridgeBlockedRunOutcome } from "./commitment-blocked-bridge.js";
-import { buildWorkerGitPushEnv } from "./worker-git-credentials.js";
+import { buildWorkerGitPushEnv, GIT_PUSH_ENV_ADAPTER_ALLOWLIST } from "./worker-git-credentials.js";
 import {
   buildAgentKnowledgeQuery,
   formatKnowledgeContextForPrompt,
@@ -12276,9 +12276,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         .where(eq(heartbeatRuns.id, runId));
 
       const currentUserRedactionOptions = await getCurrentUserRedactionOptions();
+      // Per-run secret VALUES scrubbed from every log chunk before excerpting
+      // or persistence (review #274: a child echoing its env would otherwise
+      // write injected credentials verbatim into run logs). Values are
+      // registered by the git-push credential injection below; the closure
+      // sees later pushes because chunks only flow once execution starts.
+      const runLogSecretValues: string[] = [];
+      const scrubRunLogSecretValues = (text: string): string => {
+        let out = text;
+        for (const value of runLogSecretValues) {
+          if (value) out = out.split(value).join("***REDACTED***");
+        }
+        return out;
+      };
       const onLog = async (stream: "stdout" | "stderr", chunk: string) => {
         const sanitizedChunk = compactRunLogChunk(
-          redactCurrentUserText(chunk, currentUserRedactionOptions),
+          scrubRunLogSecretValues(redactCurrentUserText(chunk, currentUserRedactionOptions)),
         );
         if (stream === "stdout") stdoutExcerpt = appendExcerpt(stdoutExcerpt, sanitizedChunk);
         if (stream === "stderr") stderrExcerpt = appendExcerpt(stderrExcerpt, sanitizedChunk);
@@ -12464,11 +12477,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           "local agent jwt secret missing or invalid; running without injected PAPERCLIP_API_KEY",
         );
       }
-      const adapterRuntimeConfig = await mergeAdapterDefaultsFromPlugin(
-        db,
-        adapter,
-        runtimeConfig,
-      );
+      // Shallow copy on purpose: for builtin adapters the merge returns the
+      // SAME object that fed the session-config fingerprint; the git-push
+      // injection below must never mutate that object (review #274 note —
+      // makes the "inject after the fingerprint" invariant structural).
+      const adapterRuntimeConfig = {
+        ...(await mergeAdapterDefaultsFromPlugin(db, adapter, runtimeConfig)),
+      };
       // Worker git push capability (worker-environment lane, founder GO
       // 2026-08-10): the managed checkout deliberately persists no
       // credential, so the worker's own git push has always been
@@ -12484,6 +12499,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         readNonEmptyString((executionTarget as { kind?: unknown } | null)?.kind) ?? "local";
       if (
         executionTargetKindForGitPush === "local" &&
+        // Adapter-family gate (review #274 BLOCK): only adapters proven to
+        // keep env in-process may receive the credential — cursor_cloud
+        // uploads its env to a third party and acpx_local persists it to a
+        // wrapper file, and both would pass the execution-target check.
+        GIT_PUSH_ENV_ADAPTER_ALLOWLIST.has(agent.adapterType) &&
         trustPreset?.kind !== "low_trust_review"
       ) {
         const gitPushEnv = await buildWorkerGitPushEnv(db, {
@@ -12509,6 +12529,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           // The credential-bearing values must never reach logged env: the
           // onAdapterMeta redaction consumes this Set.
           for (const key of gitPushEnv.secretEnvKeys) secretKeys.add(key);
+          runLogSecretValues.push(...gitPushEnv.scrubValues);
           logger.info(
             {
               runId: run.id,
