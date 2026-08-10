@@ -240,6 +240,46 @@ function hydrateInteraction(
  * idempotency key so this disposition logic never fires on Face ID grants,
  * browser-takeover, or other request_confirmations.
  */
+/**
+ * Who a rejected ("Needs more work") delegated-run review should return the
+ * work to: the run's own agent, else the commitment record's executor. Skips
+ * terminated agents (a dead worker can't take the task back). Null -> caller
+ * surfaces a who-should-continue decision instead of reassigning into a void.
+ */
+async function resolveDelegatedRunExecutorAgentId(
+  db: IssueTouchDb,
+  issueId: string,
+  sourceRunId: string | null,
+): Promise<string | null> {
+  const candidates: (string | null)[] = [];
+  if (sourceRunId) {
+    const run = await (db as Db)
+      .select({ agentId: heartbeatRuns.agentId })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, sourceRunId))
+      .then((r) => r[0]?.agentId ?? null)
+      .catch(() => null);
+    candidates.push(run);
+  }
+  try {
+    const record = await commitmentRecordService(db as Db).findByIssueId(issueId);
+    candidates.push(record?.executorAgentId ?? null);
+  } catch {
+    // ignore
+  }
+  for (const agentId of candidates) {
+    if (!agentId) continue;
+    const agent = await (db as Db)
+      .select({ id: agents.id, status: agents.status })
+      .from(agents)
+      .where(eq(agents.id, agentId))
+      .then((r) => r[0] ?? null)
+      .catch(() => null);
+    if (agent && agent.status !== "terminated") return agent.id;
+  }
+  return null;
+}
+
 async function postReviewDispositionComment(
   db: IssueTouchDb,
   issue: { id: string; companyId: string },
@@ -1244,7 +1284,52 @@ export function issueThreadInteractionService(db: Db) {
     if (!updated) {
       throw conflict("Interaction has already been resolved");
     }
-    await touchIssue(db, args.issue.id);
+    // "Needs more work" (reject) on a delegated-run review must return the
+    // EXISTING task to its executor for another cycle, not sit inert (the soft
+    // no-op is the theater #280 named). Reassign to todo; the heartbeat
+    // reconciler wakes todo+assigned issues. If no live executor can be
+    // resolved, surface a who-should-continue decision rather than strand it.
+    if (isDelegatedRunReviewConfirmation(args.current)) {
+      const issueRow = await (db as Db)
+        .select({ status: issues.status })
+        .from(issues)
+        .where(eq(issues.id, args.issue.id))
+        .then((r) => r[0] ?? null);
+      if (issueRow && !isTerminalIssueStatus(issueRow.status)) {
+        const executorAgentId = await resolveDelegatedRunExecutorAgentId(
+          db,
+          args.issue.id,
+          args.current.sourceRunId ?? null,
+        );
+        if (executorAgentId) {
+          await issueService(db).update(args.issue.id, {
+            status: "todo",
+            assigneeAgentId: executorAgentId,
+            assigneeUserId: null,
+            actorUserId: args.actor.userId ?? null,
+            actorAgentId: args.actor.agentId ?? null,
+          });
+          await postReviewDispositionComment(
+            db,
+            args.issue,
+            "Sent back for another cycle: reassigned to the worker to continue. " +
+              "I'll update you when there's a new result.",
+          );
+        } else {
+          await touchIssue(db, args.issue.id);
+          await postReviewDispositionComment(
+            db,
+            args.issue,
+            "You asked for more work, but I couldn't determine which worker should " +
+              "continue this. One decision is needed: who should pick it back up?",
+          );
+        }
+      } else {
+        await touchIssue(db, args.issue.id);
+      }
+    } else {
+      await touchIssue(db, args.issue.id);
+    }
     const rejected = hydrateInteraction(updated);
     await emitInteractionResolvedTelemetry(db, rejected);
     return rejected;
