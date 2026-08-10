@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import {
   companies,
+  companyModelProviders,
   createDb,
   providerAuthenticationSessions,
   providerConnections,
@@ -193,6 +194,65 @@ describeEmbeddedPostgres("provider connections schema", () => {
       .where(and(eq(providerConnections.companyId, company.id), eq(providerConnections.status, "active")));
     expect(live).toHaveLength(1);
     expect(live[0].id).toBe(second.id);
+  });
+
+  it("links a model-provider projection to its authority connection and enforces one projection per connection", async () => {
+    const [company] = await db
+      .insert(companies)
+      .values({ name: "Projection Co", issuePrefix: "PRJ" })
+      .returning();
+
+    const [connection] = await db
+      .insert(providerConnections)
+      .values({
+        companyId: company.id,
+        ouId: null,
+        ownerUserId: "local-board",
+        provider: "anthropic",
+        authenticationMethod: "oauth",
+        status: "active",
+      })
+      .returning();
+
+    // The runtime-facing projection carries the explicit link back to the authority.
+    const [projection] = await db
+      .insert(companyModelProviders)
+      .values({
+        companyId: company.id,
+        provider: "anthropic",
+        status: "connected",
+        providerConnectionId: connection.id,
+      })
+      .returning();
+    expect(projection.providerConnectionId).toBe(connection.id);
+
+    // A second projection for the SAME connection collides (partial unique index):
+    // the idempotency key that keeps attachCredential's upsert unambiguous.
+    await expect(
+      db.insert(companyModelProviders).values({
+        companyId: company.id,
+        provider: "anthropic",
+        status: "connected",
+        providerConnectionId: connection.id,
+      }),
+    ).rejects.toThrow();
+
+    // Legacy paste-a-key rows (null link) are excluded from the unique index, so
+    // multiple null-linked projections coexist without colliding.
+    await db.insert(companyModelProviders).values({
+      companyId: company.id,
+      provider: "openai",
+      status: "connected",
+      providerConnectionId: null,
+    });
+    await expect(
+      db.insert(companyModelProviders).values({
+        companyId: company.id,
+        provider: "openai",
+        status: "connected",
+        providerConnectionId: null,
+      }),
+    ).resolves.toBeDefined();
   });
 
   it("isolates scope per company (same provider, different company is not a collision)", async () => {

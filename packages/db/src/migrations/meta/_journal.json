@@ -1093,6 +1093,13 @@
       "when": 1785921000000,
       "tag": "0157_sensitive_interaction_inputs",
       "breakpoints": true
+    },
+    {
+      "idx": 158,
+      "version": "7",
+      "when": 1785922000000,
+      "tag": "0158_company_model_providers_provider_connection",
+      "breakpoints": true
     }
   ]
 }

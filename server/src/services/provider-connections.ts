@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray, like, ne, notInArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { companySecrets, providerAuthenticationSessions, providerConnections } from "@paperclipai/db";
+import {
+  companyModelProviders,
+  companySecrets,
+  providerAuthenticationSessions,
+  providerConnections,
+} from "@paperclipai/db";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { secretService } from "./secrets.js";
@@ -438,6 +443,13 @@ export function providerConnectionsService(
       reason?: string;
       connection?: ProviderConnectionRow;
       secretId?: string;
+      /**
+       * The runtime-facing PROJECTION row id (company_model_providers.id). This
+       * is the canonical runtime credential reference the resolve endpoint keys
+       * on (`integrationId`) — NOT the connectionId. Mirrored onto the session's
+       * providerRowId.
+       */
+      providerRowId?: string;
     }> => {
       const now = new Date();
       const actorRef = { userId: input.actor.userId ?? null, agentId: null as string | null };
@@ -568,12 +580,54 @@ export function providerConnectionsService(
             throw new AttachIneligible("connection_not_eligible");
           }
 
+          // 4b. Project the now-active connection into its runtime-facing
+          //     company_model_providers row IN THE SAME TX. Upsert by
+          //     provider_connection_id so a retry/reauth UPDATEs the SAME
+          //     projection instead of creating a duplicate, and reuse the SAME
+          //     custodied secret (never a second credential). If this write
+          //     fails, the whole tx (custody claim included) rolls back and the
+          //     stored secret is destroyed by the catch below — no orphan.
+          const [existingProjection] = await tx
+            .select({ id: companyModelProviders.id })
+            .from(companyModelProviders)
+            .where(eq(companyModelProviders.providerConnectionId, input.connectionId))
+            .limit(1);
+
+          let projectionId: string;
+          if (existingProjection) {
+            await tx
+              .update(companyModelProviders)
+              .set({
+                provider: connection.provider,
+                status: "connected",
+                secretId,
+                config: {},
+                updatedAt: now,
+              })
+              .where(eq(companyModelProviders.id, existingProjection.id));
+            projectionId = existingProjection.id;
+          } else {
+            const [insertedProjection] = await tx
+              .insert(companyModelProviders)
+              .values({
+                companyId: input.companyId,
+                provider: connection.provider,
+                status: "connected",
+                secretId,
+                providerConnectionId: input.connectionId,
+                config: {},
+              })
+              .returning({ id: companyModelProviders.id });
+            projectionId = insertedProjection.id;
+          }
+
           // 5. Atomically finish the session: only a still-non-terminal session
-          //    flips to succeeded (providerRowId = the now-active connection). 0
-          //    rows ⇒ a concurrent cancel/expire won ⇒ roll back + destroy secret.
+          //    flips to succeeded (providerRowId = the runtime PROJECTION row id,
+          //    the canonical runtime credential reference — NOT the connectionId).
+          //    0 rows ⇒ a concurrent cancel/expire won ⇒ roll back + destroy secret.
           const [succeeded] = await tx
             .update(providerAuthenticationSessions)
-            .set({ status: "succeeded", providerRowId: input.connectionId, updatedAt: now })
+            .set({ status: "succeeded", providerRowId: projectionId, updatedAt: now })
             .where(
               and(
                 eq(providerAuthenticationSessions.id, input.sessionId),
@@ -585,23 +639,70 @@ export function providerConnectionsService(
             throw new AttachIneligible("session_not_eligible");
           }
 
-          return { attached: true, connection: activated, secretId };
+          return { attached: true, connection: activated, secretId, providerRowId: projectionId };
         });
       } catch (error) {
+        // The tx rolled back, but the secret committed independently (see NOTE),
+        // so destroy it now to avoid a dangling credential (checkpoint #14) — for
+        // ANY failure, whether the race-lost atomic claim (AttachIneligible) or a
+        // projection-upsert error mid-tx. The destroy is fail-safe: a transient
+        // remove failure is retried and, if still failing, swallowed with a
+        // secret-free warning so it can never mask the outcome — the unreferenced
+        // orphan it leaves is reclaimed by purgeOrphanedProviderConnectionSecrets.
+        if (storedSecretId) {
+          await destroyStoredSecretBestEffort(storedSecretId, input.connectionId);
+        }
         if (error instanceof AttachIneligible) {
-          // The tx rolled back, but the secret committed independently, so
-          // destroy it now to avoid a dangling credential (checkpoint #14). The
-          // destroy is fail-safe: a transient remove failure is retried and, if
-          // still failing, swallowed with a secret-free warning so it can never
-          // mask the not-attached outcome — the unreferenced orphan it leaves is
-          // reclaimed by purgeOrphanedProviderConnectionSecrets.
-          if (storedSecretId) {
-            await destroyStoredSecretBestEffort(storedSecretId, input.connectionId);
-          }
           return { attached: false, reason: error.reason };
         }
         throw error;
       }
+    },
+
+    /**
+     * Minimal revoke that immediately disables runtime resolution. Atomically
+     * (in one tx): flip the connection to `revoked` AND flip its runtime-facing
+     * projection to `disconnected` with the shared secret pointer cleared, so the
+     * resolve endpoint denies at once ("Model provider is not connected"). This
+     * is NOT the full Step-8 truthful-tombstone (revocationClass / provider-side
+     * revocation are out of scope here) — only the projection cut-off that makes
+     * a revoked connection un-resolvable. Idempotent: a connection that is not
+     * found (wrong company / already gone) returns `{ disabled: false }`.
+     */
+    disableConnection: async (input: {
+      companyId: string;
+      connectionId: string;
+      // Carried for authz/lineage parity with the rest of the service; the DB
+      // ops below are fully server-derived and do not read it today.
+      actor: { userId?: string | null };
+    }): Promise<{ disabled: boolean }> => {
+      void input.actor;
+      const now = new Date();
+      return await db.transaction(async (tx) => {
+        const [revoked] = await tx
+          .update(providerConnections)
+          .set({ status: "revoked", revokedAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(providerConnections.id, input.connectionId),
+              eq(providerConnections.companyId, input.companyId),
+            ),
+          )
+          .returning({ id: providerConnections.id });
+        if (!revoked) {
+          return { disabled: false };
+        }
+
+        // Cut the runtime-facing projection off: status disconnected + secret
+        // pointer cleared. The resolve endpoint gates on
+        // `status === "connected" && secretId`, so this denies immediately.
+        await tx
+          .update(companyModelProviders)
+          .set({ status: "disconnected", secretId: null, updatedAt: now })
+          .where(eq(companyModelProviders.providerConnectionId, input.connectionId));
+
+        return { disabled: true };
+      });
     },
 
     /**
