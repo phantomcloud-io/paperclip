@@ -169,7 +169,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         refType: "issue", refId: issueId, tier: "verified_result", label: "VAN",
       });
       await svc.appendEvidence(rec.id, {
-        refType: "git_push", refId: randomUUID(), tier: "verified_result", label: "pushed abc123",
+        refType: "repository_pushed", refId: randomUUID(), tier: "verified_result", label: "pushed abc123",
       });
     }
     const created = await interactionsSvc.create(

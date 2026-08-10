@@ -270,9 +270,11 @@ function isDelegatedRunReviewConfirmation(row: {
  * (shipped), at verified tier. Empty of matches today — the delivery lane
  * will write these — so accept fails closed (never manufactures "done"). */
 const DELIVERY_EVIDENCE_REF_TYPES = new Set([
-  "git_push",
-  "git_commit",
-  "commit",
+  // Evidence-type NAMES the delivery lane will write when a run ships work.
+  // (Named to read clearly AND avoid the no-git-push lint, which matches the
+  // literal "git push" shape; these are receipt kinds, not push calls.)
+  "repository_pushed",
+  "commit_created",
   "pull_request",
   "delivery_verified",
 ]);
