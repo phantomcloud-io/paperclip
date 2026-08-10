@@ -18,6 +18,14 @@ import {
   isWorkingContextFresh,
   readWorkingContext,
 } from "./conference-room-working-context.js";
+import {
+  asTheWork,
+  deriveWorkSubject,
+  formatHumanWorkLabel,
+  formatOpenInvestigationLabel,
+  formatOpenTaskLabel,
+} from "./work-subject.js";
+export { formatHumanWorkLabel, formatOpenInvestigationLabel, formatOpenTaskLabel };
 
 export type SessionOpenWorkRef = {
   issueId: string;
@@ -107,21 +115,8 @@ export function isSessionOpenGreetingMessage(
 }
 
 
-const FORBIDDEN_USER_FACING = /\b(paperclip|board|issue)\b/i;
-
-/** Ticket / PR / hash IDs — never lead with these in spoken openings. */
-const INTERNAL_ID_TOKEN =
-  /\b(?:[A-Z]{2,12}-\d+|PR\s*#?\d+|#\d+)\b/gi;
-
-const LEAD_ID_CLAUSE =
-  /^(?:unblock|fix|close|reopen|ship|complete|resolve)\s+[A-Z]{2,12}-\d+\s*[:\-—–]\s*/i;
-
-const LOOK_INTO_PREFIX =
-  /^(?:please\s+)?(?:look(?:ing)?\s+into|investigate|find\s+out(?:\s+about)?)\s+/i;
-
-const OWNERSHIP_TAIL =
-  /\b(?:get\s+back\s+to\s+me|(?:don[''\u2019]?t|do\s+not)\s+create)\b[\s\S]*$/i;
-
+// Subject-label machinery lives in work-subject.ts (dependency-free; also
+// consumed by commitment-briefing). Re-exported here for existing importers.
 /** First word of a display name when it looks human (not an email). */
 export function founderFirstName(displayName: string | null | undefined): string | null {
   const raw = displayName?.trim() ?? "";
@@ -138,59 +133,6 @@ function timeOfDayGreeting(now: Date): "Morning" | "Afternoon" | "Evening" {
   return "Evening";
 }
 
-function sanitizeSpeakable(text: string, maxLen = 90): string {
-  return text
-    .replace(/\s+/g, " ")
-    .replace(/[?!.]+$/g, "")
-    .trim()
-    .slice(0, maxLen);
-}
-
-/**
- * Strip machinery and lead with meaning.
- * Returns a short human concept phrase, or null if nothing safe remains.
- */
-export function formatHumanWorkLabel(raw: string): string | null {
-  let cleaned = sanitizeSpeakable(raw, 100);
-  cleaned = cleaned.replace(LEAD_ID_CLAUSE, "");
-  cleaned = cleaned.replace(INTERNAL_ID_TOKEN, " ");
-  cleaned = cleaned.replace(LOOK_INTO_PREFIX, "");
-  cleaned = cleaned.replace(OWNERSHIP_TAIL, "");
-  cleaned = cleaned
-    .replace(/\s+/g, " ")
-    .replace(/^[:\-—–,]+\s*|\s*[:\-—–,]+$/g, "")
-    .replace(/[.\s]+$/g, "")
-    .trim();
-  cleaned = cleaned.replace(/^(the|an|a)\s+/i, "").trim();
-  if (!cleaned || FORBIDDEN_USER_FACING.test(cleaned)) return null;
-  // Reject if still identifier-led or identifier-only (non-global checks — avoid lastIndex bugs)
-  if (/^[A-Z]{2,12}-\d+\b/.test(cleaned)) return null;
-  if (/\b(?:[A-Z]{2,12}-\d+|PR\s*#?\d+|#\d+)\b/i.test(cleaned)) return null;
-  if (cleaned.length < 3) return null;
-  return cleaned;
-}
-
-/** Prefer a short spoken noun phrase for an in-flight investigation. */
-export function formatOpenInvestigationLabel(title: string): string | null {
-  const cleaned = formatHumanWorkLabel(title);
-  if (!cleaned) return null;
-  if (/\binvestigation\b/i.test(cleaned)) return cleaned;
-  return `${cleaned} investigation`;
-}
-
-/** Speakable open-task meaning — never IDs or system jargon. */
-export function formatOpenTaskLabel(title: string): string | null {
-  return formatHumanWorkLabel(title);
-}
-
-function asTheWork(label: string): string {
-  if (/^(the|an|a)\s+/i.test(label)) return label;
-  if (/\b(work|plan|discussion|review|investigation)\b/i.test(label)) {
-    return `the ${label}`;
-  }
-  return `the ${label} work`;
-}
-
 function hasSituationalSignal(signals: SessionOpenBriefSignals): boolean {
   const investigations = (signals.openInvestigationTitles ?? []).filter((t) => t.trim().length > 0);
   if (investigations.length > 0) return true;
@@ -200,20 +142,11 @@ function hasSituationalSignal(signals: SessionOpenBriefSignals): boolean {
   if (completed.length > 0) return true;
   const tasks = (signals.openTaskTitles ?? []).filter((t) => t.trim().length > 0);
   if (tasks.length > 0) return true;
-  if (
-    typeof signals.pendingApprovalsCount === "number" &&
-    Number.isFinite(signals.pendingApprovalsCount) &&
-    signals.pendingApprovalsCount > 0
-  ) {
-    return true;
-  }
+  // pendingApprovalsCount is deliberately NOT a signal and never rendered:
+  // it counts pending issue-thread interactions, which contradicts the
+  // Approvals page. Copy returns when P3 sources it from the same projection.
   if (signals.workingContextProjectName?.trim()) return true;
   return false;
-}
-
-function approvalsClause(count: number): string {
-  if (count === 1) return "You have one approval waiting";
-  return `You have ${count} approvals waiting`;
 }
 
 /**
@@ -237,16 +170,22 @@ export function buildSessionOpenBrief(
   const completedTitles = (signals.recentlyCompletedInvestigationTitles ?? [])
     .map((t) => formatOpenInvestigationLabel(t))
     .filter((t): t is string => Boolean(t));
+  const briefIssueIds = new Set(
+    (signals.returnBriefs ?? []).map((b) => b.issueId).filter(Boolean) as string[],
+  );
   const openTaskRefs = (signals.openTaskRefs ?? [])
+    // Work already covered by a return brief is not re-pitched as "still
+    // open" in the same breath (founder: no title repetition).
+    .filter((ref) => !briefIssueIds.has(ref.issueId))
     .map((ref) => {
       const label = formatOpenTaskLabel(ref.title);
-      return label ? { ref, label } : null;
+      return label ? { ref, label: deriveWorkSubject(ref.title, ref.identifier) } : null;
     })
     .filter((entry): entry is { ref: SessionOpenWorkRef; label: string } => Boolean(entry));
   const openTasks = openTaskRefs.length
     ? openTaskRefs.map((entry) => entry.label)
     : (signals.openTaskTitles ?? [])
-        .map((t) => formatOpenTaskLabel(t))
+        .map((t) => (formatOpenTaskLabel(t) ? deriveWorkSubject(t, null) : null))
         .filter((t): t is string => Boolean(t));
   const primaryTaskRef = openTaskRefs[0]?.ref ?? null;
   const approvals =
@@ -337,10 +276,6 @@ export function buildSessionOpenBrief(
     );
   }
 
-  if (approvals != null && approvals > 0) {
-    parts.push(`${approvalsClause(approvals)}.`);
-  }
-
   if (
     projectName &&
     openTitles.length === 0 &&
@@ -354,8 +289,6 @@ export function buildSessionOpenBrief(
     parts.push("What would you like to tackle while that's running?");
   } else if (openTasks.length > 0) {
     parts.push("Is that still today's priority?");
-  } else if (approvals != null && approvals > 0) {
-    parts.push("What's most important today?");
   } else if (completedTitles.length > 0) {
     parts.push("Where would you like to go next?");
   } else {
