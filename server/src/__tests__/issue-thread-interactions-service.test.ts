@@ -124,11 +124,13 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     return { companyId, goalId, issueId };
   }
 
-  async function seedDelegatedReview(opts: { withDelivery: boolean; ordinary?: boolean }) {
+  async function seedDelegatedReview(opts: { withDelivery: boolean; ordinary?: boolean; withExecutor?: boolean; executorTerminated?: boolean }) {
     const companyId = randomUUID();
     const goalId = randomUUID();
     const issueId = randomUUID();
     const founderId = randomUUID();
+    const executorAgentId = randomUUID();
+    const sourceRunId = randomUUID();
     await db.insert(companies).values({
       id: companyId,
       name: "Paperclip",
@@ -138,6 +140,28 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
     await seedActiveCompanyMember(db, companyId, founderId);
     await db.insert(goals).values({ id: goalId, companyId, title: "g", level: "task", status: "active" });
+    if (opts.withExecutor) {
+      await db.insert(agents).values({
+        id: executorAgentId,
+        companyId,
+        name: "ShirleyNguyen",
+        role: "engineer",
+        status: opts.executorTerminated ? "terminated" : "idle",
+        adapterType: "codex_phantom_agent",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+      await db.insert(heartbeatRuns).values({
+        id: sourceRunId,
+        companyId,
+        agentId: executorAgentId,
+        invocationSource: "assignment",
+        triggerDetail: "system",
+        status: "succeeded",
+        contextSnapshot: {},
+      });
+    }
     // Finalizer state: in_review, owned by the founder-reviewer, no agent.
     await db.insert(issues).values({
       id: issueId,
@@ -179,6 +203,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         idempotencyKey: opts.ordinary ? `board-approve:${randomUUID()}` : `delegated-run-review:${randomUUID()}`,
         continuationPolicy: "none",
         title: "Delegated work finished",
+        ...(opts.withExecutor ? { sourceRunId } : {}),
         payload: {
           version: 1,
           prompt: "Review the run summary and confirm the outcome.",
@@ -189,8 +214,61 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       },
       {},
     );
-    return { companyId, issueId, founderId, interactionId: created.id };
+    return { companyId, issueId, founderId, executorAgentId, interactionId: created.id };
   }
+
+  it("delegated-run review REJECT ('Needs more work') returns the task to its executor (todo + reassign)", async () => {
+    const { companyId, issueId, founderId, executorAgentId, interactionId } = await seedDelegatedReview({ withDelivery: false, withExecutor: true });
+    const result = await interactionsSvc.rejectInteraction(
+      { id: issueId, companyId },
+      interactionId,
+      { kind: "request_confirmation", reason: "not done" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("todo");
+    expect(issue.assigneeAgentId).toBe(executorAgentId);
+    expect(issue.assigneeUserId).toBeNull();
+    // The wake TARGET is returned so the caller re-dispatches the worker — the
+    // reconciler skips a todo issue whose last run succeeded, so reassignment
+    // alone is not dispatch (review #282). This is the missing proof.
+    expect(result.continuationIssue).not.toBeNull();
+    expect(result.continuationIssue?.assigneeAgentId).toBe(executorAgentId);
+    expect(result.continuationIssue?.status).toBe("todo");
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /Sent back for another cycle/i.test(c.body ?? ""))).toBe(true);
+  });
+
+  it("delegated-run review REJECT with a TERMINATED executor surfaces a who-should-continue decision, does not strand", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false, withExecutor: true, executorTerminated: true });
+    const result = await interactionsSvc.rejectInteraction(
+      { id: issueId, companyId },
+      interactionId,
+      { kind: "request_confirmation", reason: "more" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    // Not reassigned to a dead worker; no wake target; stays founder-owned.
+    expect(issue.assigneeAgentId).toBeNull();
+    expect(result.continuationIssue).toBeNull();
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /who should pick it back up/i.test(c.body ?? ""))).toBe(true);
+  });
+
+  it("ORDINARY request_confirmation reject is unchanged (soft, no reassignment) — regression guard", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false, ordinary: true, withExecutor: true });
+    await interactionsSvc.rejectInteraction(
+      { id: issueId, companyId },
+      interactionId,
+      { kind: "request_confirmation", reason: "no" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("in_review");
+    expect(issue.assigneeUserId).toBe(founderId);
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.length).toBe(0);
+  }); 
 
   it("delegated-run review accept WITHOUT delivery evidence: review recorded, task stays non-terminal, founder told (ruling B fail-closed)", async () => {
     const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false });

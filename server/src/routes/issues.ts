@@ -8649,10 +8649,11 @@ export function issueRoutes(
       assertBoard(req);
 
       const actor = getActorInfo(req);
-      const interaction = await issueThreadInteractionService(db).rejectInteraction(issue, interactionId, req.body, {
-        agentId: actor.agentId,
-        userId: actor.actorType === "user" ? actor.actorId : null,
-      });
+      const { interaction, continuationIssue: rejectContinuationIssue } =
+        await issueThreadInteractionService(db).rejectInteraction(issue, interactionId, req.body, {
+          agentId: actor.agentId,
+          userId: actor.actorType === "user" ? actor.actorId : null,
+        });
 
       await logActivity(db, {
         companyId: issue.companyId,
@@ -8685,6 +8686,21 @@ export function issueRoutes(
         actor,
         source: "issue.interaction.reject",
       });
+
+      // "Needs more work" returned the task to its executor: dispatch the
+      // worker explicitly (the reconciler skips a todo issue whose last run
+      // succeeded), mirroring the accept-continuation wake.
+      if (rejectContinuationIssue?.assigneeAgentId) {
+        void queueIssueAssignmentWakeup({
+          heartbeat,
+          issue: rejectContinuationIssue,
+          reason: "issue_assigned",
+          mutation: "interaction_reject",
+          contextSource: "issue.interaction.reject",
+          requestedByActorType: actor.actorType,
+          requestedByActorId: actor.actorId,
+        });
+      }
 
       res.json(interaction);
     },
