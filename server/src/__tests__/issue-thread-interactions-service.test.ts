@@ -20,6 +20,9 @@ import {
   issues,
   projectWorkspaces,
   projects,
+  rooms,
+  roomMessages,
+  commitmentRecords,
   workspaceOperations,
 } from "@paperclipai/db";
 import {
@@ -29,6 +32,7 @@ import {
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { issueService } from "../services/issues.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
+import { commitmentRecordService } from "../services/commitment-records.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -63,6 +67,9 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
   afterEach(async () => {
     await db.delete(issueThreadInteractions);
     await db.delete(issueComments);
+    await db.delete(commitmentRecords);
+    await db.delete(roomMessages);
+    await db.delete(rooms);
     await db.delete(issueDocuments);
     await db.delete(documentRevisions);
     await db.delete(documents);
@@ -116,6 +123,120 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
 
     return { companyId, goalId, issueId };
   }
+
+  async function seedDelegatedReview(opts: { withDelivery: boolean; ordinary?: boolean }) {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const founderId = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await seedActiveCompanyMember(db, companyId, founderId);
+    await db.insert(goals).values({ id: goalId, companyId, title: "g", level: "task", status: "active" });
+    // Finalizer state: in_review, owned by the founder-reviewer, no agent.
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Look into why the organization view doesn’t refresh",
+      status: "in_review",
+      priority: "medium",
+      assigneeUserId: founderId,
+      responsibleUserId: founderId,
+    });
+    if (opts.withDelivery) {
+      const roomId = randomUUID();
+      const msgId = randomUUID();
+      await db.insert(rooms).values({ id: roomId, companyId, title: "Proxy", kind: "conference", status: "active", createdByUserId: founderId });
+      await db.insert(roomMessages).values({ id: msgId, roomId, companyId, authorType: "user", authorUserId: founderId, body: "x" });
+      const svc = commitmentRecordService(db);
+      const rec = await svc.create({
+        companyId,
+        kind: "delegation",
+        idempotencyKey: `adopt:${issueId}`,
+        originRoomId: roomId,
+        originMessageId: msgId,
+        requestExcerpt: "x",
+        requestedAt: new Date(),
+      });
+      await svc.linkIssue(rec.id, issueId, null);
+      await svc.transitionCompletion(rec.id, "work_created", {
+        refType: "issue", refId: issueId, tier: "verified_result", label: "VAN",
+      });
+      await svc.appendEvidence(rec.id, {
+        refType: "git_push", refId: randomUUID(), tier: "verified_result", label: "pushed abc123",
+      });
+    }
+    const created = await interactionsSvc.create(
+      { id: issueId, companyId },
+      {
+        kind: "request_confirmation",
+        idempotencyKey: opts.ordinary ? `board-approve:${randomUUID()}` : `delegated-run-review:${randomUUID()}`,
+        continuationPolicy: "none",
+        title: "Delegated work finished",
+        payload: {
+          version: 1,
+          prompt: "Review the run summary and confirm the outcome.",
+          acceptLabel: "Reviewed",
+          rejectLabel: "Needs more work",
+          allowDeclineReason: true,
+        },
+      },
+      {},
+    );
+    return { companyId, issueId, founderId, interactionId: created.id };
+  }
+
+  it("delegated-run review accept WITHOUT delivery evidence: review recorded, task stays non-terminal, founder told (ruling B fail-closed)", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false });
+    await interactionsSvc.acceptInteraction(
+      { id: issueId, companyId, projectId: null, goalId: null },
+      interactionId,
+      { kind: "request_confirmation" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    // NOT done, and still non-terminal — acceptance did not manufacture completion.
+    expect(issue.status).toBe("in_review");
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /Delivery is still unverified/i.test(c.body ?? ""))).toBe(true);
+    expect(comments.some((c) => /delivery is verified/i.test(c.body ?? ""))).toBe(false);
+  });
+
+  it("delegated-run review accept WITH verified delivery evidence: task moves to done, founder ownership clears", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: true });
+    await interactionsSvc.acceptInteraction(
+      { id: issueId, companyId, projectId: null, goalId: null },
+      interactionId,
+      { kind: "request_confirmation" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("done");
+    expect(issue.assigneeUserId).toBeNull();
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /delivery is verified.*marked done/i.test(c.body ?? ""))).toBe(true);
+  });
+
+  it("an ORDINARY request_confirmation is unchanged (soft accept, no disposition comment) — regression guard", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false, ordinary: true });
+    await interactionsSvc.acceptInteraction(
+      { id: issueId, companyId, projectId: null, goalId: null },
+      interactionId,
+      { kind: "request_confirmation" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("in_review");
+    expect(issue.assigneeUserId).toBe(founderId);
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.length).toBe(0);
+  });
 
   it("accepts suggested tasks by creating a rooted issue tree under the current issue", async () => {
     const companyId = randomUUID();
