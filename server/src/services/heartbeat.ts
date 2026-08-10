@@ -64,6 +64,7 @@ import { recordTerminalHeartbeatRunCogsMetric } from "../metrics/cogs-metrics-ho
 import { runWakeContextEnrichers } from "./lifecycle-hooks/wake-context-enrichers.js";
 import { logger } from "../middleware/logger.js";
 import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
+import { bridgeBlockedRunOutcome } from "./commitment-blocked-bridge.js";
 import {
   buildAgentKnowledgeQuery,
   formatKnowledgeContextForPrompt,
@@ -7549,6 +7550,21 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       idempotentWakeExists: Boolean(existingWake),
     });
 
+    // Blocked-outcome return bridge (founder doctrine: "I'll update you when
+    // there's a result" includes blocked). The worker recorded a next step,
+    // so every corrective guard above correctly stands down — but the
+    // commitment still owes the founder its return: record transition +
+    // delivery re-arm + ONE notification. Observe-only: never disturbs the
+    // finalizer flow.
+    if (issue && issue.status === "blocked") {
+      await observeCommitment(
+        bridgeBlockedRunOutcome(db, {
+          issue,
+          run: { id: run.id, createdAt: run.createdAt },
+          agent: { id: agent.id, name: agent.name },
+        }),
+      );
+    }
     if (decision.kind !== "enqueue" || !issue) return;
 
     // Founder decision 5A. Every guard in decideSuccessfulRunHandoff has passed,

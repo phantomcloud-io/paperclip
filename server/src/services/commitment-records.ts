@@ -51,7 +51,10 @@ const COMPLETION_TRANSITIONS: Record<CompletionState, readonly CompletionState[]
   promised: ["work_created", "cannot"],
   work_created: ["executing", "blocked", "cannot"],
   executing: ["work_completed", "blocked", "cannot"],
-  work_completed: [],
+  // Founder invariant (blocked-return lane): a newer blocked outcome from a
+  // re-run supersedes an earlier reported completion — "reports finishing"
+  // is a claim, and a subsequent run may durably refute it.
+  work_completed: ["blocked", "executing"],
   blocked: ["executing", "work_completed", "cannot"],
   cannot: [],
 };
@@ -59,7 +62,10 @@ const COMPLETION_TRANSITIONS: Record<CompletionState, readonly CompletionState[]
 const DELIVERY_TRANSITIONS: Record<DeliveryState, readonly DeliveryState[]> = {
   undelivered: ["delivery_pending"],
   delivery_pending: ["delivered"],
-  delivered: ["next_decision_captured"],
+  // delivered -> delivery_pending is the RE-ARM: a newer outcome (blocked
+  // after a re-run) makes the old briefing stale, so the founder is owed a
+  // fresh one. "I'll update you when there's a result" includes blocked.
+  delivered: ["next_decision_captured", "delivery_pending"],
   next_decision_captured: [],
 };
 
