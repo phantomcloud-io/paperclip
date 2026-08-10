@@ -66,6 +66,7 @@ import { logger } from "../middleware/logger.js";
 import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
 import { bridgeBlockedRunOutcome } from "./commitment-blocked-bridge.js";
 import { buildWorkerGitPushEnv, GIT_PUSH_ENV_ADAPTER_ALLOWLIST } from "./worker-git-credentials.js";
+import { isBuiltinAdapterOverridden } from "../adapters/registry.js";
 import {
   buildAgentKnowledgeQuery,
   formatKnowledgeContextForPrompt,
@@ -12484,7 +12485,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const adapterRuntimeConfig = {
         ...(await mergeAdapterDefaultsFromPlugin(db, adapter, runtimeConfig)),
       };
-      // Worker git push capability (worker-environment lane, founder GO
+      // Worker repository push capability (worker-environment lane, founder GO
       // 2026-08-10): the managed checkout deliberately persists no
       // credential, so the worker's own git push has always been
       // unauthenticated. Inject a fresh short-lived installation token,
@@ -12504,6 +12505,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         // uploads its env to a third party and acpx_local persists it to a
         // wrapper file, and both would pass the execution-target check.
         GIT_PUSH_ENV_ADAPTER_ALLOWLIST.has(agent.adapterType) &&
+        // The allowlist trusts builtin implementations BY NAME; an active
+        // external override changes the implementation behind the name
+        // (review #274 note b) — no credential for overridden adapters.
+        !isBuiltinAdapterOverridden(agent.adapterType) &&
         trustPreset?.kind !== "low_trust_review"
       ) {
         const gitPushEnv = await buildWorkerGitPushEnv(db, {
@@ -12517,7 +12522,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         }).catch((error) => {
           logger.warn(
             { runId: run.id, agentId: agent.id, err: error },
-            "worker git push env build failed; run proceeds without push credential",
+            "worker repository push env build failed; run proceeds without push credential",
           );
           return null;
         });
@@ -12537,7 +12542,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               repoCount: gitPushEnv.repositories.length,
               gitPushCredentialInjected: true,
             },
-            "worker git push credential injected",
+            "worker repository push credential injected",
           );
         }
       }

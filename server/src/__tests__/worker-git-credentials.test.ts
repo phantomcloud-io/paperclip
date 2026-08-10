@@ -1,5 +1,5 @@
 /**
- * Worker git push credential handoff (worker-environment lane, founder GO
+ * Worker repository push credential handoff (worker-environment lane, founder GO
  * 2026-08-10). The contract, pinned:
  *  - fresh installation token narrowed to the delivered repos and
  *    {contents: write, metadata: read};
@@ -238,9 +238,11 @@ describe("structural pins: the handoff is wired and cannot be deleted quietly", 
     // Review #274 BLOCK: the adapter-family allowlist sits between the
     // execution-target check and the trust gate — cursor_cloud (uploads env
     // to a third party) and acpx_local (persists env to a wrapper file)
-    // both pass the target check and MUST be excluded here.
+    // both pass the target check and MUST be excluded here. Review note b:
+    // an ACTIVE external override changes the implementation behind an
+    // allowlisted name and must also be excluded.
     expect(heartbeat).toMatch(
-      /executionTargetKindForGitPush === "local" &&[\s\S]{0,400}?GIT_PUSH_ENV_ADAPTER_ALLOWLIST\.has\(agent\.adapterType\) &&\s*trustPreset\?\.kind !== "low_trust_review"/,
+      /executionTargetKindForGitPush === "local" &&[\s\S]{0,600}?GIT_PUSH_ENV_ADAPTER_ALLOWLIST\.has\(agent\.adapterType\) &&[\s\S]{0,400}?!isBuiltinAdapterOverridden\(agent\.adapterType\) &&\s*trustPreset\?\.kind !== "low_trust_review"/,
     );
     // Run-log value scrub is registered and applied inside onLog.
     expect(heartbeat).toMatch(/runLogSecretValues\.push\(\.\.\.gitPushEnv\.scrubValues\);/);
@@ -265,6 +267,27 @@ describe("structural pins: the handoff is wired and cannot be deleted quietly", 
     // The review's run-proven leak families must never appear here.
     expect(GIT_PUSH_ENV_ADAPTER_ALLOWLIST.has("cursor_cloud")).toBe(false);
     expect(GIT_PUSH_ENV_ADAPTER_ALLOWLIST.has("acpx_local")).toBe(false);
+  });
+
+  it("an active external override strips an allowlisted name of its trust (review note b)", async () => {
+    const registry = await import("../adapters/registry.js");
+    expect(registry.isBuiltinAdapterOverridden("claude_local")).toBe(false);
+    const fake = {
+      type: "claude_local",
+      displayName: "override",
+      execute: async () => ({ status: "succeeded" as const }),
+    };
+    registry.registerServerAdapter(fake as never);
+    try {
+      expect(registry.isBuiltinAdapterOverridden("claude_local")).toBe(true);
+      registry.setOverridePaused("claude_local", true);
+      expect(registry.isBuiltinAdapterOverridden("claude_local")).toBe(false);
+      registry.setOverridePaused("claude_local", false);
+      expect(registry.isBuiltinAdapterOverridden("claude_local")).toBe(true);
+    } finally {
+      registry.unregisterServerAdapter("claude_local");
+    }
+    expect(registry.isBuiltinAdapterOverridden("claude_local")).toBe(false);
   });
 
   it("the mint request carries repositories narrowing in the POST body", async () => {

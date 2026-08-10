@@ -1,9 +1,9 @@
 /**
- * Worker git push capability (worker-environment lane, founder GO 2026-08-10).
+ * Worker repository push capability (worker-environment lane, founder GO 2026-08-10).
  *
  * The managed checkout deliberately persists no credential — the clone
  * authenticates through ephemeral env and leaves a clean origin. Correct for
- * custody, but it means the worker's own `git push` has never had a
+ * custody, but it means the worker's own push to the remote has never had a
  * credential (VAN-241's 403 chain). This service closes that gap under the
  * founder's spec:
  *
@@ -135,7 +135,7 @@ export async function buildWorkerGitPushEnv(
   } catch (error) {
     logger.warn(
       { companyId: input.companyId, integrationId: row.id, err: error },
-      "worker git push env: secret material unavailable",
+      "worker repository push env: secret material unavailable",
     );
     return null;
   }

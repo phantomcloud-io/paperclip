@@ -691,6 +691,23 @@ export function setOverridePaused(type: string, paused: boolean): boolean {
 }
 
 /** Check whether the external override for a builtin type is currently paused. */
+/**
+ * True when an EXTERNAL adapter currently answers for a builtin type (an
+ * unpaused override). Security-sensitive callers (worker credential
+ * injection) trust builtin implementations by name; an active override
+ * changes the implementation behind the name and must opt out of that
+ * trust (review #274 note b).
+ */
+export function isBuiltinAdapterOverridden(type: string): boolean {
+  const fallback = builtinFallbacks.get(type);
+  if (!fallback) return false;
+  if (pausedOverrides.has(type)) return false;
+  // builtinFallbacks persists after unregister restores the builtin, so
+  // presence alone means "was ever overridden" — the override is ACTIVE
+  // only while the live registration differs from the saved builtin.
+  return adaptersByType.get(type) !== fallback;
+}
+
 export function isOverridePaused(type: string): boolean {
   return pausedOverrides.has(type);
 }
