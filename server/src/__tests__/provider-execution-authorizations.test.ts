@@ -3,7 +3,14 @@ import express from "express";
 import request from "supertest";
 import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { companies, createDb, providerExecutionAuthorizations } from "@paperclipai/db";
+import {
+  companies,
+  companyModelProviders,
+  companySecrets,
+  createDb,
+  providerConnections,
+  providerExecutionAuthorizations,
+} from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
@@ -39,6 +46,9 @@ describeEmbeddedPostgres("providerExecutionAuthorizationService", () => {
 
   afterEach(async () => {
     await db.delete(providerExecutionAuthorizations);
+    await db.delete(companyModelProviders);
+    await db.delete(providerConnections);
+    await db.delete(companySecrets);
     await db.delete(companies);
   });
 
@@ -345,6 +355,9 @@ describeEmbeddedPostgres("provider-execution internal endpoints (service-caller 
 
   afterEach(async () => {
     await db.delete(providerExecutionAuthorizations);
+    await db.delete(companyModelProviders);
+    await db.delete(providerConnections);
+    await db.delete(companySecrets);
     await db.delete(companies);
   });
 
@@ -416,6 +429,68 @@ describeEmbeddedPostgres("provider-execution internal endpoints (service-caller 
       state: "authorized",
       sequence: 1,
       companyId: company.id,
+    });
+  });
+
+  it("resolves providerConnectionId + secretId from the projection when Phantom sends only credentialRefIntegrationId", async () => {
+    const company = await seedCompany();
+    // A custodied secret + a connection + its runtime-facing projection sharing the secret.
+    const [secret] = await db
+      .insert(companySecrets)
+      .values({
+        companyId: company.id,
+        scope: "company",
+        key: `provider-connection-${randomUUID()}`,
+        name: `pc-${randomUUID()}`,
+        provider: "local_encrypted",
+        status: "active",
+        managedMode: "paperclip_managed",
+        latestVersion: 1,
+      })
+      .returning();
+    const [connection] = await db
+      .insert(providerConnections)
+      .values({
+        companyId: company.id,
+        ownerUserId: "local-board",
+        provider: "anthropic",
+        authenticationMethod: "oauth",
+        status: "active",
+        secretId: secret.id,
+      })
+      .returning();
+    const [projection] = await db
+      .insert(companyModelProviders)
+      .values({
+        companyId: company.id,
+        provider: "anthropic",
+        status: "connected",
+        secretId: secret.id,
+        providerConnectionId: connection.id,
+      })
+      .returning();
+
+    // Phantom posts only the fields it knows from FROZEN execution state.
+    const res = await request(createApp())
+      .post("/internal/provider-executions/authorize")
+      .set("X-Internal-Service-Key", SERVICE_KEY)
+      .send({
+        executionId: "exec-resolve-1",
+        attemptId: "attempt-resolve-1",
+        sequence: 1,
+        idempotencyKey: "kres",
+        companyId: company.id,
+        agentId: "agent-1",
+        runId: "run-1",
+        credentialRefIntegrationId: projection.id,
+      })
+      .expect(200);
+
+    // The authorize route froze the custody pointers from the projection.
+    expect(res.body.record).toMatchObject({
+      credentialRefIntegrationId: projection.id,
+      providerConnectionId: connection.id,
+      secretId: secret.id,
     });
   });
 
