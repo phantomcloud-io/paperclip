@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { logger } from "../middleware/logger.js";
 import { and, asc, desc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -357,6 +358,38 @@ function githubConfiguredTokenPermissions(
     contents: contentsAccess,
     metadata: "read",
     pull_requests: contentsAccess,
+    issues: "write",
+    actions: "write",
+  };
+}
+
+/**
+ * Permissions requested on MINTED installation tokens (never the manifest).
+ *
+ * GitHub rejects a token request WHOLESALE when it asks for any permission
+ * above the installation's grant — proven live 2026-08-10 (VAN-241 rerun,
+ * acceptance fixture below): our manifests couple pull_requests to the
+ * contents level at App creation, so an installation whose Contents was
+ * later upgraded to write still grants pull_requests:read; the old shared
+ * template then requested pull_requests:write on every mint and ALL Path B
+ * token issuance 422'd. Rules:
+ *  - purpose "git" gets the least-privilege set — contents + metadata only
+ *    (a git checkout/push token needs nothing else);
+ *  - other purposes keep the wider set but cap pull_requests at "read"
+ *    (requesting narrower than the grant is always allowed; requesting
+ *    wider fails the whole mint).
+ */
+function githubMintTokenPermissions(
+  purpose: string,
+  contentsAccess: CredentialRefAccessLevel,
+): Record<string, string> {
+  if (purpose === "git") {
+    return { contents: contentsAccess, metadata: "read" };
+  }
+  return {
+    contents: contentsAccess,
+    metadata: "read",
+    pull_requests: "read",
     issues: "write",
     actions: "write",
   };
@@ -1388,12 +1421,29 @@ export function companyIntegrationService(
         issued = await createGitHubInstallationAccessToken(material, row.externalRef, {
           githubHost: config.githubHost ?? DEFAULT_GITHUB_HOST,
           fetchFn,
-          permissions: githubConfiguredTokenPermissions(appContentsPermission),
+          permissions: githubMintTokenPermissions(
+            input.purpose,
+            // git tokens carry the REQUESTED level (least privilege for
+            // read-only delivery); the write gate above already proved
+            // config allows write when write was requested.
+            input.purpose === "git" ? requestedAccess : appContentsPermission,
+          ),
         });
-      } catch {
+      } catch (mintError) {
+        // Observability (2026-08-10 incident): this branch was silent, which
+        // made a fleet-wide mint outage undiagnosable from logs. Enum/id
+        // fields only — never token or key material.
+        logger.warn(
+          { companyId, integrationId: row.id, purpose: input.purpose, err: mintError },
+          "github installation token mint threw",
+        );
         issued = null;
       }
       if (!issued) {
+        logger.warn(
+          { companyId, integrationId: row.id, purpose: input.purpose },
+          "github installation token mint failed; credential token issue returns 422",
+        );
         throw unprocessable("Failed to mint installation token");
       }
 
