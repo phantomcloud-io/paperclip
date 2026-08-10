@@ -111,6 +111,10 @@ export interface SignAssertionOptions {
   headerAlgOverride?: AssertionAlg;
   /** Omit the kid to exercise kid-scoped key selection. */
   omitKid?: boolean;
+  /** Force a header.kid that Paperclip does not advertise (kid-rotation rejection). */
+  headerKidOverride?: string;
+  /** Force a wrong header.typ to exercise the dedicated-type gate. */
+  headerTypOverride?: string;
   /** Corrupt the signature (bit-flip) to exercise tamper rejection. */
   tamperSignature?: boolean;
 }
@@ -128,8 +132,8 @@ export function signAssertion(
 ): { token: string; claims: ProviderResolveAssertionClaims } {
   const header: ProviderResolveAssertionHeader = {
     alg: options.headerAlgOverride ?? keys.alg,
-    typ: ASSERTION_TYP,
-    ...(options.omitKid ? {} : { kid: keys.kid }),
+    typ: (options.headerTypOverride ?? ASSERTION_TYP) as typeof ASSERTION_TYP,
+    ...(options.omitKid ? {} : { kid: options.headerKidOverride ?? keys.kid }),
   };
   const signingInput = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claims))}`;
 

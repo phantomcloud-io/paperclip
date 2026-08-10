@@ -1,57 +1,53 @@
 /**
- * SEAM-1 fixtures — seed the durable world the resolve flow references, using
- * the REAL seams that exist on `main`, and DESIGNING IN (as clearly-marked
- * TODOs) the two rows that only exist once `feat/provider-connections-backend`
- * lands here.
+ * SEAM-1 fixtures — seed the durable world the resolve flow references, using the
+ * REAL seams now that `feat/provider-connections-backend` (Build 1 + Build 2) is
+ * the base of this harness.
  *
- * ── WHAT IS REAL RIGHT NOW (no stub) ─────────────────────────────────────────
- *  • company / agent / goal / issue / active heartbeat run  — real rows.
- *  • the custodied credential                               — pushed through the
- *      REAL secretService (AES-256-GCM at rest) via `secrets.create`, the exact
- *      primitive `attachCredential` calls internally, and proven to round-trip
- *      via `resolveSecretValue`. This is REAL custody, not a stub.
- *  • the company_model_providers projection (status=connected, shared secretId)
- *      — a real row; its `id` is the `credentialRefIntegrationId` the assertion
- *      binds to and the resolve route reads `projection.secretId` from.
+ * ── WHAT IS REAL (no stub) ───────────────────────────────────────────────────
+ *  • company                                    — a real row (the custody FK anchor).
+ *  • the `provider_connections` AUTHORITY row + the connected
+ *    `company_model_providers` PROJECTION + the custodied credential — all written
+ *    ATOMICALLY through the REAL `providerConnectionsService` one-tx attach path
+ *    (`createConnection → startAuthenticationSession → attachCredential`), the
+ *    exact production ceremony. The projection and the authority connection share
+ *    the SAME opaque `secretId` (never a duplicated credential); the credential is
+ *    encrypted at rest (AES-256-GCM) by the REAL `secretService`. The reveal is
+ *    self-checked so a later "resolve returned the token" assertion is anchored on
+ *    real custody.
+ *  • the execution-authorization record is created LATER via the REAL Build-1
+ *    `POST /internal/provider-executions/authorize` endpoint (see
+ *    `buildAuthorizeRequest`), so the FROZEN binding tuple + the custody pointers
+ *    (providerConnectionId + secretId, resolved from the projection at authorize
+ *    time) are established exactly as production does.
  *
- * ── WHAT IS DESIGNED-IN + TODO (absent on `main`) ────────────────────────────
- *  • the `provider_connections` authority row — table not on `main`. The REAL
- *      `attachCredential` writes BOTH the connection AND the projection AND the
- *      secret in ONE tx. Here we custody + project directly; the connection-
- *      authority row + one-tx orchestration land when Build 2 merges. See
- *      `attachCredentialFixtureTODO` for the exact signature to swap in.
- *  • the execution-authorization record — created via the REAL Build-1
- *      `POST /internal/provider-executions/authorize` endpoint (absent on
- *      `main`). See `authorizeExecutionTODO`.
+ * The one deliberately-custodied secret is the FAKE fixture credential
+ * ([`fixture-credential.ts`](./fixture-credential.ts)); everything else is non-secret.
  */
 
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import {
-  agents,
-  companies,
-  companyModelProviders,
-  goals,
-  heartbeatRuns,
-  issues,
-} from "@paperclipai/db";
-import { secretService } from "../../../../services/secrets.js";
+import { companies, companyModelProviders } from "@paperclipai/db";
+import { providerConnectionsService } from "../../../../services/provider-connections.js";
 import {
   FIXTURE_PROVIDER,
   FIXTURE_PROVIDER_CREDENTIAL,
-  FIXTURE_SECRET_NAME,
 } from "./fixture-credential.js";
 import type { AuthorizeExecutionRequest } from "../contract.js";
 
+/** The server-derived board user that owns the fixture connection. */
+const BOARD_USER_ID = "local-board";
+
 export interface Seam1Fixture {
   companyId: string;
+  /** Opaque identity claims carried in the binding tuple (not FKs in Build 1/2). */
   agentId: string;
   runId: string;
-  goalId: string;
-  issueId: string;
   /** Opaque Phantom control-plane execution identity (not an FK). */
   executionId: string;
   attemptId: string;
+  /** provider_connections.id — the custody AUTHORITY row. */
+  connectionId: string;
   /** company_model_providers.id — the credentialRefIntegrationId the assertion binds to. */
   credentialRefIntegrationId: string;
   /** company_secrets.id — the custodied secret shared by connection + projection. */
@@ -61,82 +57,35 @@ export interface Seam1Fixture {
   credentialValue: string;
 }
 
-const BOARD_USER_ID = "seam1-board-user";
-
 /**
- * Seed company/agent/goal/issue/run + REAL custody + REAL connected projection.
- * Returns every id the broker/assertion/leak-audit need. Requires
- * `PAPERCLIP_SECRETS_MASTER_KEY_FILE` (bootPaperclip sets it) so custody +
- * reveal use a stable master key.
+ * Seed a fully-resolvable world: a company + the real one-tx custody attach
+ * (authority connection + connected projection + encrypted secret). Returns every
+ * id the broker/assertion/leak-audit need. Does NOT create the authorization
+ * record — that is done via the real `/authorize` endpoint (Build 1).
  */
 export async function seedSeam1Fixture(db: Db): Promise<Seam1Fixture> {
-  const companyId = randomUUID();
-  const agentId = randomUUID();
-  const goalId = randomUUID();
-  const issueId = randomUUID();
-  const runId = randomUUID();
+  const [company] = await db
+    .insert(companies)
+    .values({
+      name: "Seam1 Acceptance Co",
+      status: "active",
+      issuePrefix: `S${randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    })
+    .returning();
 
-  await db.insert(companies).values({
-    id: companyId,
-    name: "Seam1 Acceptance Co",
-    status: "active",
-    issuePrefix: "S1AC",
-    requireBoardApprovalForNewAgents: false,
-  });
-  await db.insert(agents).values({
-    id: agentId,
-    companyId,
-    name: "Seam1 provider-lane agent",
-    role: "engineer",
-    status: "active",
-    adapterType: "codex_local",
-    adapterConfig: {},
-    runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 } },
-    permissions: {},
-  });
-  await db.insert(goals).values({
-    id: goalId,
-    companyId,
-    title: "Run a provider-lane inference",
-    level: "task",
-    status: "active",
-  });
-  await db.insert(issues).values({
-    id: issueId,
-    companyId,
-    goalId,
-    title: "Execute a model call through the hardened provider lane",
-    status: "in_progress",
-    priority: "medium",
-    assigneeAgentId: agentId,
-    assigneeUserId: null,
-    createdByUserId: BOARD_USER_ID,
-  });
-  // An ACTIVE run — the design binds resolution to a live execution/run.
-  await db.insert(heartbeatRuns).values({
-    id: runId,
-    companyId,
-    agentId,
-    invocationSource: "assignment",
-    status: "running",
-    contextSnapshot: { issueId },
-  });
-
-  const { secretId } = await custodyFixtureCredential(db, companyId);
-  const credentialRefIntegrationId = await seedConnectedProjection(db, {
-    companyId,
-    secretId,
-    provider: FIXTURE_PROVIDER,
-  });
+  const { connectionId, credentialRefIntegrationId, secretId } = await custodyViaRealAttach(
+    db,
+    company.id,
+  );
 
   return {
-    companyId,
-    agentId,
-    runId,
-    goalId,
-    issueId,
+    companyId: company.id,
+    agentId: `agent-${randomUUID()}`,
+    runId: `run-${randomUUID()}`,
     executionId: `exec-${randomUUID()}`,
     attemptId: `attempt-${randomUUID()}`,
+    connectionId,
     credentialRefIntegrationId,
     secretId,
     provider: FIXTURE_PROVIDER,
@@ -145,97 +94,57 @@ export async function seedSeam1Fixture(db: Db): Promise<Seam1Fixture> {
 }
 
 /**
- * Custody the fixture credential through the REAL secretService (the exact
- * `secrets.create` primitive `attachCredential` uses). Encrypts at rest with
- * AES-256-GCM; asserts the plaintext round-trips via `resolveSecretValue` so a
- * later "resolve returned the token" assertion is anchored on real custody.
+ * The REAL one-tx custody path (design §: `attachCredential` writes the
+ * connection authority row, the projection, and the custodied secret atomically,
+ * all sharing one `secretId`). Self-checks the reveal round-trips the plaintext.
  */
-export async function custodyFixtureCredential(
+export async function custodyViaRealAttach(
   db: Db,
   companyId: string,
-): Promise<{ secretId: string }> {
-  const secrets = secretService(db);
-  const created = await secrets.create(
+): Promise<{ connectionId: string; credentialRefIntegrationId: string; secretId: string }> {
+  const svc = providerConnectionsService(db);
+  const connection = await svc.createConnection({
     companyId,
-    {
-      name: FIXTURE_SECRET_NAME,
-      key: `provider-connection-${randomUUID()}`,
-      provider: "local_encrypted",
-      value: FIXTURE_PROVIDER_CREDENTIAL,
-      managedMode: "paperclip_managed",
-      description: "Seam-1 acceptance fixture credential (FAKE; deliberately custodied).",
-    },
-    { userId: BOARD_USER_ID },
-  );
-  const revealed = await secrets.resolveSecretValue(companyId, created.id, "latest");
-  if (revealed !== FIXTURE_PROVIDER_CREDENTIAL) {
-    throw new Error("Seam1 fixture custody self-check failed: reveal did not round-trip the credential.");
-  }
-  return { secretId: created.id };
-}
-
-/**
- * Seed the connected company_model_providers projection sharing the custodied
- * secretId. On `main` this table has no `providerConnectionId` column yet; when
- * Build 2 lands, add `providerConnectionId` here to satisfy the projection-
- * integrity check (design §3.7: projection.providerConnectionId === connection
- * AND projection.secretId === connection.secretId).
- */
-export async function seedConnectedProjection(
-  db: Db,
-  input: { companyId: string; secretId: string; provider: string },
-): Promise<string> {
-  const id = randomUUID();
-  await db.insert(companyModelProviders).values({
-    id,
-    companyId: input.companyId,
-    provider: input.provider,
-    status: "connected",
-    secretId: input.secretId,
-    config: {},
-    isDefault: true,
-    // TODO(build2): providerConnectionId: <provider_connections.id> once the
-    // authority row + column exist here — required for PROJECTION_INTEGRITY.
+    ownerUserId: BOARD_USER_ID,
+    provider: FIXTURE_PROVIDER,
   });
-  return id;
+  const { session } = await svc.startAuthenticationSession({
+    companyId,
+    ownerUserId: BOARD_USER_ID,
+    connectionId: connection.id,
+  });
+  const attach = await svc.attachCredential({
+    companyId,
+    connectionId: connection.id,
+    sessionId: session.sessionId,
+    artifact: FIXTURE_PROVIDER_CREDENTIAL,
+    actor: { userId: BOARD_USER_ID },
+  });
+  if (!attach.attached || !attach.providerRowId || !attach.secretId) {
+    throw new Error(`Seam1 fixture custody attach failed: ${attach.reason ?? "unknown"}`);
+  }
+  // Anchor the later "resolve returned the exact custodied artifact" assertion on
+  // the same custody plane the resolve route reads from.
+  const [projection] = await db
+    .select({ secretId: companyModelProviders.secretId })
+    .from(companyModelProviders)
+    .where(eq(companyModelProviders.id, attach.providerRowId));
+  if (!projection || projection.secretId !== attach.secretId) {
+    throw new Error("Seam1 fixture custody self-check failed: projection/secret mismatch.");
+  }
+  return {
+    connectionId: connection.id,
+    credentialRefIntegrationId: attach.providerRowId,
+    secretId: attach.secretId,
+  };
 }
 
-// ---------------------------------------------------------------------------
-// DESIGNED-IN, TODO (need the merged Build 1/2 source on this base).
-// ---------------------------------------------------------------------------
-
 /**
- * TODO(build2): replace `custodyFixtureCredential` + `seedConnectedProjection`
- * with the REAL one-tx custody path once `provider_connections` exists here:
- *
- *   import { providerConnectionsService } from "../../../../services/provider-connections.js";
- *   const svc = providerConnectionsService(db);        // real secretService inside
- *   const conn = await svc.createConnection({ companyId, provider, authenticationMethod, ... });
- *   const session = await svc.startAuthenticationSession({ companyId, connectionId: conn.id, ... });
- *   const { attached, secretId, providerRowId } = await svc.attachCredential({
- *     companyId, connectionId: conn.id, sessionId: session.sessionId,
- *     artifact: FIXTURE_PROVIDER_CREDENTIAL, actor: { userId: BOARD_USER_ID },
- *   });
- *   // providerRowId === company_model_providers.id === credentialRefIntegrationId
- *
- * This writes the connection authority row, the projection, and the custodied
- * secret atomically — the faithful fixture once the table is present.
- */
-export const attachCredentialFixtureTODO = true;
-
-/**
- * TODO(build1): create the execution-authorization record via the REAL
- * `POST /internal/provider-executions/authorize` endpoint over HTTP (not a DB
- * insert) so the FROZEN binding tuple is established exactly as production does:
- *
- *   await fetch(`${paperclipBaseUrl}${PROVIDER_EXECUTIONS_ROUTES.authorize}`, {
- *     method: "POST",
- *     headers: { "content-type": "application/json",
- *                [INTERNAL_SERVICE_KEY_HEADER]: serviceKey },
- *     body: JSON.stringify(buildAuthorizeRequest(fixture)),
- *   });
- *
- * `checkAuthorized({executionId, attemptId})` then gates the resolve route.
+ * Build the REAL Build-1 authorize request that establishes the FROZEN binding
+ * tuple. Posted over HTTP with the internal service key (never a direct DB
+ * insert) so the tuple is frozen exactly as production does. The route resolves
+ * providerConnectionId + secretId from the projection when omitted; we pass the
+ * real connectionId explicitly for clarity.
  */
 export function buildAuthorizeRequest(fixture: Seam1Fixture): AuthorizeExecutionRequest {
   return {
@@ -246,7 +155,7 @@ export function buildAuthorizeRequest(fixture: Seam1Fixture): AuthorizeExecution
     companyId: fixture.companyId,
     agentId: fixture.agentId,
     runId: fixture.runId,
-    providerConnectionId: null, // TODO(build2): the provider_connections.id
+    providerConnectionId: fixture.connectionId,
     credentialRefIntegrationId: fixture.credentialRefIntegrationId,
     secretId: fixture.secretId,
   };

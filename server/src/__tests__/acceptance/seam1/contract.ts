@@ -19,12 +19,13 @@
  * routes/provider-connections-resolve.ts, middleware/internal-service-auth.ts,
  * services/provider-assertion-verifier.ts) as of 2026-08-10.
  *
- * ── FROZEN? NOT YET ──────────────────────────────────────────────────────────
- * These shapes are captured, not frozen. Build 2's contract "comes later"
- * (founder-directed). Treat this file as the *proposed* contract the harness
- * compiles against; when Build 2 is frozen, reconcile this file against the
- * merged source in ONE place and every `it.todo` in the matrix inherits the
- * corrected shape. `CONTRACT_STATUS` records that state.
+ * ── FROZEN ───────────────────────────────────────────────────────────────────
+ * Reconciled against the merged Build-1 + Build-2 source on
+ * `feat/provider-connections-backend` and FROZEN: these paths, headers, shapes and
+ * the error taxonomy match `routes/provider-executions.ts`,
+ * `routes/provider-connections-resolve.ts`, `middleware/internal-service-auth.ts`
+ * and `services/provider-assertion-verifier.ts` exactly, and the live composed
+ * matrix drives every one of them. `CONTRACT_STATUS` records that state.
  *
  * ── WHY A STANDALONE FILE (no imports) ───────────────────────────────────────
  * This harness worktree is branched from `main`, where NONE of the Build-1/2
@@ -40,12 +41,13 @@
  */
 
 export const CONTRACT_STATUS = {
-  frozen: false,
+  frozen: true,
   capturedOn: "2026-08-10",
+  frozenOn: "2026-08-10",
   sourceDesign:
     "docs/plans/2026-08-10-seam1-execution-bound-resolution-design.md (feat/provider-connections-backend)",
   sourceImplBranch: "feat/provider-connections-backend",
-  note: "Build 2's frozen contract comes later; reconcile this file against merged source at freeze time.",
+  note: "Reconciled against the merged Build-1 + Build-2 source and frozen; the live composed matrix drives every path.",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -228,14 +230,8 @@ export const RESOLVE_ERRORS = {
 export type ResolveErrorCode = keyof typeof RESOLVE_ERRORS;
 
 // ---------------------------------------------------------------------------
-// Build 3 — the Phantom provider-lane broker (TODO; driven over REAL HTTP).
-// It owns: mint the assertion strictly from frozen state, per-forward JIT with
-// NO cache, hold the token only in forward() scope, never hand it to the worker,
-// fail closed on any Paperclip error. See boot/phantom-broker.ts.
+// Build 3 — the Phantom provider-lane broker, driven over REAL HTTP by the
+// faithful driver in boot/phantom-broker.ts. It owns: mint the assertion strictly
+// from frozen state, per-forward JIT with NO cache, hold the token only in
+// forward() scope, never hand it to the worker, fail closed on any Paperclip error.
 // ---------------------------------------------------------------------------
-
-/** Marker used by the matrix spec to tag cases that need the not-yet-wired routes. */
-export const PENDING_BUILD2 = "PENDING: awaits frozen Build 2 resolve endpoint" as const;
-export const PENDING_BUILD3 = "PENDING: awaits the real Phantom provider-lane broker (Build 3)" as const;
-export const PENDING_BUILD1_ROUTE =
-  "PENDING: awaits the Build 1 provider-executions routes landing on this base" as const;

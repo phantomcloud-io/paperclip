@@ -15,10 +15,20 @@
  *      NEVER returns/logs/receipts the token or hands it to the worker,
  *   4. FAILS CLOSED on any non-200 (no upstream call, no token).
  *
- * The resolve POST is real code; it returns 501 until Build 2's route is mounted
- * (see boot/paperclip-server.ts `mountInternalRoutes`). At freeze time this
- * module becomes the live broker driver with no structural change — only the
- * `RESOLVE_CALL_TODO` note below is removed.
+ * ── FAITHFUL DRIVER (documented gap) ─────────────────────────────────────────
+ * This module reproduces the real Build-3 resolver's HTTP request EXACTLY — same
+ * method/path (`POST /internal/provider-connections/resolve`), same two auth
+ * factors (`x-internal-service-key` + `x-phantom-execution-assertion`), same
+ * advisory body (`{executionId, attemptId, credentialRefIntegrationId}`), the
+ * same fresh-jti-per-call mint (no cache), and the same FAIL-CLOSED-on-any-non-200
+ * /transport-error semantics — verified against
+ * `phantom/api-provider-lane/src/provider-lane/provider-lane-credential-resolver.ts`.
+ * Booting the real NestJS `/llm/call` gateway as a cross-repo subprocess (it needs
+ * a Phantom Prisma DB seeded with frozen execution state that references THIS
+ * harness's projection ids) is infeasible/flaky here, so this faithful driver
+ * issues the HTTP requests instead. The real Build-3 classes are proven against a
+ * mock Paperclip by their own 57-test suite (`provider-lane-seam1.spec.ts`); this
+ * composed run proves the HTTP hop + custody are REAL against the real Paperclip.
  */
 
 import {
@@ -35,10 +45,6 @@ import {
   PROVIDER_CONNECTIONS_RESOLVE_PATH,
   type ResolveResponse,
 } from "../contract.js";
-
-/** TODO(build2): remove once Paperclip's resolve route is mounted on this base. */
-export const RESOLVE_CALL_TODO =
-  "The resolve POST below hits a REAL listener; it returns 501 until mountInternalRoutes wires Build 2.";
 
 export interface BrokerForwardInput {
   paperclipBaseUrl: string;
@@ -85,16 +91,29 @@ export async function resolveAndForward(input: BrokerForwardInput): Promise<Brok
   };
   if (input.serviceKey) headers[INTERNAL_SERVICE_KEY_HEADER] = input.serviceKey;
 
-  // (1) REAL HTTP resolve call (real localhost boundary). 501 until Build 2 mounts.
-  const resolveRes = await fetch(`${input.paperclipBaseUrl}${PROVIDER_CONNECTIONS_RESOLVE_PATH}`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      executionId: input.binding.executionId,
-      attemptId: input.binding.attemptId,
-      credentialRefIntegrationId: input.binding.credentialRefIntegrationId,
-    }),
-  });
+  // (1) REAL HTTP resolve call (real localhost boundary). A transport failure
+  // (Paperclip unreachable) FAILS CLOSED exactly like the real resolver — no
+  // upstream call, no token.
+  let resolveRes: Response;
+  try {
+    resolveRes = await fetch(`${input.paperclipBaseUrl}${PROVIDER_CONNECTIONS_RESOLVE_PATH}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        executionId: input.binding.executionId,
+        attemptId: input.binding.attemptId,
+        credentialRefIntegrationId: input.binding.credentialRefIntegrationId,
+      }),
+    });
+  } catch {
+    return {
+      forwarded: false,
+      resolveStatus: 0,
+      denialCode: "TRANSPORT_ERROR",
+      upstream: null,
+      jti: claims.jti,
+    };
+  }
 
   if (resolveRes.status !== 200) {
     // FAIL CLOSED — no upstream call, no token.
