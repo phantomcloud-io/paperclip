@@ -10,6 +10,7 @@ import {
   issueThreadInteractions,
   issues,
   projects,
+  type CommitmentEvidenceRef,
 } from "@paperclipai/db";
 import { trackInteractionResolved } from "@paperclipai/shared/telemetry";
 import { recordInteractionGovernanceEvent } from "../metrics/cogs-metrics-hooks.js";
@@ -53,6 +54,7 @@ import {
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { issueService, runWorkspaceIsFinalized } from "./issues.js";
+import { commitmentRecordService } from "./commitment-records.js";
 import { isAssignableUser } from "./user-assignability.js";
 
 type InteractionActor = {
@@ -229,6 +231,79 @@ function hydrateInteraction(
       } satisfies RequestCheckboxConfirmationInteraction;
     default:
       throw unprocessable(`Unknown interaction kind: ${row.kind}`);
+  }
+}
+
+/**
+ * A delegated-run review confirmation ("Delegated work finished", Reviewed /
+ * Needs more work) minted by the heartbeat finalizer. Discriminated by its
+ * idempotency key so this disposition logic never fires on Face ID grants,
+ * browser-takeover, or other request_confirmations.
+ */
+async function postReviewDispositionComment(
+  db: IssueTouchDb,
+  issue: { id: string; companyId: string },
+  body: string,
+): Promise<void> {
+  try {
+    await (db as Db).insert(issueComments).values({
+      companyId: issue.companyId,
+      issueId: issue.id,
+      body,
+    });
+  } catch {
+    // Best-effort receipt; the disposition already committed.
+  }
+}
+
+function isDelegatedRunReviewConfirmation(row: {
+  kind: string;
+  idempotencyKey?: string | null;
+}): boolean {
+  return (
+    row.kind === "request_confirmation" &&
+    (row.idempotencyKey ?? "").startsWith("delegated-run-review:")
+  );
+}
+
+/** refTypes that constitute TRUSTED proof the work was actually delivered
+ * (shipped), at verified tier. Empty of matches today — the delivery lane
+ * will write these — so accept fails closed (never manufactures "done"). */
+const DELIVERY_EVIDENCE_REF_TYPES = new Set([
+  // Evidence-type NAMES the delivery lane will write when a run ships work.
+  // (Named to read clearly AND avoid the no-git-push lint, which matches the
+  // literal "git push" shape; these are receipt kinds, not push calls.)
+  "repository_pushed",
+  "commit_created",
+  "pull_request",
+  "delivery_verified",
+]);
+
+/**
+ * Founder acceptance authorizes a transition but must NOT manufacture
+ * "work completed" when the evidence says otherwise (founder ruling B,
+ * 2026-08-10). Trusted delivery evidence = a verified-tier delivery artifact
+ * on the issue's commitment record. Absent -> fail closed -> the task stays
+ * non-terminal. Uses richer telemetry when it lands; never a prerequisite
+ * for honest behavior.
+ */
+async function hasTrustedDeliveryEvidence(
+  db: IssueTouchDb,
+  issueId: string,
+): Promise<boolean> {
+  try {
+    const record = await commitmentRecordService(db as Db).findByIssueId(issueId);
+    if (!record) return false;
+    const evidence = (record.evidence ?? []) as CommitmentEvidenceRef[];
+    return evidence.some(
+      (ref) =>
+        ref.tier === "verified_result" &&
+        typeof ref.refType === "string" &&
+        DELIVERY_EVIDENCE_REF_TYPES.has(ref.refType),
+    );
+  } catch {
+    // Fail closed: an unreadable record can never authorize "done".
+    return false;
   }
 }
 
@@ -894,6 +969,7 @@ export function issueThreadInteractionService(db: Db) {
   }): Promise<{
     interaction: IssueThreadInteraction;
     continuationIssue: IssueWakeTarget | null;
+    reviewDisposition?: "completed" | "review_recorded_delivery_unverified" | null;
   }> {
     const expired = await expireStaleRequestConfirmationTarget(db, {
       row: args.current,
@@ -972,6 +1048,7 @@ export function issueThreadInteractionService(db: Db) {
       }
 
       let continuationIssue: IssueWakeTarget | null = null;
+      let reviewDisposition: "completed" | "review_recorded_delivery_unverified" | null = null;
       const continuationAgentId = await resolveAcceptedInteractionContinuationAgent(tx, {
         issue: issueContext,
         current: args.current,
@@ -1063,14 +1140,62 @@ export function issueThreadInteractionService(db: Db) {
             },
           );
         }
-        await touchIssue(tx, args.issue.id);
+        if (
+          isDelegatedRunReviewConfirmation(args.current) &&
+          !isTerminalIssueStatus(issueContext.status)
+        ) {
+          // Founder acceptance ("Reviewed") of a delegated-run review is
+          // authorization for a transition, not the transition itself. It may
+          // move the work to done ONLY when trusted delivery evidence exists;
+          // otherwise the review is recorded but the task stays non-terminal
+          // and the founder is told delivery is unverified (ruling B) —
+          // instead of manufacturing completion (the theater this fixes).
+          const delivered = await hasTrustedDeliveryEvidence(tx, args.issue.id);
+          if (delivered) {
+            await issueService(db).update(
+              args.issue.id,
+              {
+                status: "done",
+                assigneeUserId: null,
+                actorUserId: args.actor.userId ?? null,
+                actorAgentId: args.actor.agentId ?? null,
+              },
+              tx,
+            );
+            reviewDisposition = "completed";
+          } else {
+            await touchIssue(tx, args.issue.id);
+            reviewDisposition = "review_recorded_delivery_unverified";
+          }
+        } else {
+          await touchIssue(tx, args.issue.id);
+        }
       }
 
       return {
         interaction: hydrateInteraction(updated),
         continuationIssue,
+        reviewDisposition,
       };
     });
+    // Durable receipt of what acceptance actually did to the work object, so
+    // "Confirmation accepted" is never the whole story (ruling B). Best-effort,
+    // outside the CAS tx: the disposition above already committed.
+    if (result.reviewDisposition === "completed") {
+      await postReviewDispositionComment(
+        db,
+        args.issue,
+        "Reviewed, and delivery is verified, so this task is marked done.",
+      );
+    } else if (result.reviewDisposition === "review_recorded_delivery_unverified") {
+      await postReviewDispositionComment(
+        db,
+        args.issue,
+        "Your review is recorded. Delivery is still unverified: no shipped work product " +
+          "is on the record yet, so this task stays open rather than being marked done. " +
+          "Rerun it once the delivery path can produce a commit or push, or say what you want next.",
+      );
+    }
     await emitInteractionResolvedTelemetry(db, result.interaction);
     return result;
   }
