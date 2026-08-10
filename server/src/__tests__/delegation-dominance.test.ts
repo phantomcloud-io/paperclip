@@ -290,13 +290,13 @@ describe("structural pins: the route enforces the invariant and it cannot be del
 
   it("the owned-work gate is BYPASSED on delegation turns, never merely flagged", () => {
     expect(routeSource).toMatch(
-      /const ownedWorkGated[\s\S]{0,200}=\s*delegationIntent \|\| continuationTarget \|\| briefingQuestionTarget\s*\?\s*\{\s*assistantText: delegationAssistantText,\s*recommendation: delegationRecommendation,\s*ownedWorkJobId: null,\s*knowledgeOutcome: "passthrough",\s*\}\s*:\s*await applyOwnedWorkInvestigationEnqueue\(/,
+      /const ownedWorkGated[\s\S]{0,200}=\s*delegationIntent \|\| continuationTarget \|\| briefingQuestionTarget \|\| explicitWorkCommand\s*\?\s*\{\s*assistantText: delegationAssistantText,\s*recommendation: delegationRecommendation,\s*ownedWorkJobId: null,\s*knowledgeOutcome: "passthrough",\s*\}\s*:\s*await applyOwnedWorkInvestigationEnqueue\(/,
     );
   });
 
   it("materialization runs exactly when delegation fired, the finalize is not errored, and the primary response carried no card", () => {
     expect(routeSource).toMatch(
-      /if \(delegationIntent && !forceStopped && !errorMessage\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{/,
+      /if \(delegationIntent && !explicitWorkCommand && !forceStopped && !errorMessage\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{/,
     );
     expect(routeSource).toMatch(
       /const materialization = await materializeDelegationRecommendation\(judgmentChat, \{/,

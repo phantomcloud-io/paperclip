@@ -14,9 +14,10 @@
  * surface ONE concrete question about the actual blocker. Never re-ask the
  * founder to continue a loop the durable state cannot honor.
  */
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray, like } from "drizzle-orm";
 import {
   agents,
+  companies,
   issueComments,
   issues,
   issueThreadInteractions,
@@ -112,6 +113,95 @@ export function detectContinuationSettlement(input: {
   return null;
 }
 
+/**
+ * Explicit existing-work command (founder acceptance failure 2026-08-10):
+ * "Can you rerun the TAS van 241?" must resolve VAN-241 BY ID and resume the
+ * existing commitment — never a card, never a duplicate, never the generic
+ * conversational machinery. The founder supplied the durable identifier
+ * themselves, which is stronger than contextual continuation: the words
+ * select intent AND the target, because the target is a durable ID resolved
+ * against the store, not model improvisation.
+ *
+ * STT reality, pinned from the live transcript: identifiers arrive as
+ * "van 241" (lowercase, space for hyphen), so candidates normalize
+ * `[A-Za-z]{2,12}[ -]\d+` to `PREFIX-N` before lookup.
+ */
+const EXPLICIT_WORK_VERB_RE =
+  /\b(?:re-?run|re-?start|resume|retry|run|continue|kick\s+(?:it\s+|that\s+)?off)\b/i;
+const EXPLICIT_NEGATION_RE =
+  /\b(?:don'?t|do\s+not|never|stop|cancel|hold(?:\s+off)?|pause)\b/i;
+const WORK_ID_CANDIDATE_RE = /\b([A-Za-z]{2,12})[ -](\d{1,6})\b/g;
+
+export type ExplicitWorkResolution =
+  | { kind: "target"; target: ContinuationTarget }
+  | { kind: "not_found"; identifier: string };
+
+export async function resolveExplicitWorkCommand(
+  db: Db,
+  input: { companyId: string; body: string },
+): Promise<ExplicitWorkResolution | null> {
+  const trimmed = input.body.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  const verb = EXPLICIT_WORK_VERB_RE.exec(trimmed);
+  if (!verb) return null;
+  // Negation anywhere before the verb kills the command ("don't rerun ...").
+  if (EXPLICIT_NEGATION_RE.test(trimmed.slice(0, verb.index))) return null;
+  const candidates: string[] = [];
+  for (const match of trimmed.matchAll(WORK_ID_CANDIDATE_RE)) {
+    const normalized = `${match[1]!.toUpperCase()}-${match[2]!}`;
+    if (!candidates.includes(normalized)) candidates.push(normalized);
+  }
+  if (candidates.length === 0) return null;
+  const rows = await db
+    .select({ id: issues.id, identifier: issues.identifier, title: issues.title })
+    .from(issues)
+    .where(and(eq(issues.companyId, input.companyId), inArray(issues.identifier, candidates)));
+  // Utterance order wins when several IDs are named.
+  for (const candidate of candidates) {
+    const row = rows.find((r) => r.identifier === candidate);
+    if (row) {
+      return {
+        kind: "target",
+        target: {
+          issueId: row.id,
+          identifier: row.identifier,
+          title: row.title ?? "",
+          greetingMessageId: null,
+        },
+      };
+    }
+  }
+  // Unknown ID: claim the turn ONLY when the prefix is plausibly this
+  // company's — the configured issue prefix, or a prefix its existing
+  // identifiers actually use (VAN-999 is plausible because VAN-241 exists).
+  // Foreign-looking tokens ("route 66") fall through to the model.
+  const company = await db
+    .select({ issuePrefix: companies.issuePrefix })
+    .from(companies)
+    .where(eq(companies.id, input.companyId))
+    .then((r) => r[0] ?? null);
+  const configured = company?.issuePrefix?.trim().toUpperCase();
+  for (const candidate of candidates) {
+    const candidatePrefix = candidate.slice(0, candidate.indexOf("-"));
+    if (configured && candidatePrefix === configured) {
+      return { kind: "not_found", identifier: candidate };
+    }
+    const sibling = await db
+      .select({ id: issues.id })
+      .from(issues)
+      .where(
+        and(
+          eq(issues.companyId, input.companyId),
+          like(issues.identifier, `${candidatePrefix}-%`),
+        ),
+      )
+      .limit(1)
+      .then((r) => r[0] ?? null);
+    if (sibling) return { kind: "not_found", identifier: candidate };
+  }
+  return null;
+}
+
 export type ResumeOutcome =
   | {
       kind: "resumed";
@@ -126,17 +216,27 @@ export type ResumeOutcome =
   | { kind: "decision_needed"; issueId: string; missing: string; prose: string }
   | { kind: "error"; prose: string };
 
-function resumedProse(title: string, identifier: string | null, executorName: string): string {
+function resumedProse(
+  title: string,
+  identifier: string | null,
+  executorName: string,
+  opts?: { explicit?: boolean; hadBlockedOutcome?: boolean },
+): string {
   // Subject, not recitation (founder contract, P2b slice 2): the title is a
   // label; speech names the topic and keeps the identifier as the handle.
   const subject = deriveWorkSubject(title, identifier);
   const label =
     identifier && !subject.includes(identifier) ? `${subject} (${identifier})` : subject;
-  return (
-    `That work already exists, so I'm resuming it rather than creating a ` +
-    `duplicate. ${executorName} is picking ${label} back up now. ` +
-    `I'll update you when there's a result.`
-  );
+  const opening = opts?.explicit
+    ? `Rerunning ${label}: ${executorName} is picking it back up now.`
+    : `That work already exists, so I'm resuming it rather than creating a ` +
+      `duplicate. ${executorName} is picking ${label} back up now.`;
+  // Honest expectation-setting from the record: a rerun into an unchanged
+  // environment will likely rediscover the same blocker.
+  const caveat = opts?.hadBlockedOutcome
+    ? ` Heads up: the last run ended with a blocker on the task, so the same wall may come back unless the environment changed.`
+    : "";
+  return `${opening}${caveat} I'll update you when there's a result.`;
 }
 
 /**
@@ -167,6 +267,9 @@ export async function resumeCommitmentWork(
       assigneeAgentId: string;
       status: string;
     }) => Promise<unknown>;
+    /** Founder typed/said the durable ID themselves ("rerun VAN-241"):
+     * rerun-flavored prose plus a blocker-history caveat. */
+    explicitCommand?: boolean;
   },
 ): Promise<ResumeOutcome> {
   try {
@@ -188,6 +291,7 @@ export async function resumeCommitmentWork(
     // Adopt: pre-spine work gets a record at its first resumption; the
     // founder's continuation message is the origin of the renewed commitment.
     let record = await commitments.findByIssueId(issue.id);
+    const hadBlockedOutcome = record?.completionState === "blocked" || issue.status === "blocked";
     if (!record) {
       record = await commitments.create({
         companyId: input.companyId,
@@ -374,7 +478,10 @@ export async function resumeCommitmentWork(
       executorAgentId,
       executorName,
       prose: wakeQueued
-        ? resumedProse(issue.title, issue.identifier ?? null, executorName)
+        ? resumedProse(issue.title, issue.identifier ?? null, executorName, {
+            explicit: input.explicitCommand,
+            hadBlockedOutcome,
+          })
         : `I reassigned "${issue.title}" back to ${executorName}, but couldn't ` +
           "wake them just now. The platform's reconciliation will pick it up; " +
           "I'll update you when there's a result.",
