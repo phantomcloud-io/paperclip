@@ -171,7 +171,7 @@ export function providerConnectionsResolveRoutes(
       authorization.companyId === claims.companyId &&
       authorization.credentialRefIntegrationId === claims.credentialRefIntegrationId;
     if (!bindingMatches) {
-      await audit(authorization.companyId, claims, "denied_binding_mismatch");
+      await audit(authorization.companyId ?? claims.companyId, claims, "denied_binding_mismatch");
       return fail(ERRORS.EXECUTION_BINDING_MISMATCH);
     }
 
@@ -188,11 +188,11 @@ export function providerConnectionsResolveRoutes(
       )
       .then((rows) => rows[0] ?? null);
     if (!projection || projection.status !== "connected" || !projection.secretId) {
-      await audit(authorization.companyId, claims, "denied_not_connected");
+      await audit(authorization.companyId ?? claims.companyId, claims, "denied_not_connected");
       return fail(ERRORS.CONNECTION_NOT_CONNECTED);
     }
     if (!projection.providerConnectionId) {
-      await audit(authorization.companyId, claims, "denied_not_connected");
+      await audit(authorization.companyId ?? claims.companyId, claims, "denied_not_connected");
       return fail(ERRORS.CONNECTION_NOT_CONNECTED);
     }
     const connection = await db
@@ -206,7 +206,7 @@ export function providerConnectionsResolveRoutes(
       )
       .then((rows) => rows[0] ?? null);
     if (!connection || DEAD_CONNECTION_STATUSES.has(connection.status)) {
-      await audit(authorization.companyId, claims, "denied_not_connected");
+      await audit(authorization.companyId ?? claims.companyId, claims, "denied_not_connected");
       return fail(ERRORS.CONNECTION_NOT_CONNECTED);
     }
     // Shared-secret integrity: the projection, the authority connection, and the
@@ -215,7 +215,7 @@ export function providerConnectionsResolveRoutes(
       projection.secretId !== connection.secretId ||
       authorization.secretId !== projection.secretId
     ) {
-      await audit(authorization.companyId, claims, "denied_projection_integrity");
+      await audit(authorization.companyId ?? claims.companyId, claims, "denied_projection_integrity");
       return fail(ERRORS.PROJECTION_INTEGRITY);
     }
 
@@ -225,7 +225,7 @@ export function providerConnectionsResolveRoutes(
       companyId: claims.companyId,
     });
     if (!rate.allowed) {
-      await audit(authorization.companyId, claims, "denied_rate_limited", { rateScope: rate.scope });
+      await audit(authorization.companyId ?? claims.companyId, claims, "denied_rate_limited", { rateScope: rate.scope });
       return fail(ERRORS.RATE_LIMITED);
     }
 
@@ -240,14 +240,14 @@ export function providerConnectionsResolveRoutes(
         { err, executionId: claims.executionId, integrationId: claims.credentialRefIntegrationId },
         "provider credential JIT resolve failed",
       );
-      await audit(authorization.companyId, claims, "denied_resolve_unavailable");
+      await audit(authorization.companyId ?? claims.companyId, claims, "denied_resolve_unavailable");
       return fail(ERRORS.RESOLVE_UNAVAILABLE);
     }
 
     const tokenType = connection.authenticationMethod === "oauth" ? "provider_oauth_token" : "llm_api_key";
 
     // Step 8 — secret-free receipt.
-    await audit(authorization.companyId, claims, "resolved", {
+    await audit(authorization.companyId ?? claims.companyId, claims, "resolved", {
       provider: projection.provider,
       tokenType,
       // expiresAt recorded as the connection's REAL value (or null) — no fabrication.

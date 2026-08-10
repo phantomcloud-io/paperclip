@@ -188,20 +188,60 @@ export function providerExecutionAuthorizationService(db: Db) {
      * terminate that arrives out of order still terminates. Re-terminating is a
      * no-op (the original `terminatedAt` is preserved).
      *
-     * A terminate for an attempt with no record is a no-op (there is nothing to
-     * deny; the binding tuple, incl. the NOT NULL companyId, is unknown). In the
-     * real lifecycle `authorize` (`started`) always precedes `terminate`.
+     * Terminate-before-authorize (no row yet) is NOT a no-op: it durably persists a
+     * terminal TOMBSTONE keyed by `(executionId, attemptId)` carrying only those
+     * identifiers + termination metadata (companyId/tuple/secret stay null — no
+     * credential material). This makes termination MONOTONIC under delayed /
+     * duplicated / out-of-order delivery: a later `authorize`/`heartbeat` for the
+     * tuple finds `terminated` and no-ops, so it can never create a live
+     * authorization after termination. Concurrent authorize-vs-terminate is
+     * resolved by the unique `(executionId, attemptId)` index — exactly one insert
+     * wins; if `authorize` won, this re-reads under the row lock and terminates it.
+     * No race can leave the attempt `authorized` after `terminate` commits.
      */
     async terminate(input: TerminateInput): Promise<ProviderExecutionAuthorizationRow | null> {
       return db.transaction(async (tx) => {
-        const existing = await tx
+        let existing = await tx
           .select()
           .from(table)
           .where(matchAttempt(input.executionId, input.attemptId))
           .for("update")
           .then((rows) => rows[0] ?? null);
 
-        if (!existing) return null;
+        if (!existing) {
+          // Terminate-before-authorize: persist a durable terminal TOMBSTONE.
+          const now = new Date();
+          const inserted = await tx
+            .insert(table)
+            .values({
+              executionId: input.executionId,
+              attemptId: input.attemptId,
+              state: "terminated",
+              sequence: typeof input.sequence === "number" ? input.sequence : 0,
+              companyId: null,
+              providerConnectionId: null,
+              credentialRefIntegrationId: null,
+              secretId: null,
+              authorizedUntil: null,
+              terminatedAt: now,
+              lastIdempotencyKey: input.idempotencyKey ?? null,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .onConflictDoNothing({ target: [table.executionId, table.attemptId] })
+            .returning();
+          if (inserted[0]) return inserted[0];
+          // Lost the insert race to a concurrent authorize; re-read under the lock
+          // (blocks until that txn commits) and fall through to terminate the row —
+          // the terminal event still wins.
+          existing = await tx
+            .select()
+            .from(table)
+            .where(matchAttempt(input.executionId, input.attemptId))
+            .for("update")
+            .then((rows) => rows[0]);
+        }
+
         // Idempotent: already terminal -> preserve the original terminatedAt.
         if (existing.state === "terminated") return existing;
 

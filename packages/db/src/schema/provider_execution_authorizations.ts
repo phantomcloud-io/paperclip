@@ -13,6 +13,9 @@ import { companies } from "./companies.js";
  * post-terminal event is a no-op. This makes reordering, duplicates, and delayed
  * events safe — a delayed `started`/`heartbeat` after `terminated`, or with a
  * superseded sequence, can NEVER reopen or extend a terminal/superseded attempt.
+ * A `terminate` that arrives BEFORE any `authorize` durably persists a terminal
+ * TOMBSTONE (state `terminated`, null tuple), so even that ordering cannot later
+ * be resurrected by a delayed `authorize`.
  *
  * The identity binding tuple `{companyId, providerConnectionId,
  * credentialRefIntegrationId, secretId}` is FROZEN at the FIRST `authorize`; later
@@ -41,10 +44,11 @@ export const providerExecutionAuthorizations = pgTable(
     // Monotonic lifecycle version. An event applies only if it advances this
     // (or terminates); a stale/duplicate event is ignored.
     sequence: bigint("sequence", { mode: "number" }).notNull(),
-    // Tenancy — frozen at first authorize.
-    companyId: uuid("company_id")
-      .notNull()
-      .references(() => companies.id, { onDelete: "cascade" }),
+    // Tenancy — frozen at first authorize. Nullable: a terminate-before-authorize
+    // TOMBSTONE row (see the service) carries only (executionId, attemptId) +
+    // termination metadata and has no frozen tuple yet; a normal authorize always
+    // sets it. The FK is still enforced whenever the value is non-null.
+    companyId: uuid("company_id").references(() => companies.id, { onDelete: "cascade" }),
     // The rest of the frozen identity binding tuple. Opaque references; nullable
     // because a terminate-only path may not carry them and legacy callers may omit.
     providerConnectionId: uuid("provider_connection_id"),
