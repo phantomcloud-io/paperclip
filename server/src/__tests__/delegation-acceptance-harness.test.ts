@@ -796,8 +796,11 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
       .send({ channel: "voice" });
     expect(openRes.status).toBe(201);
     const greeting = await latestAgentMessage(room.id);
-    expect(greeting!.body).toContain("ShirleyNguyen reports finishing");
-    expect(greeting!.body).toContain("DH-401");
+    // Slice 2: the SUBJECT is spoken, never the stored title (founder contract).
+    expect(greeting!.body).toContain(
+      "ShirleyNguyen reports finishing the organization view refresh issue (DH-401)",
+    );
+    expect(greeting!.body).not.toContain("doesn’t refresh after new agents are created");
     expect(greeting!.body).toContain("Ask me what happened for the details.");
     const gmeta = greeting!.metadata as Record<string, any>;
     expect(gmeta.referencedWork?.issueId).toBe(issue.id);
@@ -827,6 +830,27 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     const prompt = (streamCall![0] as { systemPrompt: string }).systemPrompt;
     expect(prompt).toContain('Worker REPORTED (unverified; say "reported", never assert): found the stale cache path');
     expect(prompt).toContain("worked by ShirleyNguyen");
+
+    // Slice 2: the ANSWER is deterministic — receipts in, chief-of-staff
+    // prose out, the model's text discarded. Founder contract: reported vs
+    // verified split, next-state interpretation, receipts on the reply, and
+    // the conversation ends (no pending decision).
+    const answer = await latestAgentMessage(room.id);
+    expect(answer!.body).toContain(
+      "ShirleyNguyen investigated the organization view refresh issue.",
+    );
+    expect(answer!.body).toContain(
+      "What was reported — not yet verified: found the stale cache path",
+    );
+    expect(answer!.body).toContain("The next step is to verify the reported result");
+    expect(answer!.body).not.toContain("Here is what happened.");
+    expect(answer!.body).not.toMatch(/I['’]ll follow up/i);
+    const ameta = answer!.metadata as Record<string, any>;
+    expect(ameta.briefingAnswerReceipt).toMatchObject({ issueId: issue.id, outcome: "answered" });
+    expect(ameta.voiceDisposition).toBe("idle");
+    expect(ameta.briefingPromptInjected).toBe(true);
+    // The answer keeps naming the work: follow-ups resolve against it.
+    expect(ameta.referencedWork?.issueId).toBe(issue.id);
   });
 
   it("non-delegation turns keep today's owned-work routing (control)", async () => {

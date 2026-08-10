@@ -15,7 +15,7 @@
  *   unverified_worker_claim, never promoted here;
  * - the record OWNS the return address.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import {
   commitmentRecords,
   type CommitmentEvidenceRef,
@@ -173,6 +173,17 @@ export function commitmentRecordService(db: Db) {
           updatedAt: new Date(),
         })
         .where(eq(commitmentRecords.id, id));
+    },
+
+    /** Record who actually holds/held the work. Fill-only: never overwrites
+     * an existing executor, so the record keeps its original owner through
+     * post-run assignee ping-pong (the issue's assignee goes back to the
+     * founder; the executor who did the work must not vanish with it). */
+    setExecutor: async (id: string, executorAgentId: string): Promise<void> => {
+      await db
+        .update(commitmentRecords)
+        .set({ executorAgentId, updatedAt: new Date() })
+        .where(and(eq(commitmentRecords.id, id), isNull(commitmentRecords.executorAgentId)));
     },
 
     appendRun: async (id: string, runId: string): Promise<void> => {

@@ -1,0 +1,262 @@
+/**
+ * "What happened?" — the deterministic briefing answer (P2b slice 2).
+ *
+ * Founder contract: when the founder asks what happened with briefed work,
+ * the answer comes DIRECTLY from the CommitmentRecord and its receipts —
+ * what the worker actually reported, what is verified vs unverified, what
+ * blocked completion, and the next recommended action. A briefing is not
+ * complete until it contains a next-state interpretation.
+ *
+ * And: Proxy never says "I'll follow up" without a durable action. When the
+ * record holds no substantive report, this module TAKES the real action —
+ * a clarification request posted on the task, receipted on the record —
+ * and says exactly what it did.
+ */
+import { desc, eq } from "drizzle-orm";
+import {
+  agents,
+  issueComments,
+  issues,
+  type CommitmentEvidenceRef,
+  type Db,
+} from "@paperclipai/db";
+import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
+import { readReferencedWork } from "./commitment-resume.js";
+import { deriveWorkSubject } from "./work-subject.js";
+import type { RoomMessageForSummaryDetection } from "./conference-room-facilitator-stream.js";
+import { logger } from "../middleware/logger.js";
+
+export type BriefingQuestionTarget = {
+  issueId: string;
+  identifier: string | null;
+  title: string;
+  greetingMessageId: string | null;
+};
+
+/**
+ * The what-happened question class. Anchored phrases, bounded length, and a
+ * remainder that must stay target-neutral — precision doctrine: a false
+ * positive hijacks the turn with a deterministic answer about the wrong
+ * thing, so recall misses are the acceptable side.
+ */
+const BRIEFING_QUESTION_RE =
+  /^(?:so|ok(?:ay)?|and|hey)?[,.!\s]*(?:what(?:'s| is| was)? (?:happened|the (?:result|outcome|status|details?))|what happened|what did (?:she|he|they|it|the worker) (?:find|do|report|say)|how did (?:it|that|the work) go|tell me what happened|what were the findings|give me the details)\b/i;
+
+const BRIEFING_REMAINDER_REJECT_RE =
+  /\b(?:instead|other|another|else|different|billing|budget|runway)\b/i;
+
+export function isBriefingQuestion(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed || trimmed.length > 80) return false;
+  const match = BRIEFING_QUESTION_RE.exec(trimmed);
+  if (!match) return false;
+  const remainder = trimmed.slice(match.index + match[0].length);
+  return !BRIEFING_REMAINDER_REJECT_RE.test(remainder);
+}
+
+/**
+ * Same immediacy contract as the P2a continuation settlement: the question
+ * resolves against the MOST RECENT Proxy turn, and only when that turn
+ * carried a durable work reference. The founder's words select intent; the
+ * target comes only from metadata.
+ */
+export function detectBriefingQuestion(input: {
+  history: ReadonlyArray<RoomMessageForSummaryDetection>;
+  userMessageBody: string;
+  ceoAgentId: string;
+}): BriefingQuestionTarget | null {
+  if (!isBriefingQuestion(input.userMessageBody)) return null;
+
+  let lastUserIndex = -1;
+  for (let index = input.history.length - 1; index >= 0; index -= 1) {
+    if (input.history[index]?.authorType === "user") {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  if (lastUserIndex <= 0) return null;
+
+  for (let index = lastUserIndex - 1; index >= 0; index -= 1) {
+    const message = input.history[index]!;
+    if (message.authorType !== "agent" || message.authorAgentId !== input.ceoAgentId) {
+      continue;
+    }
+    const referenced = readReferencedWork(message.metadata);
+    if (!referenced) return null;
+    return { ...referenced, greetingMessageId: message.id ?? null };
+  }
+  return null;
+}
+
+export type BriefingAnswerOutcome =
+  | { kind: "answered"; issueId: string; prose: string }
+  | {
+      kind: "asked_worker";
+      issueId: string;
+      prose: string;
+      commentId: string | null;
+    }
+  | { kind: "error"; issueId: string | null; prose: string };
+
+/** Seam-authored placeholders are not a report — they mean the worker never
+ * recorded one. Exact strings, so a real report can never be misfiled. */
+const PLACEHOLDER_CLAIMS = new Set([
+  "run finished without a recorded next step",
+  "The run reported progress, but did not choose a next step.",
+]);
+
+function speakableLabel(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim().replace(/[.\s]+$/g, "");
+}
+
+export async function answerBriefingQuestion(
+  db: Db,
+  input: {
+    companyId: string;
+    target: BriefingQuestionTarget;
+    actorUserId: string | null;
+    postComment: (issueId: string, body: string) => Promise<{ id: string }>;
+  },
+): Promise<BriefingAnswerOutcome> {
+  try {
+    const issue = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, input.target.issueId))
+      .then((rows) => rows[0] ?? null);
+    if (!issue || issue.companyId !== input.companyId) {
+      return {
+        kind: "error",
+        issueId: null,
+        prose: "I couldn't find that work on the board just now.",
+      };
+    }
+    const subject = deriveWorkSubject(issue.title, issue.identifier);
+
+    const commitments = commitmentRecordService(db);
+    const record = await commitments.findByIssueId(issue.id);
+    if (!record) {
+      return {
+        kind: "answered",
+        issueId: issue.id,
+        prose:
+          `I don't have durable receipts for ${subject} yet, so I can't say ` +
+          `what actually happened. The task itself is the source of truth right now.`,
+      };
+    }
+
+    const evidence = (record.evidence ?? []) as CommitmentEvidenceRef[];
+    const byTier = (tier: string) =>
+      evidence
+        .filter((ref) => ref.tier === tier && ref.label)
+        .map((ref) => speakableLabel(ref.label!))
+        .filter(Boolean);
+    const reported = byTier("unverified_worker_claim").filter(
+      (label) => !PLACEHOLDER_CLAIMS.has(label) && label.length >= 20,
+    );
+    const blockers = byTier("blocker");
+
+    // Executor name: the record's executor survives assignee ping-pong;
+    // fall back to the issue's agent assignee, then the last non-upkeep
+    // agent who actually commented (same chain as resumption, review S2).
+    let executorAgentId = record.executorAgentId ?? issue.assigneeAgentId ?? null;
+    if (!executorAgentId) {
+      const commentRows = await db
+        .select({ authorAgentId: issueComments.authorAgentId, role: agents.role })
+        .from(issueComments)
+        .leftJoin(agents, eq(agents.id, issueComments.authorAgentId))
+        .where(eq(issueComments.issueId, issue.id))
+        .orderBy(desc(issueComments.createdAt))
+        .limit(20);
+      executorAgentId =
+        commentRows.find((row) => row.authorAgentId && row.role !== "knowledge-maintainer")
+          ?.authorAgentId ?? null;
+    }
+    const executorName = executorAgentId
+      ? await db
+          .select({ name: agents.name })
+          .from(agents)
+          .where(eq(agents.id, executorAgentId))
+          .then((rows) => rows[0]?.name ?? "The assigned worker")
+      : "The assigned worker";
+
+    const verb = /^(?:please\s+)?(?:look|investigat|find out|why|debug|diagnos)/i.test(
+      issue.title ?? "",
+    )
+      ? "investigated"
+      : "worked on";
+
+    if (reported.length > 0 || blockers.length > 0) {
+      // Chief-of-staff shape: what was reported, at what trust level, what
+      // blocked it, and the next-state interpretation. Receipts only.
+      const parts: string[] = [`${executorName} ${verb} ${subject}.`];
+      if (reported.length > 0) {
+        parts.push(`What was reported — not yet verified: ${reported.slice(0, 3).join("; ")}.`);
+      }
+      if (blockers.length > 0) {
+        parts.push(`What blocked completion: ${blockers.slice(0, 3).join("; ")}.`);
+      }
+      if (reported.length > 0) {
+        parts.push(`None of that is verified yet.`);
+      }
+      parts.push(
+        blockers.length > 0
+          ? `The next step is to clear that blocker and rerun the work.`
+          : `The next step is to verify the reported result before treating it as done.`,
+      );
+      return { kind: "answered", issueId: issue.id, prose: parts.join(" ") };
+    }
+
+    // No substantive report on the record. The founder's rule: take ONE real
+    // action or say why none can be taken — never "I'll follow up" theater.
+    let commentId: string | null = null;
+    try {
+      const comment = await input.postComment(
+        issue.id,
+        `Return briefing needs your actual findings for ${issue.identifier ?? "this task"}: ` +
+          `what you found, what you verified versus could not verify, what blocked you, ` +
+          `and your recommended next step. Reply here on this task.`,
+      );
+      commentId = comment.id;
+    } catch (commentError) {
+      logger.warn(
+        { err: commentError, issueId: issue.id },
+        "briefing clarification comment failed",
+      );
+      return {
+        kind: "error",
+        issueId: issue.id,
+        prose:
+          `${executorName}'s run finished, but no findings were recorded, and I ` +
+          `couldn't post a request for them on the task just now. The task is ` +
+          `unchanged — say "continue that work" to re-dispatch ${executorName}.`,
+      };
+    }
+    await observeCommitment(
+      commitments.appendEvidence(record.id, {
+        refType: "issue_comment",
+        refId: commentId,
+        tier: "verified_result",
+        label: "clarification requested on the task",
+      }),
+    );
+    return {
+      kind: "asked_worker",
+      issueId: issue.id,
+      commentId,
+      prose:
+        `${executorName}'s run finished, but the report didn't include what was ` +
+        `actually found — that gap is on the task, not on you. I've posted a ` +
+        `request on the task for the findings, what's verified, and what blocked ` +
+        `completion. Say "continue that work" if you want ${executorName} ` +
+        `re-dispatched to answer it now.`,
+    };
+  } catch (error) {
+    logger.warn({ err: error, issueId: input.target.issueId }, "briefing answer failed");
+    return {
+      kind: "error",
+      issueId: input.target.issueId,
+      prose: "I couldn't read the receipts for that work just now.",
+    };
+  }
+}

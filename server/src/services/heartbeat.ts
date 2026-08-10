@@ -7732,17 +7732,28 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   if (!record) return;
                   const commitments = commitmentRecordService(db);
                   await commitments.appendRun(record.id, run.id);
+                  // Fill-only backfill: the run's agent IS the executor, and
+                  // briefings need the name after the assignee is parked
+                  // back on the founder.
+                  await commitments.setExecutor(record.id, agent.id);
                   await commitments.transitionCompletion(record.id, "executing", {
                     refType: "heartbeat_run",
                     refId: run.id,
                     tier: "verified_result",
                     label: "worker run",
                   });
+                  // The worker's OWN summary is the claim (P2b slice 2:
+                  // briefings must carry what was actually reported, not a
+                  // placeholder). Still unverified tier by doctrine.
+                  const reportedExcerpt = detectedProgressSummary
+                    ?.replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 220);
                   await commitments.transitionCompletion(record.id, "work_completed", {
                     refType: "heartbeat_run_output",
                     refId: run.id,
                     tier: "unverified_worker_claim",
-                    label: "run finished without a recorded next step",
+                    label: reportedExcerpt || "run finished without a recorded next step",
                   });
                   await commitments.appendInteraction(record.id, reviewNotice.id);
                   await commitments.transitionDelivery(record.id, "delivery_pending", {

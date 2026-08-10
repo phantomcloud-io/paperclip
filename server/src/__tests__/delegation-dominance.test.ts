@@ -290,7 +290,7 @@ describe("structural pins: the route enforces the invariant and it cannot be del
 
   it("the owned-work gate is BYPASSED on delegation turns, never merely flagged", () => {
     expect(routeSource).toMatch(
-      /const ownedWorkGated[\s\S]{0,200}=\s*delegationIntent \|\| continuationTarget\s*\?\s*\{\s*assistantText: delegationAssistantText,\s*recommendation: delegationRecommendation,\s*ownedWorkJobId: null,\s*knowledgeOutcome: "passthrough",\s*\}\s*:\s*await applyOwnedWorkInvestigationEnqueue\(/,
+      /const ownedWorkGated[\s\S]{0,200}=\s*delegationIntent \|\| continuationTarget \|\| briefingQuestionTarget\s*\?\s*\{\s*assistantText: delegationAssistantText,\s*recommendation: delegationRecommendation,\s*ownedWorkJobId: null,\s*knowledgeOutcome: "passthrough",\s*\}\s*:\s*await applyOwnedWorkInvestigationEnqueue\(/,
     );
   });
 

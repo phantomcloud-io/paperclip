@@ -24,6 +24,7 @@ import {
 } from "@paperclipai/db";
 import { logger } from "../middleware/logger.js";
 import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
+import { deriveWorkSubject } from "./work-subject.js";
 import {
   isAffirmativeUserReply,
   type RoomMessageForSummaryDetection,
@@ -64,7 +65,7 @@ export function isContinuationReply(body: string): boolean {
   return !CONTINUATION_REMAINDER_REJECT_RE.test(remainder);
 }
 
-function readReferencedWork(
+export function readReferencedWork(
   metadata: Record<string, unknown> | null | undefined,
 ): { issueId: string; identifier: string | null; title: string } | null {
   const raw = metadata?.referencedWork;
@@ -126,10 +127,14 @@ export type ResumeOutcome =
   | { kind: "error"; prose: string };
 
 function resumedProse(title: string, identifier: string | null, executorName: string): string {
-  const label = identifier ? `${title} (${identifier})` : title;
+  // Subject, not recitation (founder contract, P2b slice 2): the title is a
+  // label; speech names the topic and keeps the identifier as the handle.
+  const subject = deriveWorkSubject(title, identifier);
+  const label =
+    identifier && !subject.includes(identifier) ? `${subject} (${identifier})` : subject;
   return (
     `That work already exists, so I'm resuming it rather than creating a ` +
-    `duplicate. ${executorName} is picking "${label}" back up now. ` +
+    `duplicate. ${executorName} is picking ${label} back up now. ` +
     `I'll update you when there's a result.`
   );
 }
@@ -327,6 +332,10 @@ export async function resumeCommitmentWork(
         label: `resumed by founder continuation, reassigned to ${executorName}`,
       }),
     );
+    // The record FIELD, not just the label: return briefings name the
+    // executor from record.executorAgentId, which survives the post-run
+    // assignee ping-pong that parks the issue back on the founder.
+    await observeCommitment(commitments.setExecutor(record.id, executorAgentId));
 
     let wakeQueued = true;
     try {

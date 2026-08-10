@@ -5,6 +5,7 @@ import { eq, inArray, and, desc, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   authUsers,
+  issueComments,
   decisions,
   proposals,
   rooms,
@@ -112,6 +113,10 @@ import {
   detectContinuationSettlement,
   resumeCommitmentWork,
 } from "../services/commitment-resume.js";
+import {
+  answerBriefingQuestion,
+  detectBriefingQuestion,
+} from "../services/commitment-briefing-answer.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
 import {
   streamViaPhantom,
@@ -1189,6 +1194,36 @@ export function conferenceRoomRoutes(
           "continuation resume outcome",
         );
       }
+      // Briefing answer (P2b slice 2): receipts in, chief-of-staff prose out.
+      // The model's output is discarded; if the record holds no substantive
+      // report, ONE durable action is taken (clarification comment) and the
+      // prose says exactly what was done — never "I'll follow up" theater.
+      let briefingAnswerKind: string | null = null;
+      let briefingAnswerIssueId: string | null = null;
+      let briefingAnswerCommentId: string | null = null;
+      if (briefingQuestionTarget && !forceStopped && !errorMessage) {
+        const answer = await answerBriefingQuestion(db, {
+          companyId: room.companyId,
+          target: briefingQuestionTarget,
+          actorUserId: actor.userId ?? null,
+          postComment: async (issueId, body) => {
+            const rows = await db
+              .insert(issueComments)
+              .values({ companyId: room.companyId, issueId, body })
+              .returning();
+            return { id: rows[0]!.id };
+          },
+        });
+        briefingAnswerKind = answer.kind;
+        briefingAnswerIssueId = answer.issueId;
+        briefingAnswerCommentId = "commentId" in answer ? answer.commentId : null;
+        delegationAssistantText = answer.prose;
+        delegationRecommendation = null;
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, briefingAnswerOutcome: answer.kind },
+          "briefing answer outcome",
+        );
+      }
       if (delegationIntent && !forceStopped && !errorMessage) {
         if (filteredRecommendation) {
           delegationOutcome = "primary";
@@ -1270,7 +1305,7 @@ export function conferenceRoomRoutes(
       // governed outcome with the "couldn't start a background look-up" gap
       // string on exactly the replay-7 shape (review finding B1, run-proven).
       const ownedWorkGated: Awaited<ReturnType<typeof applyOwnedWorkInvestigationEnqueue>> =
-        delegationIntent || continuationTarget
+        delegationIntent || continuationTarget || briefingQuestionTarget
           ? {
               assistantText: delegationAssistantText,
               recommendation: delegationRecommendation,
@@ -1361,7 +1396,9 @@ export function conferenceRoomRoutes(
                 }
               : userAffirmedAfterInvestigationAck ||
                   resumeOutcomeKind === "resumed" ||
-                  resumeOutcomeKind === "already_running"
+                  resumeOutcomeKind === "already_running" ||
+                  briefingAnswerKind === "answered" ||
+                  briefingAnswerKind === "asked_worker"
                 ? // Async handoff ends the synchronous conversation (founder
                   // rule, live-resume finding 2): once the work is durably
                   // resumed and Proxy said it will return with the result,
@@ -1387,7 +1424,30 @@ export function conferenceRoomRoutes(
                   },
                 }
               : {}),
+            ...(briefingAnswerKind
+              ? {
+                  briefingAnswerReceipt: {
+                    issueId: briefingAnswerIssueId,
+                    outcome: briefingAnswerKind,
+                    ...(briefingAnswerCommentId ? { commentId: briefingAnswerCommentId } : {}),
+                  },
+                  // The answer keeps naming the work: a follow-up "continue
+                  // that work" or another question resolves against THIS.
+                  ...(briefingQuestionTarget
+                    ? {
+                        referencedWork: {
+                          issueId: briefingQuestionTarget.issueId,
+                          identifier: briefingQuestionTarget.identifier,
+                          title: briefingQuestionTarget.title,
+                        },
+                      }
+                    : {}),
+                }
+              : {}),
             ...(understandingReceipt ? { understandingReceipt } : {}),
+            // Forensics receipt: was the receipts block in this turn's prompt?
+            // (Slice-1 gap: block presence was only inferable, not provable.)
+            ...(commitmentBriefingMarkdown ? { briefingPromptInjected: true as const } : {}),
             ...(verbalAcceptFailed ? { verbalAcceptFailed: true } : {}),
             ...(recommendationParseFailed ? { recommendationParseFailed: true } : {}),
             ...(ownedWorkGated.knowledgeDisposition === "answered_inline"
@@ -1661,6 +1721,26 @@ export function conferenceRoomRoutes(
       delegationIntent
         ? null
         : detectContinuationSettlement({
+            history: historyForAffirmation,
+            userMessageBody: messageBody,
+            ceoAgentId,
+          });
+    // What-happened settlement (P2b slice 2): a founder question about the
+    // briefed work is answered FROM THE RECORD's receipts, deterministically.
+    // Same immediacy contract and exclusion set as continuation; continuation
+    // outranks it (a "continue" is an instruction, not a question).
+    const briefingQuestionTarget =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId ||
+      offerSettlement ||
+      delegationIntent ||
+      continuationTarget
+        ? null
+        : detectBriefingQuestion({
             history: historyForAffirmation,
             userMessageBody: messageBody,
             ceoAgentId,

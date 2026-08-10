@@ -1,0 +1,320 @@
+/**
+ * "What happened?" — deterministic briefing answers (P2b slice 2).
+ *
+ * Founder contract pins: the answer comes from the record's receipts (what
+ * was reported / verified vs unverified / what blocked / next step); a thin
+ * record triggers ONE durable action (clarification comment, receipted) and
+ * the prose says exactly what was done — never "I'll follow up" theater.
+ */
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  agents,
+  commitmentRecords,
+  companies,
+  createDb,
+  issueComments,
+  issues,
+  roomMessages,
+  rooms,
+} from "@paperclipai/db";
+import { eq } from "drizzle-orm";
+import {
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
+} from "./helpers/embedded-postgres.js";
+import {
+  answerBriefingQuestion,
+  detectBriefingQuestion,
+  isBriefingQuestion,
+} from "../services/commitment-briefing-answer.js";
+import { commitmentRecordService } from "../services/commitment-records.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+describe("isBriefingQuestion", () => {
+  it.each([
+    "What happened?",
+    "what happened",
+    "So what happened?",
+    "What did she find?",
+    "What did they report?",
+    "How did it go?",
+    "Tell me what happened",
+    "What's the result?",
+    "What were the findings?",
+    "Give me the details",
+  ])("accepts %j", (body) => {
+    expect(isBriefingQuestion(body)).toBe(true);
+  });
+
+  it.each([
+    "What happened to our billing account instead?",
+    "What's the runway?",
+    "Continue that work",
+    "Yes",
+    "What happened with the OTHER project, not this one",
+    "what happened is a long story and this message rambles far past the length bound for a deterministic question class match",
+  ])("rejects %j", (body) => {
+    expect(isBriefingQuestion(body)).toBe(false);
+  });
+});
+
+describe("detectBriefingQuestion", () => {
+  const CEO = "ceo-1";
+  const WORK = {
+    issueId: "11111111-1111-4111-8111-111111111111",
+    identifier: "VAN-241",
+    title: "Look into why the organization view doesn’t refresh after new agents are created",
+  };
+  const greeting = (metadata: Record<string, unknown> | null = { referencedWork: WORK }) => ({
+    id: "greet-1",
+    authorType: "agent",
+    authorAgentId: CEO,
+    body: "While you were away: the worker reports finishing the organization view refresh issue.",
+    metadata,
+  });
+  const user = (body: string, id = "u1") => ({
+    id,
+    authorType: "user",
+    authorAgentId: null,
+    authorUserId: "user-1",
+    body,
+  });
+
+  it("resolves the question against the greeting's referenced work", () => {
+    const history = [user("earlier"), greeting(), user("What happened?", "u2")];
+    expect(
+      detectBriefingQuestion({ history, userMessageBody: "What happened?", ceoAgentId: CEO }),
+    ).toEqual({ ...WORK, greetingMessageId: "greet-1" });
+  });
+
+  it("never resolves without referencedWork metadata — words alone are not a target", () => {
+    const history = [user("earlier"), greeting(null), user("What happened?", "u2")];
+    expect(
+      detectBriefingQuestion({ history, userMessageBody: "What happened?", ceoAgentId: CEO }),
+    ).toBeNull();
+  });
+
+  it("an intervening Proxy turn without a reference breaks the settlement", () => {
+    const history = [
+      user("earlier"),
+      greeting(),
+      { id: "a2", authorType: "agent", authorAgentId: CEO, body: "Anything else?", metadata: null },
+      user("What happened?", "u2"),
+    ];
+    expect(
+      detectBriefingQuestion({ history, userMessageBody: "What happened?", ceoAgentId: CEO }),
+    ).toBeNull();
+  });
+});
+
+if (!embeddedPostgresSupport.supported) {
+  console.warn(
+    `Skipping briefing-answer db tests: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
+  );
+}
+
+describeEmbeddedPostgres("answerBriefingQuestion (real rows)", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let companyId!: string;
+  let roomId!: string;
+  let shirleyId!: string;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-briefing-answer-");
+    db = createDb(tempDb.connectionString);
+    const company = await db
+      .insert(companies)
+      .values({ name: "Answer Co", issuePrefix: "AN" })
+      .returning()
+      .then((rows) => rows[0]!);
+    companyId = company.id;
+    const room = await db
+      .insert(rooms)
+      .values({ companyId, title: "Proxy", kind: "conference", status: "active", createdByUserId: "u1" })
+      .returning()
+      .then((rows) => rows[0]!);
+    roomId = room.id;
+    shirleyId = await db
+      .insert(agents)
+      .values({
+        companyId,
+        name: "Shirley Nguyen",
+        role: "engineer",
+        title: "Engineer",
+        status: "idle",
+        adapterType: "claude_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+        budgetMonthlyCents: 0,
+        spentMonthlyCents: 0,
+      })
+      .returning()
+      .then((rows) => rows[0]!.id);
+  }, 30_000);
+
+  afterAll(async () => {
+    await db.$client.end({ timeout: 5 });
+    await tempDb?.cleanup();
+  });
+
+  async function seedCommitment(input: {
+    identifier: string;
+    title: string;
+    reported?: string[];
+    blockers?: string[];
+  }) {
+    const origin = await db
+      .insert(roomMessages)
+      .values({ roomId, companyId, authorType: "user", authorUserId: "u1", body: "delegate it" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const issue = await db
+      .insert(issues)
+      .values({ companyId, identifier: input.identifier, title: input.title, status: "in_review" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId,
+      kind: "delegation",
+      idempotencyKey: `answer-test:${issue.id}`,
+      originRoomId: roomId,
+      originMessageId: origin.id,
+      requestExcerpt: "delegate it",
+      requestedAt: new Date(),
+      executorAgentId: shirleyId,
+    });
+    await svc.linkIssue(record.id, issue.id, shirleyId);
+    await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue",
+      refId: issue.id,
+      tier: "verified_result",
+      label: input.identifier,
+    });
+    await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run",
+      refId: randomUUID(),
+      tier: "verified_result",
+      label: "worker run",
+    });
+    await svc.transitionCompletion(record.id, "work_completed", {
+      refType: "heartbeat_run_output",
+      refId: randomUUID(),
+      tier: "unverified_worker_claim",
+      label: input.reported?.[0] ?? "run finished without a recorded next step",
+    });
+    for (const extra of input.reported?.slice(1) ?? []) {
+      await svc.appendEvidence(record.id, {
+        refType: "heartbeat_run_output",
+        refId: randomUUID(),
+        tier: "unverified_worker_claim",
+        label: extra,
+      });
+    }
+    for (const blocker of input.blockers ?? []) {
+      await svc.appendEvidence(record.id, {
+        refType: "worker_report",
+        refId: randomUUID(),
+        tier: "blocker",
+        label: blocker,
+      });
+    }
+    return { issue, record };
+  }
+
+  const postComment = (issueId: string, body: string) =>
+    db
+      .insert(issueComments)
+      .values({ companyId, issueId, body })
+      .returning()
+      .then((rows) => ({ id: rows[0]!.id }));
+
+  it("substantive receipts: chief-of-staff answer with tier split, blocker, and next step", async () => {
+    const { issue } = await seedCommitment({
+      identifier: "AN-1",
+      title: "Look into why the organization view doesn’t refresh after new agents are created",
+      reported: ["found a cache invalidation problem and made a local fix"],
+      blockers: ["worker environment is missing the repo, tooling, and workspace credentials"],
+    });
+    const answer = await answerBriefingQuestion(db, {
+      companyId,
+      target: { issueId: issue.id, identifier: "AN-1", title: issue.title, greetingMessageId: null },
+      actorUserId: "u1",
+      postComment,
+    });
+    expect(answer.kind).toBe("answered");
+    const prose = (answer as { prose: string }).prose;
+    // The founder's fixture shape: who, subject (never the raw title),
+    // reported-tier findings, the blocker, honest verification status,
+    // and a next-state interpretation.
+    expect(prose).toContain("Shirley Nguyen investigated the organization view refresh issue.");
+    expect(prose).toContain("What was reported — not yet verified: found a cache invalidation problem");
+    expect(prose).toContain("What blocked completion: worker environment is missing the repo");
+    expect(prose).toContain("None of that is verified yet.");
+    expect(prose).toContain("The next step is to clear that blocker and rerun the work.");
+    expect(prose).not.toContain("doesn’t refresh after new agents are created");
+    expect(prose).not.toMatch(/I['’]ll follow up/i);
+  });
+
+  it("thin record: takes the real action — clarification comment posted and receipted, no follow-up theater", async () => {
+    const { issue, record } = await seedCommitment({
+      identifier: "AN-2",
+      title: "Look into why exports fail to render on mobile",
+    });
+    const answer = await answerBriefingQuestion(db, {
+      companyId,
+      target: { issueId: issue.id, identifier: "AN-2", title: issue.title, greetingMessageId: null },
+      actorUserId: "u1",
+      postComment,
+    });
+    expect(answer.kind).toBe("asked_worker");
+    const prose = (answer as { prose: string }).prose;
+    expect(prose).toContain("I've posted a request on the task");
+    expect(prose).not.toMatch(/I['’]ll follow up/i);
+    const commentId = (answer as { commentId: string | null }).commentId;
+    expect(commentId).toBeTruthy();
+    const comment = await db
+      .select()
+      .from(issueComments)
+      .where(eq(issueComments.id, commentId!))
+      .then((rows) => rows[0]!);
+    expect(comment.issueId).toBe(issue.id);
+    expect(comment.body).toContain("what you found, what you verified");
+    const after = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.id, record.id))
+      .then((rows) => rows[0]!);
+    expect(
+      after.evidence.some(
+        (e) => e.refType === "issue_comment" && e.refId === commentId,
+      ),
+    ).toBe(true);
+  });
+
+  it("no record at all: honest receipts-absent answer, nothing mutated", async () => {
+    const bare = await db
+      .insert(issues)
+      .values({ companyId, identifier: "AN-3", title: "Ship the pricing page", status: "todo" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const answer = await answerBriefingQuestion(db, {
+      companyId,
+      target: { issueId: bare.id, identifier: "AN-3", title: bare.title, greetingMessageId: null },
+      actorUserId: "u1",
+      postComment,
+    });
+    expect(answer.kind).toBe("answered");
+    expect((answer as { prose: string }).prose).toContain("I don't have durable receipts");
+    expect(
+      await db.select().from(issueComments).where(eq(issueComments.issueId, bare.id)),
+    ).toHaveLength(0);
+  });
+});

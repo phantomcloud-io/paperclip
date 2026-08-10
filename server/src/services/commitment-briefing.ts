@@ -21,6 +21,7 @@ import {
   type Db,
 } from "@paperclipai/db";
 import { commitmentRecordService } from "./commitment-records.js";
+import { deriveWorkSubject } from "./work-subject.js";
 import { logger } from "../middleware/logger.js";
 
 export type ReturnBrief = {
@@ -29,6 +30,9 @@ export type ReturnBrief = {
   issueId: string | null;
   issueIdentifier: string | null;
   issueTitle: string | null;
+  /** Short spoken subject derived from the linked work — what Proxy SAYS.
+   * The raw title never reaches speech (founder contract, P2b slice 2). */
+  subject: string;
   executorName: string | null;
   completionState: string;
   deliveryState: string;
@@ -40,7 +44,8 @@ export type ReturnBrief = {
   verifiedLabels: string[];
 };
 
-const LABEL_MAX = 90;
+const LABEL_MAX = 220;
+const GREETING_LABEL_MAX = 90;
 const TITLE_MAX = 160;
 
 /**
@@ -105,6 +110,7 @@ export async function loadReturnBriefs(
         issueId: record.issueId,
         issueIdentifier: issueIdentifier ?? null,
         issueTitle: issueTitle ?? null,
+        subject: deriveWorkSubject(issueTitle ?? null, issueIdentifier ?? null),
         executorName: executorName ?? null,
         completionState: record.completionState,
         deliveryState: record.deliveryState,
@@ -126,17 +132,21 @@ export async function loadReturnBriefs(
  */
 export function renderReturnBriefGreetingLine(brief: ReturnBrief): string {
   const who = cleanForRender(brief.executorName, 60) ?? "The assigned worker";
-  const cleanTitle = cleanForRender(brief.issueTitle, TITLE_MAX);
-  const what = cleanTitle
-    ? `"${cleanTitle}"${brief.issueIdentifier ? ` (${cleanForRender(brief.issueIdentifier, 20)})` : ""}`
-    : "the delegated work";
+  // Founder contract: the title is a subject label, never speech. Speak the
+  // derived subject; keep the identifier as a short precise handle.
+  const subject =
+    cleanForRender(brief.subject, 80) ??
+    deriveWorkSubject(brief.issueTitle, brief.issueIdentifier);
+  const identifier = cleanForRender(brief.issueIdentifier, 20);
+  const what =
+    identifier && !subject.includes(identifier) ? `${subject} (${identifier})` : subject;
   // Tier doctrine in the verb itself: work_completed is stamped from the
   // worker's own run output, so completion is REPORTED, never asserted.
   const finished =
     brief.completionState === "blocked"
       ? `${who} hit a blocker on ${what}.`
       : `${who} reports finishing ${what}.`;
-  const blockerLabel = cleanForRender(brief.blockerLabels[0], LABEL_MAX);
+  const blockerLabel = cleanForRender(brief.blockerLabels[0], GREETING_LABEL_MAX);
   const blocker = blockerLabel ? ` One blocker was reported: ${blockerLabel}.` : "";
   return `${finished}${blocker} Ask me what happened for the details.`;
 }
