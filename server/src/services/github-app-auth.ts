@@ -98,6 +98,9 @@ export type CreateInstallationAccessTokenOptions = {
   fetchFn?: typeof fetch;
   /** Subset of installation permissions to request on the minted token. */
   permissions?: Record<string, string>;
+  /** Repository names (within the installation's account) to narrow the
+   * token to. GitHub rejects names outside the installation's selection. */
+  repositories?: string[];
 };
 
 export type GitHubAppDefaultPermissions = Record<string, string>;
@@ -316,12 +319,19 @@ export async function createGitHubInstallationAccessToken(
       "User-Agent": "paperclip-github-app-auth",
     },
   };
+  const bodyFields: Record<string, unknown> = {};
   if (options.permissions && Object.keys(options.permissions).length > 0) {
+    bodyFields.permissions = options.permissions;
+  }
+  if (options.repositories && options.repositories.length > 0) {
+    bodyFields.repositories = options.repositories;
+  }
+  if (Object.keys(bodyFields).length > 0) {
     init.headers = {
       ...init.headers,
       "Content-Type": "application/json",
     };
-    init.body = JSON.stringify({ permissions: options.permissions });
+    init.body = JSON.stringify(bodyFields);
   }
 
   const response = await fetchFn(url, init);

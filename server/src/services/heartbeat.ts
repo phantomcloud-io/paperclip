@@ -65,6 +65,7 @@ import { runWakeContextEnrichers } from "./lifecycle-hooks/wake-context-enricher
 import { logger } from "../middleware/logger.js";
 import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
 import { bridgeBlockedRunOutcome } from "./commitment-blocked-bridge.js";
+import { buildWorkerGitPushEnv } from "./worker-git-credentials.js";
 import {
   buildAgentKnowledgeQuery,
   formatKnowledgeContextForPrompt,
@@ -12468,6 +12469,57 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         adapter,
         runtimeConfig,
       );
+      // Worker git push capability (worker-environment lane, founder GO
+      // 2026-08-10): the managed checkout deliberately persists no
+      // credential, so the worker's own git push has always been
+      // unauthenticated. Inject a fresh short-lived installation token,
+      // narrowed to the delivered repos and contents:write, as env-only git
+      // config. Placement matters: AFTER the session-config fingerprint
+      // (rotating tokens must not churn session freshness) and only here at
+      // the final env. Local targets only — remote targets serialize env
+      // into argv/pod-exec text — and never under low_trust_review, whose
+      // secret boundary is binding-allowlisted. Fail-open to today's
+      // read-only behavior: a null here changes nothing.
+      const executionTargetKindForGitPush =
+        readNonEmptyString((executionTarget as { kind?: unknown } | null)?.kind) ?? "local";
+      if (
+        executionTargetKindForGitPush === "local" &&
+        trustPreset?.kind !== "low_trust_review"
+      ) {
+        const gitPushEnv = await buildWorkerGitPushEnv(db, {
+          companyId: agent.companyId,
+          repoUrls: [
+            executionWorkspace.repoUrl,
+            resolvedWorkspace.repoUrl,
+            ...(resolvedWorkspace.workspaceHints ?? []).map((hint) => hint?.repoUrl),
+          ],
+          baseEnv: parseObject(adapterRuntimeConfig.env) ?? {},
+        }).catch((error) => {
+          logger.warn(
+            { runId: run.id, agentId: agent.id, err: error },
+            "worker git push env build failed; run proceeds without push credential",
+          );
+          return null;
+        });
+        if (gitPushEnv) {
+          adapterRuntimeConfig.env = {
+            ...(parseObject(adapterRuntimeConfig.env) ?? {}),
+            ...gitPushEnv.env,
+          };
+          // The credential-bearing values must never reach logged env: the
+          // onAdapterMeta redaction consumes this Set.
+          for (const key of gitPushEnv.secretEnvKeys) secretKeys.add(key);
+          logger.info(
+            {
+              runId: run.id,
+              agentId: agent.id,
+              repoCount: gitPushEnv.repositories.length,
+              gitPushCredentialInjected: true,
+            },
+            "worker git push credential injected",
+          );
+        }
+      }
       // WHY (VAN-114): include grant-critical handoff markdown in Nest goal.
       if (context.paperclipForceGrantWakeHandoff === true) {
         adapterRuntimeConfig.omitSessionHandoff = false;
