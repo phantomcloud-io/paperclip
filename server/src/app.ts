@@ -13,6 +13,7 @@ import { privateHostnameGuard, resolvePrivateHostnameAllowSet } from "./middlewa
 import { applyTrustProxy, parseTrustProxyEnv } from "./middleware/trust-proxy.js";
 import { healthRoutes } from "./routes/health.js";
 import { metricsRoutes } from "./routes/metrics.js";
+import { providerExecutionRoutes } from "./routes/provider-executions.js";
 import { companyRoutes } from "./routes/companies.js";
 import { companySkillRoutes } from "./routes/company-skills.js";
 import { teamsCatalogRoutes } from "./routes/teams-catalog.js";
@@ -227,6 +228,11 @@ export async function createApp(
     app.all("/api/auth/{*authPath}", opts.betterAuthHandler);
   }
   app.use(llmRoutes(db));
+
+  // Internal Phantom control-plane lifecycle ingest for the execution-authorization
+  // state machine. Mounted OUTSIDE `/api`: it uses the trusted service-caller gate,
+  // NOT the agent/board actor auth.
+  app.use("/internal/provider-executions", providerExecutionRoutes(db));
 
   const hostServicesDisposers = new Map<string, () => void>();
   const workerManager = opts.pluginWorkerManager ?? createPluginWorkerManager();

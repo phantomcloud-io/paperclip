@@ -106,6 +106,7 @@ export { companyIntegrations, agentIntegrationGrants } from "./company_integrati
 export { companyModelProviders } from "./company_model_providers.js";
 export { providerConnections } from "./provider_connections.js";
 export { providerAuthenticationSessions } from "./provider_authentication_sessions.js";
+export { providerExecutionAuthorizations } from "./provider_execution_authorizations.js";
 export { sensitiveInteractionInputs } from "./sensitive_interaction_inputs.js";
 export { companyRuntimeProviders } from "./company_runtime_providers.js";
 export { companySecretVersions } from "./company_secret_versions.js";

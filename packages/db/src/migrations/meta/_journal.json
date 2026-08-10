@@ -1100,6 +1100,13 @@
       "when": 1785922000000,
       "tag": "0158_company_model_providers_provider_connection",
       "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1785923000000,
+      "tag": "0159_provider_execution_authorizations",
+      "breakpoints": true
     }
   ]
 }
