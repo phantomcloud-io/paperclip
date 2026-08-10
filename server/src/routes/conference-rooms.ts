@@ -1435,6 +1435,9 @@ export function conferenceRoomRoutes(
           roomId,
           target: resumeTarget,
           explicitCommand: Boolean(explicitWorkTarget),
+          requestedExecutorPhrase: explicitWorkTarget
+            ? delegationIntent?.actorPhrase ?? null
+            : null,
           continuationMessageId: userMessage.id,
           continuationBody: messageBody,
           actorUserId: actor.userId ?? null,

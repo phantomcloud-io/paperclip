@@ -7,12 +7,13 @@
  * "task").
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { companies, createDb, issues } from "@paperclipai/db";
+import { agents, companies, createDb, issues, roomMessages, rooms } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { resolveExplicitWorkCommand } from "../services/commitment-resume.js";
+import { resolveExplicitWorkCommand, resumeCommitmentWork } from "../services/commitment-resume.js";
+import { eq } from "drizzle-orm";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -107,6 +108,115 @@ describeEmbeddedPostgres("resolveExplicitWorkCommand (real rows)", () => {
   it("foreign-looking tokens fall through to the model instead of hijacking the turn", async () => {
     expect(await resolve("rerun route 66")).toBeNull();
     expect(await resolve("run highway 101 again")).toBeNull();
+  });
+
+  it("review B2/B3: a colliding identifier cannot be hijacked by space-separated English — strict form required for non-configured prefixes", async () => {
+    await db.insert(issues).values({
+      companyId,
+      identifier: "STEP-4",
+      title: "Rollout step four",
+      status: "todo",
+    });
+    // Space-separated lowercase with a prefix that is NOT the company's
+    // configured one ("VAN") falls through, even though STEP-4 exists.
+    expect(await resolve("retry step 4")).toBeNull();
+    expect(await resolve("let's continue step 4 of the rollout")).toBeNull();
+    // The strict forms remain intentional and resolve.
+    expect(await resolve("retry STEP-4")).toMatchObject({ kind: "target" });
+    expect(await resolve("retry STEP 4")).toMatchObject({ kind: "target" });
+    // The configured prefix keeps the live STT shape working.
+    expect(await resolve("rerun van 241")).toMatchObject({
+      kind: "target",
+      target: { identifier: "VAN-241" },
+    });
+  });
+
+  it("review C1: a NAMED executor that contradicts the resolved one is a genuine decision, asked before anything mutates", async () => {
+    const room = await db
+      .insert(rooms)
+      .values({ companyId, title: "Proxy", kind: "conference", status: "active", createdByUserId: "u1" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const origin = await db
+      .insert(roomMessages)
+      .values({ roomId: room.id, companyId, authorType: "user", authorUserId: "u1", body: "rerun it" })
+      .returning()
+      .then((rows) => rows[0]!);
+    const shirley = await db
+      .insert(agents)
+      .values({
+        companyId,
+        name: "Shirley Nguyen",
+        role: "engineer",
+        title: "Engineer",
+        status: "idle",
+        adapterType: "claude_local",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+        budgetMonthlyCents: 0,
+        spentMonthlyCents: 0,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId,
+        identifier: "VAN-350",
+        title: "Look into why saves fail to persist",
+        status: "in_review",
+        assigneeAgentId: shirley.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const base = {
+      companyId,
+      roomId: room.id,
+      target: { issueId: issue.id, identifier: "VAN-350", title: issue.title, greetingMessageId: null },
+      continuationMessageId: origin.id,
+      continuationBody: "have Marcus rerun VAN-350",
+      actorUserId: "u1",
+      explicitCommand: true,
+      updateIssue: async () => {
+        throw new Error("must not mutate on a decision_needed turn");
+      },
+      queueWake: async () => {
+        throw new Error("must not wake on a decision_needed turn");
+      },
+    };
+    const mismatch = await resumeCommitmentWork(db, {
+      ...base,
+      requestedExecutorPhrase: "Marcus",
+    });
+    expect(mismatch.kind).toBe("decision_needed");
+    expect((mismatch as { prose: string }).prose).toContain("That work is with Shirley Nguyen.");
+    expect((mismatch as { prose: string }).prose).toContain("move it to Marcus");
+    const untouched = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(untouched.status).toBe("in_review");
+    expect(untouched.assigneeAgentId).toBe(shirley.id);
+
+    // A matching name proceeds; a generic collective names nobody.
+    const okStubs = {
+      updateIssue: async () => undefined,
+      queueWake: async () => undefined,
+    };
+    const named = await resumeCommitmentWork(db, {
+      ...base,
+      ...okStubs,
+      requestedExecutorPhrase: "Shirley",
+    });
+    expect(named.kind).toBe("resumed");
+    const generic = await resumeCommitmentWork(db, {
+      ...base,
+      ...okStubs,
+      requestedExecutorPhrase: "the engineering team",
+    });
+    expect(["resumed", "already_running"]).toContain(generic.kind);
   });
 
   it("utterance order wins when several IDs are named", async () => {

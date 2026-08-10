@@ -146,9 +146,24 @@ export async function resolveExplicitWorkCommand(
   if (!verb) return null;
   // Negation anywhere before the verb kills the command ("don't rerun ...").
   if (EXPLICIT_NEGATION_RE.test(trimmed.slice(0, verb.index))) return null;
+  const company = await db
+    .select({ issuePrefix: companies.issuePrefix })
+    .from(companies)
+    .where(eq(companies.id, input.companyId))
+    .then((r) => r[0] ?? null);
+  const configured = company?.issuePrefix?.trim().toUpperCase() ?? null;
   const candidates: string[] = [];
   for (const match of trimmed.matchAll(WORK_ID_CANDIDATE_RE)) {
-    const normalized = `${match[1]!.toUpperCase()}-${match[2]!}`;
+    const rawPrefix = match[1]!;
+    const spaceSeparated = trimmed[match.index! + rawPrefix.length] === " ";
+    const prefix = rawPrefix.toUpperCase();
+    // STT space-normalization ("van 241" -> VAN-241) is trusted ONLY for the
+    // company's configured prefix; every other prefix needs the strict form
+    // (hyphenated, or spoken uppercase). Review #273 B2/B3, run-proven: with
+    // a colliding identifier like STEP-4 on the board, "retry step 4" and
+    // "continue step 4 of the rollout" would re-dispatch an unrelated issue.
+    if (spaceSeparated && rawPrefix !== prefix && prefix !== configured) continue;
+    const normalized = `${prefix}-${match[2]!}`;
     if (!candidates.includes(normalized)) candidates.push(normalized);
   }
   if (candidates.length === 0) return null;
@@ -175,12 +190,6 @@ export async function resolveExplicitWorkCommand(
   // company's — the configured issue prefix, or a prefix its existing
   // identifiers actually use (VAN-999 is plausible because VAN-241 exists).
   // Foreign-looking tokens ("route 66") fall through to the model.
-  const company = await db
-    .select({ issuePrefix: companies.issuePrefix })
-    .from(companies)
-    .where(eq(companies.id, input.companyId))
-    .then((r) => r[0] ?? null);
-  const configured = company?.issuePrefix?.trim().toUpperCase();
   for (const candidate of candidates) {
     const candidatePrefix = candidate.slice(0, candidate.indexOf("-"));
     if (configured && candidatePrefix === configured) {
@@ -200,6 +209,22 @@ export async function resolveExplicitWorkCommand(
     if (sibling) return { kind: "not_found", identifier: candidate };
   }
   return null;
+}
+
+/** Name-bearing tokens of an actor phrase: generic collectives and filler
+ * name nobody, so "the engineering team" never contradicts an executor. */
+const GENERIC_ACTOR_TOKENS = new Set([
+  "the", "a", "an", "team", "teams", "engineering", "someone", "somebody",
+  "anyone", "please", "have", "get", "ask", "worker", "workers", "agent",
+  "agents", "them", "they",
+]);
+
+function specificNameTokens(phrase: string | null | undefined): string[] {
+  if (!phrase) return [];
+  return phrase
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((token) => token.length >= 3 && !GENERIC_ACTOR_TOKENS.has(token));
 }
 
 export type ResumeOutcome =
@@ -270,6 +295,10 @@ export async function resumeCommitmentWork(
     /** Founder typed/said the durable ID themselves ("rerun VAN-241"):
      * rerun-flavored prose plus a blocker-history caveat. */
     explicitCommand?: boolean;
+    /** Actor the founder NAMED on this turn ("Have Marcus rerun VAN-241").
+     * A specific name that contradicts the resolved executor is a genuine
+     * decision, surfaced before anything mutates (review #273 C1). */
+    requestedExecutorPhrase?: string | null;
   },
 ): Promise<ResumeOutcome> {
   try {
@@ -396,6 +425,20 @@ export async function resumeCommitmentWork(
       .where(eq(agents.id, executorAgentId))
       .then((rows) => rows[0] ?? null);
     const executorName = executorRow?.name ?? "the assigned worker";
+    const requestedName = specificNameTokens(input.requestedExecutorPhrase);
+    if (
+      requestedName.length > 0 &&
+      !requestedName.some((token) => executorName.toLowerCase().includes(token))
+    ) {
+      return {
+        kind: "decision_needed",
+        issueId: issue.id,
+        missing: `the work is with ${executorName}; move it to ${input.requestedExecutorPhrase}?`,
+        prose:
+          `That work is with ${executorName}. One decision is needed: ` +
+          `do you want me to move it to ${input.requestedExecutorPhrase}?`,
+      };
+    }
     if (executorRow?.status === "terminated") {
       return {
         kind: "decision_needed",
