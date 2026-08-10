@@ -219,7 +219,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
 
   it("delegated-run review REJECT ('Needs more work') returns the task to its executor (todo + reassign)", async () => {
     const { companyId, issueId, founderId, executorAgentId, interactionId } = await seedDelegatedReview({ withDelivery: false, withExecutor: true });
-    await interactionsSvc.rejectInteraction(
+    const result = await interactionsSvc.rejectInteraction(
       { id: issueId, companyId },
       interactionId,
       { kind: "request_confirmation", reason: "not done" },
@@ -229,21 +229,28 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(issue.status).toBe("todo");
     expect(issue.assigneeAgentId).toBe(executorAgentId);
     expect(issue.assigneeUserId).toBeNull();
+    // The wake TARGET is returned so the caller re-dispatches the worker — the
+    // reconciler skips a todo issue whose last run succeeded, so reassignment
+    // alone is not dispatch (review #282). This is the missing proof.
+    expect(result.continuationIssue).not.toBeNull();
+    expect(result.continuationIssue?.assigneeAgentId).toBe(executorAgentId);
+    expect(result.continuationIssue?.status).toBe("todo");
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
     expect(comments.some((c) => /Sent back for another cycle/i.test(c.body ?? ""))).toBe(true);
   });
 
   it("delegated-run review REJECT with a TERMINATED executor surfaces a who-should-continue decision, does not strand", async () => {
     const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false, withExecutor: true, executorTerminated: true });
-    await interactionsSvc.rejectInteraction(
+    const result = await interactionsSvc.rejectInteraction(
       { id: issueId, companyId },
       interactionId,
       { kind: "request_confirmation", reason: "more" },
       { userId: founderId },
     );
     const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
-    // Not reassigned to a dead worker; stays as-is (still founder-owned in_review).
+    // Not reassigned to a dead worker; no wake target; stays founder-owned.
     expect(issue.assigneeAgentId).toBeNull();
+    expect(result.continuationIssue).toBeNull();
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
     expect(comments.some((c) => /who should pick it back up/i.test(c.body ?? ""))).toBe(true);
   });

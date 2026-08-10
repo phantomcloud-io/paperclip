@@ -2319,12 +2319,13 @@ export function buildHostServices(
         if (!actor.agentId && !actor.userId) {
           throw new Error("rejectInteraction requires actorUserId or actorAgentId");
         }
-        const interaction = await issueThreadInteractionService(db).rejectInteraction(
-          issue,
-          params.interactionId,
-          params.input as RejectIssueThreadInteraction,
-          actor,
-        );
+        const { interaction, continuationIssue: rejectContinuationIssue } =
+          await issueThreadInteractionService(db).rejectInteraction(
+            issue,
+            params.interactionId,
+            params.input as RejectIssueThreadInteraction,
+            actor,
+          );
 
         await logPluginActivity({
           companyId,
@@ -2349,6 +2350,21 @@ export function buildHostServices(
           actor: { actorType: actor.userId ? "user" : "agent", actorId: actor.userId ?? actor.agentId ?? "" },
           source: "plugin.issue.interaction.reject",
         });
+
+        // "Needs more work" returned the task to its executor: dispatch the
+        // worker explicitly (the reconciler skips a todo issue whose last run
+        // succeeded), mirroring the accept-continuation wake.
+        if (rejectContinuationIssue?.assigneeAgentId) {
+          void queueIssueAssignmentWakeup({
+            heartbeat,
+            issue: rejectContinuationIssue,
+            reason: "issue_assigned",
+            mutation: "interaction_reject",
+            contextSource: "plugin.issue.interaction.reject",
+            requestedByActorType: actor.userId ? "user" : "agent",
+            requestedByActorId: actor.userId ?? actor.agentId ?? "",
+          });
+        }
 
         return interaction as any;
       },

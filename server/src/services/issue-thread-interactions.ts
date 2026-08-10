@@ -248,6 +248,7 @@ function hydrateInteraction(
  */
 async function resolveDelegatedRunExecutorAgentId(
   db: IssueTouchDb,
+  companyId: string,
   issueId: string,
   sourceRunId: string | null,
 ): Promise<string | null> {
@@ -256,7 +257,7 @@ async function resolveDelegatedRunExecutorAgentId(
     const run = await (db as Db)
       .select({ agentId: heartbeatRuns.agentId })
       .from(heartbeatRuns)
-      .where(eq(heartbeatRuns.id, sourceRunId))
+      .where(and(eq(heartbeatRuns.id, sourceRunId), eq(heartbeatRuns.companyId, companyId)))
       .then((r) => r[0]?.agentId ?? null)
       .catch(() => null);
     candidates.push(run);
@@ -269,10 +270,13 @@ async function resolveDelegatedRunExecutorAgentId(
   }
   for (const agentId of candidates) {
     if (!agentId) continue;
+    // Explicit companyId filter (review #282 defense-in-depth): even though
+    // both candidate sources are company-scoped by provenance, never set a
+    // foreign-tenant assignee.
     const agent = await (db as Db)
       .select({ id: agents.id, status: agents.status })
       .from(agents)
-      .where(eq(agents.id, agentId))
+      .where(and(eq(agents.id, agentId), eq(agents.companyId, companyId)))
       .then((r) => r[0] ?? null)
       .catch(() => null);
     if (agent && agent.status !== "terminated") return agent.id;
@@ -1245,13 +1249,13 @@ export function issueThreadInteractionService(db: Db) {
     current: IssueThreadInteractionRow;
     input: RejectIssueThreadInteraction;
     actor: InteractionActor;
-  }): Promise<IssueThreadInteraction> {
+  }): Promise<{ interaction: IssueThreadInteraction; continuationIssue: IssueWakeTarget | null }> {
     const expired = await expireStaleRequestConfirmationTarget(db, {
       row: args.current,
       actor: args.actor,
     });
     if (expired) {
-      return expired;
+      return { interaction: expired, continuationIssue: null };
     }
 
     const interaction = hydrateInteraction(args.current) as RequestConfirmationLikeInteraction;
@@ -1260,79 +1264,106 @@ export function issueThreadInteractionService(db: Db) {
       throw unprocessable("A decline reason is required for this confirmation");
     }
 
-    const now = new Date();
-    const [updated] = await db
-      .update(issueThreadInteractions)
-      .set({
-        status: "rejected",
-        result: {
-          version: 1,
-          outcome: "rejected",
-          reason: reason || null,
-        },
-        resolvedByAgentId: args.actor.agentId ?? null,
-        resolvedByUserId: args.actor.userId ?? null,
-        resolvedAt: now,
-        updatedAt: now,
-      })
-      .where(and(
-        eq(issueThreadInteractions.id, args.current.id),
-        eq(issueThreadInteractions.status, "pending"),
-      ))
-      .returning();
-
-    if (!updated) {
-      throw conflict("Interaction has already been resolved");
-    }
-    // "Needs more work" (reject) on a delegated-run review must return the
-    // EXISTING task to its executor for another cycle, not sit inert (the soft
-    // no-op is the theater #280 named). Reassign to todo; the heartbeat
-    // reconciler wakes todo+assigned issues. If no live executor can be
-    // resolved, surface a who-should-continue decision rather than strand it.
-    if (isDelegatedRunReviewConfirmation(args.current)) {
-      const issueRow = await (db as Db)
-        .select({ status: issues.status })
-        .from(issues)
-        .where(eq(issues.id, args.issue.id))
-        .then((r) => r[0] ?? null);
-      if (issueRow && !isTerminalIssueStatus(issueRow.status)) {
-        const executorAgentId = await resolveDelegatedRunExecutorAgentId(
+    // Resolve the executor BEFORE the tx so the reassign inside it is a pure
+    // write. Company-scoped by provenance and by explicit filter (review #282).
+    const executorAgentId = isDelegatedRunReviewConfirmation(args.current)
+      ? await resolveDelegatedRunExecutorAgentId(
           db,
+          args.issue.companyId,
           args.issue.id,
           args.current.sourceRunId ?? null,
-        );
-        if (executorAgentId) {
-          await issueService(db).update(args.issue.id, {
-            status: "todo",
-            assigneeAgentId: executorAgentId,
-            assigneeUserId: null,
-            actorUserId: args.actor.userId ?? null,
-            actorAgentId: args.actor.agentId ?? null,
-          });
-          await postReviewDispositionComment(
-            db,
-            args.issue,
-            "Sent back for another cycle: reassigned to the worker to continue. " +
-              "I'll update you when there's a new result.",
-          );
+        )
+      : null;
+
+    const now = new Date();
+    // Atomic (review #282): the reject CAS, the reassign, and the receipt must
+    // commit together, so a partial failure can never leave a rejected-but-not-
+    // returned task.
+    const txResult = await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(issueThreadInteractions)
+        .set({
+          status: "rejected",
+          result: { version: 1, outcome: "rejected", reason: reason || null },
+          resolvedByAgentId: args.actor.agentId ?? null,
+          resolvedByUserId: args.actor.userId ?? null,
+          resolvedAt: now,
+          updatedAt: now,
+        })
+        .where(and(
+          eq(issueThreadInteractions.id, args.current.id),
+          eq(issueThreadInteractions.status, "pending"),
+        ))
+        .returning();
+      if (!updated) {
+        throw conflict("Interaction has already been resolved");
+      }
+
+      let continuationIssue: IssueWakeTarget | null = null;
+      // "Needs more work" on a delegated-run review must RE-DISPATCH the
+      // existing task to its executor, not sit inert (the theater #280 named).
+      // reconcileStrandedAssignedIssues deliberately skips a todo issue whose
+      // last run succeeded (heartbeat.ts:7711), so the reconciler will NOT wake
+      // this — the wake target is returned for the caller to dispatch
+      // explicitly, exactly like the accept-continuation path (review #282).
+      if (isDelegatedRunReviewConfirmation(args.current)) {
+        const issueRow = await tx
+          .select({ status: issues.status })
+          .from(issues)
+          .where(eq(issues.id, args.issue.id))
+          .then((r) => r[0] ?? null);
+        if (issueRow && !isTerminalIssueStatus(issueRow.status)) {
+          if (executorAgentId) {
+            const returned = await issueService(db).update(
+              args.issue.id,
+              {
+                status: "todo",
+                assigneeAgentId: executorAgentId,
+                assigneeUserId: null,
+                actorUserId: args.actor.userId ?? null,
+                actorAgentId: args.actor.agentId ?? null,
+              },
+              tx,
+            );
+            if (!returned || returned.assigneeAgentId !== executorAgentId) {
+              throw unprocessable(
+                "Failed to return issue to executor after 'Needs more work'",
+                { code: "reject_reassign_failed", issueId: args.issue.id, executorAgentId },
+              );
+            }
+            continuationIssue = {
+              id: returned.id,
+              assigneeAgentId: returned.assigneeAgentId ?? null,
+              assigneeUserId: returned.assigneeUserId ?? null,
+              status: returned.status,
+            };
+            await postReviewDispositionComment(
+              tx,
+              args.issue,
+              "Sent back for another cycle: reassigned to the worker to continue. " +
+                "I'll update you when there's a new result.",
+            );
+          } else {
+            await touchIssue(tx, args.issue.id);
+            await postReviewDispositionComment(
+              tx,
+              args.issue,
+              "You asked for more work, but I couldn't determine which worker should " +
+                "continue this. One decision is needed: who should pick it back up?",
+            );
+          }
         } else {
-          await touchIssue(db, args.issue.id);
-          await postReviewDispositionComment(
-            db,
-            args.issue,
-            "You asked for more work, but I couldn't determine which worker should " +
-              "continue this. One decision is needed: who should pick it back up?",
-          );
+          await touchIssue(tx, args.issue.id);
         }
       } else {
-        await touchIssue(db, args.issue.id);
+        await touchIssue(tx, args.issue.id);
       }
-    } else {
-      await touchIssue(db, args.issue.id);
-    }
-    const rejected = hydrateInteraction(updated);
+      return { updated, continuationIssue };
+    });
+
+    const rejected = hydrateInteraction(txResult.updated);
     await emitInteractionResolvedTelemetry(db, rejected);
-    return rejected;
+    return { interaction: rejected, continuationIssue: txResult.continuationIssue };
   }
 
   return {
@@ -1789,8 +1820,10 @@ export function issueThreadInteractionService(db: Db) {
       const data = rejectIssueThreadInteractionSchema.parse(input);
       const current = await getPendingInteractionForResolution({ issue, interactionId });
       switch (current.kind) {
-        case "suggest_tasks":
-          return issueThreadInteractionService(db).rejectSuggestedTasks(issue, interactionId, data, actor, current);
+        case "suggest_tasks": {
+          const interaction = await issueThreadInteractionService(db).rejectSuggestedTasks(issue, interactionId, data, actor, current);
+          return { interaction, continuationIssue: null };
+        }
         case "request_confirmation":
         case "request_checkbox_confirmation":
           return rejectRequestConfirmation({
