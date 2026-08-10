@@ -808,6 +808,89 @@ describeEmbeddedPostgres("companyIntegrationService", () => {
     expect(JSON.stringify(issued)).not.toMatch(/BEGIN RSA|privateKey|client_secret|webhook/i);
   });
 
+  it("PERMANENT FIXTURE (VAN-241 2026-08-10): minted tokens never over-request the installation grant", async () => {
+    // The live installation that broke: Contents was upgraded to write at
+    // GitHub, but pull_requests stayed read (our manifests couple them at
+    // App creation). GitHub rejects a token request WHOLESALE when any
+    // requested permission exceeds the grant — the old shared template
+    // requested pull_requests:write on every mint and ALL Path B issuance
+    // 422'd fleet-wide ("business_credential_not_ready" at Phantom).
+    const INSTALLATION_GRANT: Record<string, string> = {
+      contents: "write",
+      metadata: "read",
+      pull_requests: "read",
+      issues: "write",
+      actions: "write",
+    };
+    const rank = (level: string) => (level === "write" ? 2 : level === "read" ? 1 : 0);
+    const mintRequests: Array<Record<string, string>> = [];
+    fetchFn.mockImplementation(async (_url: string | URL, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const requested: Record<string, string> = body.permissions ?? {};
+      mintRequests.push(requested);
+      for (const [permission, level] of Object.entries(requested)) {
+        const granted = INSTALLATION_GRANT[permission];
+        if (!granted || rank(level) > rank(granted)) {
+          // GitHub's real behavior: the whole mint fails.
+          return new Response(
+            JSON.stringify({ message: `The permissions requested are not granted to this installation (${permission}:${level})` }),
+            { status: 422, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      return new Response(
+        JSON.stringify({ token: "ghs_fixture_token", expires_at: "2026-08-10T23:00:00.000Z", permissions: requested }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const companyId = await seedCompany();
+    const agentId = await seedAgent(companyId);
+    const runId = await seedRunningRun(companyId, agentId);
+    const configured = await svc.configureGitHubManual(
+      companyId,
+      {
+        appId: "4242",
+        installationId: "150224049",
+        privateKey: SAMPLE_PEM,
+        contentsPermission: "write",
+      },
+      adminActor(),
+    );
+
+    // The exact VAN-241 request shape: purpose git, requestedAccess read.
+    const gitRead = await svc.issueCredentialToken(
+      companyId,
+      configured.integration.id,
+      { purpose: "git", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+    expect(gitRead.token).toBe("ghs_fixture_token");
+    // Least privilege: a git token asks for contents+metadata only, at the
+    // REQUESTED level.
+    expect(mintRequests.at(-1)).toEqual({ contents: "read", metadata: "read" });
+
+    const gitWrite = await svc.issueCredentialToken(
+      companyId,
+      configured.integration.id,
+      { purpose: "git", requestedAccess: "write", agentId },
+      { agentId, companyId, runId },
+    );
+    expect(gitWrite.token).toBe("ghs_fixture_token");
+    expect(mintRequests.at(-1)).toEqual({ contents: "write", metadata: "read" });
+
+    // Non-git purposes keep the wider set but cap pull_requests at read —
+    // requesting narrower than the grant is allowed; wider kills the mint.
+    const api = await svc.issueCredentialToken(
+      companyId,
+      configured.integration.id,
+      { purpose: "api", requestedAccess: "read", agentId },
+      { agentId, companyId, runId },
+    );
+    expect(api.token).toBe("ghs_fixture_token");
+    expect(mintRequests.at(-1)!.pull_requests).toBe("read");
+  });
+
   it("denies write when integration contentsPermission is read-only", async () => {
     const companyId = await seedCompany();
     const agentId = await seedAgent(companyId);
