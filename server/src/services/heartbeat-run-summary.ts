@@ -128,7 +128,25 @@ export interface HeartbeatRunSummaryCommentContext {
 
 export interface HeartbeatRunReceiptCounts {
   llmCallCount: number | null;
+  /** Brokered-MCP calls only (the platform-authoritative counter). For
+   * runtimes whose tools bypass the MCP broker (Codex native shell/file/web),
+   * this is legitimately 0 even when the worker did substantial work — so it
+   * must NOT be the number surfaced as "tool calls". */
   mcpCallCount: number | null;
+  /** Total runtime-native tool activity (receipt-fidelity, 2026-08-10): the
+   * honest "did the worker do things" count, sourced from the runtime's own
+   * typed events, not the broker. This is what the founder-facing line uses. */
+  toolActivityCount: number | null;
+  /** Typed breakdown when the runtime classified its events — lets a briefing
+   * distinguish inspection from mutation from delivery. */
+  toolBreakdown: HeartbeatRunToolBreakdown | null;
+}
+
+export interface HeartbeatRunToolBreakdown {
+  commandExecutions: number | null;
+  fileChanges: number | null;
+  mcpToolCalls: number | null;
+  webSearches: number | null;
 }
 
 /** Matches the smoke script's `hasFakeTools` check (p0-curl-disposition-local-smoke.mjs). */
@@ -179,25 +197,55 @@ export function readTrustedRunReceiptCounts(
     return null;
   }
 
+  // Tool activity + typed breakdown live only on the runtime-native `receipts`
+  // block (the shim's projection), never on the broker-authoritative
+  // phantom_receipt_summary. Read them regardless of which block supplies the
+  // llm/mcp counts, so Codex-native execution is not surfaced as zero.
+  const nativeReceipts =
+    resultJson.receipts && typeof resultJson.receipts === "object" && !Array.isArray(resultJson.receipts)
+      ? (resultJson.receipts as Record<string, unknown>)
+      : null;
+  const toolActivityCount = nativeReceipts
+    ? readReceiptCount(nativeReceipts, ["toolEvents", "toolActivityCount"])
+    : null;
+  const toolBreakdown = readToolBreakdown(nativeReceipts);
+
   const legacy = resultJson.phantom_receipt_summary ?? resultJson.receiptSummary;
   if (legacy && typeof legacy === "object" && !Array.isArray(legacy)) {
     const legacyRecord = legacy as Record<string, unknown>;
     return {
       llmCallCount: readReceiptCount(legacyRecord, ["llmCallCount", "llmCalls"]),
       mcpCallCount: readReceiptCount(legacyRecord, ["mcpCallCount", "mcpCalls"]),
+      toolActivityCount,
+      toolBreakdown,
     };
   }
 
-  const receipts = resultJson.receipts;
-  if (receipts && typeof receipts === "object" && !Array.isArray(receipts)) {
-    const receiptsRecord = receipts as Record<string, unknown>;
+  if (nativeReceipts) {
     return {
-      llmCallCount: readReceiptCount(receiptsRecord, ["llmCalls", "llmCallCount"]),
-      mcpCallCount: readReceiptCount(receiptsRecord, ["mcpCalls", "mcpCallCount"]),
+      llmCallCount: readReceiptCount(nativeReceipts, ["llmCalls", "llmCallCount"]),
+      mcpCallCount: readReceiptCount(nativeReceipts, ["mcpCalls", "mcpCallCount"]),
+      toolActivityCount,
+      toolBreakdown,
     };
   }
 
   return null;
+}
+
+function readToolBreakdown(
+  receipts: Record<string, unknown> | null,
+): HeartbeatRunToolBreakdown | null {
+  if (!receipts) return null;
+  const raw = receipts.toolBreakdown;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  return {
+    commandExecutions: readReceiptCount(record, ["commandExecutions"]),
+    fileChanges: readReceiptCount(record, ["fileChanges"]),
+    mcpToolCalls: readReceiptCount(record, ["mcpToolCalls"]),
+    webSearches: readReceiptCount(record, ["webSearches"]),
+  };
 }
 
 function readReceiptCount(record: Record<string, unknown>, keys: readonly string[]): number | null {
@@ -231,11 +279,27 @@ function founderReceiptLine(receipts: HeartbeatRunReceiptCounts | null): string 
   if (receipts.llmCallCount !== null) {
     parts.push(`${receipts.llmCallCount} model call${receipts.llmCallCount === 1 ? "" : "s"}`);
   }
-  if (receipts.mcpCallCount !== null) {
-    parts.push(`${receipts.mcpCallCount} tool call${receipts.mcpCallCount === 1 ? "" : "s"}`);
+  // Prefer the honest runtime-native tool-activity total over the broker-only
+  // mcpCallCount (which is legitimately 0 for Codex even when the worker ran
+  // real tools). Only fall back to the broker count when no native total
+  // exists (non-shim runtimes whose activity IS the broker).
+  const toolCount =
+    receipts.toolActivityCount !== null ? receipts.toolActivityCount : receipts.mcpCallCount;
+  if (toolCount !== null) {
+    parts.push(`${toolCount} tool call${toolCount === 1 ? "" : "s"}`);
   }
   if (parts.length === 0) return null;
-  return `It made ${parts.join(" and ")}.`;
+  let line = `It made ${parts.join(" and ")}.`;
+  // When the runtime classified its tools, name the mutation-relevant detail
+  // so "did the worker actually change anything?" is legible at a glance.
+  const b = receipts.toolBreakdown;
+  if (b && b.fileChanges !== null) {
+    line +=
+      b.fileChanges > 0
+        ? ` (${b.fileChanges} file change${b.fileChanges === 1 ? "" : "s"}.)`
+        : " (No file changes.)";
+  }
+  return line;
 }
 
 /**
