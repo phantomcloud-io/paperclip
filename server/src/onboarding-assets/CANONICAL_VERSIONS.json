@@ -613,7 +613,7 @@
       "shipped": "2026-08-02",
       "commit": "64cbb3321",
       "ref": "origin/main",
-      "note": "feat(proxy): organization_change - recommend project \u2192 Accept \u2192 Working Context (#175)"
+      "note": "feat(proxy): organization_change - recommend project → Accept → Working Context (#175)"
     },
     {
       "version": "proxy-soul@v13",
@@ -649,7 +649,16 @@
       "shipped": "2026-08-08",
       "commit": "16e3268c8",
       "ref": "origin/main",
-      "note": "Commitment honesty section merged onto the v14 lineage (#230); ships to main with that PR",
+      "note": "Commitment honesty section merged onto the v14 lineage (#230); ships to main with that PR"
+    },
+    {
+      "version": "proxy-soul@v17",
+      "sha256": "b20904408667605f20b640b26bf2b87d9aa4210578441951f01875748b5a1d7f",
+      "bytes": 15131,
+      "shipped": "2026-08-09",
+      "commit": "cbed02862",
+      "ref": "origin/main",
+      "note": "Add session-open prepare/commit and conversational prosody guidance. (#268)",
       "current": true
     }
   ],
@@ -697,7 +706,7 @@
       "shipped": "2026-08-04",
       "commit": "3913ea7af",
       "ref": "origin/main",
-      "note": "fix(browser): post-grant wake \u2192 Nest browser_navigate_read_title (#211)"
+      "note": "fix(browser): post-grant wake → Nest browser_navigate_read_title (#211)"
     },
     {
       "version": "proxy-tools@v6",

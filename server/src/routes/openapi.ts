@@ -129,6 +129,8 @@ import {
   recordDecisionSchema,
   assignDecisionSchema,
   sessionOpenSchema,
+  prepareSessionOpenSchema,
+  commitSessionOpenSchema,
   // Auth / profile
   updateCurrentUserProfileSchema,
   // Company portability (legacy routes)
@@ -2970,6 +2972,30 @@ registry.registerPath({
     body: jsonBody(sessionOpenSchema),
   },
   responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/conference-rooms/{roomId}/prepare-session-open",
+  tags: ["conference-rooms"],
+  summary: "Prepare a session-open brief without posting it (prepare/commit, #268)",
+  request: {
+    params: z.object({ companyId: z.string().uuid(), roomId: z.string().uuid() }),
+    body: jsonBody(prepareSessionOpenSchema),
+  },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/conference-rooms/{roomId}/commit-session-open",
+  tags: ["conference-rooms"],
+  summary: "Commit a previously prepared session-open brief to the room (prepare/commit, #268)",
+  request: {
+    params: z.object({ companyId: z.string().uuid(), roomId: z.string().uuid() }),
+    body: jsonBody(commitSessionOpenSchema),
+  },
+  responses: { 201: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 
 registry.registerPath({
