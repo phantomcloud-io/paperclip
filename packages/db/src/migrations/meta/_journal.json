@@ -1107,6 +1107,13 @@
       "when": 1785923000000,
       "tag": "0159_provider_execution_authorizations",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1785923100000,
+      "tag": "0160_provider_resolution_jtis",
+      "breakpoints": true
     }
   ]
 }

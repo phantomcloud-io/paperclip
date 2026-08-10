@@ -14,6 +14,7 @@ import { applyTrustProxy, parseTrustProxyEnv } from "./middleware/trust-proxy.js
 import { healthRoutes } from "./routes/health.js";
 import { metricsRoutes } from "./routes/metrics.js";
 import { providerExecutionRoutes } from "./routes/provider-executions.js";
+import { providerConnectionsResolveRoutes } from "./routes/provider-connections-resolve.js";
 import { companyRoutes } from "./routes/companies.js";
 import { companySkillRoutes } from "./routes/company-skills.js";
 import { teamsCatalogRoutes } from "./routes/teams-catalog.js";
@@ -233,6 +234,12 @@ export async function createApp(
   // state machine. Mounted OUTSIDE `/api`: it uses the trusted service-caller gate,
   // NOT the agent/board actor auth.
   app.use("/internal/provider-executions", providerExecutionRoutes(db));
+
+  // Internal, execution-bound provider-credential RESOLUTION (seam-1 build 2).
+  // Mounted OUTSIDE `/api`: Layer-1 trusted service caller + Layer-2 execution-bound
+  // assertion, never the agent/board actor auth. Returns the custodied credential
+  // directly to the trusted broker; never cached, never logged.
+  app.use("/internal/provider-connections", providerConnectionsResolveRoutes(db));
 
   const hostServicesDisposers = new Map<string, () => void>();
   const workerManager = opts.pluginWorkerManager ?? createPluginWorkerManager();
