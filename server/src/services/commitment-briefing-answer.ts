@@ -127,7 +127,9 @@ const PLACEHOLDER_CLAIMS = new Set(
  * greeting/prompt renderers (review #267 S6 — markers and control chars in a
  * run summary were spoken verbatim). */
 function speakableLabel(raw: string): string {
-  return cleanForRender(raw, 200) ?? "";
+  // Terminal periods stripped: the answer templates append their own, and
+  // "…blocked by the runtime.. What blocked…" is not speakable (review note).
+  return (cleanForRender(raw, 200) ?? "").replace(/[.\s]+$/g, "");
 }
 
 export async function answerBriefingQuestion(

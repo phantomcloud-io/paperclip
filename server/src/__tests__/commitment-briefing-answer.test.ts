@@ -260,7 +260,7 @@ describeEmbeddedPostgres("answerBriefingQuestion (real rows)", () => {
     const { issue } = await seedCommitment({
       identifier: "AN-1",
       title: "Look into why the organization view doesn’t refresh after new agents are created",
-      reported: ["found a cache invalidation problem and made a local fix"],
+      reported: ["found a cache invalidation problem and made a local fix."],
       blockers: ["worker environment is missing the repo, tooling, and workspace credentials"],
     });
     const answer = await answerBriefingQuestion(db, {
@@ -278,6 +278,8 @@ describeEmbeddedPostgres("answerBriefingQuestion (real rows)", () => {
     expect(prose).toContain("What was reported, not yet verified: found a cache invalidation problem");
     expect(prose).not.toMatch(/—/);
     expect(prose).toContain("What blocked completion: worker environment is missing the repo");
+    // Labels ending in "." must not double up with the template's period.
+    expect(prose).not.toContain("..");
     expect(prose).toContain("None of that is verified yet.");
     expect(prose).toContain("The next step is to clear that blocker and rerun the work.");
     expect(prose).not.toContain("doesn’t refresh after new agents are created");
