@@ -67,22 +67,30 @@ export async function bridgeBlockedRunOutcome(
     .limit(1)
     .then((rows) => rows[0] ?? null);
   const excerpt = comment?.body?.replace(/\s+/g, " ").trim().slice(0, 220) || null;
+  if (!comment || !excerpt) {
+    // No worker report in the run window means this run produced no
+    // attributable blocker OUTCOME — the block may be the founder's own
+    // manual act (review #269 P2: bridging here notified "Shirley hit a
+    // blocker" for a founder-blocked issue). No report, no return: the
+    // bridge stands down rather than misattribute or push vagueness.
+    return { kind: "skipped", reason: "no worker blocker report in the run window" };
+  }
 
   // CAS gate: the winner of this transition owns the (single) notification.
   // A refused/lost transition means another finalizer pass already bridged
   // this outcome — or the record is in a state that cannot block.
   const blocked = await commitments.transitionCompletion(record.id, "blocked", {
-    refType: comment ? "issue_comment" : "heartbeat_run_output",
-    refId: comment?.id ?? run.id,
+    refType: "issue_comment",
+    refId: comment.id,
     tier: "blocker",
-    label: excerpt ?? "worker reported a blocker without details",
+    label: excerpt,
   });
   if (!blocked) return { kind: "skipped", reason: "blocked transition refused or lost" };
 
   // Re-arm delivery: the founder is owed a FRESH briefing on next open.
   await commitments.transitionDelivery(record.id, "delivery_pending", {
-    refType: comment ? "issue_comment" : "heartbeat_run",
-    refId: comment?.id ?? run.id,
+    refType: "issue_comment",
+    refId: comment.id,
   });
 
   // Notify target: the responsible human, else whoever asked for the work.

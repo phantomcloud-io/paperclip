@@ -321,8 +321,54 @@ describeEmbeddedPostgres("bridgeBlockedRunOutcome (real rows)", () => {
     expect(outcome).toEqual({ kind: "skipped", reason: "no commitment record" });
   });
 
+  it("no worker report in the run window: the bridge stands down — never misattributes a manual block (review P2)", async () => {
+    const { issue, record } = await seedDeliveredCommitment("BL-4");
+    const outcome = await bridgeBlockedRunOutcome(db, {
+      issue: {
+        id: issue.id,
+        companyId,
+        identifier: issue.identifier,
+        title: issue.title,
+        status: "blocked",
+        responsibleUserId: "founder-1",
+      },
+      run: await seedRun(new Date()),
+      agent: shirley,
+    });
+    expect(outcome).toEqual({ kind: "skipped", reason: "no worker blocker report in the run window" });
+    const after = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.id, record.id))
+      .then((rows) => rows[0]!);
+    // Untouched: still the delivered "reports finishing" state, no blocker
+    // evidence invented, and nobody was told a worker hit a blocker.
+    expect(after.completionState).toBe("work_completed");
+    expect(after.deliveryState).toBe("delivered");
+    expect(after.evidence.some((e) => e.tier === "blocker")).toBe(false);
+    expect(
+      await db
+        .select()
+        .from(activityLog)
+        .where(
+          and(
+            eq(activityLog.companyId, companyId),
+            eq(activityLog.action, "conference_room.work.blocked"),
+            eq(activityLog.entityId, issue.id),
+          ),
+        ),
+    ).toHaveLength(0);
+  });
+
   it("no notify target: record still transitions, notification honestly skipped", async () => {
     const { issue } = await seedDeliveredCommitment("BL-3");
+    const targetlessRun = await seedRun(new Date());
+    await db.insert(issueComments).values({
+      companyId,
+      issueId: issue.id,
+      authorAgentId: shirley.id,
+      body: "Blocker: repository delivery is still broken; cannot verify the fix.",
+    });
     // Strip the origin author so no target can be resolved.
     await db
       .update(roomMessages)
@@ -337,7 +383,7 @@ describeEmbeddedPostgres("bridgeBlockedRunOutcome (real rows)", () => {
         status: "blocked",
         responsibleUserId: null,
       },
-      run: await seedRun(new Date()),
+      run: targetlessRun,
       agent: shirley,
     });
     expect(outcome).toMatchObject({ kind: "bridged", notified: false });
