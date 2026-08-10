@@ -1191,9 +1191,9 @@ export function issueThreadInteractionService(db: Db) {
       await postReviewDispositionComment(
         db,
         args.issue,
-        "Your review is recorded. Delivery is still unverified — no shipped work product " +
-          "is on the record yet — so this task stays open rather than being marked done. " +
-          "Rerun it once the delivery path can produce a commit/push, or say what you want next.",
+        "Your review is recorded. Delivery is still unverified: no shipped work product " +
+          "is on the record yet, so this task stays open rather than being marked done. " +
+          "Rerun it once the delivery path can produce a commit or push, or say what you want next.",
       );
     }
     await emitInteractionResolvedTelemetry(db, result.interaction);
