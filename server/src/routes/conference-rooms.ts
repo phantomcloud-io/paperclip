@@ -123,6 +123,7 @@ import {
 } from "../services/commitment-briefing.js";
 import {
   detectContinuationSettlement,
+  resolveExplicitWorkCommand,
   resumeCommitmentWork,
 } from "../services/commitment-resume.js";
 import {
@@ -1413,11 +1414,30 @@ export function conferenceRoomRoutes(
       // duplicate, never prose theater — the model's output is discarded.
       let resumeOutcomeKind: string | null = null;
       let resumeIssueId: string | null = null;
-      if (continuationTarget && !forceStopped && !errorMessage) {
+      let explicitNotFound = false;
+      if (explicitWorkCommand?.kind === "not_found" && !forceStopped && !errorMessage) {
+        // Definitive inability, stated with the durable reason — never the
+        // generic lookup machinery (founder ruling, rerun replay).
+        explicitNotFound = true;
+        delegationAssistantText =
+          `I couldn't find a task with the ID ${explicitWorkCommand.identifier}, ` +
+          `so I haven't changed anything.`;
+        delegationRecommendation = null;
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, identifier: explicitWorkCommand.identifier },
+          "explicit work command target not found",
+        );
+      }
+      const resumeTarget = explicitWorkTarget ?? continuationTarget;
+      if (resumeTarget && !forceStopped && !errorMessage) {
         const resume = await resumeCommitmentWork(db, {
           companyId: room.companyId,
           roomId,
-          target: continuationTarget,
+          target: resumeTarget,
+          explicitCommand: Boolean(explicitWorkTarget),
+          requestedExecutorPhrase: explicitWorkTarget
+            ? delegationIntent?.actorPhrase ?? null
+            : null,
           continuationMessageId: userMessage.id,
           continuationBody: messageBody,
           actorUserId: actor.userId ?? null,
@@ -1472,7 +1492,7 @@ export function conferenceRoomRoutes(
           "briefing answer outcome",
         );
       }
-      if (delegationIntent && !forceStopped && !errorMessage) {
+      if (delegationIntent && !explicitWorkCommand && !forceStopped && !errorMessage) {
         if (filteredRecommendation) {
           delegationOutcome = "primary";
         } else {
@@ -1553,7 +1573,7 @@ export function conferenceRoomRoutes(
       // governed outcome with the "couldn't start a background look-up" gap
       // string on exactly the replay-7 shape (review finding B1, run-proven).
       const ownedWorkGated: Awaited<ReturnType<typeof applyOwnedWorkInvestigationEnqueue>> =
-        delegationIntent || continuationTarget || briefingQuestionTarget
+        delegationIntent || continuationTarget || briefingQuestionTarget || explicitWorkCommand
           ? {
               assistantText: delegationAssistantText,
               recommendation: delegationRecommendation,
@@ -1645,6 +1665,8 @@ export function conferenceRoomRoutes(
               : userAffirmedAfterInvestigationAck ||
                   resumeOutcomeKind === "resumed" ||
                   resumeOutcomeKind === "already_running" ||
+                  explicitNotFound ||
+                  (explicitWorkTarget && resumeOutcomeKind === "error") ||
                   briefingAnswerKind === "answered" ||
                   briefingAnswerKind === "asked_worker"
                 ? // Async handoff ends the synchronous conversation (founder
@@ -1669,9 +1691,18 @@ export function conferenceRoomRoutes(
                   resumeReceipt: {
                     issueId: resumeIssueId,
                     outcome: resumeOutcomeKind,
+                    ...(explicitWorkTarget ? { command: "explicit_id" as const } : {}),
                   },
                 }
-              : {}),
+              : explicitNotFound
+                ? {
+                    resumeReceipt: {
+                      issueId: null,
+                      outcome: "not_found" as const,
+                      command: "explicit_id" as const,
+                    },
+                  }
+                : {}),
             ...(briefingAnswerKind
               ? {
                   briefingAnswerReceipt: {
@@ -1955,6 +1986,26 @@ export function conferenceRoomRoutes(
             userMessageBody: messageBody,
             ceoAgentId,
           });
+    // Explicit existing-work command (founder acceptance failure 2026-08-10):
+    // the founder named a durable ID themselves ("rerun VAN-241" / STT
+    // "rerun the TAS van 241"). Resolves BY ID against the store and OUTRANKS
+    // delegation, continuation, and every card/lookup path — explicit-ID
+    // work must never mint a duplicate or a recommendation.
+    const explicitWorkCommand =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId ||
+      offerSettlement
+        ? null
+        : await resolveExplicitWorkCommand(db, {
+            companyId: room.companyId,
+            body: messageBody,
+          });
+    const explicitWorkTarget =
+      explicitWorkCommand?.kind === "target" ? explicitWorkCommand.target : null;
     // Continuation settlement (P2a): a founder affirmative after a greeting
     // that referenced durable work RESUMES that work. Deterministic target:
     // the greeting's referencedWork metadata, never the model's improvisation.
@@ -1966,7 +2017,8 @@ export function conferenceRoomRoutes(
       verbalAcceptFailed ||
       effectiveSummarizeIssueId ||
       offerSettlement ||
-      delegationIntent
+      delegationIntent ||
+      explicitWorkCommand
         ? null
         : detectContinuationSettlement({
             history: historyForAffirmation,
@@ -1986,6 +2038,7 @@ export function conferenceRoomRoutes(
       effectiveSummarizeIssueId ||
       offerSettlement ||
       delegationIntent ||
+      explicitWorkCommand ||
       continuationTarget
         ? null
         : detectBriefingQuestion({

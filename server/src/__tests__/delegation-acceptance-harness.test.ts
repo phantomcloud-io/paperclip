@@ -853,6 +853,100 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     expect(ameta.referencedWork?.issueId).toBe(issue.id);
   });
 
+  it("EXPLICIT-ID rerun (founder replay 2026-08-10): the live STT utterance resumes the existing issue — no card, no lookup, session ends", async () => {
+    const { app, company, room } = await seedCompany("explicit");
+    // Live shape: the spoken prefix matches the company's configured one
+    // ("van 241" under prefix VAN). The prefix gate (review B2/B3) trusts
+    // space-normalization only for the configured prefix.
+    await db.update(companies).set({ issuePrefix: "DH" }).where(eq(companies.id, company.id));
+    const shirley = await db
+      .select()
+      .from(agents)
+      .where(and(eq(agents.companyId, company.id), eq(agents.name, "ShirleyNguyen")))
+      .then((rows) => rows[0]!);
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "DH-501",
+        title: "Look into why the organization view doesn’t refresh after new agents are created",
+        status: "in_review",
+        assigneeAgentId: shirley.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    // The model improvises card theater, exactly like the live failure. The
+    // deterministic path must discard it.
+    mockStreamLlm.mockImplementation(async (input: { onChunk?: (t: string) => void }) => {
+      const theater =
+        "I'll reassign the task to Shirley Nguyen to rerun DH-501. Here's the task recommendation for this action:\n\n\n\nPlease accept to proceed.";
+      input.onChunk?.(theater);
+      return theater;
+    });
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: "Can you rerun the TAS dh 501?" });
+    expect(res.status).toBe(200);
+
+    const reply = await latestAgentMessage(room.id);
+    // Deterministic rerun prose: subject-based, honest, model theater gone.
+    expect(reply!.body).toContain("Rerunning the organization view refresh issue (DH-501)");
+    expect(reply!.body).toContain("ShirleyNguyen is picking it back up now.");
+    expect(reply!.body).not.toContain("recommendation");
+    expect(reply!.body).not.toContain("Please accept");
+    const meta = reply!.metadata as Record<string, any>;
+    expect(meta.resumeReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "resumed",
+      command: "explicit_id",
+    });
+    // Terminal action closes the voice session (founder acceptance rule 2).
+    expect(meta.voiceDisposition).toBe("idle");
+    expect(meta.recommendation).toBeUndefined();
+    // The existing issue advanced; nothing new was minted.
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("todo");
+    expect(after.assigneeAgentId).toBe(shirley.id);
+    expect(
+      await db.select().from(issues).where(eq(issues.companyId, company.id)),
+    ).toHaveLength(1);
+    expect(await ownedWorkRowCount(company.id)).toBe(0);
+  });
+
+  it("EXPLICIT-ID rerun of a nonexistent task: definitive honest inability, session ends, nothing minted", async () => {
+    const { app, company, room } = await seedCompany("explicit404");
+    // A sibling identifier establishes the prefix as this company's: DH-999
+    // is plausible because DH-500 exists (live shape: VAN-999 vs VAN-241).
+    await db.insert(issues).values({
+      companyId: company.id,
+      identifier: "DH-500",
+      title: "Ship the exports fix",
+      status: "todo",
+    });
+    mockStreamLlm.mockImplementation(async (input: { onChunk?: (t: string) => void }) => {
+      input.onChunk?.("Let me create that task for you.");
+      return "Let me create that task for you.";
+    });
+    const res = await request(app)
+      .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
+      .send({ body: "rerun DH-999" });
+    expect(res.status).toBe(200);
+    const reply = await latestAgentMessage(room.id);
+    expect(reply!.body).toBe(
+      "I couldn't find a task with the ID DH-999, so I haven't changed anything.",
+    );
+    const meta = reply!.metadata as Record<string, any>;
+    expect(meta.resumeReceipt).toMatchObject({ outcome: "not_found", command: "explicit_id" });
+    expect(meta.voiceDisposition).toBe("idle");
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(1);
+    expect(await ownedWorkRowCount(company.id)).toBe(0);
+  });
+
   it("non-delegation turns keep today's owned-work routing (control)", async () => {
     const { app, company, room } = await seedCompany("control");
     mockStreamLlm.mockImplementation(
