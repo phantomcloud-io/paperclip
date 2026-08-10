@@ -40,10 +40,8 @@ const BOARD_USER_ID = "local-board";
 
 export interface Seam1Fixture {
   companyId: string;
-  /** Opaque identity claims carried in the binding tuple (not FKs in Build 1/2). */
-  agentId: string;
-  runId: string;
-  /** Opaque Phantom control-plane execution identity (not an FK). */
+  /** Opaque Phantom control-plane execution identity (not an FK). The canonical
+   *  execution/run identity — there is no separate agentId/runId in the binding. */
   executionId: string;
   attemptId: string;
   /** provider_connections.id — the custody AUTHORITY row. */
@@ -81,8 +79,6 @@ export async function seedSeam1Fixture(db: Db): Promise<Seam1Fixture> {
 
   return {
     companyId: company.id,
-    agentId: `agent-${randomUUID()}`,
-    runId: `run-${randomUUID()}`,
     executionId: `exec-${randomUUID()}`,
     attemptId: `attempt-${randomUUID()}`,
     connectionId,
@@ -153,8 +149,6 @@ export function buildAuthorizeRequest(fixture: Seam1Fixture): AuthorizeExecution
     sequence: 1,
     idempotencyKey: `authorize-${fixture.executionId}-${fixture.attemptId}`,
     companyId: fixture.companyId,
-    agentId: fixture.agentId,
-    runId: fixture.runId,
     providerConnectionId: fixture.connectionId,
     credentialRefIntegrationId: fixture.credentialRefIntegrationId,
     secretId: fixture.secretId,

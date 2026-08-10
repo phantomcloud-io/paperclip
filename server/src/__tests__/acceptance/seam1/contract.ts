@@ -84,9 +84,8 @@ export interface AuthorizeExecutionRequest {
   sequence: number;
   idempotencyKey: string;
   companyId: string;
-  /** The FROZEN identity binding is set here on first authorize. */
-  agentId?: string | null;
-  runId?: string | null;
+  /** The FROZEN identity binding (server-authoritative only) is set here on first
+   *  authorize. No agentId/runId: executionId is the canonical run identity. */
   providerConnectionId?: string | null;
   /** = the company_model_providers projection row id. */
   credentialRefIntegrationId?: string | null;
@@ -121,8 +120,6 @@ export interface ExecutionAuthorizationRecord {
   state: ExecutionAuthorizationState;
   sequence: number;
   companyId: string;
-  agentId: string | null;
-  runId: string | null;
   providerConnectionId: string | null;
   credentialRefIntegrationId: string | null;
   secretId: string | null;
@@ -177,8 +174,6 @@ export interface ProviderResolveAssertionClaims {
   executionId: string;
   attemptId: string;
   companyId: string;
-  agentId: string;
-  runId: string;
   credentialRefIntegrationId: string;
   jti: string;
   iat: number;

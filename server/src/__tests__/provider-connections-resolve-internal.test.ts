@@ -72,8 +72,6 @@ type MintInput = {
   executionId: string;
   attemptId: string;
   companyId: string;
-  agentId: string;
-  runId: string;
   credentialRefIntegrationId: string;
   jti?: string;
 };
@@ -104,8 +102,6 @@ function mintAssertion(input: MintInput, overrides: MintOverrides = {}): string 
     executionId: input.executionId,
     attemptId: input.attemptId,
     companyId: input.companyId,
-    agentId: input.agentId,
-    runId: input.runId,
     credentialRefIntegrationId: input.credentialRefIntegrationId,
     jti: input.jti ?? randomUUID(),
     iat: now,
@@ -226,8 +222,6 @@ describeEmbeddedPostgres("provider-connections resolve (internal, execution-boun
       executionId: `exec-${randomUUID().slice(0, 8)}`,
       attemptId: `attempt-${randomUUID().slice(0, 8)}`,
       companyId: company.id,
-      agentId: `agent-${randomUUID().slice(0, 8)}`,
-      runId: `run-${randomUUID().slice(0, 8)}`,
       credentialRefIntegrationId: projectionId,
     };
     await execAuth.authorize({
@@ -236,8 +230,6 @@ describeEmbeddedPostgres("provider-connections resolve (internal, execution-boun
       sequence: 1,
       idempotencyKey: "k1",
       companyId: company.id,
-      agentId: binding.agentId,
-      runId: binding.runId,
       providerConnectionId: connectionId,
       credentialRefIntegrationId: projectionId,
       secretId,
@@ -345,13 +337,13 @@ describeEmbeddedPostgres("provider-connections resolve (internal, execution-boun
     expect(res.body.code).toBe("ASSERTION_REPLAY");
   });
 
-  it("binding mismatch: assertion agentId/runId/companyId/integrationId ≠ frozen tuple → 403 EXECUTION_BINDING_MISMATCH", async () => {
+  it("binding mismatch: assertion companyId/integrationId ≠ frozen tuple → 403 EXECUTION_BINDING_MISMATCH", async () => {
     const { binding } = await setupResolvable("Resolve Binding Co");
     const app = createApp();
 
+    // The SERVER-AUTHORITATIVE binding fields (beyond execution/attempt identity,
+    // which checkAuthorized pins) are companyId + credentialRefIntegrationId.
     const mismatches: Array<Partial<MintInput>> = [
-      { agentId: `agent-${randomUUID().slice(0, 8)}` },
-      { runId: `run-${randomUUID().slice(0, 8)}` },
       { companyId: randomUUID() },
       { credentialRefIntegrationId: randomUUID() },
     ];
@@ -360,6 +352,40 @@ describeEmbeddedPostgres("provider-connections resolve (internal, execution-boun
       expect(res.status, JSON.stringify(patch)).toBe(403);
       expect(res.body.code).toBe("EXECUTION_BINDING_MISMATCH");
     }
+  });
+
+  it("cross-execution rejection: an assertion carrying execution A's company/credential cannot resolve under execution B's live authorization → 403 EXECUTION_BINDING_MISMATCH", async () => {
+    const a = await setupResolvable("Resolve CrossExecA Co");
+    const b = await setupResolvable("Resolve CrossExecB Co");
+    const app = createApp();
+
+    // Forge an assertion that presents execution B's execution/attempt identity
+    // (so it is looked up against B's live authorization) but A's authoritative
+    // company + credential-ref. Since the binding is server-authoritative, B's
+    // frozen tuple ≠ A's company/credential → mismatch (a valid signature is
+    // necessary, NOT sufficient).
+    const crossed = mintAssertion({
+      executionId: b.binding.executionId,
+      attemptId: b.binding.attemptId,
+      companyId: a.company.id,
+      credentialRefIntegrationId: a.projectionId,
+      jti: randomUUID(),
+    });
+    const res = await resolve(app, crossed);
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("EXECUTION_BINDING_MISMATCH");
+  });
+
+  it("missing authoritative field fails closed: an assertion with an empty companyId claim → 401 ASSERTION_INVALID", async () => {
+    const { binding } = await setupResolvable("Resolve MissingField Co");
+    const app = createApp();
+    // An empty required binding claim is treated as absent by the verifier.
+    const res = await resolve(
+      app,
+      mintAssertion({ ...binding, companyId: "", jti: randomUUID() }),
+    );
+    expect(res.status).toBe(401);
+    expect(res.body.code).toBe("ASSERTION_INVALID");
   });
 
   it("not live: no authorization record → 403 EXECUTION_NOT_LIVE", async () => {
@@ -371,8 +397,6 @@ describeEmbeddedPostgres("provider-connections resolve (internal, execution-boun
       executionId: `exec-${randomUUID().slice(0, 8)}`,
       attemptId: `attempt-${randomUUID().slice(0, 8)}`,
       companyId: company.id,
-      agentId: `agent-${randomUUID().slice(0, 8)}`,
-      runId: `run-${randomUUID().slice(0, 8)}`,
       credentialRefIntegrationId: projectionId,
     };
     const res = await resolve(app, mintAssertion(binding));

@@ -16,8 +16,13 @@ import { createPublicKey, createVerify, type KeyObject } from "node:crypto";
  *
  * The JWT shape (both sides are Phantom-controlled, so this is exact):
  *   header:  { alg: "RS256" | "ES256", typ: "phantom.paperclip.provider-resolve.v1", kid?: string }
- *   payload: { aud, iss, action, executionId, attemptId, companyId, agentId,
- *              runId, credentialRefIntegrationId, jti, iat, exp }
+ *   payload: { aud, iss, action, executionId, attemptId, companyId,
+ *              credentialRefIntegrationId, jti, iat, exp }
+ *
+ * The binding is SERVER-AUTHORITATIVE only: executionId (Phantom's Execution.id)
+ * is the canonical execution/run identity and attemptId the attempt identity.
+ * There is deliberately no agentId/runId — caller-derived identity never enters
+ * the binding.
  */
 
 export const ASSERTION_TYP = "phantom.paperclip.provider-resolve.v1";
@@ -59,8 +64,6 @@ export type ProviderResolveAssertionClaims = {
   executionId: string;
   attemptId: string;
   companyId: string;
-  agentId: string;
-  runId: string;
   credentialRefIntegrationId: string;
   jti: string;
   iat: number;
@@ -211,8 +214,6 @@ export function verifyProviderResolveAssertion(
   const executionId = str(payload.executionId);
   const attemptId = str(payload.attemptId);
   const companyId = str(payload.companyId);
-  const agentId = str(payload.agentId);
-  const runId = str(payload.runId);
   const credentialRefIntegrationId = str(payload.credentialRefIntegrationId);
   const jti = str(payload.jti);
   const iss = str(payload.iss);
@@ -220,8 +221,6 @@ export function verifyProviderResolveAssertion(
     !executionId ||
     !attemptId ||
     !companyId ||
-    !agentId ||
-    !runId ||
     !credentialRefIntegrationId ||
     !jti ||
     !iss
@@ -235,8 +234,6 @@ export function verifyProviderResolveAssertion(
       executionId,
       attemptId,
       companyId,
-      agentId,
-      runId,
       credentialRefIntegrationId,
       jti,
       iat,

@@ -70,8 +70,6 @@ describeEmbeddedPostgres("providerExecutionAuthorizationService", () => {
   function baseBinding(companyId: string) {
     return {
       companyId,
-      agentId: `agent-${randomUUID().slice(0, 8)}`,
-      runId: `run-${randomUUID().slice(0, 8)}`,
       providerConnectionId: randomUUID(),
       credentialRefIntegrationId: randomUUID(),
       secretId: randomUUID(),
@@ -96,8 +94,6 @@ describeEmbeddedPostgres("providerExecutionAuthorizationService", () => {
       state: "authorized",
       sequence: 1,
       companyId: binding.companyId,
-      agentId: binding.agentId,
-      runId: binding.runId,
       providerConnectionId: binding.providerConnectionId,
       credentialRefIntegrationId: binding.credentialRefIntegrationId,
       secretId: binding.secretId,
@@ -480,8 +476,6 @@ describeEmbeddedPostgres("provider-execution internal endpoints (service-caller 
         sequence: 1,
         idempotencyKey: "kres",
         companyId: company.id,
-        agentId: "agent-1",
-        runId: "run-1",
         credentialRefIntegrationId: projection.id,
       })
       .expect(200);
@@ -530,5 +524,20 @@ describeEmbeddedPostgres("provider-execution internal endpoints (service-caller 
       .set("X-Internal-Service-Key", SERVICE_KEY)
       .send({ ...authorizeBody(company.id), bogusField: "nope" });
     expect(res.status).toBe(400);
+  });
+
+  it("rejects legacy caller-derived agentId/runId as unknown fields (server-authoritative binding only)", async () => {
+    const company = await seedCompany();
+    const withAgent = await request(createApp())
+      .post("/internal/provider-executions/authorize")
+      .set("X-Internal-Service-Key", SERVICE_KEY)
+      .send({ ...authorizeBody(company.id), agentId: "agent-1" });
+    expect(withAgent.status).toBe(400);
+
+    const withRun = await request(createApp())
+      .post("/internal/provider-executions/authorize")
+      .set("X-Internal-Service-Key", SERVICE_KEY)
+      .send({ ...authorizeBody(company.id), runId: "run-1" });
+    expect(withRun.status).toBe(400);
   });
 });

@@ -38,8 +38,6 @@ export type AuthorizeInput = {
   sequence: number;
   idempotencyKey: string;
   companyId: string;
-  agentId?: string | null;
-  runId?: string | null;
   providerConnectionId?: string | null;
   credentialRefIntegrationId?: string | null;
   secretId?: string | null;
@@ -103,8 +101,6 @@ export function providerExecutionAuthorizationService(db: Db) {
               state: "authorized",
               sequence: input.sequence,
               companyId: input.companyId,
-              agentId: input.agentId ?? null,
-              runId: input.runId ?? null,
               providerConnectionId: input.providerConnectionId ?? null,
               credentialRefIntegrationId: input.credentialRefIntegrationId ?? null,
               secretId: input.secretId ?? null,

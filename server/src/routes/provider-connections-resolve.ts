@@ -118,8 +118,6 @@ export function providerConnectionsResolveRoutes(
           details: {
             executionId: claims.executionId,
             attemptId: claims.attemptId,
-            agentId: claims.agentId,
-            runId: claims.runId,
             integrationId: claims.credentialRefIntegrationId,
             jti: claims.jti,
             outcome,
@@ -165,11 +163,12 @@ export function providerConnectionsResolveRoutes(
 
     // Step 4 — EXACT binding: compare the assertion's identity claims against the
     // FROZEN tuple established at first authorize. Do NOT re-derive; compare to
-    // the stored authorization. ANY mismatch → binding mismatch.
+    // the stored authorization. ANY mismatch → binding mismatch. The
+    // execution/attempt identity is already pinned by checkAuthorized above
+    // (executionId + attemptId); the remaining SERVER-AUTHORITATIVE fields are
+    // companyId + credentialRefIntegrationId. No agentId/runId in the binding.
     const bindingMatches =
       authorization.companyId === claims.companyId &&
-      authorization.agentId === claims.agentId &&
-      authorization.runId === claims.runId &&
       authorization.credentialRefIntegrationId === claims.credentialRefIntegrationId;
     if (!bindingMatches) {
       await audit(authorization.companyId, claims, "denied_binding_mismatch");

@@ -14,10 +14,12 @@ import { companies } from "./companies.js";
  * events safe — a delayed `started`/`heartbeat` after `terminated`, or with a
  * superseded sequence, can NEVER reopen or extend a terminal/superseded attempt.
  *
- * The identity binding tuple `{companyId, agentId, runId, providerConnectionId,
+ * The identity binding tuple `{companyId, providerConnectionId,
  * credentialRefIntegrationId, secretId}` is FROZEN at the FIRST `authorize`; later
- * events never mutate it. The resolve endpoint compares an assertion's claims
- * against this frozen tuple (not re-derived, not caller-trusted).
+ * events never mutate it. It is SERVER-AUTHORITATIVE only — executionId +
+ * attemptId scope the row, and there is deliberately no agentId/runId (caller-
+ * derived identity never enters the binding). The resolve endpoint compares an
+ * assertion's claims against this frozen tuple (not re-derived, not caller-trusted).
  *
  * `authorizedUntil` is the heartbeat expiry: resolution is allowed only while
  * `state === 'authorized'` AND `now <= authorizedUntil`. A lost terminal event
@@ -45,8 +47,6 @@ export const providerExecutionAuthorizations = pgTable(
       .references(() => companies.id, { onDelete: "cascade" }),
     // The rest of the frozen identity binding tuple. Opaque references; nullable
     // because a terminate-only path may not carry them and legacy callers may omit.
-    agentId: text("agent_id"),
-    runId: text("run_id"),
     providerConnectionId: uuid("provider_connection_id"),
     // The companyModelProviders projection row id (the credential reference).
     credentialRefIntegrationId: uuid("credential_ref_integration_id"),

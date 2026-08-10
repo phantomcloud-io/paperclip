@@ -27,8 +27,6 @@ const authorizeSchema = z
     sequence,
     idempotencyKey: z.string().min(1),
     companyId: z.string().uuid(),
-    agentId: z.string().min(1).nullish(),
-    runId: z.string().min(1).nullish(),
     providerConnectionId: optionalUuid,
     credentialRefIntegrationId: optionalUuid,
     secretId: optionalUuid,

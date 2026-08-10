@@ -72,8 +72,6 @@ export interface RequiredAssertionBinding {
   executionId: string;
   attemptId: string;
   companyId: string;
-  agentId: string;
-  runId: string;
   credentialRefIntegrationId: string;
   issuer: string;
 }
@@ -96,8 +94,6 @@ export function buildAssertionClaims(
     executionId: binding.executionId,
     attemptId: binding.attemptId,
     companyId: binding.companyId,
-    agentId: binding.agentId,
-    runId: binding.runId,
     credentialRefIntegrationId: binding.credentialRefIntegrationId,
     jti: `jti-${randomUUID()}`,
     iat: now,

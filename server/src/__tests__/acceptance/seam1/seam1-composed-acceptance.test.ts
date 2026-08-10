@@ -102,8 +102,6 @@ describeBoot("SEAM-1 composed acceptance (real HTTP boundary + real custody + mo
       executionId: fixture.executionId,
       attemptId: fixture.attemptId,
       companyId: fixture.companyId,
-      agentId: fixture.agentId,
-      runId: fixture.runId,
       credentialRefIntegrationId: fixture.credentialRefIntegrationId,
       issuer: ASSERTION_ISSUER,
       ...over,
@@ -405,14 +403,23 @@ describeBoot("SEAM-1 composed acceptance (real HTTP boundary + real custody + mo
       await assertDenied(await forward(binding, { assertionOverrides: { companyId: randomUUID() } }), 403, "EXECUTION_BINDING_MISMATCH");
     });
 
-    it("binding mismatch: assertion agentId ≠ authorized record → 403 EXECUTION_BINDING_MISMATCH", async () => {
-      const { binding } = await seedResolvable();
-      await assertDenied(await forward(binding, { assertionOverrides: { agentId: `agent-${randomUUID()}` } }), 403, "EXECUTION_BINDING_MISMATCH");
+    it("cross-execution rejection: an assertion minted for execution A cannot resolve under execution B's live authorization → 403 EXECUTION_BINDING_MISMATCH", async () => {
+      const a = await seedResolvable();
+      const b = await seedResolvable();
+      // Present execution B's execution/attempt identity (so the liveness lookup
+      // hits B's live authorization) but execution A's authoritative company +
+      // credential. The server-authoritative binding rejects the mix — a valid
+      // signature is necessary, NOT sufficient.
+      const crossed = bindingOf(b.fixture, {
+        companyId: a.binding.companyId,
+        credentialRefIntegrationId: a.binding.credentialRefIntegrationId,
+      });
+      await assertDenied(await forward(crossed), 403, "EXECUTION_BINDING_MISMATCH");
     });
 
-    it("binding mismatch: assertion runId ≠ authorized record → 403 EXECUTION_BINDING_MISMATCH", async () => {
+    it("missing authoritative field fails closed: an assertion with an empty companyId claim → 401 ASSERTION_INVALID", async () => {
       const { binding } = await seedResolvable();
-      await assertDenied(await forward(binding, { assertionOverrides: { runId: `run-${randomUUID()}` } }), 403, "EXECUTION_BINDING_MISMATCH");
+      await assertDenied(await forward(binding, { assertionOverrides: { companyId: "" } }), 401, "ASSERTION_INVALID");
     });
 
     it("binding mismatch: assertion credentialRefIntegrationId ≠ authorized record → 403 EXECUTION_BINDING_MISMATCH", async () => {
@@ -747,11 +754,12 @@ describeBoot("SEAM-1 composed acceptance (real HTTP boundary + real custody + mo
       // Non-secret binding metadata present…
       expect(details.executionId).toBe(fixture.executionId);
       expect(details.attemptId).toBe(fixture.attemptId);
-      expect(details.agentId).toBe(fixture.agentId);
-      expect(details.runId).toBe(fixture.runId);
       expect(details.integrationId).toBe(fixture.credentialRefIntegrationId);
       expect(details.jti).toBeTruthy();
       expect(details.outcome).toBe("resolved");
+      // The audit row never carries caller-derived agent/run identity.
+      expect(details).not.toHaveProperty("agentId");
+      expect(details).not.toHaveProperty("runId");
       expect(resolved!.createdAt).toBeTruthy();
       expect(resolved!.companyId).toBe(fixture.companyId);
       // …and the token appears NOWHERE on the row.
