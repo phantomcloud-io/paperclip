@@ -110,6 +110,14 @@ export type WorkReadyPushData = {
   ownedWorkJobId?: string;
 };
 
+export type WorkBlockedPushData = {
+  type: "work_blocked";
+  companyId: string;
+  roomId: string;
+  issueId: string;
+  userId: string;
+};
+
 export type WorkNeedsYouPushData = {
   type: "work_needs_you";
   companyId: string;
@@ -123,6 +131,7 @@ export type ExpoPushData =
   | RoomMentionPushData
   | RecommendationPendingPushData
   | WorkReadyPushData
+  | WorkBlockedPushData
   | WorkNeedsYouPushData;
 
 export interface ExpoPushMessage {
@@ -844,6 +853,109 @@ export async function handleWorkReadyPush(
     await sendPlannedPush(planned, event.companyId, deps);
   } catch (error) {
     deps.logWarn("push-send: unexpected work.ready handler failure", {
+      companyId: event.companyId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
+ * Plan Expo messages when delegated work hits a durable blocker.
+ * Doctrine: blocked IS a result, so this honors the same Results-ready
+ * preference as work.ready. Explicitly NOT an approval — the push carries
+ * no interaction and demands no decision; it announces that Proxy has the
+ * story when the founder is ready. Copy speaks the server-derived subject,
+ * never raw titles and never worker-authored text (lock-screen surface).
+ */
+export async function planWorkBlockedPushMessages(
+  event: PluginEvent,
+  deps: Pick<PushSendDeps, "readDevices" | "readPreferences" | "isDeviceRevoked" | "logWarn">,
+): Promise<{ userId: string; messages: ExpoPushMessage[]; deviceIds: string[] } | null> {
+  const companyId = event.companyId;
+  const payload = event.payload;
+  if (typeof payload !== "object" || payload === null) {
+    deps.logWarn("push-send: ignoring malformed work.blocked event", { companyId });
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const roomId = typeof record.roomId === "string" ? record.roomId : null;
+  const issueId = typeof record.issueId === "string" ? record.issueId : null;
+  const userId = typeof record.userId === "string" ? record.userId : null;
+  if (!roomId || !issueId || !userId) {
+    deps.logWarn("push-send: missing work.blocked fields", { companyId });
+    return null;
+  }
+
+  // Knowledge upkeep must not heads-up, same net as work.ready.
+  const assigneeAgentName =
+    typeof record.assigneeAgentName === "string" ? record.assigneeAgentName : "";
+  const workTitle = typeof record.title === "string" ? record.title : "";
+  if (
+    /wiki\s*maintainer/i.test(assigneeAgentName) ||
+    /index-refresh|nightly-wiki-lint|cursor-window-processing|refresh\s+llm\s+wiki|llm\s+wiki\s+index|wiki\s+index\s+refresh/i.test(
+      workTitle,
+    )
+  ) {
+    return null;
+  }
+
+  const preferences = await deps.readPreferences(companyId, userId);
+  if (!preferences.work_ready) {
+    return null;
+  }
+
+  const workSubject =
+    typeof record.workSubject === "string" && record.workSubject.trim()
+      ? record.workSubject.trim()
+      : "delegated work";
+  const who = assigneeAgentName || "A worker";
+  const body = `${who} hit a blocker on ${workSubject}. I have the details when you're ready.`;
+
+  const { messages, deviceIds, deviceCount } = await collectEligibleDeviceMessages(
+    companyId,
+    userId,
+    deps,
+    (expoPushToken) => {
+      const data: WorkBlockedPushData = {
+        type: "work_blocked",
+        companyId,
+        roomId,
+        issueId,
+        userId,
+      };
+      return withFounderAlertDelivery({
+        to: expoPushToken,
+        title: "Proxy has an update",
+        body,
+        data,
+      });
+    },
+  );
+
+  if (messages.length === 0) {
+    deps.logWarn("push-send: no eligible devices for work.blocked", {
+      companyId,
+      roomId,
+      issueId,
+      userId,
+      deviceCount,
+    });
+    return null;
+  }
+  return { userId, messages, deviceIds };
+}
+
+export async function handleWorkBlockedPush(
+  event: PluginEvent,
+  deps: PushSendDeps,
+): Promise<void> {
+  try {
+    if (event.eventType !== "conference_room.work.blocked") return;
+    const planned = await planWorkBlockedPushMessages(event, deps);
+    if (!planned) return;
+    await sendPlannedPush(planned, event.companyId, deps);
+  } catch (error) {
+    deps.logWarn("push-send: unexpected work.blocked handler failure", {
       companyId: event.companyId,
       error: error instanceof Error ? error.message : String(error),
     });

@@ -195,24 +195,37 @@ describeEmbeddedPostgres("commitment record service contract", () => {
       refId: randomUUID(),
       tier: "verified_result",
     });
+    // Two IDENTICAL transitions racing: the CAS lets exactly one apply its
+    // evidence. (Since the blocked-return lane, work_completed -> blocked is
+    // a LEGAL sequential supersession — no longer a race shape.)
     const [a, b] = await Promise.all([
       svc.transitionCompletion(record.id, "work_completed", {
         refType: "heartbeat_run_output",
         refId: randomUUID(),
         tier: "unverified_worker_claim",
       }),
-      svc.transitionCompletion(record.id, "blocked", {
-        refType: "note",
+      svc.transitionCompletion(record.id, "work_completed", {
+        refType: "heartbeat_run_output",
         refId: randomUUID(),
-        tier: "blocker",
+        tier: "unverified_worker_claim",
       }),
     ]);
     const winners = [a, b].filter(Boolean);
     expect(winners).toHaveLength(1);
     const finalRow = await svc.getById(record.id);
-    expect(finalRow?.completionState).toBe(winners[0]!.completionState);
+    expect(finalRow?.completionState).toBe("work_completed");
     // The loser appended no evidence: 2 chain steps + exactly 1 winner ref.
     expect(finalRow?.evidence).toHaveLength(3);
+
+    // Founder invariant (blocked-return): a newer blocked outcome SUPERSEDES
+    // the reported completion — sequentially legal, never a race artifact.
+    const superseded = await svc.transitionCompletion(record.id, "blocked", {
+      refType: "issue_comment",
+      refId: randomUUID(),
+      tier: "blocker",
+      label: "worker environment still missing the repository",
+    });
+    expect(superseded?.completionState).toBe("blocked");
 
     // Same guarantee on the delivery machine.
     const [c, d] = await Promise.all([

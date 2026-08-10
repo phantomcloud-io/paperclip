@@ -14,6 +14,7 @@ import {
   handleInteractionCreatedPush,
   handleRecommendationReminderPush,
   handleRoomMentionCreatedPush,
+  handleWorkBlockedPush,
   handleWorkNeedsYouPush,
   handleWorkReadyPush,
   NOTIFICATION_CATEGORY_KEYS,
@@ -372,6 +373,9 @@ const plugin = definePlugin({
     });
     ctx.events.on("conference_room.work.ready", async (event) => {
       await handleWorkReadyPush(event, pushDeps);
+    });
+    ctx.events.on("conference_room.work.blocked", async (event) => {
+      await handleWorkBlockedPush(event, pushDeps);
     });
     ctx.events.on("conference_room.work.needs_you", async (event) => {
       await handleWorkNeedsYouPush(event, pushDeps);

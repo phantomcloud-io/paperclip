@@ -58,6 +58,11 @@ export function cleanForRender(raw: string | null | undefined, maxChars: number)
   const text = raw
     ?.replace(/%%[A-Z_/]+%%/g, " ")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
+    // Backend names never reach a founder-facing surface. Worker-authored
+    // evidence (run summaries, blocker comments) legitimately names internal
+    // env vars and systems; Proxy re-speaks them in product vocabulary.
+    .replace(/\bPAPERCLIP_\*?[A-Z_*]*/g, "workspace")
+    .replace(/\bpaperclip\b/gi, "workspace")
     .replace(/\s+/g, " ")
     .trim();
   if (!text) return null;
