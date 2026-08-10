@@ -27,6 +27,8 @@ import {
   recordDecisionSchema,
   submitProposalApprovalSchema,
   sessionOpenSchema,
+  prepareSessionOpenSchema,
+  commitSessionOpenSchema,
   updateProposalSchema,
   updateRoomModeSchema,
   updateRoomSchema,
@@ -96,6 +98,16 @@ import {
   resolveGreetingKind,
   sessionOpenMessageMetadata,
 } from "../services/conference-room-session-open.js";
+import {
+  computeSessionOpenSnapshotVersion,
+  getLatestPreparedForPrincipal,
+  getPreparedSessionOpen,
+  hashSessionOpenText,
+  invalidatePreparedForRoom,
+  isPrepareRateLimited,
+  markPreparedConsumed,
+  putPreparedSessionOpen,
+} from "../services/session-open-prepared-store.js";
 import {
   applyApprovalExecutionGates,
   detectPriorOwnedInvestigationAck,
@@ -468,7 +480,241 @@ export function conferenceRoomRoutes(
       if (brief.deliveredBriefs?.length) {
         await markBriefsDelivered(db, brief.deliveredBriefs, message.id);
       }
+      // Legacy open changes world + transcript — drop any unused prepare latch.
+      invalidatePreparedForRoom(roomId);
       res.status(201).json(message);
+    },
+  );
+
+  /**
+   * Prepare a session-open greeting without writing the room or delivering briefs.
+   * Mobile prewarms TTS from the returned textHash; commit establishes truth.
+   */
+  router.post(
+    "/companies/:companyId/conference-rooms/:roomId/prepare-session-open",
+    async (req, res) => {
+      if (!(await assertMultiplayerEnabled(db, res))) return;
+      const companyId = req.params.companyId as string;
+      const roomId = req.params.roomId as string;
+      const body = prepareSessionOpenSchema.parse(req.body ?? {});
+      const room = await loadRoom(db, roomId);
+      if (room.companyId !== companyId) {
+        throw notFound("Conference room not found");
+      }
+      const actor = await resolveBoardActorForRoom(req, room, db);
+      const principalId = actor.userId ?? actor.agentId ?? "anonymous";
+
+      if (isPrepareRateLimited(room.id, principalId)) {
+        const existing = getLatestPreparedForPrincipal(room.id, principalId);
+        if (existing && !existing.consumedAt && existing.expiresAt > Date.now()) {
+          res.json({
+            briefingId: existing.briefingId,
+            snapshotVersion: existing.snapshotVersion,
+            text: existing.text,
+            textHash: existing.textHash,
+            greetingKind: existing.greetingKind,
+            expiresAt: new Date(existing.expiresAt).toISOString(),
+          });
+          return;
+        }
+      }
+
+      const [latest] = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, room.id))
+        .orderBy(desc(roomMessages.createdAt))
+        .limit(1);
+      const [priorFirstUse] = await db
+        .select({ id: roomMessages.id })
+        .from(roomMessages)
+        .where(
+          and(
+            eq(roomMessages.roomId, room.id),
+            sql`${roomMessages.metadata} ->> 'greetingKind' = 'first_use'`,
+          ),
+        )
+        .limit(1);
+      const firstUseIntroDelivered = Boolean(priorFirstUse);
+      const unansweredGreeting = isSessionOpenGreetingMessage(latest);
+      const greetingKind = resolveGreetingKind({
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+      const signals = await loadSessionOpenSignals(db, {
+        companyId: room.companyId,
+        roomId: room.id,
+        roomMetadata: room.metadata as Record<string, unknown> | null,
+        userId: actor.userId,
+      });
+      const brief = buildSessionOpenBrief(signals, { greetingKind });
+      const snapshotVersion = computeSessionOpenSnapshotVersion({
+        greetingKind,
+        brief,
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+      const record = putPreparedSessionOpen({
+        companyId: room.companyId,
+        roomId: room.id,
+        principalId,
+        brief,
+        snapshotVersion,
+        channel: body.channel,
+      });
+      res.json({
+        briefingId: record.briefingId,
+        snapshotVersion: record.snapshotVersion,
+        text: record.text,
+        textHash: record.textHash,
+        greetingKind: record.greetingKind,
+        expiresAt: new Date(record.expiresAt).toISOString(),
+      });
+    },
+  );
+
+  /**
+   * Commit a prepared session-open: validate freshness, write one greeting,
+   * mark return briefs delivered (same as legacy session-open).
+   */
+  router.post(
+    "/companies/:companyId/conference-rooms/:roomId/commit-session-open",
+    async (req, res) => {
+      if (!(await assertMultiplayerEnabled(db, res))) return;
+      const companyId = req.params.companyId as string;
+      const roomId = req.params.roomId as string;
+      const body = commitSessionOpenSchema.parse(req.body ?? {});
+      const room = await loadRoom(db, roomId);
+      if (room.companyId !== companyId) {
+        throw notFound("Conference room not found");
+      }
+      const actor = await resolveBoardActorForRoom(req, room, db);
+      const principalId = actor.userId ?? actor.agentId ?? "anonymous";
+      const prepared = getPreparedSessionOpen(body.briefingId);
+      if (
+        !prepared ||
+        prepared.roomId !== room.id ||
+        prepared.companyId !== companyId ||
+        prepared.principalId !== principalId
+      ) {
+        res.status(404).json({ error: "Prepared briefing not found", code: "PREPARE_NOT_FOUND" });
+        return;
+      }
+
+      if (prepared.consumedAt && prepared.committedMessageId) {
+        res.json({
+          outcome: prepared.committedOutcome ?? "prepared",
+          messageId: prepared.committedMessageId,
+          text: prepared.committedText ?? prepared.text,
+          textHash: prepared.committedTextHash ?? prepared.textHash,
+          greetingKind: prepared.committedGreetingKind ?? prepared.greetingKind,
+        });
+        return;
+      }
+
+      if (prepared.expiresAt <= Date.now()) {
+        res.status(409).json({ error: "Prepared briefing expired", code: "PREPARE_EXPIRED" });
+        return;
+      }
+
+      if (prepared.snapshotVersion !== body.snapshotVersion) {
+        res.status(409).json({
+          error: "Prepared briefing snapshot mismatch",
+          code: "PREPARE_SNAPSHOT_MISMATCH",
+        });
+        return;
+      }
+
+      const [latest] = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, room.id))
+        .orderBy(desc(roomMessages.createdAt))
+        .limit(1);
+      const [priorFirstUse] = await db
+        .select({ id: roomMessages.id })
+        .from(roomMessages)
+        .where(
+          and(
+            eq(roomMessages.roomId, room.id),
+            sql`${roomMessages.metadata} ->> 'greetingKind' = 'first_use'`,
+          ),
+        )
+        .limit(1);
+      const firstUseIntroDelivered = Boolean(priorFirstUse);
+      const unansweredGreeting = isSessionOpenGreetingMessage(latest);
+      const greetingKind = resolveGreetingKind({
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+      const signals = await loadSessionOpenSignals(db, {
+        companyId: room.companyId,
+        roomId: room.id,
+        roomMetadata: room.metadata as Record<string, unknown> | null,
+        userId: actor.userId,
+      });
+      const freshBrief = buildSessionOpenBrief(signals, { greetingKind });
+      const freshVersion = computeSessionOpenSnapshotVersion({
+        greetingKind,
+        brief: freshBrief,
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+
+      const channel = body.channel ?? prepared.channel;
+      let outcome: "prepared" | "regenerated" = "prepared";
+      let briefToPost = {
+        body: prepared.text,
+        greetingKind: prepared.greetingKind,
+        referencedWork: prepared.referencedWork,
+        deliveredBriefs: prepared.deliveredBriefs,
+      };
+
+      if (freshVersion !== prepared.snapshotVersion) {
+        outcome = "regenerated";
+        briefToPost = {
+          body: freshBrief.body,
+          greetingKind: freshBrief.greetingKind,
+          referencedWork: freshBrief.referencedWork,
+          deliveredBriefs: freshBrief.deliveredBriefs,
+        };
+      }
+
+      const message = await service.postSessionOpenBrief(
+        roomId,
+        {
+          body: briefToPost.body,
+          extraMetadata: {
+            ...sessionOpenMessageMetadata(channel, briefToPost.greetingKind),
+            ...(briefToPost.referencedWork
+              ? { referencedWork: briefToPost.referencedWork }
+              : {}),
+          },
+        },
+        actor,
+      );
+      if (briefToPost.deliveredBriefs?.length) {
+        await markBriefsDelivered(db, briefToPost.deliveredBriefs, message.id);
+      }
+
+      const textHash = hashSessionOpenText(briefToPost.body);
+      markPreparedConsumed(prepared.briefingId, {
+        messageId: message.id,
+        text: briefToPost.body,
+        textHash,
+        greetingKind: briefToPost.greetingKind,
+        outcome,
+      });
+      // Committed open is durable world-state; clear sibling unused prepares.
+      invalidatePreparedForRoom(roomId);
+
+      res.status(201).json({
+        outcome,
+        messageId: message.id,
+        text: briefToPost.body,
+        textHash,
+        greetingKind: briefToPost.greetingKind,
+      });
     },
   );
 
@@ -573,6 +819,7 @@ export function conferenceRoomRoutes(
     const room = await loadRoom(db, roomId);
     const actor = await resolveBoardActorForRoom(req, room, db);
     const message = await service.postMessage(roomId, body, actor);
+    invalidatePreparedForRoom(roomId);
     res.status(201).json(message);
   });
 
@@ -755,6 +1002,7 @@ export function conferenceRoomRoutes(
     } else {
       userMessage = await service.postMessage(roomId, { body: streamBody.body!.trim() }, actor);
     }
+    invalidatePreparedForRoom(roomId);
     const messageBody = userMessage.body;
 
     if (endingBrainstorm && activeBrainstormSessionId) {

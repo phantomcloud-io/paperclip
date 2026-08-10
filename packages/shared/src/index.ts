@@ -1223,6 +1223,8 @@ export {
 export {
   createConferenceRoomSchema,
   sessionOpenSchema,
+  prepareSessionOpenSchema,
+  commitSessionOpenSchema,
   createRoomMessageSchema,
   createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -1238,6 +1240,8 @@ export {
   facilitatorStreamRequestSchema,
   type CreateConferenceRoom,
   type SessionOpenRequest,
+  type PrepareSessionOpenRequest,
+  type CommitSessionOpenRequest,
   type CreateRoomMessage,
   type CreateAgentRoomMessage,
   type InviteRoomMember,

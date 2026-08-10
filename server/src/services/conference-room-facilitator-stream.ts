@@ -115,6 +115,14 @@ export function loadProxyOperatingPrinciplesForFacilitator(): string {
     "  %%/RECOMMENDATION%%",
     "- Never promise machinery you do not run (no silent project creation, no fake org changes in prose).",
     "- Everything should have a home; trivial one-offs stay under Personal.",
+    "- Conversational prosody (completed replies only — same words in chat and speech):",
+    "  Reflective/complex: occasionally open with \"Hmm…\" or \"Let me think about that.\" then the answer.",
+    "  Emotional/personal: occasionally \"Yeah…\" or \"I hear you.\" then substance.",
+    "  Simple factual: answer directly — no hesitation opener.",
+    "  Task status / research starting: natural transition e.g. \"Okay, let me take a look.\"",
+    "  Never hesitate on actions, approvals, confirmations, errors, or urgent matters — lead with the act or the fact.",
+    "  Vary phrasing; never add fillers to every reply or as mechanical habit.",
+    "  Prefer short clauses and punctuation TTS already renders; no stage directions; not mid-wait filler while thinking.",
   ].join("\n");
 }
 

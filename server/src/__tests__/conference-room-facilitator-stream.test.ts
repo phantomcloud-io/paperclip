@@ -130,6 +130,8 @@ describe("conference-room-facilitator-stream", () => {
     expect(prompt).toContain("never turn the founder into ops");
     expect(prompt).toContain("Never give terminal, shell, bash, PowerShell, curl, npm, or CLI tutorials");
     expect(prompt).toContain("Access Browser (login/session only — not a curl substitute)");
+    expect(prompt).toContain("Conversational prosody");
+    expect(prompt).toContain("Never hesitate on actions, approvals, confirmations");
     expect(prompt).not.toContain("Paperclip");
   });
 
