@@ -855,6 +855,10 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
 
   it("EXPLICIT-ID rerun (founder replay 2026-08-10): the live STT utterance resumes the existing issue — no card, no lookup, session ends", async () => {
     const { app, company, room } = await seedCompany("explicit");
+    // Live shape: the spoken prefix matches the company's configured one
+    // ("van 241" under prefix VAN). The prefix gate (review B2/B3) trusts
+    // space-normalization only for the configured prefix.
+    await db.update(companies).set({ issuePrefix: "DH" }).where(eq(companies.id, company.id));
     const shirley = await db
       .select()
       .from(agents)
