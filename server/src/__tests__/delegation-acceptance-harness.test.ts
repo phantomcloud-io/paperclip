@@ -821,7 +821,7 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
     });
     const res = await request(app)
       .post(`/api/conference-rooms/${room.id}/facilitator/stream`)
-      .send({ body: "What happened with the organization view work?" });
+      .send({ body: "What happened?" });
     expect(res.status).toBe(200);
     const streamCall = mockStreamLlm.mock.calls.find((c) =>
       ((c[0] as { systemPrompt?: string }).systemPrompt ?? "").includes("Recent delegated work results"),
@@ -840,7 +840,7 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
       "ShirleyNguyen investigated the organization view refresh issue.",
     );
     expect(answer!.body).toContain(
-      "What was reported — not yet verified: found the stale cache path",
+      "What was reported, not yet verified: found the stale cache path",
     );
     expect(answer!.body).toContain("The next step is to verify the reported result");
     expect(answer!.body).not.toContain("Here is what happened.");

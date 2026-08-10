@@ -20,6 +20,7 @@ import {
   type CommitmentEvidenceRef,
   type Db,
 } from "@paperclipai/db";
+import { cleanForRender } from "./commitment-briefing.js";
 import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
 import { readReferencedWork } from "./commitment-resume.js";
 import { deriveWorkSubject } from "./work-subject.js";
@@ -42,8 +43,17 @@ export type BriefingQuestionTarget = {
 const BRIEFING_QUESTION_RE =
   /^(?:so|ok(?:ay)?|and|hey)?[,.!\s]*(?:what(?:'s| is| was)? (?:happened|the (?:result|outcome|status|details?))|what happened|what did (?:she|he|they|it|the worker) (?:find|do|report|say)|how did (?:it|that|the work) go|tell me what happened|what were the findings|give me the details)\b/i;
 
-const BRIEFING_REMAINDER_REJECT_RE =
-  /\b(?:instead|other|another|else|different|billing|budget|runway)\b/i;
+/**
+ * The remainder after the anchor must be TARGET-NEUTRAL (review #267,
+ * run-proven: "what's the status of the migration?" and nine other
+ * of/with/about/at/from pivots hijacked the path under a blocklist). Only
+ * punctuation or generic back-references to the already-referenced work may
+ * follow; any remainder introducing a new noun phrase falls through to the
+ * model, which carries the receipts block. Same doctrine as continuation
+ * B1: recall misses are acceptable, wrong-target hijacks are not.
+ */
+const NEUTRAL_REMAINDER_RE =
+  /^(?:[\s,.!?]*|\s*(?:with|on|to)?\s*(?:it|that|this|that one|that work|the work|the task|there)[\s,.!?]*)$/i;
 
 export function isBriefingQuestion(body: string): boolean {
   const trimmed = body.trim();
@@ -51,7 +61,7 @@ export function isBriefingQuestion(body: string): boolean {
   const match = BRIEFING_QUESTION_RE.exec(trimmed);
   if (!match) return false;
   const remainder = trimmed.slice(match.index + match[0].length);
-  return !BRIEFING_REMAINDER_REJECT_RE.test(remainder);
+  return NEUTRAL_REMAINDER_RE.test(remainder);
 }
 
 /**
@@ -98,15 +108,26 @@ export type BriefingAnswerOutcome =
     }
   | { kind: "error"; issueId: string | null; prose: string };
 
-/** Seam-authored placeholders are not a report — they mean the worker never
- * recorded one. Exact strings, so a real report can never be misfiled. */
-const PLACEHOLDER_CLAIMS = new Set([
-  "run finished without a recorded next step",
-  "The run reported progress, but did not choose a next step.",
-]);
+/** Seam-authored placeholders are not a report: they mean the worker never
+ * recorded one. Matching is on the NORMALIZED form (review #267 S4: the
+ * spoken normalization strips trailing periods, so the set must hold the
+ * same shape or a placeholder is spoken as a substantive report). No length
+ * gate: "Fixed the bug." is a real finding (review #267 S5). */
+function normalizeClaim(raw: string): string {
+  return raw.replace(/\s+/g, " ").trim().replace(/[.\s]+$/g, "").toLowerCase();
+}
+const PLACEHOLDER_CLAIMS = new Set(
+  [
+    "run finished without a recorded next step",
+    "The run reported progress, but did not choose a next step.",
+  ].map(normalizeClaim),
+);
 
+/** Worker-authored text that Proxy will SPEAK: same hardening as the
+ * greeting/prompt renderers (review #267 S6 — markers and control chars in a
+ * run summary were spoken verbatim). */
 function speakableLabel(raw: string): string {
-  return raw.replace(/\s+/g, " ").trim().replace(/[.\s]+$/g, "");
+  return cleanForRender(raw, 200) ?? "";
 }
 
 export async function answerBriefingQuestion(
@@ -152,7 +173,7 @@ export async function answerBriefingQuestion(
         .map((ref) => speakableLabel(ref.label!))
         .filter(Boolean);
     const reported = byTier("unverified_worker_claim").filter(
-      (label) => !PLACEHOLDER_CLAIMS.has(label) && label.length >= 20,
+      (label) => !PLACEHOLDER_CLAIMS.has(normalizeClaim(label)),
     );
     const blockers = byTier("blocker");
 
@@ -191,7 +212,7 @@ export async function answerBriefingQuestion(
       // blocked it, and the next-state interpretation. Receipts only.
       const parts: string[] = [`${executorName} ${verb} ${subject}.`];
       if (reported.length > 0) {
-        parts.push(`What was reported — not yet verified: ${reported.slice(0, 3).join("; ")}.`);
+        parts.push(`What was reported, not yet verified: ${reported.slice(0, 3).join("; ")}.`);
       }
       if (blockers.length > 0) {
         parts.push(`What blocked completion: ${blockers.slice(0, 3).join("; ")}.`);
@@ -229,7 +250,7 @@ export async function answerBriefingQuestion(
         prose:
           `${executorName}'s run finished, but no findings were recorded, and I ` +
           `couldn't post a request for them on the task just now. The task is ` +
-          `unchanged — say "continue that work" to re-dispatch ${executorName}.`,
+          `unchanged. Say "continue that work" to re-dispatch ${executorName}.`,
       };
     }
     await observeCommitment(
@@ -246,7 +267,7 @@ export async function answerBriefingQuestion(
       commentId,
       prose:
         `${executorName}'s run finished, but the report didn't include what was ` +
-        `actually found — that gap is on the task, not on you. I've posted a ` +
+        `actually found. That gap is on the task, not on you. I've posted a ` +
         `request on the task for the findings, what's verified, and what blocked ` +
         `completion. Say "continue that work" if you want ${executorName} ` +
         `re-dispatched to answer it now.`,

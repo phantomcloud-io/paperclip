@@ -54,7 +54,7 @@ const TITLE_MAX = 160;
  * characters, and newlines, and capped — regardless of source. Today's
  * sources are our own strings and roster names; this holds when they widen.
  */
-function cleanForRender(raw: string | null | undefined, maxChars: number): string | null {
+export function cleanForRender(raw: string | null | undefined, maxChars: number): string | null {
   const text = raw
     ?.replace(/%%[A-Z_/]+%%/g, " ")
     .replace(/[\u0000-\u001f\u007f]/g, " ")
