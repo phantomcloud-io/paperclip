@@ -36,10 +36,6 @@ if (!embeddedPostgresSupport.supported) {
   );
 }
 
-async function closeDbClient(db: ReturnType<typeof createDb> | undefined) {
-  await db?.$client?.end?.({ timeout: 0 });
-}
-
 describeEmbeddedPostgres("feedbackService.saveIssueVote", () => {
   let db!: ReturnType<typeof createDb>;
   let svc!: ReturnType<typeof feedbackService>;
@@ -75,8 +71,7 @@ describeEmbeddedPostgres("feedbackService.saveIssueVote", () => {
   });
 
   afterAll(async () => {
-    await closeDbClient(db);
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedIssueWithAgentComment() {

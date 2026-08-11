@@ -122,7 +122,7 @@ describeEmbeddedPostgres("session-open: server-authoritative first-use intro", (
   }, 30_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   beforeEach(() => {

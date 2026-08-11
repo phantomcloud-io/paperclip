@@ -86,7 +86,7 @@ describeEmbeddedPostgres("company state service", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("snapshots integrations, active work, and run health for a company", async () => {

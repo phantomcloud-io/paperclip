@@ -142,7 +142,7 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
   }, 30_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   beforeEach(() => {

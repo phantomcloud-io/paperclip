@@ -74,7 +74,7 @@ describeEmbeddedPostgres("company day-0 defaults", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function assertDay0Shape(companyId: string) {

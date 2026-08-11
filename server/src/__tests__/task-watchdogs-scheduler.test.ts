@@ -54,7 +54,7 @@ describeEmbeddedPostgres("task watchdog scheduler", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompany() {

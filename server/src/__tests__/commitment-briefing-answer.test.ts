@@ -181,8 +181,7 @@ describeEmbeddedPostgres("answerBriefingQuestion (real rows)", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await db.$client.end({ timeout: 5 });
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCommitment(input: {
@@ -417,8 +416,7 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
   }, 30_000);
 
   afterAll(async () => {
-    await db.$client.end({ timeout: 5 });
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   const resolve = (body: string) => resolveExplicitStatusQuery(db, { companyId, body });

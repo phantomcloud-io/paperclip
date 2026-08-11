@@ -59,8 +59,7 @@ describeEmbeddedPostgres("resolveExplicitWorkCommand (real rows)", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await db.$client.end({ timeout: 5 });
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   const resolve = (body: string) => resolveExplicitWorkCommand(db, { companyId, body });
@@ -350,8 +349,7 @@ describeEmbeddedPostgres("STT homophone ambiguity + confirmed reopen (reopen reg
   }, 30_000);
 
   afterAll(async () => {
-    await db.$client.end({ timeout: 5 });
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   const resolve = (body: string) => resolveExplicitWorkCommand(db, { companyId, body });

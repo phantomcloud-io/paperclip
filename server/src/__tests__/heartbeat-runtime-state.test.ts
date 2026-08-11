@@ -61,7 +61,7 @@ describeEmbeddedPostgres("heartbeat runtime state deduplication", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("deduplicates concurrent runtime-state creation", async () => {

@@ -96,7 +96,7 @@ describeEmbeddedPostgres("access routes permissions upgrade compatibility", () =
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("rejects owner self-lockout through the member route after the permissions upgrade", async () => {

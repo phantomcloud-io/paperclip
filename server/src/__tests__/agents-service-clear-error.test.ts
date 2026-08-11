@@ -42,7 +42,7 @@ describeEmbeddedPostgres("agent service clearError", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("moves an error agent to idle without deleting run history or runtime diagnostics", async () => {

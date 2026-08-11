@@ -31,7 +31,7 @@ describeEmbeddedPostgres("issue identifier routes", () => {
   }, 20_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createApp(companyId: string) {

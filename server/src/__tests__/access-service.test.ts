@@ -65,7 +65,7 @@ describeEmbeddedPostgres("access service", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("rejects combined access updates that would demote the last active owner", async () => {

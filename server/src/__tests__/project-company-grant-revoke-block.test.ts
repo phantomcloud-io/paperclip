@@ -48,7 +48,7 @@ describeEmbeddedPostgres("Shared Projects Phase 3 — revoke blocks new work", (
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompany(label: string) {

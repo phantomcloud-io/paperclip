@@ -126,7 +126,7 @@ describeEmbeddedPostgres("plugin-managed routines", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompanyAndPlugin(pluginManifest = manifest()) {

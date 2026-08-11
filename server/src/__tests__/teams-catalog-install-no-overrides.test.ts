@@ -38,7 +38,7 @@ describeEmbeddedPostgres("teams catalog install with no caller adapter overrides
     if (oldPaperclipHome === undefined) delete process.env.PAPERCLIP_HOME;
     else process.env.PAPERCLIP_HOME = oldPaperclipHome;
     if (tempHome) await fs.rm(tempHome, { recursive: true, force: true });
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedEmptyCompany() {

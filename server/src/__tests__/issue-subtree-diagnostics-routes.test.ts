@@ -206,7 +206,7 @@ describeEmbeddedPostgres("issue subtree diagnostics route", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("returns visible subtree nodes, blocker edges, wake edges, and a deterministic stall diagnosis", async () => {

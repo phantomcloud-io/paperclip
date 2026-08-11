@@ -43,7 +43,7 @@ describeEmbeddedPostgres("heartbeat archived-company guard", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function insertArchivedAgent() {

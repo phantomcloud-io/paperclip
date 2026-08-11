@@ -53,7 +53,7 @@ describeEmbeddedPostgres("dashboard service", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("aggregates the full 14-day run activity window without recent-run truncation", async () => {

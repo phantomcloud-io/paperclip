@@ -53,7 +53,7 @@ describeEmbeddedPostgres("work timeline aggregation", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createApp() {

@@ -206,7 +206,7 @@ describeEmbeddedPostgres("issue wake diagnostics route", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("returns recent wake rows newest-first with a deterministic diagnosis", async () => {

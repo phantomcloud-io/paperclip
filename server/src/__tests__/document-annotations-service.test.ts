@@ -69,7 +69,7 @@ describeEmbeddedPostgres("documentAnnotationService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function createIssueWithDocument(workMode: "planning" | "standard" = "planning") {

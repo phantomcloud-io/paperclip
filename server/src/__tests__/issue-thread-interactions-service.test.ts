@@ -113,7 +113,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedConfirmationIssue(title = "Comment supersede") {

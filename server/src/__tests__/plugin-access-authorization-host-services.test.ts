@@ -61,7 +61,7 @@ describeEmbeddedPostgres("plugin access and authorization host services", () => 
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("rejects grant writes for principals outside the requested company", async () => {

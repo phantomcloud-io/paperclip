@@ -180,7 +180,7 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompanyAndAgent(opts: SeedOptions = {}): Promise<SeedResult> {

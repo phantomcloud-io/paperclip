@@ -68,15 +68,11 @@ describeEmbeddedPostgres("delegated run terminal finalizer (5A)", () => {
   }, 60_000);
 
   afterAll(async () => {
-    // End the client BEFORE stopping the server: the finalizer path leaves
-    // background work (e.g. queued heartbeat execution) issuing queries after
-    // the last assertion; end() drains or rejects them as handled
-    // CONNECTION_ENDED errors. Killing the server first crashes the driver's
-    // scheduled nextWrite on a nulled socket — an uncaught TypeError that
-    // fails the whole CI shard even with every test green (issue #254,
-    // reproduced locally at ~40% before this fix).
-    await db.$client.end({ timeout: 5 });
-    await tempDb?.cleanup();
+    // Passing db lets cleanup() close the client before stopping the server:
+    // the finalizer path leaves background work (queued heartbeat execution)
+    // querying after the last assertion, and draining first keeps it from
+    // crashing on a torn-down socket (issue #254 — see the shared helper).
+    await tempDb?.cleanup(db);
   });
 
   beforeEach(() => {

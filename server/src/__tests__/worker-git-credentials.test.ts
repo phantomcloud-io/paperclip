@@ -52,8 +52,7 @@ describeEmbeddedPostgres("buildWorkerGitPushEnv (real rows)", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await db.$client.end({ timeout: 5 });
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   beforeEach(async () => {

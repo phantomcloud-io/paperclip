@@ -307,8 +307,7 @@ describeEmbeddedPostgres("heartbeat workspace finalization branch guard", () => 
   });
 
   afterAll(async () => {
-    await db.$client.end();
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("repairs clean unrecorded branch drift before recording workspace finalization", async () => {

@@ -47,7 +47,7 @@ describeEmbeddedPostgres("productivity review service", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedAssignedIssue(opts?: {

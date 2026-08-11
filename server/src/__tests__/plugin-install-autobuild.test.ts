@@ -298,7 +298,7 @@ describeEmbeddedPostgres("plugin install auto-build route", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("auto-builds bundled local plugins during POST /api/plugins/install when dist is missing", async () => {
