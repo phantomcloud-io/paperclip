@@ -7600,7 +7600,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         });
         if (finalization.kind === "auto_complete") {
           // Wiki / plugin-operation upkeep: close the issue with a visible
-          // comment, never mint the "Worker run finished — review outcome" card or a phone push.
+          // comment, never mint the "Worker run finished: review outcome" card or a phone push.
           const notice = await addSuccessfulRunHandoffCommentOnce({
             issue,
             run,

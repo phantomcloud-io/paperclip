@@ -541,7 +541,7 @@ describeEmbeddedPostgres("delegation acceptance harness (real route, durable sta
       kind: "request_confirmation",
       idempotencyKey: `harness-pending:${issue.id}`,
       status: "pending",
-      title: "Worker run finished — review outcome",
+      title: "Worker run finished: review outcome",
       continuationPolicy: "none",
       notificationCategory: "action_confirmation",
       notificationUrgency: "normal",

@@ -40,10 +40,12 @@ import { commitmentRecordService } from "../services/commitment-records.js";
 
 describe("delegated-run review card copy (founder dogfood 2026-08-10)", () => {
   it("title distinguishes 'run ended' from 'work shipped' — never overclaims delivery", () => {
-    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).toBe("Worker run finished — review outcome");
+    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).toBe("Worker run finished: review outcome");
     // Must not claim the WORK is finished/done/shipped/delivered (delivery is
     // frequently still unverified when this card is minted).
     expect(DELEGATED_RUN_REVIEW_CARD_TITLE).not.toMatch(/work (finished|done|shipped|delivered|complete)/i);
+    // Em-dash policy (#266/#281): founder-facing copy uses a colon, not — or –.
+    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).not.toMatch(/[—–]/);
   });
 
   it("prompt says a RUN finished, not the work, and never names the backend", () => {
@@ -223,7 +225,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         kind: "request_confirmation",
         idempotencyKey: opts.ordinary ? `board-approve:${randomUUID()}` : `delegated-run-review:${randomUUID()}`,
         continuationPolicy: "none",
-        title: "Worker run finished — review outcome",
+        title: "Worker run finished: review outcome",
         ...(opts.withExecutor ? { sourceRunId } : {}),
         payload: {
           version: 1,
