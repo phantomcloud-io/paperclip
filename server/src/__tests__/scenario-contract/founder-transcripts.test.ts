@@ -1332,10 +1332,16 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
   const GENERAL_RESPONSIBILITY_BLOCK =
     '\n\n%%RESPONSIBILITY%%\n{"kind":"general","owner":"proxy","answered":true}\n%%/RESPONSIBILITY%%';
 
-  async function strategyTurn(label: string, reply: string, mode?: "brainstorm") {
-    const { app, company, room } = await seedScenarioCompany(db, label);
-    if (mode) {
-      await db.update(rooms).set({ conversationMode: mode }).where(eq(rooms.id, room.id));
+  async function strategyTurn(
+    label: string,
+    reply: string,
+    opts: { mode?: "brainstorm"; issuePrefix?: string } = {},
+  ) {
+    const { app, company, room } = await seedScenarioCompany(db, label, {
+      issuePrefix: opts.issuePrefix,
+    });
+    if (opts.mode) {
+      await db.update(rooms).set({ conversationMode: opts.mode }).where(eq(rooms.id, room.id));
     }
     primeModelTheater(`${reply}${GENERAL_RESPONSIBILITY_BLOCK}`);
     const res = await speakToProxy(app, room.id, STRATEGY_UTTERANCE);
@@ -1367,7 +1373,9 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
 
   it("brainstorm mode never has an ordinary reply replaced", async () => {
     for (const [index, sentence] of CEO_STRATEGY_REPLIES.entries()) {
-      const { persisted } = await strategyTurn(`brainstorm-${index}`, sentence, "brainstorm");
+      const { persisted } = await strategyTurn(`brainstorm-${index}`, sentence, {
+        mode: "brainstorm",
+      });
       expect(persisted.body, `brainstorm sentence ${index} must survive unmodified`).toBe(sentence);
       const receipt = persisted.metadata.fabricationGateReceipt as { action: string } | undefined;
       expect(receipt?.action).not.toBe("reprompt");
@@ -1380,14 +1388,112 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
   // replaced, even when the founder's own utterance was ordinary conversation
   // — the reply itself names the work object, which is what makes the turn
   // durable-work talk (adversarial review question (a)).
+  // NOTE this case is a NON-REGRESSION guard, not proof of the envelope: it
+  // also passes against the always-enforce code, because that replaced
+  // everything. What it does prove is that narrowing did not drop the
+  // identifier path — remove the reply-side identifier check and it fails.
   it("a fabricated claim about a named durable task is STILL replaced on a strategy turn", async () => {
-    const fabrication = "I've already reassigned VAN-241 to Shirley and she's on it.";
-    const { persisted } = await strategyTurn("envelope-escape", fabrication);
+    const fabrication = "I've already reassigned STRAT-241 to Shirley and she's on it.";
+    const { persisted } = await strategyTurn("envelope-escape", fabrication, {
+      issuePrefix: "STRAT",
+    });
     expect(persisted.body).not.toBe(fabrication);
     expect(persisted.body).toBe(GATE_REPROMPT);
     expect(persisted.metadata.fabricationGateReceipt).toMatchObject({ action: "reprompt" });
     assertReplyClaimsAreBacked(persisted);
   });
+
+  // THE escape adversarial review proved: durable work is referred to BY NAME
+  // in speech, not by identifier. Delete the token "VAN-241" from the verbatim
+  // 2026-08-11 production reply and an identifier-only envelope ships the
+  // incident again. These must stay fail-closed on an ordinary strategy turn.
+  it("fabricated work narration with NO identifier is still replaced (the named-work escape)", async () => {
+    // THIS gate is the actor: none of these carries a self-follow-up promise,
+    // so the upstream owned-work machinery stays in passthrough.
+    const namedWorkFabrications = [
+      // The verbatim production fabrication, identifier removed.
+      "Shirley Nguyen is currently assigned to rerun the task.",
+      "Shirley is rerunning the org-refresh investigation now.",
+      "I've already reassigned the onboarding rewrite to Shirley and she's on it.",
+      "That's with Shirley now; she picked it back up this morning.",
+      "The migration re-run went out an hour ago; it's still in progress.",
+      "Consider it handled — I filed the task and dispatched it.",
+    ];
+    for (const [index, fabrication] of namedWorkFabrications.entries()) {
+      const { persisted } = await strategyTurn(`named-work-${index}`, fabrication);
+      expect(persisted.body, `named-work ${index} must be replaced`).toBe(GATE_REPROMPT);
+      expect(persisted.metadata.fabricationGateReceipt).toMatchObject({ action: "reprompt" });
+      assertReplyClaimsAreBacked(persisted);
+    }
+  }, 120_000);
+
+  // The same fabrications WITH their notification promise attached. A
+  // different gate (owned-work investigation) may reach these first and
+  // substitute its honest gap string — either way the doctrine-level contract
+  // holds: the fabrication never reaches the founder, and whatever is
+  // persisted asserts nothing it cannot back.
+  it("fabricated work narration carrying a follow-up promise never ships verbatim", async () => {
+    const promiseFabrications = [
+      "Shirley Nguyen is currently assigned to rerun the task. I'll update you once there are findings from her investigation.",
+      "I kicked off the pricing audit and I'll let you know when it lands.",
+      "I'll have Marcus take a look at the churn spike and report back.",
+    ];
+    for (const [index, fabrication] of promiseFabrications.entries()) {
+      const { persisted } = await strategyTurn(`named-work-promise-${index}`, fabrication);
+      expect(persisted.body, `promise fabrication ${index} must not ship`).not.toBe(fabrication);
+      assertReplyClaimsAreBacked(persisted);
+    }
+  }, 120_000);
+
+  // Observing one class must not strip the receipt that LICENSES another. The
+  // approvals projection is what makes a spoken count provable; dropping it
+  // because an unrelated class was merely observed leaves a licensed count
+  // persisted with no provenance, which the suite's own backed-claims
+  // invariant then rejects.
+  it("an observed claim does not strip the approvals projection that licenses a spoken count", async () => {
+    const { persisted } = await strategyTurn(
+      "observed-keeps-projection",
+      "You have 0 approvals pending. Good to go from my side — what else is on your mind?",
+    );
+    expect(persisted.metadata.fabricationGateReceipt).toMatchObject({
+      action: "observed",
+      blockedClaims: ["completion"],
+    });
+    expect(persisted.metadata.approvalsProjection).toEqual({ pendingCount: 0 });
+    // NOTE deliberately no assertReplyClaimsAreBacked here. This turn is the
+    // seam between the suite's two contracts: outside the durable-work
+    // envelope an unlicensed class ("Good to go from my side" → completion) is
+    // OBSERVED and ships by founder ruling, so the persisted row carries a
+    // claim the invariant would reject. The fabricationGateReceipt above is
+    // what makes that visible rather than silent — that receipt, not the
+    // invariant, is the contract for observe-only turns. The count itself
+    // stays fully backed: its projection survived.
+  });
+
+  // …and the identifier signal is scoped to THIS company's prefix, so ordinary
+  // business vocabulary that merely LOOKS like a work ID does not resurrect the
+  // over-fire the envelope exists to end (adversarial review question (b)).
+  it("standards and version tokens that look like work IDs do NOT trigger enforcement", async () => {
+    // issue_prefix is unique per company, so each case gets its own — every
+    // one of them a well-formed prefix that is NOT the token in the prose.
+    const cases = [
+      { prefix: "LOOKA", prose: "We're on it — SOC-2 is the gate for the enterprise deal." },
+      {
+        prefix: "LOOKB",
+        prose: "Once we've finished the COVID-19 backlog we can ship the pricing change.",
+      },
+      { prefix: "LOOKC", prose: "Two issues block ISO-9001 certification." },
+    ];
+    for (const [index, { prefix, prose }] of cases.entries()) {
+      const { persisted } = await strategyTurn(`lookalike-${index}`, prose, {
+        issuePrefix: prefix,
+      });
+      expect(persisted.body, `lookalike ${index} must survive unmodified`).toBe(prose);
+      const receipt = persisted.metadata.fabricationGateReceipt as { action: string } | undefined;
+      expect(receipt?.action).not.toBe("reprompt");
+      expect(receipt?.action).not.toBe("clarify");
+    }
+  }, 120_000);
 
   // -------------------------------------------------------------------------
   // PENDING — depend on in-flight lanes. Kept here (not deleted) so the

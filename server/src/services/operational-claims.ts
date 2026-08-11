@@ -102,7 +102,12 @@ const IN_FLIGHT_PRESENT_RE = new RegExp(
     "|\\b(?:is|are|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:investigating|working\\s+on|looking\\s+into)\\b" +
     "|\\b(?:is|are|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:running|re-?running|handling|picking\\s+(?:it|this|that)\\s+(?:back\\s+)?up)\\b" +
     "|\\b(?:is|are|was|were|it(?:'|’)s)\\s+being\\s+(?:worked\\s+on|handled|investigated|re-?run|looked\\s+into|picked\\s+(?:back\\s+)?up)\\b" +
-    "|\\b(?:she|he|they|we)(?:'|’)(?:s|re)\\s+on\\s+(?:it|this|that)\\b" +
+    // Third person only. First-person-plural "we're on it" is the single most
+    // common ordinary acknowledgement in English and is a founder-pinned
+    // MUST-NOT-REPLACE sentence ("That's a solid plan. We're on it as a
+    // company priority this quarter."). The incident's own shape is third
+    // person ("she's on it"), which is what this arm exists to catch.
+    "|\\b(?:she|he|they)(?:'|’)(?:s|re)\\s+on\\s+(?:it|this|that)\\b" +
     "|\\b(?:will|going\\s+to)\\s+(?:re-?run|re-?start|retry|handle|investigate|look\\s+into|pick\\s+(?:it|this|that)\\s+(?:back\\s+)?up|kick\\s+(?:it\\s+|this\\s+|that\\s+)?off)\\b" +
     "|\\bfindings\\s+from\\s+(?:her|his|their|its|the)\\s+(?:investigation|run|work)\\b" +
     // Copular state, work-item subject only: "the rerun is underway",
@@ -585,8 +590,6 @@ export interface FabricationGateReceipt {
  * fabrication pin is a work-object turn and stays blocked.
  */
 export interface DurableWorkTurnSignals {
-  /** The room's conversation mode (`discussion` when unset). */
-  conversationMode?: string | null;
   /** The founder's utterance resolved to a real durable work ID this turn
    * (route: resolveWorkIdReference). THE incident's own signal. */
   utteranceResolvesWorkId?: boolean;
@@ -596,48 +599,107 @@ export interface DurableWorkTurnSignals {
    * the model's (delegation "primary" keeps model prose beside its card), but
    * the TURN is unambiguously about durable work. */
   deterministicHandlerRan?: boolean;
-  /** The turn names a durable work object — a resumed issue id, or a work
-   * identifier spoken in the utterance or in the reply itself. */
+  /** The turn names a durable work object — a resumed issue id, a work
+   * identifier spoken in the utterance or in the reply, or a reply that
+   * narrates work EXECUTION (see narratesDurableWorkExecution). */
   referencesDurableWorkObject?: boolean;
   /** A recommendation card ships with this reply: a durable, acceptable offer. */
   recommendationAttached?: boolean;
 }
 
 /**
- * Conversation modes in which the room IS executing durable work, so an
- * unlicensed operational claim is enforced on its own.
+ * conversationMode is deliberately NOT an enforcement signal.
  *
- * `discussion` (the default, and where the founder's ordinary strategy talk
- * happens) and `brainstorm` are DELIBERATELY absent — mode alone never pulls
- * them into enforcement. Per the founder: brainstorm must never have its reply
- * replaced for ordinary conversation. It can still be enforced by an explicit
- * durable-work signal (a resolved work ID, a handler, an attached card), which
- * is the point: brainstorming ABOUT VAN-241 is still durable-work talk, and
- * letting mode alone exempt it would reopen the fabrication hole the gate
- * exists to close.
+ * The founder's fix brief listed "conversationMode indicates work execution"
+ * as a candidate envelope signal, and the first cut of this module honored it
+ * with a WORK_EXECUTION_CONVERSATION_MODES set of {decision, incident,
+ * review}. Adversarial review killed it on two independent grounds:
+ *
+ *   1. Unreachable. V1_CONVERSATION_MODES is ["discussion", "brainstorm"]
+ *      (packages/shared/src/conference-room-modes.ts) and the update path
+ *      rejects anything else, so the arm was dead code.
+ *   2. Wrong on rollout. A room being in "decision" mode means the room is
+ *      DECIDING — which is conversation. Mode-as-envelope made every sentence
+ *      of an entire decision/review meeting fail-closed; review reproduced
+ *      "Good to go from my side — what else is on your mind?" being replaced
+ *      with the reprompt line in decision mode. That is precisely the harm
+ *      this change exists to end. The founder's rule keys on ACTING on
+ *      durable work, not on the room's framing.
+ *
+ * So mode never pulls a turn into enforcement on its own — brainstorm and
+ * discussion included, which is also how "brainstorm/advisory must never be
+ * replaced" is honored. The mode is still logged on every gate decision at
+ * the call site, so a rollout can measure before re-introducing any arm.
  */
-export const WORK_EXECUTION_CONVERSATION_MODES: ReadonlySet<string> = new Set([
-  "decision",
-  "incident",
-  "review",
-]);
 
 /**
- * A durable work identifier as Paperclip mints them (`VAN-241`). Uppercase-only
- * on purpose: the lowercase/space-mangled STT forms ("on van 241.") are the
- * DB-backed resolver's job (resolveWorkIdReference), and matching them
- * lexically would drag ordinary prose ("van 2 people") into enforcement.
+ * A durable work identifier as this instance mints them (`VAN-241`).
+ * Uppercase-only on purpose: the lowercase/space-mangled STT forms ("on van
+ * 241.") are the DB-backed resolver's job (resolveWorkIdReference), and
+ * matching them lexically would drag ordinary prose ("van 2 people") into
+ * enforcement.
  *
  * Checked against BOTH the founder's utterance and Proxy's own reply: a reply
  * that narrates operations about a specific durable work item is durable-work
  * talk no matter how the turn opened. Without the reply side, "what should we
  * prioritize?" → "I've already reassigned VAN-241 to Shirley and she's on it."
  * would ship unbacked (adversarial review question (a)).
+ *
+ * `issuePrefix` narrows the shape to THIS company's actual prefix, which is
+ * what keeps ordinary business prose out of enforcement: "SOC-2", "COVID-19",
+ * "ISO-9001" and every other standard/version token match the bare shape but
+ * name no durable work object (adversarial review question (b)). The bare
+ * shape is only the fallback for when the prefix is unknown — fail-closed,
+ * since an unknown prefix must not become a licence to fabricate.
  */
 const DURABLE_WORK_IDENTIFIER_RE = /\b[A-Z]{2,12}-\d{1,6}\b/;
+const VALID_ISSUE_PREFIX_RE = /^[A-Z]{2,12}$/;
 
-export function mentionsDurableWorkIdentifier(text: string | null | undefined): boolean {
+export function mentionsDurableWorkIdentifier(
+  text: string | null | undefined,
+  issuePrefix?: string | null,
+): boolean {
+  const prefix = issuePrefix?.trim().toUpperCase();
+  if (prefix && VALID_ISSUE_PREFIX_RE.test(prefix)) {
+    return new RegExp(`\\b${prefix}-\\d{1,6}\\b`).test(text ?? "");
+  }
   return DURABLE_WORK_IDENTIFIER_RE.test(text ?? "");
+}
+
+/**
+ * Claim classes that ARE, in themselves, narration of durable work execution.
+ *
+ * Adversarial review's critical finding: keying the envelope on a spoken work
+ * IDENTIFIER let the gate's own justifying incident straight back through —
+ * delete the token "VAN-241" from the 2026-08-11 production reply and
+ * "Shirley Nguyen is currently assigned to rerun the task. I'll update you
+ * once there are findings from her investigation." shipped unbacked. Durable
+ * work is overwhelmingly referred to BY NAME in speech ("the org refresh",
+ * "the pricing audit"), not by identifier.
+ *
+ * These six classes are the fix, and they are principled rather than a patch:
+ * assigning work, creating work, re-dispatching work, promising to execute,
+ * promising a progress report, and narrating a worker mid-flight are all
+ * assertions that Proxy IS acting on durable work. Under the founder's rule
+ * they are exactly what "strict" is for.
+ *
+ * `count` and `completion` are DELIBERATELY absent: they are the two classes
+ * ordinary CEO strategy prose actually lands on ("Three tasks stand out…",
+ * "Good to go from my side"), and enforcing on them is the live harm.
+ */
+const WORK_NARRATION_CLAIM_CLASSES: ReadonlySet<OperationalClaimClass> = new Set([
+  "assignment",
+  "creation",
+  "reopen_or_resume",
+  "execution_promise",
+  "notification_promise",
+  "in_flight_work",
+]);
+
+export function narratesDurableWorkExecution(
+  claims: readonly OperationalClaimClass[],
+): boolean {
+  return claims.some((claim) => WORK_NARRATION_CLAIM_CLASSES.has(claim));
 }
 
 /**
@@ -646,13 +708,10 @@ export function mentionsDurableWorkIdentifier(text: string | null | undefined): 
  * reply REPLACED (fail-closed). False ⇒ observe-only.
  */
 export function isDurableWorkTurn(signals: DurableWorkTurnSignals): boolean {
-  if (
+  return (
     signals.utteranceResolvesWorkId === true ||
     signals.deterministicHandlerRan === true ||
     signals.referencesDurableWorkObject === true ||
     signals.recommendationAttached === true
-  ) {
-    return true;
-  }
-  return WORK_EXECUTION_CONVERSATION_MODES.has(signals.conversationMode ?? "discussion");
+  );
 }

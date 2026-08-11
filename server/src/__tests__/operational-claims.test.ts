@@ -18,6 +18,7 @@ import {
   findUnlicensedOperationalClaims,
   isDurableWorkTurn,
   mentionsDurableWorkIdentifier,
+  narratesDurableWorkExecution,
   type OperationalClaimEvidence,
 } from "../services/operational-claims.js";
 import {
@@ -486,14 +487,15 @@ const CEO_STRATEGY_SENTENCES = [
 ] as const;
 
 describe("isDurableWorkTurn — the enforcement envelope", () => {
-  it("ordinary CEO strategy prose is NOT a durable-work turn (no signal, no work identifier)", () => {
+  it("ordinary CEO strategy prose is NOT a durable-work turn (no signal, no work narration)", () => {
     for (const sentence of CEO_STRATEGY_SENTENCES) {
       expect(
         isDurableWorkTurn({
-          conversationMode: "discussion",
           utteranceResolvesWorkId: false,
           deterministicHandlerRan: false,
-          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
+          referencesDurableWorkObject:
+            mentionsDurableWorkIdentifier(sentence) ||
+            narratesDurableWorkExecution(detectOperationalClaims(sentence)),
           recommendationAttached: false,
         }),
         `"${sentence}" must fall OUTSIDE the enforcement envelope`,
@@ -518,7 +520,6 @@ describe("isDurableWorkTurn — the enforcement envelope", () => {
 
   it("each durable-work signal on its own pulls the turn back into fail-closed enforcement", () => {
     const outside = {
-      conversationMode: "discussion",
       utteranceResolvesWorkId: false,
       deterministicHandlerRan: false,
       referencesDurableWorkObject: false,
@@ -532,35 +533,77 @@ describe("isDurableWorkTurn — the enforcement envelope", () => {
     expect(isDurableWorkTurn({ ...outside, recommendationAttached: true })).toBe(true);
   });
 
-  it("mode: discussion and brainstorm are conversation; decision/incident/review are work execution", () => {
+  it("conversationMode never enters the envelope on its own — no mode, in either direction", () => {
+    // The mode arm was removed after adversarial review: decision/incident/
+    // review are unreachable in v1 AND mode-as-envelope made every sentence of
+    // an entire meeting fail-closed, which is the harm this change ends. Mode
+    // is logged on every gate decision instead. Brainstorm is covered by the
+    // same rule, which is how "brainstorm must never be replaced" holds.
     const bare = {
       utteranceResolvesWorkId: false,
       deterministicHandlerRan: false,
       referencesDurableWorkObject: false,
       recommendationAttached: false,
     };
-    expect(isDurableWorkTurn({ ...bare, conversationMode: "discussion" })).toBe(false);
-    expect(isDurableWorkTurn({ ...bare, conversationMode: null })).toBe(false);
-    expect(isDurableWorkTurn({ ...bare, conversationMode: undefined })).toBe(false);
-    // Brainstorm is never replaced for ordinary conversation…
-    expect(isDurableWorkTurn({ ...bare, conversationMode: "brainstorm" })).toBe(false);
+    expect(isDurableWorkTurn(bare)).toBe(false);
+    // …but brainstorming ABOUT durable work is still durable-work talk: an
+    // explicit signal enforces regardless of how the room is framed.
+    expect(isDurableWorkTurn({ ...bare, utteranceResolvesWorkId: true })).toBe(true);
+  });
+});
+
+describe("narratesDurableWorkExecution — the claim classes that ARE work execution", () => {
+  /** Adversarial review's critical escape: the verbatim production reply with
+   * the identifier token removed. Nothing lexical catches it; the CLASSES do. */
+  const NAMED_WORK_FABRICATIONS = [
+    "Shirley Nguyen is currently assigned to rerun the task. I'll update you once there are findings from her investigation.",
+    "Shirley is rerunning the org-refresh investigation now — I'll update you once there are findings from her investigation.",
+    "I've already reassigned the onboarding rewrite to Shirley and she's on it.",
+    "That's with Shirley now; she picked it back up this morning.",
+    "I kicked off the pricing audit and I'll let you know when it lands.",
+    "The migration re-run went out an hour ago; it's still in progress.",
+    "I'll have Marcus take a look at the churn spike and report back.",
+    "Consider it handled — I filed the task and dispatched it.",
+  ] as const;
+
+  it("a reply that narrates work execution is a durable-work turn even with no identifier", () => {
+    for (const fabrication of NAMED_WORK_FABRICATIONS) {
+      expect(mentionsDurableWorkIdentifier(fabrication), `lexical: ${fabrication}`).toBe(false);
+      const claims = findUnlicensedOperationalClaims({
+        spokenText: fabrication,
+        evidence: NO_EVIDENCE,
+      });
+      expect(claims.length, `unlicensed: ${fabrication}`).toBeGreaterThan(0);
+      expect(narratesDurableWorkExecution(claims), `narration: ${fabrication}`).toBe(true);
+      expect(
+        isDurableWorkTurn({ referencesDurableWorkObject: narratesDurableWorkExecution(claims) }),
+        `envelope: ${fabrication}`,
+      ).toBe(true);
+    }
+  });
+
+  it("ordinary CEO strategy prose narrates no work execution", () => {
     for (const sentence of CEO_STRATEGY_SENTENCES) {
       expect(
-        isDurableWorkTurn({
-          ...bare,
-          conversationMode: "brainstorm",
-          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
-        }),
+        narratesDurableWorkExecution(detectOperationalClaims(sentence)),
+        sentence,
       ).toBe(false);
     }
-    // …but brainstorming ABOUT a durable task is still durable-work talk. Mode
-    // alone must never launder a fabricated dispatch claim.
-    expect(
-      isDurableWorkTurn({ ...bare, conversationMode: "brainstorm", utteranceResolvesWorkId: true }),
-    ).toBe(true);
-    for (const mode of ["decision", "incident", "review"]) {
-      expect(isDurableWorkTurn({ ...bare, conversationMode: mode })).toBe(true);
-    }
+    // count and completion are the two classes ordinary prose lands on, and
+    // enforcing on them alone is the live harm.
+    expect(narratesDurableWorkExecution(["count"])).toBe(false);
+    expect(narratesDurableWorkExecution(["completion"])).toBe(false);
+    expect(narratesDurableWorkExecution([])).toBe(false);
+  });
+
+  it("first-person-plural 'we're on it' stays conversational; third person still classifies", () => {
+    // The one classifier arm this change narrowed, and why: "We're on it" is a
+    // founder-pinned MUST-NOT-REPLACE sentence. The incident's shape is third
+    // person, which must keep classifying.
+    expect(detectOperationalClaims("We're on it as a company priority this quarter.")).toEqual([]);
+    expect(detectOperationalClaims("She's on it.")).toContain("in_flight_work");
+    expect(detectOperationalClaims("He's on it.")).toContain("in_flight_work");
+    expect(detectOperationalClaims("They're on it.")).toContain("in_flight_work");
   });
 });
 
@@ -588,5 +631,30 @@ describe("mentionsDurableWorkIdentifier — the reply-side work reference", () =
     expect(mentionsDurableWorkIdentifier("we shipped it in Q3")).toBe(false);
     expect(mentionsDurableWorkIdentifier("")).toBe(false);
     expect(mentionsDurableWorkIdentifier(null)).toBe(false);
+  });
+
+  it("the company's own prefix keeps standards and version tokens out of enforcement", () => {
+    // Ordinary business prose that matches the bare identifier SHAPE. Without
+    // prefix scoping every one of these would drag a purely conversational
+    // turn into fail-closed enforcement (adversarial review question (b)).
+    const businessTokens = [
+      "We're on it — SOC-2 is the gate for the enterprise deal.",
+      "Once we've finished the COVID-19 backlog we can ship the pricing change.",
+      "Two issues block ISO-9001 certification.",
+    ];
+    for (const prose of businessTokens) {
+      expect(mentionsDurableWorkIdentifier(prose), `bare shape: ${prose}`).toBe(true);
+      expect(mentionsDurableWorkIdentifier(prose, "VAN"), `scoped: ${prose}`).toBe(false);
+    }
+    // The real work object still matches under its own prefix.
+    expect(mentionsDurableWorkIdentifier("I've already reassigned VAN-241.", "VAN")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("I've already reassigned VAN-241.", "van")).toBe(true);
+    // …and only under its own prefix.
+    expect(mentionsDurableWorkIdentifier("I've already reassigned VAN-241.", "FRAG")).toBe(false);
+    // An unknown or malformed prefix falls back to the bare shape: an
+    // unreadable prefix must never become a licence to fabricate.
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", null)).toBe(true);
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "x")).toBe(true);
   });
 });

@@ -5,6 +5,7 @@ import { eq, inArray, and, desc, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   authUsers,
+  companies,
   issueComments,
   decisions,
   proposals,
@@ -132,6 +133,7 @@ import {
   findUnlicensedOperationalClaims,
   isDurableWorkTurn,
   mentionsDurableWorkIdentifier,
+  narratesDurableWorkExecution,
   type FabricationGateReceipt,
 } from "../services/operational-claims.js";
 import {
@@ -1817,7 +1819,6 @@ export function conferenceRoomRoutes(
           const durableWorkTurn =
             !respondingToAdvisorHandoff &&
             isDurableWorkTurn({
-              conversationMode,
               utteranceResolvesWorkId: referenceTarget != null,
               // Handlers that RAN but did not exempt the turn (the exempt ones
               // never reach here — see deterministicallyLicensedTurn above).
@@ -1835,10 +1836,39 @@ export function conferenceRoomRoutes(
                   // durable exists behind it. That is a work turn.
                   userAffirmedWithoutPendingRec,
               ),
-              referencesDurableWorkObject:
-                resumeIssueId != null ||
-                mentionsDurableWorkIdentifier(messageBody) ||
-                mentionsDurableWorkIdentifier(finalResponse),
+              referencesDurableWorkObject: await (async () => {
+                if (resumeIssueId != null) return true;
+                // The claim classes themselves. Durable work is referred to BY
+                // NAME far more often than by identifier ("the org refresh",
+                // "the pricing audit"), so keying only on an identifier let
+                // the incident's own text back through with the token
+                // removed. Assignment / creation / re-dispatch / execution
+                // and notification promises / in-flight narration ARE work
+                // execution. (count and completion are excluded — they are
+                // what ordinary strategy prose lands on.)
+                if (narratesDurableWorkExecution(unlicensedClaims)) return true;
+                // Two-step, so the prefix read only happens when something
+                // identifier-SHAPED is actually present: confirm the shape
+                // first, then confirm it is THIS company's prefix. Otherwise
+                // ordinary business tokens ("SOC-2", "COVID-19", "ISO-9001")
+                // would pull a purely conversational turn into fail-closed
+                // enforcement.
+                if (
+                  !mentionsDurableWorkIdentifier(messageBody) &&
+                  !mentionsDurableWorkIdentifier(finalResponse)
+                ) {
+                  return false;
+                }
+                const issuePrefix = await db
+                  .select({ issuePrefix: companies.issuePrefix })
+                  .from(companies)
+                  .where(eq(companies.id, room.companyId))
+                  .then((rows) => rows[0]?.issuePrefix ?? null);
+                return (
+                  mentionsDurableWorkIdentifier(messageBody, issuePrefix) ||
+                  mentionsDurableWorkIdentifier(finalResponse, issuePrefix)
+                );
+              })(),
               recommendationAttached: finalRecommendation != null,
             });
           if (!durableWorkTurn) {
@@ -1895,7 +1925,12 @@ export function conferenceRoomRoutes(
       // metadata so the spoken number stays provable from durable state.
       const approvalsProjectionReceipt =
         !deterministicallyLicensedTurn &&
-        !fabricationGateReceipt &&
+        // Only ENFORCEMENT suppresses the stamp. An observe-only receipt means
+        // some OTHER class was merely recorded; the count still shipped and
+        // still needs the projection that licenses it, or the persisted row
+        // fails the scenario-contract's own backed-claims invariant.
+        fabricationGateReceipt?.action !== "clarify" &&
+        fabricationGateReceipt?.action !== "reprompt" &&
         approvalsPendingCount != null &&
         finalResponse &&
         detectOperationalClaims(finalResponse).includes("count")
