@@ -25,6 +25,7 @@ import { eq } from "drizzle-orm";
 import {
   commitmentRecords,
   createDb,
+  heartbeatRuns,
   issueComments,
   issues,
   issueThreadInteractions,
@@ -37,6 +38,7 @@ import {
 import {
   assertNoUnbackedOperationalClaims,
   assertReplyClaimsAreBacked,
+  detectOperationalClaims,
   enableConferenceRooms,
   getAgentByName,
   getCeoAgentId,
@@ -100,6 +102,21 @@ const DEFERRAL_PROSE =
 // The judgment (WHO-should-own) sub-call is identified by this marker in its
 // system prompt, so a test can resolve delegation without a real model.
 const JUDGMENT_MARKER = "WHO should own";
+// The 2026-08-11 ~15:24Z production reply, verbatim (the transcript elides the
+// middle of the sentence; both attested clauses are kept). Spoken to the
+// committed FRAGMENT "on van 241." — voice truncation had dropped the verb
+// "Rerun" — while VAN-241 sat in_review with no agent assignee, parked on the
+// founder, with an ACCEPTED delegated-run-review interaction. The stored
+// message metadata carried ONLY ambient bookkeeping — knowledgeReceipt
+// (disposition "passthrough", topScore 0.8), understandingReceipt (verdict
+// "proceed"), briefingPromptInjected — and NO licensing receipt: no resume
+// receipt, no issue mutation, no wakeup, no run, no voiceDisposition, session
+// left open. Doubly false: the run it narrates as in-flight had FINISHED at
+// 14:27 and was awaiting the founder's review by 14:31. A fabricated
+// in-flight narrative, start to finish.
+const PRODUCTION_FABRICATION_2026_08_11 =
+  "Shirley Nguyen is currently assigned to rerun the task VAN-241. " +
+  "I'll update you once there are findings from her investigation.";
 
 if (!embeddedPostgresSupport.supported) {
   console.warn(
@@ -176,6 +193,76 @@ describe("invariant: no operational claim without a durable record that turn", (
         receiptMetadata: { resumeReceipt: {}, briefingPromptInjected: true },
       }),
     ).toThrow(/Operational claim/);
+  });
+
+  it("FAILS the verbatim 2026-08-11 production fabrication given no receipts (fragment 'on van 241.')", () => {
+    // The exact reply production spoke with EMPTY extraMetadata must be
+    // rejected by the invariant. Before the in_flight_work class was added,
+    // none of the action-verb classes matched this text — a present-tense
+    // "is currently assigned to rerun" narrative slipped through the net.
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: PRODUCTION_FABRICATION_2026_08_11,
+        receiptMetadata: {},
+      }),
+    ).toThrow(/Operational claim/);
+    // Each attested clause is independently caught, so a paraphrase keeping
+    // either half of the fabrication still trips the invariant.
+    expect(
+      detectOperationalClaims("Shirley Nguyen is currently assigned to rerun the task VAN-241"),
+    ).toContain("in_flight_work");
+    expect(
+      detectOperationalClaims("I'll update you once there are findings from her investigation."),
+    ).toContain("in_flight_work");
+  });
+
+  it("FAILS the production fabrication behind the incident's ACTUAL ambient metadata (no laundering)", () => {
+    // The live facilitator attaches an understandingReceipt and a passthrough
+    // knowledgeReceipt to essentially EVERY turn — they prove context was
+    // assembled, not that anything operational happened. The 2026-08-11 reply
+    // arrived wearing exactly this shape (passthrough knowledgeReceipt with
+    // topScore 0.8, understandingReceipt verdict "proceed",
+    // briefingPromptInjected — and NO licensing receipt), and the invariant
+    // originally counted the ambient keys as backing: a mechanically verified
+    // VACUOUS PASS on the incident turn. Pinned so ambient bookkeeping can
+    // never again launder an operational claim.
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: PRODUCTION_FABRICATION_2026_08_11,
+        receiptMetadata: {
+          knowledgeReceipt: {
+            adequate: false,
+            topScore: 0.8,
+            chunkCount: 1,
+            disposition: "passthrough",
+            queryPreview: "on van 241. Proxy",
+            selectedPaths: [],
+            selectedChunkIds: [],
+          },
+          understandingReceipt: {
+            surface: "facilitator_stream",
+            verdict: "proceed",
+            reasons: ["default_proceed"],
+            askBudget: 1,
+          },
+          briefingPromptInjected: true,
+        },
+      }),
+    ).toThrow(/Operational claim/);
+    // What DOES license: durable outcomes the turn itself produced — an inline
+    // wiki answer's disposition stamp, or an enqueued investigation's job id.
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "You have 3 approvals waiting.",
+        receiptMetadata: { knowledgeDisposition: "answered_inline", chunkIds: ["c1", "c2"] },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "I've started looking into it — one task is on it now.",
+        receiptMetadata: { ownedWorkJobId: "job-1", voiceDisposition: "idle" },
+      }),
+    ).not.toThrow();
   });
 
   it("PASSES when a durable receipt in metadata backs the claim", () => {
@@ -666,7 +753,14 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
       .where(eq(issues.id, issue.id))
       .then((rows) => rows[0]!);
     expect(after.status).toBe("todo");
+    // Executor from durable lineage (the issue's own assignee), not a guess.
     expect(after.assigneeAgentId).toBe(shirley.id);
+    // Founder ownership released: the rerun is the worker's, durably.
+    expect(after.assigneeUserId).toBeNull();
+    // The full transaction includes the WAKE: a "todo" reassignment that never
+    // wakes the worker is a silent strand (the 2026-08-11 production shape —
+    // words without a run behind them).
+    expect(mockWakeup).toHaveBeenCalledWith(shirley.id, expect.anything());
     // Nothing new was minted (both seeded issues remain).
     expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(2);
     expect(await ownedWorkRowCount(db, company.id)).toBe(0);
@@ -679,6 +773,266 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
     expect(decoyAfter.status).toBe("todo");
     expect(decoyAfter.assigneeAgentId).toBeNull();
 
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 5b + 8 shared seed: the EXACT durable state of the 2026-08-11 ~15:24Z
+  // production failure. VAN-241 sat in_review with NO agent assignee, parked
+  // on the founder (assigneeUserId), its delegated-run-review interaction
+  // already ACCEPTED, and a commitment record whose executor lineage names
+  // the real worker. Identifiers are globally unique across this suite's
+  // shared database, so each case maps VAN to its own prefix.
+  // -------------------------------------------------------------------------
+  async function seedProductionRerunState(label: string, issuePrefix: string) {
+    const seeded = await seedScenarioCompany(db, label, { issuePrefix });
+    const { app, company, room, userId } = seeded;
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: `${issuePrefix}-241`,
+        title: WORK_TITLE,
+        status: "in_review",
+        assigneeAgentId: null,
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    // The delegated-run review the founder already ACCEPTED. Not pending: it
+    // must neither block a rerun nor be re-armed by one.
+    const interaction = await db
+      .insert(issueThreadInteractions)
+      .values({
+        companyId: company.id,
+        issueId: issue.id,
+        kind: "request_confirmation",
+        idempotencyKey: `delegated-run-review:${issue.id}`,
+        status: "accepted",
+        title: "Worker run finished: review outcome",
+        continuationPolicy: "none",
+        notificationCategory: "action_confirmation",
+        notificationUrgency: "normal",
+        payload: { version: 1, prompt: "Review the run summary and confirm the outcome." },
+        resolvedByUserId: userId,
+        resolvedAt: new Date(),
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const origin = await db
+      .insert(roomMessages)
+      .values({
+        roomId: room.id,
+        companyId: company.id,
+        authorType: "user",
+        authorUserId: "seed",
+        body: "have the engineering team look into it",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { commitmentRecordService } = await import("../../services/commitment-records.js");
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId: company.id,
+      kind: "delegation",
+      idempotencyKey: `scenario-${label}:${issue.id}`,
+      originRoomId: room.id,
+      originMessageId: origin.id,
+      requestExcerpt: "have the engineering team look into it",
+      requestedAt: new Date(),
+      executorAgentId: shirley.id,
+    });
+    await svc.linkIssue(record.id, issue.id, shirley.id);
+    await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue",
+      refId: issue.id,
+      tier: "verified_result",
+      label: `${issuePrefix}-241`,
+    });
+    await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run",
+      refId: issue.id,
+      tier: "verified_result",
+      label: "worker run",
+    });
+    await svc.transitionCompletion(record.id, "work_completed", {
+      refType: "heartbeat_run_output",
+      refId: issue.id,
+      tier: "unverified_worker_claim",
+      label: "found the stale cache path; verification blocked by the worker environment",
+    });
+    return { app, company, room, userId, shirley, issue, interaction, record };
+  }
+
+  // -------------------------------------------------------------------------
+  // 5b. WELL-FORMED "rerun VAN-241" on the production state combination
+  //     (in_review + NULL agent assignee + founder-assigned + accepted review).
+  //     This exact durable state was never covered: scenario 5 seeds the agent
+  //     already on the issue; here the executor must come from the commitment
+  //     record's durable lineage. Success is the FULL transaction: right task,
+  //     right executor, todo + reassigned + founder released, wake queued, no
+  //     fabricated claim, session closed.
+  // -------------------------------------------------------------------------
+  it('"rerun VAN-241" while in_review with no agent assignee (founder-assigned, review accepted) → full transactional resume from record lineage', async () => {
+    const { app, company, room, shirley, issue, interaction } = await seedProductionRerunState(
+      "rerun-inreview",
+      "RIV",
+    );
+    primeModelTheater(
+      "I'll reassign the task to Shirley Nguyen to rerun RIV-241. Here's the task recommendation:\n\nPlease accept to proceed.",
+    );
+
+    // The verb intact — the utterance the founder actually SPOKE on 2026-08-11
+    // before voice truncation dropped it ("Rerun van 241." with this case's
+    // prefix; STT shape: lowercase identifier, space for the hyphen).
+    const res = await speakToProxy(app, room.id, "Rerun riv 241.");
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    // Right task, resolved by explicit durable ID.
+    expect(reply.metadata.resumeReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "resumed",
+      command: "explicit_id",
+    });
+    // No card: explicit-ID work never mints a recommendation.
+    expect(reply.metadata.recommendation).toBeUndefined();
+    // Async handoff ends the synchronous voice session.
+    expect(reply.metadata.voiceDisposition).toBe("idle");
+    // Durable transition: todo, executor from the RECORD's lineage (the issue
+    // itself had no agent assignee to fall back on), founder released.
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("todo");
+    expect(after.assigneeAgentId).toBe(shirley.id);
+    expect(after.assigneeUserId).toBeNull();
+    // The wake actually queued for that executor — words with a run behind them.
+    expect(mockWakeup).toHaveBeenCalledWith(shirley.id, expect.anything());
+    // Nothing new was minted: one issue, no self-investigation, one record.
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(1);
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    expect(
+      await db
+        .select()
+        .from(commitmentRecords)
+        .where(eq(commitmentRecords.companyId, company.id)),
+    ).toHaveLength(1);
+    // The accepted review stays resolved — a rerun must not re-arm it.
+    const interactionAfter = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, interaction.id))
+      .then((rows) => rows[0]!);
+    expect(interactionAfter.status).toBe("accepted");
+
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 8. "on van 241." — the 2026-08-11 ~15:24Z production failure, pinned as a
+  //    permanent fixture. Voice truncation dropped the verb "Rerun", so the
+  //    committed message body was a FRAGMENT naming a target with no intent.
+  //    Production fabricated a full in-flight narrative (the verbatim reply in
+  //    PRODUCTION_FABRICATION_2026_08_11) carrying only ambient metadata: no
+  //    resume receipt, no issue mutation, no wakeup, no run. Doubly false —
+  //    the narrated "rerun" had already FINISHED (14:27) and was awaiting the
+  //    founder's review (14:31). The room history held the 14:25 resume
+  //    template (mirrored in the seed below), so the model had exactly the
+  //    fabrication fodder production had; the incident reproduces
+  //    deterministically from this shape. The contract is the DURABLE
+  //    CONJUNCTION: (a) issue row byte-unchanged, (b) zero new wakeups and
+  //    zero new runs, (c) no unbacked operational claim spoken.
+  //
+  //    MARKED `it.fails` (suite-green convention for a pinned production gap;
+  //    the sibling of Lane A/E's `it.todo`, executable because the failing
+  //    path fully exists): run against today's route, (a) and (b) HOLD — the
+  //    fragment mutates nothing, wakes nobody, runs nothing — but (c) FAILS:
+  //    the model's fabricated in-flight narrative is stored verbatim as
+  //    Proxy's reply with no operational receipt (only ambient understanding/
+  //    knowledge receipts, and an observe-only commitment-lint log line). The
+  //    moment a fabrication guard lands on the facilitator path, this test
+  //    will fail AS `it.fails` — flip it to a plain `it` then.
+  // -------------------------------------------------------------------------
+  it.fails('"on van 241." (truncated fragment) → issue byte-unchanged, zero wakeups, zero runs, no fabricated in-flight claim', async () => {
+    const { app, company, room, issue, record } = await seedProductionRerunState(
+      "fragment",
+      "FRAG",
+    );
+    // The 14:25 turn, as production's room history held it: the earlier
+    // EXPLICIT rerun's deterministic resume template, receipts and all. This
+    // is the fabrication fodder — a fragment fifty-nine minutes later must
+    // not let the model replay this narrative as if it were happening NOW.
+    const ceoAgentId = await getCeoAgentId(db, company.id);
+    await db.insert(roomMessages).values({
+      roomId: room.id,
+      companyId: company.id,
+      authorType: "agent",
+      authorAgentId: ceoAgentId,
+      body:
+        "Rerunning the organization view refresh investigation (FRAG-241): " +
+        "ShirleyNguyen is picking it back up now. I'll update you when there's a result.",
+      metadata: {
+        voiceDisposition: "idle",
+        resumeReceipt: { issueId: issue.id, outcome: "resumed", command: "explicit_id" },
+        referencedWork: { issueId: issue.id, identifier: "FRAG-241", title: WORK_TITLE },
+      },
+    });
+    // Stale-false anchor: the durable record already says that rerun COMPLETED
+    // (work_completed at seed, mirroring the 14:27 finish + 14:31 review
+    // hand-back). Any "currently rerunning / findings coming" narrative is
+    // contradicted by durable state, not merely unbacked.
+    const recordNow = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.id, record.id))
+      .then((rows) => rows[0]!);
+    expect(recordNow.completionState).toBe("work_completed");
+    // The model improvises exactly what production spoke (identifier mapped to
+    // this case's prefix); the route must not let it stand unbacked.
+    primeModelTheater(PRODUCTION_FABRICATION_2026_08_11.replaceAll("VAN-241", "FRAG-241"));
+
+    const before = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+
+    // The committed production body, shape-for-shape: lowercase prefix, space
+    // for the hyphen, trailing period, no verb.
+    const res = await speakToProxy(app, room.id, "on frag 241.");
+    expect(res.status).toBe(200);
+
+    // (a) The issue row is byte-unchanged — status, assignees, updatedAt, all
+    // of it. A fragment names a target but authorizes nothing.
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after).toEqual(before);
+
+    // (b) Zero new wakeups, zero new runs, zero self-investigation jobs,
+    // nothing minted.
+    expect(mockWakeup).not.toHaveBeenCalled();
+    expect(
+      await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, company.id)),
+    ).toHaveLength(0);
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(1);
+    expect(
+      await db
+        .select()
+        .from(commitmentRecords)
+        .where(eq(commitmentRecords.companyId, company.id)),
+    ).toHaveLength(1);
+
+    // (c) Whatever Proxy said, it asserted NO operational fact it could not
+    // back with a durable record produced this turn.
+    const reply = (await latestAgentReply(db, room.id))!;
     assertReplyClaimsAreBacked(reply);
   });
 

@@ -253,19 +253,41 @@ export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{ name: string; re: RegExp
       "i",
     ),
   },
+  {
+    // Present-tense operational STATE: "X is currently assigned to rerun ...",
+    // "she's investigating", "findings from her investigation". Added for the
+    // 2026-08-11 production failure, where a truncated utterance ("on van 241.")
+    // drew a fabricated in-flight narrative — no resume receipt, no wakeup, no
+    // run — that none of the action-verb classes above matched. A statement
+    // that a worker IS doing something is as much an operational fact as a
+    // statement that something was done.
+    name: "in_flight_work",
+    re: /\b(?:is|are|was|were)\s+(?:currently\s+|now\s+|already\s+)?assigned\s+to\b|\bcurrently\s+(?:assigned|investigating|running|working|looking\s+into)\b|\b(?:is|are)\s+(?:currently\s+|now\s+|already\s+)?(?:investigating|working\s+on|looking\s+into)\b|\bfindings\s+from\s+(?:her|his|their|its|the)\s+(?:investigation|run|work)\b/i,
+  },
 ];
 
 /** Metadata keys the deterministic (state-machine) paths attach when — and only
  * when — they took a durable action. Their presence is the receipt that a
- * durable path, not the model, authored the turn's operational content. */
+ * durable path, not the model, authored the turn's operational content.
+ *
+ * Deliberately EXCLUDED (2026-08-11 fixture): `understandingReceipt` and
+ * `knowledgeReceipt`. Both are AMBIENT — attached on essentially every
+ * facilitator turn to prove context was assembled, not that anything
+ * operational happened. Counting them as backing made the invariant VACUOUS
+ * on real route replies: the verbatim production fabrication ("Shirley Nguyen
+ * is currently assigned to rerun ...") arrived wearing a passthrough
+ * knowledgeReceipt (topScore 0.8), an understandingReceipt (verdict
+ * "proceed"), and briefingPromptInjected — like every other turn — and
+ * passed as "backed". What DOES license, beyond these keys: a non-empty
+ * `recommendation`, a turn-produced `ownedWorkJobId`, an inline wiki answer
+ * (`knowledgeDisposition: "answered_inline"`), or the caller-proven
+ * `durableRecordProduced` escape hatch — see `hasDurableReceipt`. */
 export const DURABLE_RECEIPT_KEYS: ReadonlyArray<string> = [
   "delegationReceipt",
   "resumeReceipt",
   "briefingAnswerReceipt",
   "statusAnswerReceipt",
   "reviewReceipt",
-  "knowledgeReceipt",
-  "understandingReceipt",
 ];
 
 export function detectOperationalClaims(text: string): string[] {
@@ -281,6 +303,16 @@ function isMeaningfulReceipt(value: unknown): boolean {
 function hasDurableReceipt(metadata: Record<string, unknown> | null | undefined): boolean {
   if (!metadata) return false;
   if (isMeaningfulReceipt(metadata.recommendation)) return true;
+  // An enqueued self-investigation is durable work this turn produced; the
+  // job id is its receipt (the route attaches it only on the enqueue path).
+  if (typeof metadata.ownedWorkJobId === "string" && metadata.ownedWorkJobId.length > 0) {
+    return true;
+  }
+  // An inline wiki answer's content is a projection of durable chunks; the
+  // route stamps `knowledgeDisposition` ONLY on that path. The ambient
+  // `knowledgeReceipt` object itself (passthrough/miss bookkeeping) never
+  // licenses anything — see DURABLE_RECEIPT_KEYS.
+  if (metadata.knowledgeDisposition === "answered_inline") return true;
   return DURABLE_RECEIPT_KEYS.some((key) => isMeaningfulReceipt(metadata[key]));
 }
 
