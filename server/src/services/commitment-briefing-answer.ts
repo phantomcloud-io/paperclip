@@ -109,13 +109,40 @@ export function detectBriefingQuestion(input: {
  * store. Same STT/ID doctrine as the explicit-work COMMAND resolver, but with
  * no resume verb: this is a question, and the answer path is answerBriefingQuestion.
  *
- * Precision: the status anchor is start-anchored (so "the status meeting is
- * about VAN-241" does not trigger), and the target is a durable ID resolved
- * against the store, so a match always answers about the RIGHT work.
+ * Precision (review of #285): the explicit ID must be GOVERNED by the status
+ * construct — merely co-present is not enough. "what's for lunch? also I filed
+ * van 241 yesterday" must NOT answer VAN-241, because a thin record makes
+ * answerBriefingQuestion POST a clarification comment on the incidentally-named
+ * issue (a mutation). Each pattern binds a status/what-happened construct
+ * directly to the ID; the ID is always the last three capture groups
+ * (prefix, separator, digits). The store-resolved ID then guarantees a match
+ * answers about the RIGHT work.
  */
-const STATUS_QUESTION_ANCHOR_RE =
-  /^(?:so|ok(?:ay)?|and|hey|hmm)?[,.!\s]*(?:what(?:'s| is| was| happened| did)|how(?:'s| is| are| did| goes| going)|status\b|update\b|where (?:it |things |we )?stands?|any (?:news|update|progress)|give me (?:an?\s+)?(?:update|status)|tell me (?:about|the status))/i;
-const STATUS_WORK_ID_RE = /\b([A-Za-z]{2,12})[ -](\d{1,6})\b/g;
+const STATUS_ID = "([A-Za-z]{2,12})([ -])(\\d{1,6})";
+const GOVERNED_STATUS_PATTERNS: RegExp[] = [
+  // "what's the status/result/... of|with|on|for <ID>", "what happened with
+  // <ID>", "what's going on with <ID>", bare "status|update|progress|news|
+  // any update ... of|on|for <ID>".
+  new RegExp(
+    `(?:what(?:'s| is| was)?\\s+(?:happened|going\\s+on|the\\s+(?:status|result|outcome|update|latest|deal|news))|the\\s+latest|(?:any\\s+)?(?:status|update|progress|news))\\s+(?:with|of|on|for|about)\\s+${STATUS_ID}`,
+    "gi",
+  ),
+  // "how('s| is| are| did| goes| going) <ID> ...", "where (do things stand
+  // with) <ID>".
+  new RegExp(
+    `(?:how(?:'s|\\s+is|\\s+are|\\s+did|\\s+goes|\\s+going)?|where(?:\\s+do(?:es)?\\s+(?:we|things|it)\\s+stand(?:s)?\\s+(?:with|on))?)\\s+(?:is\\s+|are\\s+)?${STATUS_ID}\\b`,
+    "gi",
+  ),
+  // "tell me about|the status of <ID>".
+  new RegExp(`tell\\s+me\\s+(?:about|the\\s+status\\s+of)\\s+${STATUS_ID}`, "gi"),
+  // "give me a(n) update|status of|on|for <ID>".
+  new RegExp(
+    `give\\s+me\\s+(?:an?\\s+)?(?:update|status)\\s+(?:of|on|for)\\s+${STATUS_ID}`,
+    "gi",
+  ),
+  // "<ID>('s) status|update|progress".
+  new RegExp(`${STATUS_ID}(?:'s)?\\s+(?:status|update|progress)\\b`, "gi"),
+];
 
 export async function resolveExplicitStatusQuery(
   db: Db,
@@ -123,7 +150,16 @@ export async function resolveExplicitStatusQuery(
 ): Promise<BriefingQuestionTarget | null> {
   const trimmed = input.body.trim();
   if (!trimmed || trimmed.length > 200) return null;
-  if (!STATUS_QUESTION_ANCHOR_RE.test(trimmed)) return null;
+  // Collect every governed ID mention, in utterance order.
+  const mentions: { index: number; prefix: string; sep: string; digits: string }[] = [];
+  for (const re of GOVERNED_STATUS_PATTERNS) {
+    for (const m of trimmed.matchAll(re)) {
+      const [prefix, sep, digits] = m.slice(-3) as [string, string, string];
+      mentions.push({ index: m.index ?? 0, prefix, sep, digits });
+    }
+  }
+  if (mentions.length === 0) return null;
+  mentions.sort((a, b) => a.index - b.index);
   const company = await db
     .select({ issuePrefix: companies.issuePrefix })
     .from(companies)
@@ -131,16 +167,15 @@ export async function resolveExplicitStatusQuery(
     .then((r) => r[0] ?? null);
   const configured = company?.issuePrefix?.trim().toUpperCase() ?? null;
   const candidates: string[] = [];
-  for (const match of trimmed.matchAll(STATUS_WORK_ID_RE)) {
-    const rawPrefix = match[1]!;
-    const spaceSeparated = trimmed[match.index! + rawPrefix.length] === " ";
-    const prefix = rawPrefix.toUpperCase();
+  for (const mention of mentions) {
+    const prefix = mention.prefix.toUpperCase();
+    const spaceSeparated = mention.sep === " ";
     // Same STT trust rule as resolveExplicitWorkCommand (#273): space
     // normalization ("van 241" -> VAN-241) is trusted ONLY for the configured
     // prefix; every other prefix needs the strict hyphenated/uppercase form,
     // so "the status of step 4" cannot resolve an unrelated STEP-4.
-    if (spaceSeparated && rawPrefix !== prefix && prefix !== configured) continue;
-    const normalized = `${prefix}-${match[2]!}`;
+    if (spaceSeparated && mention.prefix !== prefix && prefix !== configured) continue;
+    const normalized = `${prefix}-${mention.digits}`;
     if (!candidates.includes(normalized)) candidates.push(normalized);
   }
   if (candidates.length === 0) return null;

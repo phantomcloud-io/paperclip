@@ -411,6 +411,9 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
       .values({ companyId, identifier: "VAN-241", title: "Look into why the org view doesn't refresh", status: "in_review" })
       .returning()
       .then((rows) => rows[0]!.id);
+    // Seed the low-numbered colliding ID so the governance null-cases below
+    // fail for the RIGHT reason (not-governed), not merely because it's absent.
+    await db.insert(issues).values({ companyId, identifier: "VAN-4", title: "Unrelated low-numbered task", status: "todo" });
   }, 30_000);
 
   afterAll(async () => {
@@ -435,8 +438,13 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
   });
 
   it.each([
-    // Start-anchored: an incidental ID mention in a non-status sentence must
-    // not trigger a status answer about it.
+    // Governed-ID (review of #285): an ID that is merely CO-PRESENT with a
+    // status word — not the object the status construct governs — must NOT be
+    // answered (a thin record would post a clarification comment on it).
+    "what's for lunch? also I filed van 241 yesterday",
+    "what's the plan today, unrelated I closed van 4 already",
+    "what's the weather, remind me about van 4 sometime",
+    // An incidental ID mention in a non-status sentence must not trigger.
     "the status meeting is about van 241 tomorrow",
     // Commands are owned by resolveExplicitWorkCommand, not the status path.
     "rerun van 241",
