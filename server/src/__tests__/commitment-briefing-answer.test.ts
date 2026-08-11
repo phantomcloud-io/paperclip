@@ -438,6 +438,8 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
     "how did VAN-241 go?",
     "how is van 241 going?",
     "how's van 241 coming along",
+    "how's van 241?",
+    "how is van 241 doing",
     "what happened with van 241",
     "what happened with VAN-241?",
     "what's up with van 241",
@@ -465,6 +467,12 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
     "is van 4 out of scope",
     "did van 241 ship",
     "did van 241 cause the outage",
+    // Interrogative "how <ID>" must bind to STATUS intent (review 4b): a
+    // comparison/causation/process/spelling "how" is not a status query.
+    "how is van 241 different from van 4",
+    "how did van 241 become a blocker",
+    "how are van 241 tickets triaged",
+    "how's van 241 spelled",
     "where is van 241",
     "where's van 4.",
     "where's van 4 in the list",

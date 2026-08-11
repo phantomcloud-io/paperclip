@@ -141,9 +141,14 @@ const GOVERNED_STATUS_PATTERNS: RegExp[] = [
     "gi",
   ),
   // Interrogative "how('s| is| are| did| goes| going) <ID> ...": the how-suffix
-  // is REQUIRED (bare "how <ID>" is not a status query).
+  // is REQUIRED (bare "how <ID>" is not a status query), AND the ID must bind to
+  // STATUS INTENT — clause-final or followed by a progress token (review 4b of
+  // #285). Otherwise non-status "how" questions mis-answer with a status
+  // readout: "how is van 241 different from van 4" (comparison), "how did van
+  // 241 become a blocker" (causation), "how are van 241 tickets triaged"
+  // (process), "how's van 241 spelled" (spelling).
   new RegExp(
-    `how(?:'s|\\s+is|\\s+are|\\s+did|\\s+goes|\\s+going)\\s+(?:is\\s+|are\\s+)?${STATUS_ID}\\b`,
+    `how(?:'s|\\s+is|\\s+are|\\s+did|\\s+goes|\\s+going)\\s+(?:is\\s+|are\\s+)?${STATUS_ID}(?=\\s*(?:[.!?,;)]|$)|\\s+(?:go|goes|going|come|comes|coming|doing|looking|progressing|along|tracking|track|stand|stands|standing)\\b)`,
     "gi",
   ),
   // "where do things stand with <ID>" (governed). Bare "where's <ID>" is DROPPED
