@@ -1203,6 +1203,12 @@ export type {
   RepositoryMaterializationFailureKind,
   RepositoryMaterializationResult,
   RepositoryMaterializationReceipt,
+  RepositoryDeliveryObservationStatus,
+  RepositoryDeliveryObservationFailure,
+  RepositoryDeliveryCommitFact,
+  RepositoryDeliveryPushedRef,
+  RepositoryDeliveryRepoObservation,
+  RepositoryDeliveryReceipt,
   IssueRepoScope,
 } from "./types/repository-delivery.js";
 export {
@@ -1211,6 +1217,11 @@ export {
   repositoryMaterializationResultSchema,
   repositoryMaterializationReceiptSchema,
   parseRepositoryMaterializationReceipt,
+  repositoryDeliveryCommitFactSchema,
+  repositoryDeliveryPushedRefSchema,
+  repositoryDeliveryRepoObservationSchema,
+  repositoryDeliveryReceiptSchema,
+  parseRepositoryDeliveryReceipt,
   issueRepoScopeSchema,
   parseIssueRepoScope,
 } from "./validators/repository-delivery.js";

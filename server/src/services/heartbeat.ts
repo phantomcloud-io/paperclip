@@ -158,6 +158,7 @@ import {
 import {
   REPOSITORY_MATERIALIZATION_FAILED_CODE,
   buildRepositoryDeliverySpec,
+  evaluateRepositoryDeliveryReceipt,
   evaluateRepositoryMaterializationReceipt,
   evaluateRepositoryScopeForRun,
   pickGitCredentialRef,
@@ -7789,6 +7790,44 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     tier: "unverified_worker_claim",
                     label: reportedExcerpt || "run finished without a recorded next step",
                   });
+                  // Delivery facts are PLATFORM-OBSERVED, not claimed: Phantom ran git in
+                  // the workspace and asked the authenticated remote before deleting it. That
+                  // is why these land at verified tier while the worker's own summary above
+                  // stays an unverified claim.
+                  //
+                  // appendEvidence, deliberately NOT transitionDelivery: `deliveryState` in
+                  // this codebase means "the founder has been briefed" (commitment-briefing.ts
+                  // transitions to `delivered` with refType room_message — a chat message).
+                  // Routing code-shipping through that state machine would conflate two
+                  // unrelated meanings of "delivery" and corrupt the briefing lane.
+                  // hasTrustedDeliveryEvidence scans evidence[] only, so appending is both
+                  // sufficient and side-effect-free.
+                  const deliveryEval = evaluateRepositoryDeliveryReceipt({
+                    resultJson: parseObject(run.resultJson),
+                  });
+                  for (const ref of deliveryEval.refs) {
+                    await commitments.appendEvidence(record.id, {
+                      refType: ref.refType,
+                      refId: ref.refId,
+                      tier: "verified_result",
+                      label: ref.label,
+                    });
+                  }
+                  if (deliveryEval.authorIdentity.status === "unauthorized") {
+                    // Warn-only, by design. The author-identity invariant is armed by the
+                    // sibling identity lane; until per-agent git identity exists, every
+                    // worker commit carries a scraped human identity and enforcing here
+                    // would fail-closed on every delivery.
+                    logger.warn(
+                      {
+                        runId: run.id,
+                        issueId: issue.id,
+                        unauthorizedAuthors: deliveryEval.authorIdentity.unauthorizedAuthors,
+                        enforced: deliveryEval.authorIdentity.enforced,
+                      },
+                      "delivery claimed under an author identity not authorized for this execution",
+                    );
+                  }
                   await commitments.appendInteraction(record.id, reviewNotice.id);
                   await commitments.transitionDelivery(record.id, "delivery_pending", {
                     refType: "issue_thread_interaction",

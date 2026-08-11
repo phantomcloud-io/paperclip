@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { CredentialRef, RepositoryDeliverySpec } from "@paperclipai/shared";
 import { repositoryDeliverySpecSchema } from "@paperclipai/shared";
@@ -6,6 +7,7 @@ import {
   REPOSITORY_MATERIALIZATION_FAILED_CODE,
   buildRepositoryDeliverySpec,
   buildRepositoryScopeBlockResultJson,
+  evaluateRepositoryDeliveryReceipt,
   evaluateRepositoryMaterializationReceipt,
   evaluateRepositoryScopeForRun,
   pickGitCredentialRef,
@@ -308,5 +310,242 @@ describe("evaluateRepositoryMaterializationReceipt — honest-status gate", () =
 describe("REPOSITORY_MATERIALIZATION_FAILED_CODE", () => {
   it("is the stable errorCode gate contract", () => {
     expect(REPOSITORY_MATERIALIZATION_FAILED_CODE).toBe("repository_materialization_failed");
+  });
+});
+
+/**
+ * HOP 5 of the Phantom -> Paperclip delivery-receipt chain contract, plus the whole of
+ * Paperclip's delivery POLICY. Every per-kind success rule in the lane is decided by
+ * evaluateRepositoryDeliveryReceipt and is therefore testable here, with no execution
+ * machinery, no database, and no network.
+ *
+ * The fixture is the real VAN-241 delivery: commit 1d78e069 pushed to
+ * refs/heads/fix/org-refresh-after-agent-creation, parented on the pinned base 53ca84fe.
+ * The identical shape is asserted at every hop — see
+ * packages/adapter-core/tests/delivery-receipt-chain.test.ts in the integrations repo for
+ * the full list of the five places.
+ */
+const DELIVERED_COMMIT = "1d78e06936656b31ec72e2b5230247f02bef6671";
+const PINNED_BASE = "53ca84fed6960d05df8dc3ad79ff502107db371c";
+
+function deliveryReceipt(overrides: Record<string, unknown> = {}) {
+  return {
+    version: 1,
+    repos: [
+      {
+        name: "paperclip",
+        url: "https://github.com/Org/paperclip",
+        baseCommit: PINNED_BASE,
+        headCommit: DELIVERED_COMMIT,
+        newCommits: [
+          {
+            sha: DELIVERED_COMMIT,
+            subject: "fix(ui): refresh org after agent creation",
+            authorName: "Shirley Nguyen",
+            authorEmail: "dev@phantomagent.io",
+            committedAt: "2026-08-11T18:19:01Z",
+            filesChanged: 1,
+          },
+        ],
+        workingTreeDirty: false,
+        localBranches: ["fix/org-refresh-after-agent-creation"],
+        pushedRefs: [
+          {
+            remote: "origin",
+            ref: "refs/heads/fix/org-refresh-after-agent-creation",
+            commit: DELIVERED_COMMIT,
+            verifiedBy: "ls-remote",
+          },
+        ],
+        observationStatus: "observed",
+        observationFailureReason: null,
+        ...overrides,
+      },
+    ],
+  };
+}
+
+function evaluate(receipt: unknown, extra: Record<string, unknown> = {}) {
+  return evaluateRepositoryDeliveryReceipt({
+    resultJson: receipt === undefined ? {} : { repositoryDeliveryReceipt: receipt },
+    ...extra,
+  });
+}
+
+describe("evaluateRepositoryDeliveryReceipt", () => {
+  it("treats a remote-confirmed push as DELIVERED", () => {
+    const result = evaluate(deliveryReceipt());
+    expect(result.status).toBe("delivered");
+    const pushed = result.refs.find((ref) => ref.refType === "repository_pushed");
+    expect(pushed).toBeDefined();
+    expect(pushed?.refId).toBe("Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation");
+    expect(pushed?.label).toContain("ls-remote");
+    // commit_created rides along: work was produced AND it reached the remote.
+    expect(result.refs.some((ref) => ref.refType === "commit_created" && ref.refId === DELIVERED_COMMIT)).toBe(true);
+  });
+
+  it("treats a local-only commit as PRODUCED but NOT delivered", () => {
+    // The founder's contract: commit_created is necessary and NOT sufficient. The workspace
+    // holding this commit is deleted seconds after the model exits.
+    const result = evaluate(deliveryReceipt({ pushedRefs: [] }));
+    expect(result.status).toBe("committed_not_pushed");
+    expect(result.refs.map((ref) => ref.refType)).toEqual(["commit_created"]);
+    expect(result.refs.some((ref) => ref.refType === "repository_pushed")).toBe(false);
+  });
+
+  it("does not accept a remote ref that is not one of THIS run's new commits", () => {
+    // A branch already sitting at the pinned base proves nothing about this run.
+    const result = evaluate(
+      deliveryReceipt({
+        pushedRefs: [
+          { remote: "origin", ref: "refs/heads/main", commit: PINNED_BASE, verifiedBy: "ls-remote" },
+        ],
+      }),
+    );
+    expect(result.status).toBe("committed_not_pushed");
+  });
+
+  it("refuses to let an EMPTY commit manufacture a delivery", () => {
+    // Otherwise `git commit --allow-empty && git push` is a one-line delivery forgery.
+    const result = evaluate(
+      deliveryReceipt({
+        newCommits: [{ sha: DELIVERED_COMMIT, subject: "chore: nothing", filesChanged: 0 }],
+      }),
+    );
+    expect(result.status).toBe("not_delivered");
+    expect(result).toMatchObject({ reason: "no_file_changes" });
+    expect(result.refs).toEqual([]);
+  });
+
+  it("treats an unstated filesChanged as unproven, not as work", () => {
+    const result = evaluate(
+      deliveryReceipt({ newCommits: [{ sha: DELIVERED_COMMIT, subject: "no count" }] }),
+    );
+    expect(result.status).toBe("not_delivered");
+    expect(result).toMatchObject({ reason: "no_file_changes" });
+  });
+
+  it("reports edited-but-never-committed work distinctly", () => {
+    // Invisible before this receipt existed: the edits died with the workspace.
+    const result = evaluate(
+      deliveryReceipt({ newCommits: [], pushedRefs: [], workingTreeDirty: true, uncommittedFiles: 3 }),
+    );
+    expect(result.status).toBe("not_delivered");
+    expect(result).toMatchObject({ reason: "uncommitted_only" });
+  });
+
+  it("reports a run that produced nothing at all", () => {
+    const result = evaluate(deliveryReceipt({ newCommits: [], pushedRefs: [], workingTreeDirty: false }));
+    expect(result).toMatchObject({ status: "not_delivered", reason: "no_work_observed" });
+  });
+
+  it("fails closed on an unobservable repo, and drops its push claim", () => {
+    // "We could not look" must never be read as either delivered OR not delivered.
+    const result = evaluate(
+      deliveryReceipt({ observationStatus: "unobservable", observationFailureReason: "remote" }),
+    );
+    expect(result).toMatchObject({ status: "not_delivered", reason: "unobservable" });
+    expect(result.refs).toEqual([]);
+  });
+
+  it("fails closed on an unrecognized observationStatus", () => {
+    const result = evaluate(deliveryReceipt({ observationStatus: "totally-fine-trust-me" }));
+    expect(result).toMatchObject({ status: "not_delivered", reason: "unobservable" });
+  });
+
+  it("fails closed when there is no receipt at all", () => {
+    expect(evaluate(undefined)).toMatchObject({ status: "not_delivered", reason: "receipt_missing" });
+    expect(evaluate(null)).toMatchObject({ status: "not_delivered", reason: "receipt_missing" });
+    expect(evaluate({ repos: [] })).toMatchObject({ status: "not_delivered", reason: "receipt_missing" });
+  });
+
+  it("fails closed when a SCOPED repo is missing from the receipt", () => {
+    const spec = buildRepositoryDeliverySpec({
+      companyId: COMPANY,
+      projectId: PROJECT,
+      issueId: ISSUE,
+      credentialRef: gitCredentialRef,
+      repos: [
+        { name: "paperclip", repoUrl: "https://github.com/Org/paperclip", repoRef: null, defaultRef: "main", commit: PINNED_BASE },
+        { name: "webapp", repoUrl: "https://github.com/Org/webapp", repoRef: null, defaultRef: "main", commit: PINNED_BASE },
+      ],
+    });
+    const result = evaluateRepositoryDeliveryReceipt({
+      spec,
+      resultJson: { repositoryDeliveryReceipt: deliveryReceipt() },
+    });
+    expect(result).toMatchObject({ status: "not_delivered", reason: "unobservable" });
+  });
+
+  it("survives a hostile receipt without throwing or inventing delivery", () => {
+    for (const hostile of [
+      { repositoryDeliveryReceipt: "not-an-object" },
+      { repositoryDeliveryReceipt: { repos: "nope" } },
+      { repositoryDeliveryReceipt: { repos: [{ observationStatus: "observed" }] } },
+      { repositoryDeliveryReceipt: { repos: [{ name: "x", observationStatus: "observed", pushedRefs: "nope" }] } },
+    ]) {
+      const result = evaluateRepositoryDeliveryReceipt({ resultJson: hostile });
+      expect(result.status).not.toBe("delivered");
+      expect(result.refs).toEqual([]);
+    }
+  });
+
+  it("ignores unknown fields from a newer worker rather than rejecting the receipt", () => {
+    // Forward compatibility is fail-SAFE here: a strict schema would turn a real delivery
+    // into "nothing shipped" the moment the worker adds a field.
+    const receipt = deliveryReceipt({ someFutureField: { nested: true } });
+    (receipt as Record<string, unknown>).anotherFutureField = 42;
+    expect(evaluate(receipt).status).toBe("delivered");
+  });
+});
+
+describe("delivery evidence refTypes match the gate that reads them", () => {
+  it("emits only refTypes the accept-path gate recognizes", () => {
+    // Read the gate's own source rather than duplicating its set: this file and
+    // issue-thread-interactions.ts are the two halves of one contract, and
+    // issue-thread-interactions.ts is deliberately NOT modified by this lane (it was
+    // correct all along — it simply never had a producer).
+    const gateSource = readFileSync(
+      new URL("../services/issue-thread-interactions.ts", import.meta.url),
+      "utf8",
+    );
+    const block = gateSource.split("DELIVERY_EVIDENCE_REF_TYPES = new Set([")[1]?.split("]);")[0] ?? "";
+    const gateRefTypes = [...block.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+    expect(gateRefTypes).toContain("repository_pushed");
+    expect(gateRefTypes).toContain("commit_created");
+
+    const emitted = new Set(evaluate(deliveryReceipt()).refs.map((ref) => ref.refType));
+    expect(emitted.size).toBeGreaterThan(0);
+    for (const refType of emitted) {
+      expect(gateRefTypes).toContain(refType);
+    }
+  });
+});
+
+describe("author-identity invariant (designed now, INERT until per-agent git identity ships)", () => {
+  it("reports the observed identity and enforces nothing by default", () => {
+    const identity = evaluate(deliveryReceipt()).authorIdentity;
+    expect(identity.status).toBe("unenforced");
+    expect(identity.observedAuthors).toEqual(["dev@phantomagent.io"]);
+    expect(identity.unauthorizedAuthors).toEqual([]);
+    expect(identity.enforced).toBe(false);
+  });
+
+  it("flags an identity outside the authorized set once one is supplied", () => {
+    // The rule is authorization, not a heuristic: nothing here knows or cares whether an
+    // identity belongs to a human. VAN-241's commit was authored by a real employee who
+    // did not write it, because the worker had no identity of its own and scraped git log.
+    const result = evaluate(deliveryReceipt(), { authorizedAuthors: ["agent+shirley@phantomagent.io"] });
+    expect(result.authorIdentity.status).toBe("unauthorized");
+    expect(result.authorIdentity.unauthorizedAuthors).toEqual(["dev@phantomagent.io"]);
+    // WARN-ONLY: the delivery still stands. A sibling lane arms this.
+    expect(result.status).toBe("delivered");
+    expect(result.authorIdentity.enforced).toBe(false);
+  });
+
+  it("passes an authorized identity", () => {
+    const result = evaluate(deliveryReceipt(), { authorizedAuthors: ["DEV@phantomagent.io"] });
+    expect(result.authorIdentity.status).toBe("authorized");
+    expect(result.authorIdentity.unauthorizedAuthors).toEqual([]);
   });
 });

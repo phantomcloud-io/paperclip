@@ -11,6 +11,7 @@
 import {
   REPOSITORY_DELIVERY_CONTRACT_VERSION,
   parseIssueRepoScope,
+  parseRepositoryDeliveryReceipt,
   parseRepositoryMaterializationReceipt,
 } from "@paperclipai/shared";
 import type {
@@ -323,4 +324,278 @@ export function evaluateRepositoryMaterializationReceipt(input: {
     return { status: "failed", reason: firstReason, receipt, repos };
   }
   return { status: "ok", receipt };
+}
+
+// ---------------------------------------------------------------------------
+// Delivery evaluation (repo-delivery contract v1, wire type 3)
+//
+// THIS IS WHERE PAPERCLIP'S PER-KIND SUCCESS RULES LIVE, AND THE ONLY PLACE THEY MAY.
+// Phantom observes and holds no opinion; every judgement about what counts as delivered
+// is made here, from facts, and is unit-testable without any execution machinery.
+//
+// The founder's contract, implemented literally below:
+//   - `commit_created` means work was PRODUCED. Necessary, NOT sufficient: the workspace
+//     holding that commit is os.RemoveAll'd seconds after the model exits.
+//   - `repository_pushed` — the remote independently confirming the commit — means DELIVERED.
+//   - Minimum coding delivery = materialized repo + an observed file change + a commit
+//     created + the REMOTE confirming that commit.
+//   - A pull request is an additional/alternative artifact per task, never a universal
+//     requirement: an agent may legitimately push a branch for a lead to review.
+// ---------------------------------------------------------------------------
+
+/** Evidence refTypes this evaluator may emit. Both are in DELIVERY_EVIDENCE_REF_TYPES. */
+export type DeliveryEvidenceRefType = "repository_pushed" | "commit_created";
+
+export interface DeliveryEvidenceRef {
+  refType: DeliveryEvidenceRefType;
+  refId: string;
+  label: string;
+}
+
+export type RepositoryDeliveryFailureReason =
+  /** No receipt on the result at all: an old worker, or a run that was not repo-bound. */
+  | "receipt_missing"
+  /** Every repo failed closed (git broken, remote unreachable, workspace gone). */
+  | "unobservable"
+  /** The model edited files and never committed them. The edits died with the workspace. */
+  | "uncommitted_only"
+  /** Nothing was produced: no commit, no edit. */
+  | "no_work_observed"
+  /** Commits exist but every one of them is empty — a commit is not automatically work. */
+  | "no_file_changes";
+
+/**
+ * Result of judging a delivery receipt.
+ *
+ *  - `delivered` — the remote confirms a new, non-empty commit. The gate opens.
+ *  - `committed_not_pushed` — the commit demonstrably exists, so `commit_created` is emitted
+ *    at verified tier, but NO `repository_pushed`. The gate stays closed, because a commit
+ *    in a workspace that is about to be deleted is unrecoverable work.
+ *  - `not_delivered` — fail closed. Identical discipline to the materialization gate.
+ */
+export type RepositoryDeliveryEvaluation =
+  | {
+      status: "delivered";
+      refs: DeliveryEvidenceRef[];
+      authorIdentity: DeliveryAuthorIdentityAssessment;
+    }
+  | {
+      status: "committed_not_pushed";
+      refs: DeliveryEvidenceRef[];
+      authorIdentity: DeliveryAuthorIdentityAssessment;
+    }
+  | {
+      status: "not_delivered";
+      reason: RepositoryDeliveryFailureReason;
+      refs: [];
+      authorIdentity: DeliveryAuthorIdentityAssessment;
+    };
+
+/**
+ * Author-identity invariant hook — INERT BY DESIGN, and deliberately so.
+ *
+ * The general rule the founder set: *execution may only claim delivery whose author identity
+ * is AUTHORIZED for that agent/execution.* This is not "humans bad" — it is an authorization
+ * check with no heuristic in it. An identity is unauthorized precisely when it is not in the
+ * set of identities authorized for this execution, whoever it belongs to.
+ *
+ * It ships WARN-ONLY: `enforce` defaults false and `evaluate` never downgrades a delivery on
+ * identity grounds today. A sibling lane is provisioning per-agent git identity; until that
+ * lands, every worker commit is authored by whatever the model scraped out of `git log`
+ * (VAN-241's commit is attributed to a real employee who did not write it), so enforcing now
+ * would fail-closed on every single delivery. When identity lands, that lane flips `enforce`.
+ */
+export type DeliveryAuthorIdentityStatus =
+  /** No authorized set supplied — the invariant is not yet armed. */
+  | "unenforced"
+  /** Every observed author is authorized. */
+  | "authorized"
+  /** At least one commit was authored by an identity not authorized for this execution. */
+  | "unauthorized";
+
+export interface DeliveryAuthorIdentityAssessment {
+  status: DeliveryAuthorIdentityStatus;
+  /** Distinct author identities observed on the new commits, lowercased, for the audit trail. */
+  observedAuthors: string[];
+  /** The subset that is not in the authorized set. Empty when unenforced. */
+  unauthorizedAuthors: string[];
+  /** True when this assessment actually gated the outcome. False today, always. */
+  enforced: boolean;
+}
+
+export interface RepositoryDeliveryEvaluationInput {
+  /**
+   * The dispatched spec, when in scope. Optional: the receipt is self-describing (it names
+   * its own repos) and Phantom emits it only for repo-bound runs, so the evaluator works
+   * without it. Supplying it enables the stricter cross-check that every SCOPED repo appears
+   * in the receipt — the same shape the materialization gate uses.
+   */
+  spec?: RepositoryDeliverySpec | null;
+  resultJson: Record<string, unknown> | null | undefined;
+  /**
+   * Identities authorized to author commits for this execution. Undefined/empty leaves the
+   * author-identity invariant unenforced (see DeliveryAuthorIdentityAssessment).
+   */
+  authorizedAuthors?: readonly string[] | null;
+  /** Arm the author-identity invariant. Left false until per-agent git identity ships. */
+  enforceAuthorIdentity?: boolean;
+}
+
+function shortSha(sha: string): string {
+  return sha.trim().slice(0, 8);
+}
+
+/**
+ * `owner/repo` from an https clone URL, for a stable, human-legible refId. Falls back to the
+ * receipt's repo name — a refId must always exist, but it must never be invented from nothing.
+ */
+function repoRefIdBase(repo: { name: string; url?: string | null }): string {
+  const url = repo.url?.trim();
+  if (url) {
+    try {
+      const segments = new URL(url).pathname.split("/").filter(Boolean);
+      if (segments.length >= 2) {
+        return `${segments[0]}/${segments[1].replace(/\.git$/, "")}`;
+      }
+    } catch {
+      // Not a parseable URL — fall through to the name.
+    }
+  }
+  return repo.name;
+}
+
+function buildAuthorIdentityAssessment(
+  authors: string[],
+  authorizedAuthors: readonly string[] | null | undefined,
+  enforce: boolean,
+): DeliveryAuthorIdentityAssessment {
+  const observedAuthors = [...new Set(authors.map((a) => a.trim().toLowerCase()).filter(Boolean))];
+  const authorized = new Set(
+    (authorizedAuthors ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean),
+  );
+  if (authorized.size === 0) {
+    return { status: "unenforced", observedAuthors, unauthorizedAuthors: [], enforced: false };
+  }
+  const unauthorizedAuthors = observedAuthors.filter((a) => !authorized.has(a));
+  return {
+    status: unauthorizedAuthors.length > 0 ? "unauthorized" : "authorized",
+    observedAuthors,
+    unauthorizedAuthors,
+    // Warn-only today: computed, reported, and deliberately not acted on.
+    enforced: enforce && unauthorizedAuthors.length > 0,
+  };
+}
+
+function notDelivered(
+  reason: RepositoryDeliveryFailureReason,
+  authorIdentity: DeliveryAuthorIdentityAssessment,
+): RepositoryDeliveryEvaluation {
+  return { status: "not_delivered", reason, refs: [], authorIdentity };
+}
+
+/**
+ * Decide whether a run's delivery receipt proves shipped work, and produce the evidence refs
+ * to append. Pure, total, and never throws: an unreadable receipt is `not_delivered`, never
+ * an exception that could disturb run finalization.
+ *
+ * Fail-closed at every step. Absence of facts is never read as absence of a problem:
+ *   - no receipt                                  -> not_delivered (receipt_missing)
+ *   - every repo unobservable                     -> not_delivered (unobservable)
+ *   - a scoped repo absent from the receipt       -> not_delivered (unobservable)
+ *   - edits but no commit                         -> not_delivered (uncommitted_only)
+ *   - commits that changed no files               -> not_delivered (no_file_changes)
+ *   - commits, but the remote has none of them    -> committed_not_pushed (gate stays shut)
+ *   - the remote confirms a non-empty new commit  -> delivered
+ */
+export function evaluateRepositoryDeliveryReceipt(
+  input: RepositoryDeliveryEvaluationInput,
+): RepositoryDeliveryEvaluation {
+  const receipt = parseRepositoryDeliveryReceipt(
+    input.resultJson?.repositoryDeliveryReceipt ?? input.resultJson?.repository_delivery_receipt,
+  );
+
+  const enforce = input.enforceAuthorIdentity === true;
+  const emptyIdentity = buildAuthorIdentityAssessment([], input.authorizedAuthors, enforce);
+  if (!receipt) {
+    return notDelivered("receipt_missing", emptyIdentity);
+  }
+
+  // Only entries the worker could actually stand behind may contribute a fact. An
+  // "unobservable" entry means we could not look — never that nothing happened.
+  const observedRepos = receipt.repos.filter((repo) => repo.observationStatus === "observed");
+
+  // Stricter cross-check when the spec is in scope: a scoped repo missing from the receipt
+  // is a hole in the observation, not a repo that shipped nothing.
+  if (input.spec) {
+    const observedNames = new Set(observedRepos.map((repo) => repo.name));
+    const missing = input.spec.repos.filter((repo) => !observedNames.has(repo.name));
+    if (missing.length > 0) {
+      return notDelivered("unobservable", emptyIdentity);
+    }
+  }
+
+  if (observedRepos.length === 0) {
+    return notDelivered("unobservable", emptyIdentity);
+  }
+
+  const authors: string[] = [];
+  const commitRefs: DeliveryEvidenceRef[] = [];
+  const pushRefs: DeliveryEvidenceRef[] = [];
+  let anyCommit = false;
+  let anyFileChange = false;
+  let anyUncommittedWork = false;
+
+  for (const repo of observedRepos) {
+    const refIdBase = repoRefIdBase(repo);
+    const newCommits = repo.newCommits ?? [];
+    if (repo.workingTreeDirty === true || (repo.uncommittedFiles ?? 0) > 0) {
+      anyUncommittedWork = true;
+    }
+
+    // Commits that actually changed something. An empty commit is not work, and treating it
+    // as work would let a push of `git commit --allow-empty` manufacture a delivery.
+    const substantiveShas = new Set<string>();
+    for (const commit of newCommits) {
+      anyCommit = true;
+      const label = `${shortSha(commit.sha)} ${commit.subject ?? ""}`.trim();
+      commitRefs.push({ refType: "commit_created", refId: commit.sha, label });
+      if (commit.authorEmail) authors.push(commit.authorEmail);
+      else if (commit.authorName) authors.push(commit.authorName);
+      // `filesChanged` absent is treated as unproven, not as zero: the receipt is required
+      // to state it, so silence must not buy a delivery.
+      if ((commit.filesChanged ?? 0) > 0) {
+        anyFileChange = true;
+        substantiveShas.add(commit.sha.trim().toLowerCase());
+      }
+    }
+
+    // A pushed ref only counts when the REMOTE's tip is one of THIS run's substantive new
+    // commits. A remote branch that merely exists, or one already sitting at the pinned base,
+    // proves nothing about this run.
+    for (const pushed of repo.pushedRefs ?? []) {
+      if (!substantiveShas.has(pushed.commit.trim().toLowerCase())) continue;
+      pushRefs.push({
+        refType: "repository_pushed",
+        refId: `${refIdBase}@${pushed.ref}`,
+        label: `${shortSha(pushed.commit)} on ${pushed.ref} (confirmed by ${pushed.verifiedBy})`,
+      });
+    }
+  }
+
+  const authorIdentity = buildAuthorIdentityAssessment(authors, input.authorizedAuthors, enforce);
+
+  if (!anyCommit) {
+    // The failure mode that was invisible before this receipt existed: the model edited files
+    // and the workspace was deleted with the edits still in it.
+    return notDelivered(anyUncommittedWork ? "uncommitted_only" : "no_work_observed", authorIdentity);
+  }
+  if (!anyFileChange) {
+    return notDelivered("no_file_changes", authorIdentity);
+  }
+  if (pushRefs.length === 0) {
+    // Produced, not delivered. `commit_created` is honest and verified — the platform ran git
+    // and saw it — but it is deliberately not enough to open the gate.
+    return { status: "committed_not_pushed", refs: commitRefs, authorIdentity };
+  }
+  return { status: "delivered", refs: [...pushRefs, ...commitRefs], authorIdentity };
 }

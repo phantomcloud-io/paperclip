@@ -94,3 +94,74 @@ export interface IssueRepoScope {
   /** Project-workspace ids the task is deliberately scoped to (order preserved). */
   workspaceIds: string[];
 }
+
+/**
+ * Wire type 3 of the repository-delivery contract: the worker's OBSERVATION of what the
+ * run produced, emitted on `resultJson.repositoryDeliveryReceipt` after the model exits and
+ * before the ephemeral workspace is deleted.
+ *
+ * The split of responsibility is load-bearing. Phantom OBSERVES (it runs git itself and asks
+ * the authenticated remote; it never asks the model what it did, and it holds no opinion about
+ * whether the work is good). Paperclip DECIDES — every per-kind success rule lives in
+ * `evaluateRepositoryDeliveryReceipt`, and nowhere else.
+ */
+export type RepositoryDeliveryObservationStatus = "observed" | "unobservable";
+
+/** Structured observation-failure tokens. Never free-form text (so never a leaked secret). */
+export type RepositoryDeliveryObservationFailure = "git" | "remote" | "workspace";
+
+/** One commit the worker observed in baseCommit..HEAD. */
+export interface RepositoryDeliveryCommitFact {
+  sha: string;
+  subject?: string;
+  /**
+   * The identity git recorded on the commit. Carried so delivery can be checked against the
+   * author-identity invariant: execution may only claim delivery whose author identity is
+   * AUTHORIZED for that agent. Phantom reports it; this side judges it.
+   */
+  authorName?: string;
+  authorEmail?: string;
+  committedAt?: string;
+  /**
+   * Files the commit touched. Always stated (0 is a real answer, not "unreported"), because
+   * "a commit exists" and "a commit changed something" are different claims and an empty
+   * commit must not be able to pass for delivered work.
+   */
+  filesChanged?: number;
+}
+
+/**
+ * A ref the REMOTE ITSELF reported at that commit, via authenticated `ls-remote`. This is the
+ * only fact in the receipt that proves the work outlived the workspace — everything else
+ * describes a directory that is deleted seconds later.
+ */
+export interface RepositoryDeliveryPushedRef {
+  remote: string;
+  ref: string;
+  commit: string;
+  /** How the push was confirmed. "ls-remote" today. */
+  verifiedBy: string;
+}
+
+export interface RepositoryDeliveryRepoObservation {
+  name: string;
+  url?: string;
+  /** The pinned commit that was materialized (wire type 2's resolvedCommit). */
+  baseCommit?: string;
+  /** rev-parse HEAD after the model finished. */
+  headCommit?: string | null;
+  newCommits?: RepositoryDeliveryCommitFact[];
+  /** Work that was edited but never committed — otherwise invisible once the tree is gone. */
+  workingTreeDirty?: boolean;
+  uncommittedFiles?: number;
+  /** Local refs at HEAD. Provenance only: a local branch is NOT delivery. */
+  localBranches?: string[];
+  pushedRefs?: RepositoryDeliveryPushedRef[];
+  observationStatus: RepositoryDeliveryObservationStatus;
+  observationFailureReason?: string | null;
+}
+
+export interface RepositoryDeliveryReceipt {
+  version?: number;
+  repos: RepositoryDeliveryRepoObservation[];
+}

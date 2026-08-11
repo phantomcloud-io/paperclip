@@ -85,3 +85,63 @@ export function parseIssueRepoScope(
   const parsed = issueRepoScopeSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
+
+/**
+ * Wire type 3 (delivery observation). Deliberately NOT `.strict()`, unlike the
+ * materialization schemas above: this receipt crosses four repositories, and a newer worker
+ * adding a field must not make an entire honest receipt unreadable — that would turn a real
+ * delivery into "nothing shipped", which is the exact failure this lane exists to end. Zod's
+ * default strips unknown keys, so an unrecognized field is ignored rather than trusted.
+ *
+ * Fail-closed where it matters instead: `observationStatus` accepts only the literal
+ * "observed"; anything else (missing, misspelled, hostile) is normalized to "unobservable",
+ * and an unobservable entry's push claims are discarded in the evaluator.
+ */
+export const repositoryDeliveryCommitFactSchema = z.object({
+  sha: z.string().trim().min(1),
+  subject: z.string().nullish(),
+  authorName: z.string().nullish(),
+  authorEmail: z.string().nullish(),
+  committedAt: z.string().nullish(),
+  filesChanged: z.number().int().nonnegative().nullish(),
+});
+
+export const repositoryDeliveryPushedRefSchema = z.object({
+  remote: z.string().trim().min(1).default("origin"),
+  ref: z.string().trim().min(1),
+  commit: z.string().trim().min(1),
+  verifiedBy: z.string().trim().min(1),
+});
+
+export const repositoryDeliveryRepoObservationSchema = z.object({
+  name: z.string().trim().min(1),
+  url: z.string().nullish(),
+  baseCommit: z.string().nullish(),
+  headCommit: z.string().nullish(),
+  newCommits: z.array(repositoryDeliveryCommitFactSchema).nullish(),
+  workingTreeDirty: z.boolean().nullish(),
+  uncommittedFiles: z.number().int().nonnegative().nullish(),
+  localBranches: z.array(z.string()).nullish(),
+  pushedRefs: z.array(repositoryDeliveryPushedRefSchema).nullish(),
+  observationStatus: z
+    .unknown()
+    .transform((value) => (value === "observed" ? "observed" : "unobservable")),
+  observationFailureReason: z.string().nullish(),
+});
+
+export const repositoryDeliveryReceiptSchema = z.object({
+  version: z.number().nullish(),
+  repos: z.array(repositoryDeliveryRepoObservationSchema),
+});
+
+/**
+ * Parse the worker's delivery-observation receipt. Returns null when absent or unusable —
+ * the caller must read null as "no delivery evidence", never as "nothing was delivered".
+ */
+export function parseRepositoryDeliveryReceipt(
+  value: unknown,
+): z.infer<typeof repositoryDeliveryReceiptSchema> | null {
+  const parsed = repositoryDeliveryReceiptSchema.safeParse(value);
+  if (!parsed.success) return null;
+  return parsed.data.repos.length > 0 ? parsed.data : null;
+}

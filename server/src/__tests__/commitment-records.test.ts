@@ -131,6 +131,51 @@ describeEmbeddedPostgres("commitment record service contract", () => {
     ]);
   });
 
+  it("records delivery evidence the accept-path gate will trust", async () => {
+    // The other half of the delivery lane's contract. issue-thread-interactions.ts's
+    // hasTrustedDeliveryEvidence scans evidence[] for a `verified_result` ref whose refType
+    // is one of repository_pushed / commit_created / pull_request / delivery_verified. That
+    // gate has been correct since it was written and has never once matched, because nothing
+    // produced these refTypes (they trace to a single commit in this repo's history: the
+    // contract definition itself). This asserts the row shape the producer now writes.
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("delivery-evidence-1");
+
+    await svc.appendEvidence(record.id, {
+      refType: "commit_created",
+      refId: "1d78e06936656b31ec72e2b5230247f02bef6671",
+      tier: "verified_result",
+      label: "1d78e069 fix(ui): refresh org after agent creation",
+    });
+    await svc.appendEvidence(record.id, {
+      refType: "repository_pushed",
+      refId: "Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation",
+      tier: "verified_result",
+      label: "1d78e069 on refs/heads/fix/org-refresh-after-agent-creation (confirmed by ls-remote)",
+    });
+
+    const after = await svc.getById(record.id);
+    const delivery = (after?.evidence ?? []).filter((e) =>
+      ["repository_pushed", "commit_created"].includes(e.refType),
+    );
+    expect(delivery).toHaveLength(2);
+    // refType, tier AND label survive verbatim. transitionDelivery would have overwritten
+    // label with the constant "delivery receipt", which is why the producer uses
+    // appendEvidence — and why it leaves deliveryState (which means "the founder has been
+    // briefed", not "the code shipped") entirely alone.
+    expect(delivery.every((e) => e.tier === "verified_result")).toBe(true);
+    expect(delivery.find((e) => e.refType === "repository_pushed")?.label).toContain("ls-remote");
+
+    // The predicate the accept path evaluates, asserted directly.
+    expect(
+      (after?.evidence ?? []).some(
+        (e) => e.tier === "verified_result" && e.refType === "repository_pushed",
+      ),
+    ).toBe(true);
+    // Recording shipped code must NOT move deliveryState: that lane means "briefed".
+    expect(after?.deliveryState).toBe("undelivered");
+  });
+
   it("refuses illegal completion transitions and appends nothing", async () => {
     const svc = commitmentRecordService(db);
     const record = await baseCreate("illegal-1");
