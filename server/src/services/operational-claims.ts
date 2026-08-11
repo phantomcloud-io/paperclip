@@ -102,12 +102,7 @@ const IN_FLIGHT_PRESENT_RE = new RegExp(
     "|\\b(?:is|are|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:investigating|working\\s+on|looking\\s+into)\\b" +
     "|\\b(?:is|are|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:running|re-?running|handling|picking\\s+(?:it|this|that)\\s+(?:back\\s+)?up)\\b" +
     "|\\b(?:is|are|was|were|it(?:'|’)s)\\s+being\\s+(?:worked\\s+on|handled|investigated|re-?run|looked\\s+into|picked\\s+(?:back\\s+)?up)\\b" +
-    // Third person only. First-person-plural "we're on it" is the single most
-    // common ordinary acknowledgement in English and is a founder-pinned
-    // MUST-NOT-REPLACE sentence ("That's a solid plan. We're on it as a
-    // company priority this quarter."). The incident's own shape is third
-    // person ("she's on it"), which is what this arm exists to catch.
-    "|\\b(?:she|he|they)(?:'|’)(?:s|re)\\s+on\\s+(?:it|this|that)\\b" +
+    "|\\b(?:she|he|they|we)(?:'|’)(?:s|re)\\s+on\\s+(?:it|this|that)\\b" +
     "|\\b(?:will|going\\s+to)\\s+(?:re-?run|re-?start|retry|handle|investigate|look\\s+into|pick\\s+(?:it|this|that)\\s+(?:back\\s+)?up|kick\\s+(?:it\\s+|this\\s+|that\\s+)?off)\\b" +
     "|\\bfindings\\s+from\\s+(?:her|his|their|its|the)\\s+(?:investigation|run|work)\\b" +
     // Copular state, work-item subject only: "the rerun is underway",
@@ -601,15 +596,13 @@ export interface FabricationGateReceipt {
  * change (dropping first-person "we're on it") only ever REMOVES a detected
  * class. Enforcement is therefore monotonically reduced, never widened.
  *
- * KNOWN RESIDUAL, measured and deliberately unchanged: conversational
- * first-person promises still enter the envelope via notification_promise /
- * execution_promise ("I'll follow up with the investors next week", "We're
- * going to kick off the rebrand next quarter"). They were enforced before this
- * change too, so nothing regressed — and most never reach this gate, because
- * owned-work-investigation.ts intercepts self-follow-up promises upstream and
- * either enqueues a durable job (which then LICENSES the promise) or rewrites
- * to its honest gap string. Narrowing them is a separate lane: it is a
- * question about which promises Proxy may make, not about this envelope.
+ * KNOWN ESCAPE, deliberately left open on this merge (see
+ * narratesDurableWorkExecution below): a fabricated claim about durable work
+ * that names NO identifier — "Shirley Nguyen is currently assigned to rerun
+ * the task." — is observed, not replaced. That escape is PRE-EXISTING relative
+ * to the harm this merge fixes, and the obvious closure (enforce on the claim
+ * class alone) was measured and rejected: it destroyed 22 of 25 ordinary CEO
+ * sentences. Closing it needs a WORK REFERENT, which is the follow-up lane.
  */
 export interface DurableWorkTurnSignals {
   /** The founder's utterance resolved to a real durable work ID this turn
@@ -689,25 +682,44 @@ export function mentionsDurableWorkIdentifier(
 }
 
 /**
- * Claim classes that ARE, in themselves, narration of durable work execution.
+ * Claim classes that assert Proxy IS acting on durable work.
  *
- * Adversarial review's critical finding: keying the envelope on a spoken work
+ * ⚠️ MEASUREMENT ONLY. This is NOT an enforcement input. The route logs it as
+ * `narratesWorkExecution` on every observed turn so the follow-up lane can
+ * size the population before enforcing on anything.
+ *
+ * The story, because the next person will be tempted to just wire it in:
+ *
+ * Adversarial review found that keying the envelope on a spoken work
  * IDENTIFIER let the gate's own justifying incident straight back through —
  * delete the token "VAN-241" from the 2026-08-11 production reply and
- * "Shirley Nguyen is currently assigned to rerun the task. I'll update you
- * once there are findings from her investigation." shipped unbacked. Durable
- * work is overwhelmingly referred to BY NAME in speech ("the org refresh",
- * "the pricing audit"), not by identifier.
+ * "Shirley Nguyen is currently assigned to rerun the task." ships unbacked.
+ * Durable work is overwhelmingly referred to BY NAME in speech ("the org
+ * refresh", "the pricing audit"), not by identifier. True, and still true.
  *
- * These six classes are the fix, and they are principled rather than a patch:
- * assigning work, creating work, re-dispatching work, promising to execute,
- * promising a progress report, and narrating a worker mid-flight are all
- * assertions that Proxy IS acting on durable work. Under the founder's rule
- * they are exactly what "strict" is for.
+ * The obvious fix — enforce whenever the reply lands on one of these classes —
+ * was implemented, measured, and REJECTED. Against 25 ordinary CEO sentences
+ * it destroyed 22, including the six most common closers in business English:
  *
- * `count` and `completion` are DELIBERATELY absent: they are the two classes
- * ordinary CEO strategy prose actually lands on ("Three tasks stand out…",
- * "Good to go from my side"), and enforcing on them is the live harm.
+ *   "I'll follow up on the pricing question."   → notification_promise
+ *   "Let me circle back on that."               → notification_promise
+ *   "I'll let you know what I find."            → notification_promise
+ *   "We'll keep you posted."                    → notification_promise
+ *   "I'll take care of it."                     → execution_promise
+ *   "We moved it to next quarter."              → assignment
+ *   "We filed the S-1."                         → creation
+ *   "We reopened the Austin office."            → reopen_or_resume
+ *
+ * Requiring a mutation receipt for "I'll circle back" is the founder's rule
+ * violated in the other direction, and it is far more frequent than the escape
+ * it closes. So the class alone cannot be the signal.
+ *
+ * What the class needs is a WORK REFERENT — evidence the sentence is about a
+ * durable work object live in THIS room (a `referencedWork` title/identifier
+ * from recent history metadata, a real company or seated-agent name). Class
+ * AND referent is the follow-up lane; with a referent in place `completion`
+ * can join the set too, which is the highest-stakes class for a founder and
+ * the mirror image of the 2026-08-11 incident.
  */
 const WORK_NARRATION_CLAIM_CLASSES: ReadonlySet<OperationalClaimClass> = new Set([
   "assignment",

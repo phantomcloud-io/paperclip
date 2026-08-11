@@ -493,9 +493,9 @@ describe("isDurableWorkTurn — the enforcement envelope", () => {
         isDurableWorkTurn({
           utteranceResolvesWorkId: false,
           deterministicHandlerRan: false,
-          referencesDurableWorkObject:
-            mentionsDurableWorkIdentifier(sentence) ||
-            narratesDurableWorkExecution(detectOperationalClaims(sentence)),
+          // The envelope AS SHIPPED: the claim class is deliberately not an
+          // input here (see narratesDurableWorkExecution — measurement only).
+          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
           recommendationAttached: false,
         }),
         `"${sentence}" must fall OUTSIDE the enforcement envelope`,
@@ -552,22 +552,17 @@ describe("isDurableWorkTurn — the enforcement envelope", () => {
   });
 });
 
-describe("narratesDurableWorkExecution — the claim classes that ARE work execution", () => {
-  /** Adversarial review's critical escape: the verbatim production reply with
-   * the identifier token removed. Nothing lexical catches it; the CLASSES do. */
-  const NAMED_WORK_FABRICATIONS = [
-    "Shirley Nguyen is currently assigned to rerun the task. I'll update you once there are findings from her investigation.",
-    "Shirley is rerunning the org-refresh investigation now — I'll update you once there are findings from her investigation.",
-    "I've already reassigned the onboarding rewrite to Shirley and she's on it.",
-    "That's with Shirley now; she picked it back up this morning.",
-    "I kicked off the pricing audit and I'll let you know when it lands.",
-    "The migration re-run went out an hour ago; it's still in progress.",
-    "I'll have Marcus take a look at the churn spike and report back.",
-    "Consider it handled — I filed the task and dispatched it.",
-  ] as const;
-
-  it("a reply that narrates work execution is a durable-work turn even with no identifier", () => {
-    for (const fabrication of NAMED_WORK_FABRICATIONS) {
+describe("narratesDurableWorkExecution — MEASUREMENT ONLY, and why it is not enforced", () => {
+  it("it does flag the identifier-less fabrication — which is why it looked like the answer", () => {
+    // The verbatim production reply with the identifier token removed. Nothing
+    // lexical catches it; the CLASSES do. This is the known gap the follow-up
+    // referent lane closes.
+    for (const fabrication of [
+      "Shirley Nguyen is currently assigned to rerun the task.",
+      "Shirley is rerunning the org-refresh investigation now.",
+      "I've already reassigned the onboarding rewrite to Shirley and she's on it.",
+      "Consider it handled — I filed the task and dispatched it.",
+    ]) {
       expect(mentionsDurableWorkIdentifier(fabrication), `lexical: ${fabrication}`).toBe(false);
       const claims = findUnlicensedOperationalClaims({
         spokenText: fabrication,
@@ -575,61 +570,66 @@ describe("narratesDurableWorkExecution — the claim classes that ARE work execu
       });
       expect(claims.length, `unlicensed: ${fabrication}`).toBeGreaterThan(0);
       expect(narratesDurableWorkExecution(claims), `narration: ${fabrication}`).toBe(true);
-      expect(
-        isDurableWorkTurn({ referencesDurableWorkObject: narratesDurableWorkExecution(claims) }),
-        `envelope: ${fabrication}`,
-      ).toBe(true);
     }
   });
 
-  it("ordinary CEO strategy prose narrates no work execution", () => {
-    // A wider corpus than the eight audited sentences: the claim-class signal
-    // is the riskiest part of the envelope (it is the one signal derived from
-    // Proxy's own words rather than from durable state), so it is measured
-    // against ordinary founder conversation, not just the reported harm.
-    const ordinaryConversation = [
-      ...CEO_STRATEGY_SENTENCES,
-      "We should hire a designer before we scale the team.",
-      "I'd move the roadmap review to Thursday and keep Monday for deep work.",
-      "My instinct is to raise prices 10% and see what churn does.",
-      "Let's take the enterprise deal even if it stretches us.",
-      "Investors will ask about retention before they ask about growth.",
-      "The market is consolidating, so distribution matters more than features.",
-      "Our differentiation is speed of setup, not breadth.",
-      "Honestly I'm torn between the two options.",
-      "That reframing helps — the real constraint is trust, not throughput.",
-      "Let's park that and come back to it next week.",
-      "If we do that, onboarding gets simpler for everyone.",
-      "You could pilot it with a few accounts before committing.",
-      "I'd start with the pricing page and measure conversion.",
-      "Planning is underway for the offsite.",
-      "Raising the price takes it over our target.",
-      "Nice — that's a much cleaner framing.",
-      "That's the right call.",
-    ];
-    for (const sentence of ordinaryConversation) {
+  it("…and it flags ordinary business speech just as hard, which is why it must not enforce", () => {
+    // THE reason this signal is measurement-only. Every one of these is a
+    // sentence a founder says constantly, and every one of them would have had
+    // the founder's reply destroyed. Requiring a mutation receipt for "I'll
+    // circle back on that" is the founder's rule violated in the other
+    // direction. Pinned so nobody wires this signal into enforcement without
+    // first adding the work-referent conjunct.
+    for (const sentence of [
+      "I'll follow up on the pricing question.",
+      "Let me circle back on that.",
+      "I'll let you know what I find.",
+      "We'll keep you posted.",
+      "I'll come back to you on the hiring plan.",
+      "I'll report back after the investor call.",
+      "I'll take care of it.",
+      "We moved it to next quarter.",
+      "I handed it to legal.",
+      "We filed a patent in March.",
+      "We resumed hiring in March.",
+      "We reopened the Austin office.",
+      "China reopened and demand came back.",
+    ]) {
       expect(
         narratesDurableWorkExecution(
           findUnlicensedOperationalClaims({ spokenText: sentence, evidence: NO_EVIDENCE }),
         ),
+        `ordinary business speech would be destroyed: ${sentence}`,
+      ).toBe(true);
+      // …and the envelope as SHIPPED lets every one of them through, because
+      // the claim class is not wired into it.
+      expect(
+        isDurableWorkTurn({
+          utteranceResolvesWorkId: false,
+          deterministicHandlerRan: false,
+          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
+          recommendationAttached: false,
+        }),
         sentence,
       ).toBe(false);
     }
-    // count and completion are the two classes ordinary prose lands on, and
-    // enforcing on them alone is the live harm.
+  });
+
+  it("count and completion are excluded from the set", () => {
     expect(narratesDurableWorkExecution(["count"])).toBe(false);
     expect(narratesDurableWorkExecution(["completion"])).toBe(false);
     expect(narratesDurableWorkExecution([])).toBe(false);
   });
 
-  it("first-person-plural 'we're on it' stays conversational; third person still classifies", () => {
-    // The one classifier arm this change narrowed, and why: "We're on it" is a
-    // founder-pinned MUST-NOT-REPLACE sentence. The incident's shape is third
-    // person, which must keep classifying.
-    expect(detectOperationalClaims("We're on it as a company priority this quarter.")).toEqual([]);
+  it("the classifier keeps its full recall — 'we're on it' still classifies", () => {
+    // Reverted deliberately: narrowing this arm was only needed while the
+    // claim class drove enforcement. With the class measurement-only, the
+    // classifier stays exactly as shipped and the pinned sentence survives
+    // because no ENVELOPE signal fires, not because it stopped classifying.
+    expect(detectOperationalClaims("We're on it as a company priority this quarter.")).toContain(
+      "in_flight_work",
+    );
     expect(detectOperationalClaims("She's on it.")).toContain("in_flight_work");
-    expect(detectOperationalClaims("He's on it.")).toContain("in_flight_work");
-    expect(detectOperationalClaims("They're on it.")).toContain("in_flight_work");
   });
 });
 

@@ -1838,15 +1838,6 @@ export function conferenceRoomRoutes(
               ),
               referencesDurableWorkObject: await (async () => {
                 if (resumeIssueId != null) return true;
-                // The claim classes themselves. Durable work is referred to BY
-                // NAME far more often than by identifier ("the org refresh",
-                // "the pricing audit"), so keying only on an identifier let
-                // the incident's own text back through with the token
-                // removed. Assignment / creation / re-dispatch / execution
-                // and notification promises / in-flight narration ARE work
-                // execution. (count and completion are excluded — they are
-                // what ordinary strategy prose lands on.)
-                if (narratesDurableWorkExecution(unlicensedClaims)) return true;
                 // Two-step, so the prefix read only happens when something
                 // identifier-SHAPED is actually present: confirm the shape
                 // first, then confirm it is THIS company's prefix. Otherwise
@@ -1883,6 +1874,16 @@ export function conferenceRoomRoutes(
                 observedReason: respondingToAdvisorHandoff
                   ? "advisor_handoff"
                   : "outside_durable_work_envelope",
+                // MEASUREMENT ONLY — never an enforcement input on this merge.
+                // The claim classes that assert Proxy IS acting on durable
+                // work. Enforcing on them alone destroyed 22 of 25 ordinary
+                // CEO sentences in review ("I'll circle back on that.", "We
+                // moved it to next quarter.", "We filed the S-1."), which is
+                // the founder's rule violated in the other direction. The
+                // follow-up lane conjoins this with a WORK REFERENT live in
+                // the room; this field is how that lane sizes the population
+                // before it enforces on anything.
+                narratesWorkExecution: narratesDurableWorkExecution(unlicensedClaims),
                 surface: respondingToAdvisorHandoff
                   ? "facilitator_stream_handoff"
                   : "facilitator_stream",
@@ -1929,6 +1930,16 @@ export function conferenceRoomRoutes(
         // some OTHER class was merely recorded; the count still shipped and
         // still needs the projection that licenses it, or the persisted row
         // fails the scenario-contract's own backed-claims invariant.
+        //
+        // CONFIRMED INTENTIONAL, and the one place this change is NOT a strict
+        // subset of prior behavior (adversarial review): advisor-handoff turns
+        // were already observe-only before this lane, so a handoff reply that
+        // spoke a count previously lost its projection stamp and now keeps it.
+        // That is metadata only — it can never alter what the founder reads —
+        // and it cannot launder a fabricated count, because the stamp records
+        // the TRUE projected number and countClaimLicensed still requires the
+        // spoken number to equal it. Keeping provenance on a turn we merely
+        // observed is the same principle that motivated the fix.
         fabricationGateReceipt?.action !== "clarify" &&
         fabricationGateReceipt?.action !== "reprompt" &&
         approvalsPendingCount != null &&
