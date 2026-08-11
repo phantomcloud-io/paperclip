@@ -174,7 +174,7 @@ export function decideDelegatedSuccessFinalization(input: {
   humanReviewOwnerUserId: string | null;
   /**
    * Knowledge / plugin-operation upkeep — mark done with a comment, never mint
-   * "Delegated work finished" or a phone push.
+   * the "Worker run finished: review outcome" card or a phone push.
    */
   isKnowledgeUpkeep?: boolean;
 }): DelegatedSuccessFinalizationDecision {

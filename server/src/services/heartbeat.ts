@@ -222,7 +222,11 @@ import {
 } from "./recovery/index.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
 import { isAssignableUser } from "./user-assignability.js";
-import { issueThreadInteractionService } from "./issue-thread-interactions.js";
+import {
+  issueThreadInteractionService,
+  DELEGATED_RUN_REVIEW_CARD_TITLE,
+  delegatedRunReviewCardPrompt,
+} from "./issue-thread-interactions.js";
 import {
   classifyPhantomFailure,
   decideDelegatedFailureReport,
@@ -7596,7 +7600,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         });
         if (finalization.kind === "auto_complete") {
           // Wiki / plugin-operation upkeep: close the issue with a visible
-          // comment, never mint "Delegated work finished" or a phone push.
+          // comment, never mint the "Worker run finished: review outcome" card or a phone push.
           const notice = await addSuccessfulRunHandoffCommentOnce({
             issue,
             run,
@@ -7693,12 +7697,16 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                 kind: "request_confirmation",
                 idempotencyKey: `delegated-run-review:${run.id}`,
                 sourceRunId: run.id,
-                title: "Delegated work finished",
+                // "the run ended" is not "the work shipped": delivery is often
+                // still unverified at this point, so the card must not claim the
+                // work is finished (founder dogfood 2026-08-10). Copy is a single
+                // source of truth in issue-thread-interactions.ts.
+                title: DELEGATED_RUN_REVIEW_CARD_TITLE,
                 summary: detectedProgressSummary ?? undefined,
                 continuationPolicy: "none",
                 payload: {
                   version: 1,
-                  prompt: `${agent.name} finished this work and did not record a next step. Review the run summary and confirm the outcome.`,
+                  prompt: delegatedRunReviewCardPrompt(agent.name),
                   acceptLabel: "Reviewed",
                   rejectLabel: "Needs more work",
                   allowDeclineReason: true,
