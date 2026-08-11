@@ -12,9 +12,10 @@
  * a clarification request posted on the task, receipted on the record —
  * and says exactly what it did.
  */
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import {
   agents,
+  companies,
   issueComments,
   issues,
   type CommitmentEvidenceRef,
@@ -94,6 +95,70 @@ export function detectBriefingQuestion(input: {
     const referenced = readReferencedWork(message.metadata);
     if (!referenced) return null;
     return { ...referenced, greetingMessageId: message.id ?? null };
+  }
+  return null;
+}
+
+/**
+ * Explicit-ID status query (founder dogfood 2026-08-10): "What's the status of
+ * VAN-241?" must be answered FROM DURABLE RECORDS, never routed to a background
+ * lookup ("I don't have that available right now, and I couldn't start a
+ * background look-up"). Unlike detectBriefingQuestion — which resolves the
+ * target from a prior greeting's referencedWork metadata — this resolves an
+ * explicit durable ID the founder named in the QUESTION itself, against the
+ * store. Same STT/ID doctrine as the explicit-work COMMAND resolver, but with
+ * no resume verb: this is a question, and the answer path is answerBriefingQuestion.
+ *
+ * Precision: the status anchor is start-anchored (so "the status meeting is
+ * about VAN-241" does not trigger), and the target is a durable ID resolved
+ * against the store, so a match always answers about the RIGHT work.
+ */
+const STATUS_QUESTION_ANCHOR_RE =
+  /^(?:so|ok(?:ay)?|and|hey|hmm)?[,.!\s]*(?:what(?:'s| is| was| happened| did)|how(?:'s| is| are| did| goes| going)|status\b|update\b|where (?:it |things |we )?stands?|any (?:news|update|progress)|give me (?:an?\s+)?(?:update|status)|tell me (?:about|the status))/i;
+const STATUS_WORK_ID_RE = /\b([A-Za-z]{2,12})[ -](\d{1,6})\b/g;
+
+export async function resolveExplicitStatusQuery(
+  db: Db,
+  input: { companyId: string; body: string },
+): Promise<BriefingQuestionTarget | null> {
+  const trimmed = input.body.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  if (!STATUS_QUESTION_ANCHOR_RE.test(trimmed)) return null;
+  const company = await db
+    .select({ issuePrefix: companies.issuePrefix })
+    .from(companies)
+    .where(eq(companies.id, input.companyId))
+    .then((r) => r[0] ?? null);
+  const configured = company?.issuePrefix?.trim().toUpperCase() ?? null;
+  const candidates: string[] = [];
+  for (const match of trimmed.matchAll(STATUS_WORK_ID_RE)) {
+    const rawPrefix = match[1]!;
+    const spaceSeparated = trimmed[match.index! + rawPrefix.length] === " ";
+    const prefix = rawPrefix.toUpperCase();
+    // Same STT trust rule as resolveExplicitWorkCommand (#273): space
+    // normalization ("van 241" -> VAN-241) is trusted ONLY for the configured
+    // prefix; every other prefix needs the strict hyphenated/uppercase form,
+    // so "the status of step 4" cannot resolve an unrelated STEP-4.
+    if (spaceSeparated && rawPrefix !== prefix && prefix !== configured) continue;
+    const normalized = `${prefix}-${match[2]!}`;
+    if (!candidates.includes(normalized)) candidates.push(normalized);
+  }
+  if (candidates.length === 0) return null;
+  const rows = await db
+    .select({ id: issues.id, identifier: issues.identifier, title: issues.title })
+    .from(issues)
+    .where(and(eq(issues.companyId, input.companyId), inArray(issues.identifier, candidates)));
+  // Utterance order wins when several IDs are named.
+  for (const candidate of candidates) {
+    const row = rows.find((r) => r.identifier === candidate);
+    if (row) {
+      return {
+        issueId: row.id,
+        identifier: row.identifier,
+        title: row.title ?? "",
+        greetingMessageId: null,
+      };
+    }
   }
   return null;
 }
