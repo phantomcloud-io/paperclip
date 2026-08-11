@@ -707,6 +707,9 @@ export function evaluateRepositoryDeliveryReceipt(
   }
   return {
     status: "delivered",
+    // ORDER IS LOAD-BEARING: pushRefs first, so a cap can only ever truncate the weaker
+    // evidence. Truncating a `repository_pushed` ref would shut the accept gate on a real,
+    // remote-confirmed delivery -- the cap must cost detail, never the verdict.
     refs: capRefs([...pushRefs, ...commitRefs, ...unconfirmedCommitRefs]),
     authorIdentity,
   };

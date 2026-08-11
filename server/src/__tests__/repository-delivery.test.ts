@@ -469,6 +469,25 @@ describe("evaluateRepositoryDeliveryReceipt", () => {
     expect(result.refs.length).toBeLessThanOrEqual(50);
   });
 
+  it("never lets the cap truncate away the evidence that opens the gate", () => {
+    // A cap must cost detail, not the verdict. Ordering puts pushRefs first so truncation
+    // can only ever drop the weaker rows.
+    const many = Array.from({ length: 400 }, (_, i) => ({
+      sha: i.toString(16).padStart(40, "0"),
+      subject: "c",
+      filesChanged: 1,
+    }));
+    const result = evaluate(
+      deliveryReceipt({
+        newCommits: [...many, { sha: DELIVERED_COMMIT, subject: "the shipped one", filesChanged: 1 }],
+      }),
+    );
+    expect(result.status).toBe("delivered");
+    expect(result.refs.length).toBeLessThanOrEqual(50);
+    expect(result.refs.some((ref) => ref.refType === "repository_pushed")).toBe(true);
+    expect(accceptGateWouldOpen(result)).toBe(true);
+  });
+
   it("does not accept a remote ref that is not one of THIS run's new commits", () => {
     // A branch already sitting at the pinned base proves nothing about this run.
     const result = evaluate(
