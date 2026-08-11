@@ -1416,6 +1416,37 @@ export function conferenceRoomRoutes(
       let resumeOutcomeKind: string | null = null;
       let resumeIssueId: string | null = null;
       let explicitNotFound = false;
+      // Ambiguous STT-mangled ID (founder regression 2026-08-10): MUTATE
+      // NOTHING, ask exactly ONE clarification, and persist a durable reference
+      // (referencedWork + clarifyResumeReopen marker, written into this reply's
+      // metadata below) so the founder's "yes" binds and resumes the RIGHT task.
+      // No state/action prose — only the question (fabrication guard).
+      let explicitClarifyReference: {
+        issueId: string;
+        identifier: string | null;
+        title: string;
+      } | null = null;
+      if (explicitClarify && !forceStopped && !errorMessage) {
+        const suggested = explicitClarify.suggested;
+        delegationAssistantText =
+          `I want to run the right one. Did you mean ${suggested.identifier}? ` +
+          `Say yes and I'll pick it back up.`;
+        delegationRecommendation = null;
+        explicitClarifyReference = {
+          issueId: suggested.issueId,
+          identifier: suggested.identifier,
+          title: suggested.title,
+        };
+        logger.info(
+          {
+            roomId,
+            triggerMessageId: userMessage.id,
+            suggested: suggested.identifier,
+            alternatives: explicitClarify.alternatives,
+          },
+          "explicit work command ambiguous; clarifying (no mutation)",
+        );
+      }
       if (explicitWorkCommand?.kind === "not_found" && !forceStopped && !errorMessage) {
         // Definitive inability, stated with the durable reason — never the
         // generic lookup machinery (founder ruling, rerun replay).
@@ -1429,13 +1460,16 @@ export function conferenceRoomRoutes(
           "explicit work command target not found",
         );
       }
-      const resumeTarget = explicitWorkTarget ?? continuationTarget;
+      // Ambiguous clarify never resumes: it is a question, not a command.
+      const resumeTarget = explicitClarify ? null : explicitWorkTarget ?? continuationTarget;
       if (resumeTarget && !forceStopped && !errorMessage) {
         const resume = await resumeCommitmentWork(db, {
           companyId: room.companyId,
           roomId,
           target: resumeTarget,
           explicitCommand: Boolean(explicitWorkTarget),
+          // A confirmed clarify/reopen affirmative reopens terminal work.
+          allowReopen: Boolean(resumeTarget.reopenConfirmed),
           requestedExecutorPhrase: explicitWorkTarget
             ? delegationIntent?.actorPhrase ?? null
             : null,
@@ -1704,6 +1738,21 @@ export function conferenceRoomRoutes(
                     },
                   }
                 : {}),
+            // Clarify: persist the durable reference + reopen marker so the
+            // founder's "yes" binds to the RIGHT task and may reopen it. The
+            // floor stays OPEN (no voiceDisposition: "idle") — a question is
+            // pending — and nothing was mutated.
+            ...(explicitClarifyReference
+              ? {
+                  referencedWork: explicitClarifyReference,
+                  clarifyResumeReopen: true as const,
+                  resumeReceipt: {
+                    issueId: explicitClarifyReference.issueId,
+                    outcome: "clarify" as const,
+                    command: "explicit_id" as const,
+                  },
+                }
+              : {}),
             ...(briefingAnswerKind
               ? {
                   briefingAnswerReceipt: {
@@ -2007,6 +2056,8 @@ export function conferenceRoomRoutes(
           });
     const explicitWorkTarget =
       explicitWorkCommand?.kind === "target" ? explicitWorkCommand.target : null;
+    const explicitClarify =
+      explicitWorkCommand?.kind === "clarify" ? explicitWorkCommand : null;
     // Continuation settlement (P2a): a founder affirmative after a greeting
     // that referenced durable work RESUMES that work. Deterministic target:
     // the greeting's referencedWork metadata, never the model's improvisation.

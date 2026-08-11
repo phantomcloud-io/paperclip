@@ -36,6 +36,11 @@ export type ContinuationTarget = {
   identifier: string | null;
   title: string;
   greetingMessageId: string | null;
+  /** The reference was persisted by a clarify/reopen prompt that the founder
+   * then affirmed ("Did you mean VAN-241?" -> "Yes"). The original intent was a
+   * rerun command, so resuming MAY reopen terminal work under that confirmation
+   * (founder regression 2026-08-10). Absent/false for ordinary continuations. */
+  reopenConfirmed?: boolean;
 };
 
 /**
@@ -108,7 +113,15 @@ export function detectContinuationSettlement(input: {
     }
     const referenced = readReferencedWork(message.metadata);
     if (!referenced) return null;
-    return { ...referenced, greetingMessageId: message.id ?? null };
+    // A clarify/reopen prompt marks its reference so the affirmative may reopen
+    // terminal work it named (founder regression 2026-08-10). Only set the flag
+    // when present, so ordinary continuations keep their exact prior shape.
+    const reopenConfirmed = message.metadata?.clarifyResumeReopen === true;
+    return {
+      ...referenced,
+      greetingMessageId: message.id ?? null,
+      ...(reopenConfirmed ? { reopenConfirmed: true as const } : {}),
+    };
   }
   return null;
 }
@@ -139,7 +152,68 @@ const DIGIT_RUN_CLAUSE_FINAL_RE =
 
 export type ExplicitWorkResolution =
   | { kind: "target"; target: ContinuationTarget }
-  | { kind: "not_found"; identifier: string };
+  | { kind: "not_found"; identifier: string }
+  // A single STT-mangled ID resolved to MORE THAN ONE real task (e.g. "van 2
+  // for 1" -> VAN-2 AND VAN-241, both real): fail closed, ask ONE clarification,
+  // mutate nothing. `suggested` is the homophone-expanded reading to confirm.
+  | { kind: "clarify"; suggested: ContinuationTarget; alternatives: string[] };
+
+/** Spoken-digit homophones STT emits for dictated IDs ("VAN two-four-one" ->
+ * "van 2 for 1"). Expanded ONLY inside a configured task-ID run right after the
+ * prefix, and every candidate is existence-gated, so common words ("for"/"to"/
+ * "one") can only ever resolve to a REAL task. */
+const SPOKEN_DIGIT: Record<string, string> = {
+  zero: "0", oh: "0", owe: "0",
+  one: "1", won: "1",
+  two: "2", to: "2", too: "2",
+  three: "3", tree: "3",
+  four: "4", for: "4", fore: "4",
+  five: "5",
+  six: "6",
+  seven: "7",
+  eight: "8", ate: "8",
+  nine: "9", niner: "9",
+};
+
+/**
+ * Expand a run of digit-or-spoken-digit tokens immediately after the prefix
+ * into one identifier's digits ("van 2 for 1" -> "241"). Context-bounded (only
+ * right after the prefix), clause-final gated (a trailing unit/word means the
+ * digits are a quantity — "van 2 for 3 hours" is NOT VAN-243), and returns null
+ * for a pure-digit run (the literal #284 path already handles those, so this
+ * only ever ADDS a homophone reading).
+ */
+function expandSpokenDigitRun(rest: string, baseDigits: string): string | null {
+  let digits = baseDigits;
+  let cursor = 0;
+  let sawWord = false;
+  let tokens = 0;
+  const tokenRe = /^[ -]([A-Za-z]+|\d{1,6})/;
+  for (;;) {
+    const m = tokenRe.exec(rest.slice(cursor));
+    if (!m) break;
+    const tok = m[1]!;
+    let value: string;
+    if (/^\d+$/.test(tok)) {
+      value = tok;
+    } else {
+      const mapped = SPOKEN_DIGIT[tok.toLowerCase()];
+      if (mapped === undefined) break; // a non-digit word ends the run
+      value = mapped;
+      sawWord = true;
+    }
+    if (digits.length + value.length > 6) break;
+    digits += value;
+    cursor += m[0].length;
+    tokens += 1;
+  }
+  if (!sawWord) return null; // pure-digit run: literal path owns it
+  // Require >=2 trailing tokens (review of #287): a single trailing adverb
+  // ("van 2 too") is not a dictated ID — expanding it would over-clarify.
+  if (tokens < 2) return null;
+  if (!DIGIT_RUN_CLAUSE_FINAL_RE.test(rest.slice(cursor))) return null;
+  return digits;
+}
 
 export async function resolveExplicitWorkCommand(
   db: Db,
@@ -157,91 +231,106 @@ export async function resolveExplicitWorkCommand(
     .where(eq(companies.id, input.companyId))
     .then((r) => r[0] ?? null);
   const configured = company?.issuePrefix?.trim().toUpperCase() ?? null;
-  const candidates: string[] = [];
+  // Each prefix-match yields a LITERAL reading (#284: base + clause-final
+  // literal digit-run) and, for the configured prefix, an optional HOMOPHONE-
+  // EXPANDED reading ("van 2 for 1" -> VAN-241). Both are additive and
+  // existence-gated. When a SINGLE match resolves to more than one REAL task we
+  // fail closed and clarify rather than confidently resolving the wrong one
+  // (founder regression 2026-08-10: "van 2 for 1" -> VAN-2 not VAN-241).
+  type Cand = { id: string; expanded: boolean };
+  const perMatch: Cand[][] = [];
+  const allIds = new Set<string>();
   for (const match of trimmed.matchAll(WORK_ID_CANDIDATE_RE)) {
     const rawPrefix = match[1]!;
     const spaceSeparated = trimmed[match.index! + rawPrefix.length] === " ";
     const prefix = rawPrefix.toUpperCase();
     // STT space-normalization ("van 241" -> VAN-241) is trusted ONLY for the
-    // company's configured prefix; every other prefix needs the strict form
-    // (hyphenated, or spoken uppercase). Review #273 B2/B3, run-proven: with
-    // a colliding identifier like STEP-4 on the board, "retry step 4" and
-    // "continue step 4 of the rollout" would re-dispatch an unrelated issue.
+    // configured prefix; every other prefix needs the strict form (#273 B2/B3).
     if (spaceSeparated && rawPrefix !== prefix && prefix !== configured) continue;
-    let digits = match[2]!;
-    // Configured-prefix digit-run (STT spoken IDs): "two four one" arrives as
-    // separate digit groups — "van 2-4-1" or "van 2 4 1" — that the base regex
-    // stops at the first group ("van 2" -> VAN-2, the founder's 2026-08-10
-    // mis-resolve). Concatenate a run of space/hyphen-separated digit groups
-    // immediately after the base into one identifier: VAN-241. Configured
-    // prefix ONLY (a spoken-ID artifact); non-configured prefixes keep the
-    // strict single-group form so "step 4 1" can't fabricate STEP-41. Comma or
-    // any other separator (a real list, "van 2, then 4") is NOT a run.
-    //
-    // CLAUSE-FINAL GATE (review of #284, same discriminator as #283 round-3):
-    // only concatenate a run that ENDS the clause. A unit/word after the run
-    // means the trailing digits are a QUANTITY, not part of the ID:
-    // "rerun van 2 3 times" -> VAN-2 (the 3 is a count), "van 23 1 more time"
-    // -> VAN-23. The founder's spoken-ID forms are all clause-final, so this
-    // has zero recall cost.
+    const baseDigits = match[2]!;
+    const afterBase = match.index! + rawPrefix.length + 1 + baseDigits.length;
+    const rest = trimmed.slice(afterBase);
+    const cands: Cand[] = [];
+    // LITERAL (#284): concatenate a clause-final run of literal digit groups.
+    let literalDigits = baseDigits;
     if (prefix === configured) {
-      const afterBase = match.index! + rawPrefix.length + 1 + digits.length;
-      const run = /^(?:[ -]\d{1,6})+/.exec(trimmed.slice(afterBase));
+      const run = /^(?:[ -]\d{1,6})+/.exec(rest);
       if (run) {
-        const afterRun = trimmed.slice(afterBase + run[0].length);
+        const afterRun = rest.slice(run[0].length);
         const runDigits = run[0].replace(/[ -]/g, "");
-        if (
-          DIGIT_RUN_CLAUSE_FINAL_RE.test(afterRun) &&
-          digits.length + runDigits.length <= 6
-        ) {
-          digits += runDigits;
+        if (DIGIT_RUN_CLAUSE_FINAL_RE.test(afterRun) && literalDigits.length + runDigits.length <= 6) {
+          literalDigits += runDigits;
         }
       }
     }
-    const normalized = `${prefix}-${digits}`;
-    if (!candidates.includes(normalized)) candidates.push(normalized);
+    const literalId = `${prefix}-${literalDigits}`;
+    cands.push({ id: literalId, expanded: false });
+    allIds.add(literalId);
+    // HOMOPHONE-EXPANDED (configured prefix only, additive): "van 2 for 1" ->
+    // VAN-241. Only added when it differs from the literal reading.
+    if (prefix === configured) {
+      const expandedDigits = expandSpokenDigitRun(rest, baseDigits);
+      if (expandedDigits && expandedDigits !== literalDigits) {
+        const expandedId = `${prefix}-${expandedDigits}`;
+        cands.push({ id: expandedId, expanded: true });
+        allIds.add(expandedId);
+      }
+    }
+    perMatch.push(cands);
   }
-  if (candidates.length === 0) return null;
+  if (perMatch.length === 0) return null;
   const rows = await db
     .select({ id: issues.id, identifier: issues.identifier, title: issues.title })
     .from(issues)
-    .where(and(eq(issues.companyId, input.companyId), inArray(issues.identifier, candidates)));
-  // Utterance order wins when several IDs are named.
-  for (const candidate of candidates) {
-    const row = rows.find((r) => r.identifier === candidate);
-    if (row) {
-      return {
-        kind: "target",
-        target: {
-          issueId: row.id,
-          identifier: row.identifier,
-          title: row.title ?? "",
-          greetingMessageId: null,
-        },
-      };
+    .where(and(eq(issues.companyId, input.companyId), inArray(issues.identifier, [...allIds])));
+  const rowById = new Map(rows.map((r) => [r.identifier, r] as const));
+  const toTarget = (id: string): ContinuationTarget => {
+    const row = rowById.get(id)!;
+    return {
+      issueId: row.id,
+      identifier: row.identifier,
+      title: row.title ?? "",
+      greetingMessageId: null,
+    };
+  };
+  // Utterance order: the FIRST match with a real reading wins.
+  for (const cands of perMatch) {
+    const literal = cands.find((c) => !c.expanded)!;
+    const expanded = cands.find((c) => c.expanded);
+    const literalReal = rowById.has(literal.id);
+    const expandedReal = Boolean(expanded && rowById.has(expanded.id));
+    if (!literalReal && !expandedReal) continue;
+    // A homophone-EXPANDED reading may NEVER be dispatched confidently (review
+    // of #287: "van 7 too" must not silently re-run VAN-72). Whenever the
+    // expanded reading is real it becomes a clarify `suggested` — asked, never
+    // resolved — regardless of whether the literal is also real.
+    if (expandedReal && expanded) {
+      const alternatives = [literal.id, expanded.id].filter((id) => rowById.has(id));
+      return { kind: "clarify", suggested: toTarget(expanded.id), alternatives };
     }
+    // Only the literal reading is real: confident target (all-digit #284 runs
+    // included — they never use a homophone substitution).
+    return { kind: "target", target: toTarget(literal.id) };
   }
-  // Unknown ID: claim the turn ONLY when the prefix is plausibly this
-  // company's — the configured issue prefix, or a prefix its existing
-  // identifiers actually use (VAN-999 is plausible because VAN-241 exists).
-  // Foreign-looking tokens ("route 66") fall through to the model.
-  for (const candidate of candidates) {
-    const candidatePrefix = candidate.slice(0, candidate.indexOf("-"));
-    if (configured && candidatePrefix === configured) {
-      return { kind: "not_found", identifier: candidate };
+  // Unknown ID: claim the turn ONLY when the prefix is plausibly this company's
+  // (configured prefix, or a prefix its existing identifiers use). Foreign
+  // tokens ("route 66") fall through to the model.
+  for (const cands of perMatch) {
+    for (const cand of cands) {
+      const candidatePrefix = cand.id.slice(0, cand.id.indexOf("-"));
+      if (configured && candidatePrefix === configured) {
+        return { kind: "not_found", identifier: cand.id };
+      }
+      const sibling = await db
+        .select({ id: issues.id })
+        .from(issues)
+        .where(
+          and(eq(issues.companyId, input.companyId), like(issues.identifier, `${candidatePrefix}-%`)),
+        )
+        .limit(1)
+        .then((r) => r[0] ?? null);
+      if (sibling) return { kind: "not_found", identifier: cand.id };
     }
-    const sibling = await db
-      .select({ id: issues.id })
-      .from(issues)
-      .where(
-        and(
-          eq(issues.companyId, input.companyId),
-          like(issues.identifier, `${candidatePrefix}-%`),
-        ),
-      )
-      .limit(1)
-      .then((r) => r[0] ?? null);
-    if (sibling) return { kind: "not_found", identifier: candidate };
   }
   return null;
 }
@@ -334,6 +423,10 @@ export async function resumeCommitmentWork(
      * A specific name that contradicts the resolved executor is a genuine
      * decision, surfaced before anything mutates (review #273 C1). */
     requestedExecutorPhrase?: string | null;
+    /** The founder already confirmed this rerun (affirmed a clarify/reopen
+     * prompt): reopen terminal (done/cancelled) work under that confirmation
+     * instead of asking a second "reopen it?" question. */
+    allowReopen?: boolean;
   },
 ): Promise<ResumeOutcome> {
   try {
@@ -414,7 +507,8 @@ export async function resumeCommitmentWork(
           "What would you like to do?",
       };
     }
-    if (issue.status === "done" || issue.status === "cancelled") {
+    const terminal = issue.status === "done" || issue.status === "cancelled";
+    if (terminal && !input.allowReopen) {
       return {
         kind: "decision_needed",
         issueId: issue.id,
@@ -423,6 +517,19 @@ export async function resumeCommitmentWork(
           `That work is already ${issue.status}. One decision is needed: ` +
           "do you want me to reopen it?",
       };
+    }
+    // allowReopen: the founder already confirmed the rerun, so terminal work is
+    // reopened here — the resume path below sets status back to "todo" (the
+    // reopen) and dispatches. Record the reopen as durable evidence.
+    if (terminal && input.allowReopen) {
+      await observeCommitment(
+        commitments.appendEvidence(record.id, {
+          refType: "issue_reopened",
+          refId: issue.id,
+          tier: "verified_result",
+          label: `reopened from ${issue.status} on confirmed founder rerun`,
+        }),
+      );
     }
 
     // Executor: the assignee, else the commitment's recorded executor, else
