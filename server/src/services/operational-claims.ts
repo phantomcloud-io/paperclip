@@ -79,6 +79,73 @@ const NOTIFY_VERB =
 const EXEC_PROMISE_VERB =
   "(?:re-?run|re-?start|re-?try|retry|re-?dispatch|dispatch|kick\\s+(?:it\\s+|that\\s+|this\\s+)?off|take\\s+care\\s+of\\s+(?:it|that|this)|handle\\s+(?:it|that|this)|sort\\s+(?:it|that|this)\\s+out)";
 
+/** Work-ish subjects that anchor the copular-state and event arms — "the rerun
+ * is underway" claims; "planning is underway for the offsite" is advisory
+ * prose (re-review over-fire fix). */
+const WORK_NOUN = "(?:work|run|re-?run|task|job|investigation|fix|ticket|issue|review)";
+
+// in_flight_work is split into PRESENT and PAST tense so that history-framed
+// prose ("Historically, Shirley was assigned to similar work") suppresses only
+// the past-event arms: a sentence like "Shirley picked this up last week and
+// is STILL WORKING on it" smuggles a present in-flight claim behind a
+// historical marker, and present-tense state must classify regardless of the
+// frame (re-review stale-history-smuggling fix). The copular/possession/idiom
+// arms are constrained to work-item or agent subjects so advisory prose
+// ("Planning is underway for the offsite", "That's with the caveat that…",
+// "Raising the price takes it over our target") stays conversational
+// (re-review over-fire fixes).
+const WITH_IDIOM_LOOKAHEAD =
+  "(?!(?:you|me|us|the|a|an|that|this|these|those|it|respect|regard|regards|reference|caveats?|understanding|apologies|thanks|all|due)\\b)";
+const IN_FLIGHT_PRESENT_RE = new RegExp(
+  "\\b(?:is|are)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?assigned\\s+to\\b" +
+    "|\\bcurrently\\s+(?:assigned|investigating|running|working|looking\\s+into)\\b" +
+    "|\\b(?:is|are)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:investigating|working\\s+on|looking\\s+into)\\b" +
+    "|\\b(?:is|are|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:running|re-?running|handling|picking\\s+(?:it|this|that)\\s+(?:back\\s+)?up)\\b" +
+    "|\\b(?:is|are|was|were|it(?:'|’)s)\\s+being\\s+(?:worked\\s+on|handled|investigated|re-?run|looked\\s+into|picked\\s+(?:back\\s+)?up)\\b" +
+    "|\\b(?:she|he|they|we)(?:'|’)(?:s|re)\\s+on\\s+(?:it|this|that)\\b" +
+    "|\\b(?:will|going\\s+to)\\s+(?:re-?run|re-?start|retry|handle|investigate|look\\s+into|pick\\s+(?:it|this|that)\\s+(?:back\\s+)?up|kick\\s+(?:it\\s+|this\\s+|that\\s+)?off)\\b" +
+    "|\\bfindings\\s+from\\s+(?:her|his|their|its|the)\\s+(?:investigation|run|work)\\b" +
+    // Copular state, work-item subject only: "the rerun is underway",
+    // "VAN-241 is in progress", "it's ongoing" — never "planning is underway".
+    "|\\b(?:it|that|this)(?:'|’)s\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:underway|in\\s+progress|ongoing|in\\s+flight|in\\s+motion|in\\s+hand)\\b" +
+    `|(?:\\b(?:it|that|this)\\b|\\b[A-Za-z]{2,12}-\\d{1,6}\\b|(?:\\bthe\\s+)?\\b${WORK_NOUN}\\b)[^.!?]{0,30}\\b(?:is|are)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:underway|in\\s+progress|ongoing|in\\s+flight|in\\s+motion|in\\s+hand)\\b` +
+    // Possession-of-work: "that's with Shirley now" — idiom objects excluded
+    // ("with the caveat/understanding/respect…").
+    `|\\b(?:it|that|this)(?:'|’)s\\s+with\\s+${WITH_IDIOM_LOOKAHEAD}\\w+\\b` +
+    `|\\b(?:it|that|this)\\s+is\\s+with\\s+${WITH_IDIOM_LOOKAHEAD}\\w+\\b` +
+    "|\\b(?:is|are|(?:she|he|they|we)(?:'|’)(?:s|re))\\s+on\\s+top\\s+of\\s+(?:it|this|that)\\b" +
+    "|\\b(?:she|he|they)\\s+(?:has|have)\\s+(?:it|this|that)\\b(?!\\s+(?:easy|easier|rough|tough|hard|worse|better|coming|right|wrong)\\b)" +
+    "|\\b(?:has|have)\\s+(?:it|this|that)\\s+(?:now|in\\s+hand|from\\s+here)\\b",
+  "i",
+);
+
+const IN_FLIGHT_PAST_RE = new RegExp(
+  "\\b(?:was|were)\\s+(?:currently\\s+|then\\s+|already\\s+)?assigned\\s+to\\b" +
+    // "picked it up quickly/fast/naturally" is the learning idiom, not a
+    // work-possession event.
+    "|\\bpicked\\s+(?:it|this|that)\\s+(?:back\\s+)?up\\b(?!\\s+(?:quickly|fast|easily|naturally|right\\s+away|in\\s+no\\s+time)\\b)" +
+    "|\\b(?:took|taken)\\s+(?:it|this|that)\\s+over\\b" +
+    // "started looking INTO" is a work event; "started looking at options" is
+    // deliberation prose.
+    "|\\b(?:has|have|had)\\s+(?:already\\s+)?(?:started|begun)\\s+(?:on|working|rerunning|re-running|investigating|looking\\s+into)\\b" +
+    // Direct noun adjacency or "work on X has started" — never the
+    // motivational "the real work has begun".
+    `|\\b${WORK_NOUN}\\s+on\\b[^.!?]{0,40}\\bhas\\s+(?:started|begun|gone\\s+out)\\b` +
+    "|\\b(?:the\\s+)?(?:re-?run|investigation|job|task|fix|ticket)\\s+has\\s+(?:started|begun|gone\\s+out)\\b" +
+    "|\\balready\\s+started\\s+on\\b" +
+    "|\\b(?:re-?run|run|dispatch|job|fix)\\b[^.!?]{0,40}\\bwent\\s+out\\b",
+  "i",
+);
+
+/** Accept-conditional offer prose ("Accept the card and you're all set",
+ * "Shirley will pick it up once you accept") describes what WILL be true
+ * after the founder's Accept — an offer, not a state assertion. Suppresses
+ * completion and in-flight classification for that unit (re-review
+ * delegation-primary over-fire fix). Past-tense "accepted it" deliberately
+ * does NOT match: "I accepted it — all set" is a completion claim. */
+const ACCEPT_CONDITIONAL_RE =
+  /\b(?:once|when|after|if)\s+you\s+accept\b|\baccept\s+(?:the\s+card|above|it|this|that|to\s+proceed)\b|\bplease\s+accept\b|\bwaiting\s+for\s+your\s+accept\b|\byour\s+accept\b/i;
+
 /**
  * Operational-claim classes: prose that asserts an operational FACT about the
  * work object (or promises one into existence). Speaking any of these is
@@ -92,12 +159,15 @@ export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{
 }> = [
   {
     name: "completion",
-    re: /\b(?:already\s+done|is\s+done|are\s+done|marked\s+(?:it\s+)?done|finished|completed|shipped|delivered|wrapped(?:\s+up)?|taken\s+care\s+of|handled\s+(?:it|that)|all\s+set|good\s+to\s+go|sorted|it'?s\s+(?:live|ready|done|complete))\b/i,
+    re: /\b(?:already\s+done|is\s+done|are\s+done|marked\s+(?:it\s+)?done|finished|completed|shipped|delivered|wrapped(?:\s+up)?|taken\s+care\s+of|handled\s+(?:it|that)|consider\s+it\s+(?:handled|done|sorted|closed)|all\s+set|good\s+to\s+go|sorted|it'?s\s+(?:live|ready|done|complete))\b/i,
   },
   {
     // Includes the passive/perfective past of the incident's own verb
     // ("VAN-241 was rerun this morning") — a stale-false "was rerun" is the
-    // 2026-08-11 narrative in past tense (adversarial review).
+    // 2026-08-11 narrative in past tense (adversarial review). Doctrine call,
+    // accepted cost: infrastructure diagnostics ("the server was restarted
+    // overnight") also classify — in this room, an unreceipted restart claim
+    // routes to the honest reprompt rather than standing unproven.
     name: "reopen_or_resume",
     re: /\b(?:reopened|re-?opening|resuming|resumed|rerunning|re-?ran|re-?dispatch(?:ed)?|dispatch(?:ed|ing)|kicked\s+(?:it\s+|that\s+|this\s+)?off|picking\s+it\s+back\s+up|sent\s+(?:it\s+|this\s+|that\s+)?back|back\s+up\s+now|(?:was|were|got|been)\s+(?:re-?run|re-?ran|re-?dispatched|re-?opened|re-?started|re-?tried))\b/i,
   },
@@ -127,7 +197,7 @@ export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{
     // copular-state and perfective-event arms (whole grammatical families of
     // the incident class previously sailed through).
     name: "in_flight_work",
-    re: /\b(?:is|are|was|were)\s+(?:currently\s+|now\s+|already\s+)?assigned\s+to\b|\bcurrently\s+(?:assigned|investigating|running|working|looking\s+into)\b|\b(?:is|are)\s+(?:currently\s+|now\s+|already\s+)?(?:investigating|working\s+on|looking\s+into)\b|\b(?:is|are|was|were|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\s+(?:currently\s+|now\s+|already\s+|still\s+)?(?:running|re-?running|handling|picking\s+(?:it|this|that)\s+(?:back\s+)?up)\b|\b(?:is|are|was|were|it(?:'|’)s)\s+being\s+(?:worked\s+on|handled|investigated|re-?run|looked\s+into|picked\s+(?:back\s+)?up)\b|\b(?:she|he|they|we)(?:'|’)(?:s|re)\s+on\s+(?:it|this|that)\b|\b(?:will|going\s+to)\s+(?:re-?run|re-?start|retry|handle|investigate|look\s+into|pick\s+(?:it|this|that)\s+(?:back\s+)?up|kick\s+(?:it\s+|this\s+|that\s+)?off)\b|\bfindings\s+from\s+(?:her|his|their|its|the)\s+(?:investigation|run|work)\b|\b(?:is|are|was|were|(?:it|that|this)(?:'|’)s)\s+(?:currently\s+|now\s+|already\s+|still\s+)?(?:underway|in\s+progress|ongoing|in\s+flight|in\s+motion|in\s+hand)\b|\b(?:it|that|this)(?:'|’)s\s+with\s+(?!(?:you|me|us)\b)\w+\b|\b(?:it|that|this)\s+is\s+with\s+(?!(?:you|me|us)\b)\w+\b|\b(?:is|are|(?:she|he|they|we)(?:'|’)(?:s|re))\s+on\s+top\s+of\s+(?:it|this|that)\b|\b(?:she|he|they)\s+(?:has|have)\s+(?:it|this|that)\b|\b(?:has|have)\s+(?:it|this|that)\s+(?:now|in\s+hand|from\s+here)\b|\bpicked\s+(?:it|this|that)\s+(?:back\s+)?up\b|\b(?:took|taken|takes)\s+(?:it|this|that)\s+over\b|\b(?:has|have|had)\s+(?:already\s+)?(?:started|begun)\s+(?:on|working|rerunning|re-running|investigating|looking)\b|\b(?:work|run|rerun|task|job|investigation)\b[^.!?]{0,40}\bhas\s+(?:started|begun|gone\s+out)\b|\balready\s+started\s+on\b|\b(?:rerun|run|dispatch|job|fix)\b[^.!?]{0,40}\bwent\s+out\b/i,
+    re: new RegExp(`${IN_FLIGHT_PRESENT_RE.source}|${IN_FLIGHT_PAST_RE.source}`, "i"),
   },
   {
     // A promise that a progress notification will arrive. Only honest when a
@@ -173,8 +243,11 @@ const INTERROGATIVE_OPENER_RE =
 /** Prose explicitly framed as history is not an IN-FLIGHT claim ("Historically,
  * Shirley was assigned to similar work") — adversarial review finding: the
  * past-tense assigned-to arm gated honest retrospective answers. Only the
- * in_flight_work class is suppressed on such units; completion/count/etc.
- * still classify (history does not license "she finished it"). */
+ * PAST-tense in_flight_work arms are suppressed on such units — a present
+ * clause riding a historical sentence ("picked this up last week and is STILL
+ * working on it") still classifies (re-review stale-history-smuggling fix) —
+ * and completion/count/etc. always classify (history does not license "she
+ * finished it"). */
 const HISTORICAL_CONTEXT_RE =
   /\b(?:historically|previously|in\s+the\s+past|back\s+then|at\s+the\s+time|originally|used\s+to|last\s+(?:week|month|sprint|quarter|year|time))\b/i;
 
@@ -201,8 +274,17 @@ export function detectOperationalClaims(text: string): OperationalClaimClass[] {
   const found = new Set<OperationalClaimClass>();
   for (const unit of units) {
     const historical = HISTORICAL_CONTEXT_RE.test(unit);
+    const acceptConditional = ACCEPT_CONDITIONAL_RE.test(unit);
     for (const claimClass of OPERATIONAL_CLAIM_CLASSES) {
-      if (claimClass.name === "in_flight_work" && historical) continue;
+      if (claimClass.name === "in_flight_work") {
+        // Accept-conditional offers describe post-Accept state, not current
+        // state; historical framing suppresses past-event arms only.
+        if (acceptConditional) continue;
+        if (IN_FLIGHT_PRESENT_RE.test(unit)) found.add(claimClass.name);
+        else if (!historical && IN_FLIGHT_PAST_RE.test(unit)) found.add(claimClass.name);
+        continue;
+      }
+      if (claimClass.name === "completion" && acceptConditional) continue;
       if (claimClass.re.test(unit)) found.add(claimClass.name);
     }
   }
@@ -341,6 +423,11 @@ const SPELLED_COUNT_VALUE: Record<string, number> = {
  *     ONLY when the spoken number equals the projected count — "three
  *     approvals" against a projection of 1 is a fabrication WITH a receipt
  *     nearby, and still gates;
+ *   - a count of OFFER ARTIFACTS (tasks/cards) is licensed by an attached
+ *     recommendation card or a governed delegation — "I'll file it as one
+ *     task for Shirley — accept to proceed" is the durable offer describing
+ *     itself, not a fabricated projection (re-review delegation-primary
+ *     over-fire fix);
  *   - vague quantities ("several approvals") and unprojected nouns need a
  *     briefing/status answer.
  */
@@ -354,10 +441,12 @@ function countClaimLicensed(declarative: string, e: OperationalClaimEvidence): b
   ) {
     return true;
   }
+  const offerEvidence = e.recommendationAttached === true || delegationGoverned(e);
   const re = new RegExp(`\\b(\\d+|${SPELLED_COUNT})\\s+(${COUNT_NOUN})\\b`, "gi");
   for (const match of declarative.matchAll(re)) {
     const rawNumber = match[1]!.toLowerCase().replace(/\s+/g, " ");
     const noun = match[2]!.toLowerCase();
+    if (offerEvidence && (noun.startsWith("task") || noun.startsWith("card"))) continue;
     const value = /^\d+$/.test(rawNumber) ? Number(rawNumber) : SPELLED_COUNT_VALUE[rawNumber];
     const isApprovals = noun.startsWith("approval");
     const projected =

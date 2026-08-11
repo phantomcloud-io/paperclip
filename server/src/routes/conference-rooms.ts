@@ -1733,14 +1733,20 @@ export function conferenceRoomRoutes(
           (delegationOutcome && delegationOutcome !== "primary") ||
           ownedWorkGated.ownedWorkJobId ||
           recommendationJustAccepted ||
-          // Affirmation-consumption turns: the founder said yes to a prior
-          // durable offer/ack; the approval-execution gate has already
-          // rewritten this turn's text deterministically (short-ack
-          // enforcement), and the voice session closes on it. Gating here
-          // would replace an honest ack with a reprompt AND contradict the
-          // idle disposition the metadata assembly attaches below.
+          // Investigation-ack affirmation: the approval-execution gate has
+          // already substituted the deterministic pending ack ("Still looking
+          // — I'll notify you when I have it.") and the voice session closes
+          // on it; gating would replace an honest ack with a reprompt while
+          // the metadata said idle.
+          //
+          // NOTE deliberately NOT exempt: userAffirmedWithoutPendingRec. Its
+          // no-recommendation branch keeps full model prose after
+          // theater-stripping with nothing durable behind it — the documented
+          // 2026-08-08 stranded-yes shape ("Great — I've kicked it off;
+          // Shirley's on it.") must stay gated. The with-card branch is
+          // licensed by recommendationAttached; honest no-card replies
+          // classify clean (re-review must-fix 1).
           userAffirmedAfterInvestigationAck ||
-          userAffirmedWithoutPendingRec ||
           // Verbal-accept failure: the prompt directs the model to state the
           // failure plainly and the turn carries the durable
           // verbalAcceptFailed marker; an honest "I'll retry the filing"

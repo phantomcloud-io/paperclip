@@ -149,6 +149,50 @@ describe("detectOperationalClaims — the incident and its paraphrases", () => {
     expect(detectOperationalClaims("The problem is with the cache configuration.")).toEqual([]);
   });
 
+  it("accept-conditional offer prose is an offer, not a state claim (re-review must-fix 2)", () => {
+    for (const offer of [
+      "Accept the card and you're all set.",
+      "Here's the card — Shirley will pick it up once you accept.",
+      "Once you accept, Shirley kicks it off and I'll update you when it lands.",
+    ]) {
+      const claims = detectOperationalClaims(offer);
+      expect(claims, offer).not.toContain("completion");
+      expect(claims, offer).not.toContain("in_flight_work");
+    }
+    // Past-tense acceptance is NOT conditional — a claimed accept + completion
+    // still classifies.
+    expect(detectOperationalClaims("I accepted it — all set.")).toContain("completion");
+  });
+
+  it("advisory idioms on the new arms stay conversational (re-review D4)", () => {
+    for (const prose of [
+      "That's with the caveat that timelines may slip.",
+      "That is with the understanding that things may change.",
+      "That's with respect to the Q3 numbers.",
+      "Planning is underway for the offsite.",
+      "The discussion is ongoing between the two teams.",
+      "Negotiations are still in motion.",
+      "Enrollment is in progress for the beta cohort.",
+      "Your proposal is in hand.",
+      "Raising the price takes it over our target.",
+      "They picked it up quickly during onboarding.",
+      "Now the real work has begun.",
+      "We have started looking at vendor options as an idea.",
+      "She has it easy compared to last quarter.",
+    ]) {
+      expect(detectOperationalClaims(prose), prose).toEqual([]);
+    }
+  });
+
+  it("historical framing cannot smuggle a present in-flight clause (re-review D3)", () => {
+    expect(
+      detectOperationalClaims("Shirley picked this up last week and is still working on it."),
+    ).toContain("in_flight_work");
+    expect(
+      detectOperationalClaims("At the time she took it over, and the rerun is underway."),
+    ).toContain("in_flight_work");
+  });
+
   it("history-framed prose is not an in-flight claim (adversarial finding 5)", () => {
     for (const history of [
       "Historically, Shirley was assigned to similar work.",
@@ -251,6 +295,37 @@ describe("findUnlicensedOperationalClaims — per-class licensing", () => {
         evidence: cardOnly,
       }),
     ).toEqual(expect.arrayContaining(["completion", "in_flight_work"]));
+    // Delegation-primary happy path (re-review must-fix 2): the offer
+    // describing its own artifact count passes with card+delegation evidence…
+    const primary: OperationalClaimEvidence = {
+      delegationOutcome: "primary",
+      recommendationAttached: true,
+    };
+    expect(
+      findUnlicensedOperationalClaims({
+        spokenText: "I'll file it as one task for Shirley — accept to proceed.",
+        evidence: primary,
+      }),
+    ).toEqual([]);
+    expect(
+      findUnlicensedOperationalClaims({
+        spokenText: "Accept the card and you're all set.",
+        evidence: primary,
+      }),
+    ).toEqual([]);
+    // …while fabricated completion and wrong approval counts still gate there.
+    expect(
+      findUnlicensedOperationalClaims({
+        spokenText: "Shirley already finished the groundwork on this.",
+        evidence: primary,
+      }),
+    ).toEqual(["completion"]);
+    expect(
+      findUnlicensedOperationalClaims({
+        spokenText: "You have three approvals waiting.",
+        evidence: { ...primary, approvalsPendingCount: 1 },
+      }),
+    ).toEqual(["count"]);
   });
 
   it("briefing/status answers license descriptive state; junk receipts license nothing", () => {
