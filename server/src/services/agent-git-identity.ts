@@ -61,15 +61,42 @@ export type AgentGitIdentitySource = {
   name: string;
 };
 
-export class AgentGitIdentityUnavailableError extends Error {
-  readonly reason: "domain_unconfigured" | "agent_record_incomplete";
+export type AgentGitIdentityUnavailableReason =
+  | "domain_unconfigured"
+  | "agent_record_incomplete"
+  | "agent_name_unusable";
 
-  constructor(reason: "domain_unconfigured" | "agent_record_incomplete", message: string) {
+export class AgentGitIdentityUnavailableError extends Error {
+  readonly reason: AgentGitIdentityUnavailableReason;
+
+  constructor(reason: AgentGitIdentityUnavailableReason, message: string) {
     super(message);
     this.name = "AgentGitIdentityUnavailableError";
     this.reason = reason;
   }
 }
+
+/**
+ * Characters that change how git PARSES a value rather than appearing in it, so a display
+ * name containing one cannot be written verbatim into `[user] name = ...` or into a commit
+ * ident. Verified against git 2.43:
+ *
+ *   \  a trailing backslash continues the config line, swallowing the `email = ...` line
+ *      that follows and leaving user.email UNSET — git then auto-detects an address from
+ *      the host, which is verbatim the bug this lane closes.
+ *   "  an unbalanced quote makes git reject the whole file ("fatal: bad config line"),
+ *      taking the credential-helper section down with it.
+ *   #  and ; start a comment and silently truncate the rest of the value.
+ *   <> delimit a commit ident; embedded ones corrupt the author line itself.
+ *
+ * Rejected here rather than escaped or stripped, and rejected HERE rather than at the
+ * worker: a run that dies at dispatch names the agent and the fix; one that dies inside a
+ * container is an opaque infrastructure error. The worker enforces the same rule again as
+ * a backstop.
+ */
+// Spaces are fine and expected ("Shirley Nguyen"); only reparsing characters are refused.
+// eslint-disable-next-line no-control-regex
+const GIT_CONFIG_HOSTILE_RE = /[\u0000-\u001f\u007f\\"#;<>]/;
 
 const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
@@ -113,14 +140,27 @@ export function deriveAgentGitIdentity(
     );
   }
 
+  if (GIT_CONFIG_HOSTILE_RE.test(displayName)) {
+    throw new AgentGitIdentityUnavailableError(
+      "agent_name_unusable",
+      `Cannot derive a git identity: the agent name ${JSON.stringify(displayName)} contains a ` +
+        "character git would reparse in a config value or a commit author line " +
+        '(a backslash, double quote, "#", ";", "<", ">", or a control character). ' +
+        "Rename the agent so its commits can be signed as itself.",
+    );
+  }
+
   const domain = readAgentGitEmailDomain(options.env ?? process.env);
   if (!domain) {
+    // Deliberately does not name the environment variable: this message reaches the run
+    // timeline, which is surfaced to end users. The variable name is on the structured
+    // `requiredEnvKeys` field for operators instead.
     throw new AgentGitIdentityUnavailableError(
       "domain_unconfigured",
-      `Cannot derive a git identity: ${AGENT_GIT_EMAIL_DOMAIN_ENV} is not set to a valid domain. ` +
-        "Set it to a domain this organization controls and does not deliver human mail on " +
-        "(a dedicated agents subdomain is the intended shape). Until it is set, agent runs " +
-        "fail closed rather than commit under a human's address.",
+      "Cannot derive a git identity: no agent commit-address domain is configured for this " +
+        "deployment. An operator must configure one — a domain this organization controls " +
+        "and does not deliver human mail on. Until then, agent runs fail closed rather than " +
+        "commit under a person's address.",
     );
   }
 
