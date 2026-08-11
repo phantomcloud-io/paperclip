@@ -548,3 +548,230 @@ export interface FabricationGateReceipt {
   blockedClaims: OperationalClaimClass[];
   action: "clarify" | "reprompt" | "observed";
 }
+
+// ---------------------------------------------------------------------------
+// The enforcement envelope — WHEN an unlicensed claim gets the reply replaced.
+// ---------------------------------------------------------------------------
+
+/**
+ * Founder rule, verbatim (2026-08-11, second ruling — the live-harm fix):
+ *
+ *   "Operational enforcement should be strict when Proxy is acting on durable
+ *    Paperclip work; normal conversation should not require mutation receipts."
+ *
+ * WHY THIS EXISTS. The classifier above errs toward recall on purpose, and it
+ * has to: an LLM paraphrase that slips through is a fabricated operational
+ * claim shipping unbacked. But recall over ORDINARY prose is not free. An
+ * independent audit of the shipped classifier found 6 of 8 plausible CEO
+ * strategy sentences classifying — "Three tasks stand out as the highest
+ * leverage" (count), "Once engineering has finished the migration…"
+ * (completion), "We're on it as a company priority this quarter"
+ * (in_flight_work), "Good to go from my side" (completion). On a strategy turn
+ * with no deterministic handler and no card, nothing licenses those classes,
+ * so the gate REPLACED the whole reply with "I didn't catch enough to act on
+ * that." — real user harm, on ordinary conversation, in production.
+ *
+ * The classifier is not the thing to weaken: every one of those sentences IS
+ * the shape of a fabricated claim when it is uttered ABOUT DURABLE WORK. What
+ * was wrong is that the gate enforced everywhere. So the classifier keeps its
+ * recall, and ENFORCEMENT gets an envelope: replace the reply only when the
+ * turn concerns durable Paperclip work. Outside it, the gate still classifies
+ * and still records a `fabricationGateReceipt {action: "observed"}` + an INFO
+ * log — never silent, never destructive.
+ *
+ * NOT a softening of the incident. The 2026-08-11 production fixture ("on van
+ * 241." → fabricated in-flight dispatch narrative) RESOLVES A WORK ID, so it
+ * lands squarely inside the envelope and stays fully fail-closed. Every prior
+ * fabrication pin is a work-object turn and stays blocked.
+ *
+ * SAFETY PROPERTY (why this cannot introduce a new over-fire). The envelope is
+ * an extra CONJUNCT on the pre-existing replace condition:
+ *
+ *   before:  unlicensedClaims && !handoff              -> replace
+ *   after:   unlicensedClaims && !handoff && envelope  -> replace
+ *
+ * so the set of turns that get replaced after this change is a strict SUBSET
+ * of the set before it. Every envelope signal can only restore behavior that
+ * already shipped; none can create it. The one classifier edit in the same
+ * change (dropping first-person "we're on it") only ever REMOVES a detected
+ * class. Enforcement is therefore monotonically reduced, never widened.
+ *
+ * KNOWN ESCAPE, deliberately left open on this merge (see
+ * narratesDurableWorkExecution below): a fabricated claim about durable work
+ * that names NO identifier — "Shirley Nguyen is currently assigned to rerun
+ * the task." — is observed, not replaced.
+ *
+ * Say this precisely, because the subset property makes it easy to mislead:
+ * shrinking enforcement IS growing escapes. On main today that fabrication is
+ * REPLACED. This merge NEWLY PERMITS it. It is not pre-existing against the
+ * merge target — it is newly permitted relative to #293, accepted as the cost
+ * of ending the over-fire. The trade is deliberate (the over-fire hit ordinary
+ * conversation constantly; this shape is rarer and is recorded on every turn
+ * it happens), but nothing here should let a future reader believe nothing was
+ * given up.
+ *
+ * The obvious closure — enforce on the claim class alone — was measured and
+ * rejected: it destroyed 22 of 25 ordinary CEO sentences. Closing it properly
+ * needs a WORK REFERENT, which is the follow-up lane.
+ */
+export interface DurableWorkTurnSignals {
+  /** The founder's utterance resolved to a real durable work ID this turn
+   * (route: resolveWorkIdReference). THE incident's own signal. */
+  utteranceResolvesWorkId?: boolean;
+  /** A deterministic work handler recognized/ran on this turn — delegation,
+   * explicit work command, continuation, briefing question, offer settlement,
+   * resume, owned-work enqueue, summary, verbal accept. Its prose may still be
+   * the model's (delegation "primary" keeps model prose beside its card), but
+   * the TURN is unambiguously about durable work. */
+  deterministicHandlerRan?: boolean;
+  /** The turn names a durable work object — a resumed issue id, a work
+   * identifier spoken in the utterance or in the reply, or a reply that
+   * narrates work EXECUTION (see narratesDurableWorkExecution). */
+  referencesDurableWorkObject?: boolean;
+  /** A recommendation card ships with this reply: a durable, acceptable offer. */
+  recommendationAttached?: boolean;
+}
+
+/**
+ * conversationMode is deliberately NOT an enforcement signal.
+ *
+ * The founder's fix brief listed "conversationMode indicates work execution"
+ * as a candidate envelope signal, and the first cut of this module honored it
+ * with a WORK_EXECUTION_CONVERSATION_MODES set of {decision, incident,
+ * review}. Adversarial review killed it on two independent grounds:
+ *
+ *   1. Unreachable. V1_CONVERSATION_MODES is ["discussion", "brainstorm"]
+ *      (packages/shared/src/conference-room-modes.ts) and the update path
+ *      rejects anything else, so the arm was dead code.
+ *   2. Wrong on rollout. A room being in "decision" mode means the room is
+ *      DECIDING — which is conversation. Mode-as-envelope made every sentence
+ *      of an entire decision/review meeting fail-closed; review reproduced
+ *      "Good to go from my side — what else is on your mind?" being replaced
+ *      with the reprompt line in decision mode. That is precisely the harm
+ *      this change exists to end. The founder's rule keys on ACTING on
+ *      durable work, not on the room's framing.
+ *
+ * So mode never pulls a turn into enforcement on its own — brainstorm and
+ * discussion included, which is also how "brainstorm/advisory must never be
+ * replaced" is honored. The mode is still logged on every gate decision at
+ * the call site, so a rollout can measure before re-introducing any arm.
+ */
+
+/**
+ * A durable work identifier as this instance mints them (`VAN-241`).
+ * Uppercase-only on purpose: the lowercase/space-mangled STT forms ("on van
+ * 241.") are the DB-backed resolver's job (resolveWorkIdReference), and
+ * matching them lexically would drag ordinary prose ("van 2 people") into
+ * enforcement.
+ *
+ * Checked against BOTH the founder's utterance and Proxy's own reply: a reply
+ * that narrates operations about a specific durable work item is durable-work
+ * talk no matter how the turn opened. Without the reply side, "what should we
+ * prioritize?" → "I've already reassigned VAN-241 to Shirley and she's on it."
+ * would ship unbacked (adversarial review question (a)).
+ *
+ * `issuePrefix` narrows the shape to THIS company's actual prefix, which is
+ * what keeps ordinary business prose out of enforcement: "SOC-2", "COVID-19",
+ * "ISO-9001" and every other standard/version token match the bare shape but
+ * name no durable work object (adversarial review question (b)). The bare
+ * shape is only the fallback for when the prefix is unknown — fail-closed,
+ * since an unknown prefix must not become a licence to fabricate.
+ */
+/** Prefixes are ALPHANUMERIC, not alphabetic. Cloud tenants are minted as
+ * `"PC" + sha256(stackId).slice(0,4).toUpperCase()` (middleware/auth.ts
+ * issuePrefixForCloudStack) — PC1142, PC66DE, PC7037. An all-letter guard
+ * accepted only ~1.5% of them, and for the rest this function silently fell
+ * back to the bare shape, which inverted the signal BOTH ways: "SOC-2" opened
+ * the envelope (the exact live harm this lane exists to end) while the tenant's
+ * REAL identifier "PC1A2B-241" went undetected. Alphanumeric-only keeps the
+ * interpolation below injection-safe: no regex metacharacter can survive it. */
+const DURABLE_WORK_IDENTIFIER_RE = /\b[A-Z][A-Z0-9]{1,11}-\d{1,6}\b/;
+const VALID_ISSUE_PREFIX_RE = /^[A-Z][A-Z0-9]{1,11}$/;
+
+export function mentionsDurableWorkIdentifier(
+  text: string | null | undefined,
+  issuePrefix?: string | null,
+): boolean {
+  const prefix = issuePrefix?.trim().toUpperCase();
+  if (prefix && VALID_ISSUE_PREFIX_RE.test(prefix)) {
+    // Case-INSENSITIVE, but only for the CONSTRUCTED prefix regex. companies
+    // .issuePrefix has no case constraint and issues.ts mints identifiers as
+    // `${issuePrefix}-${n}`, inheriting the stored case — so a row holding
+    // "pc1a2b" would otherwise build an uppercase-only pattern and miss that
+    // tenant's own identifiers. Under-fire only, no over-fire risk, since the
+    // pattern is still anchored to THIS company's prefix. The bare fallback
+    // below stays case-SENSITIVE on purpose: relaxing it would let ordinary
+    // lowercase prose ("van 2") back in.
+    return new RegExp(`\\b${prefix}-\\d{1,6}\\b`, "i").test(text ?? "");
+  }
+  return DURABLE_WORK_IDENTIFIER_RE.test(text ?? "");
+}
+
+/**
+ * Claim classes that assert Proxy IS acting on durable work.
+ *
+ * ⚠️ MEASUREMENT ONLY. This is NOT an enforcement input. The route logs it as
+ * `narratesWorkExecution` on every observed turn so the follow-up lane can
+ * size the population before enforcing on anything.
+ *
+ * The story, because the next person will be tempted to just wire it in:
+ *
+ * Adversarial review found that keying the envelope on a spoken work
+ * IDENTIFIER let the gate's own justifying incident straight back through —
+ * delete the token "VAN-241" from the 2026-08-11 production reply and
+ * "Shirley Nguyen is currently assigned to rerun the task." ships unbacked.
+ * Durable work is overwhelmingly referred to BY NAME in speech ("the org
+ * refresh", "the pricing audit"), not by identifier. True, and still true.
+ *
+ * The obvious fix — enforce whenever the reply lands on one of these classes —
+ * was implemented, measured, and REJECTED. Against 25 ordinary CEO sentences
+ * it destroyed 22, including the six most common closers in business English:
+ *
+ *   "I'll follow up on the pricing question."   → notification_promise
+ *   "Let me circle back on that."               → notification_promise
+ *   "I'll let you know what I find."            → notification_promise
+ *   "We'll keep you posted."                    → notification_promise
+ *   "I'll take care of it."                     → execution_promise
+ *   "We moved it to next quarter."              → assignment
+ *   "We filed the S-1."                         → creation
+ *   "We reopened the Austin office."            → reopen_or_resume
+ *
+ * Requiring a mutation receipt for "I'll circle back" is the founder's rule
+ * violated in the other direction, and it is far more frequent than the escape
+ * it closes. So the class alone cannot be the signal.
+ *
+ * What the class needs is a WORK REFERENT — evidence the sentence is about a
+ * durable work object live in THIS room (a `referencedWork` title/identifier
+ * from recent history metadata, a real company or seated-agent name). Class
+ * AND referent is the follow-up lane; with a referent in place `completion`
+ * can join the set too, which is the highest-stakes class for a founder and
+ * the mirror image of the 2026-08-11 incident.
+ */
+const WORK_NARRATION_CLAIM_CLASSES: ReadonlySet<OperationalClaimClass> = new Set([
+  "assignment",
+  "creation",
+  "reopen_or_resume",
+  "execution_promise",
+  "notification_promise",
+  "in_flight_work",
+]);
+
+export function narratesDurableWorkExecution(
+  claims: readonly OperationalClaimClass[],
+): boolean {
+  return claims.some((claim) => WORK_NARRATION_CLAIM_CLASSES.has(claim));
+}
+
+/**
+ * Is this turn inside the enforcement envelope — i.e. is Proxy acting on, or
+ * speaking about, durable Paperclip work? True ⇒ an unlicensed claim gets the
+ * reply REPLACED (fail-closed). False ⇒ observe-only.
+ */
+export function isDurableWorkTurn(signals: DurableWorkTurnSignals): boolean {
+  return (
+    signals.utteranceResolvesWorkId === true ||
+    signals.deterministicHandlerRan === true ||
+    signals.referencesDurableWorkObject === true ||
+    signals.recommendationAttached === true
+  );
+}

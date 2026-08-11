@@ -122,6 +122,16 @@ export async function seedScenarioCompany(
   opts: { issuePrefix?: string } = {},
 ): Promise<SeededScenario> {
   const userId = `user-${randomUUID()}`;
+  // Default mirrors the PRODUCTION shape: cloud tenants are minted as "PC" +
+  // 4 hex chars (middleware/auth.ts issuePrefixForCloudStack), i.e. usually
+  // DIGIT-BEARING. Seeding all-letter prefixes here once hid a ship-blocking
+  // inversion in the fabrication gate's prefix-scoped identifier signal.
+  // 6 hex, not 4: `companies_issue_prefix_idx` is UNIQUE and this insert has no
+  // conflict retry (unlike production's createCompanyWithUniquePrefix), so 4
+  // hex cuts the space 256x (16.7M -> 65k) and collides. It did, in CI, within
+  // one run: "duplicate key (issue_prefix)=(SC0637)". 6 hex is already
+  // digit-bearing 99.8% of the time, so it exercises the production shape
+  // anyway — the shorter form bought nothing and cost a flake.
   const issuePrefix =
     opts.issuePrefix ?? `SC${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`;
   const company = await db

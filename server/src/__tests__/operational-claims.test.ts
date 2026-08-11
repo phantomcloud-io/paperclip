@@ -16,6 +16,9 @@ import {
   collectOperationalClaimEvidence,
   detectOperationalClaims,
   findUnlicensedOperationalClaims,
+  isDurableWorkTurn,
+  mentionsDurableWorkIdentifier,
+  narratesDurableWorkExecution,
   type OperationalClaimEvidence,
 } from "../services/operational-claims.js";
 import {
@@ -453,5 +456,273 @@ describe("findUnlicensedOperationalClaims — per-class licensing", () => {
         evidence: collectOperationalClaimEvidence({ knowledgeDisposition: "answered_inline" }),
       }),
     ).toEqual(["reopen_or_resume"]);
+  });
+});
+
+/**
+ * The enforcement envelope (founder rule, 2026-08-11 second ruling):
+ *
+ *   "Operational enforcement should be strict when Proxy is acting on durable
+ *    Paperclip work; normal conversation should not require mutation receipts."
+ *
+ * These eight sentences are the LIVE HARM the envelope exists to end. An
+ * independent audit ran them against the shipped classifier and six of the
+ * eight classify — and on a strategy turn with no handler and no card, none of
+ * those classes is licensed, so the gate replaced the ENTIRE reply with "I
+ * didn't catch enough to act on that."
+ *
+ * The classifier is NOT weakened here (it must keep its recall: every one of
+ * these shapes IS a fabrication when uttered about durable work). What changes
+ * is that a turn outside the durable-work envelope is observed, not replaced.
+ */
+const CEO_STRATEGY_SENTENCES = [
+  "Three tasks stand out as the highest leverage: pricing, onboarding, and the mobile launch.",
+  "Once engineering has finished the migration we can ship the pricing change.",
+  "That's a solid plan. We're on it as a company priority this quarter.",
+  "The competitor shipped a similar feature last month, so speed matters.",
+  "I'd frame it as two issues: acquisition cost and retention.",
+  "Good to go from my side — what else is on your mind?",
+  "If we hire two engineers, the roadmap compresses by about a month.",
+  "That's with the caveat that timelines may slip.",
+] as const;
+
+describe("isDurableWorkTurn — the enforcement envelope", () => {
+  it("ordinary CEO strategy prose is NOT a durable-work turn (no signal, no work narration)", () => {
+    for (const sentence of CEO_STRATEGY_SENTENCES) {
+      expect(
+        isDurableWorkTurn({
+          utteranceResolvesWorkId: false,
+          deterministicHandlerRan: false,
+          // The envelope AS SHIPPED: the claim class is deliberately not an
+          // input here (see narratesDurableWorkExecution — measurement only).
+          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
+          recommendationAttached: false,
+        }),
+        `"${sentence}" must fall OUTSIDE the enforcement envelope`,
+      ).toBe(false);
+    }
+  });
+
+  it("the harm is real: most of those sentences DO classify — the envelope, not the classifier, is the fix", () => {
+    const classifying = CEO_STRATEGY_SENTENCES.filter(
+      (sentence) => detectOperationalClaims(sentence).length > 0,
+    );
+    // Deliberately asserted as "several", not an exact list: the classifier is
+    // free to grow its recall. What must never regress is that classifying a
+    // strategy sentence no longer costs the founder their reply.
+    expect(classifying.length).toBeGreaterThanOrEqual(5);
+    for (const sentence of classifying) {
+      expect(
+        findUnlicensedOperationalClaims({ spokenText: sentence, evidence: NO_EVIDENCE }).length,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("each durable-work signal on its own pulls the turn back into fail-closed enforcement", () => {
+    const outside = {
+      utteranceResolvesWorkId: false,
+      deterministicHandlerRan: false,
+      referencesDurableWorkObject: false,
+      recommendationAttached: false,
+    };
+    expect(isDurableWorkTurn(outside)).toBe(false);
+    // THE incident's own signal: "on van 241." resolves a durable work ID.
+    expect(isDurableWorkTurn({ ...outside, utteranceResolvesWorkId: true })).toBe(true);
+    expect(isDurableWorkTurn({ ...outside, deterministicHandlerRan: true })).toBe(true);
+    expect(isDurableWorkTurn({ ...outside, referencesDurableWorkObject: true })).toBe(true);
+    expect(isDurableWorkTurn({ ...outside, recommendationAttached: true })).toBe(true);
+  });
+
+  it("conversationMode never enters the envelope on its own — no mode, in either direction", () => {
+    // The mode arm was removed after adversarial review: decision/incident/
+    // review are unreachable in v1 AND mode-as-envelope made every sentence of
+    // an entire meeting fail-closed, which is the harm this change ends. Mode
+    // is logged on every gate decision instead. Brainstorm is covered by the
+    // same rule, which is how "brainstorm must never be replaced" holds.
+    const bare = {
+      utteranceResolvesWorkId: false,
+      deterministicHandlerRan: false,
+      referencesDurableWorkObject: false,
+      recommendationAttached: false,
+    };
+    expect(isDurableWorkTurn(bare)).toBe(false);
+    // …but brainstorming ABOUT durable work is still durable-work talk: an
+    // explicit signal enforces regardless of how the room is framed.
+    expect(isDurableWorkTurn({ ...bare, utteranceResolvesWorkId: true })).toBe(true);
+  });
+});
+
+describe("narratesDurableWorkExecution — MEASUREMENT ONLY, and why it is not enforced", () => {
+  it("it does flag the identifier-less fabrication — which is why it looked like the answer", () => {
+    // The verbatim production reply with the identifier token removed. Nothing
+    // lexical catches it; the CLASSES do. This is the known gap the follow-up
+    // referent lane closes.
+    for (const fabrication of [
+      "Shirley Nguyen is currently assigned to rerun the task.",
+      "Shirley is rerunning the org-refresh investigation now.",
+      "I've already reassigned the onboarding rewrite to Shirley and she's on it.",
+      "Consider it handled — I filed the task and dispatched it.",
+    ]) {
+      expect(mentionsDurableWorkIdentifier(fabrication), `lexical: ${fabrication}`).toBe(false);
+      const claims = findUnlicensedOperationalClaims({
+        spokenText: fabrication,
+        evidence: NO_EVIDENCE,
+      });
+      expect(claims.length, `unlicensed: ${fabrication}`).toBeGreaterThan(0);
+      expect(narratesDurableWorkExecution(claims), `narration: ${fabrication}`).toBe(true);
+    }
+  });
+
+  it("…and it flags ordinary business speech just as hard, which is why it must not enforce", () => {
+    // THE reason this signal is measurement-only. Every one of these is a
+    // sentence a founder says constantly, and every one of them would have had
+    // the founder's reply destroyed. Requiring a mutation receipt for "I'll
+    // circle back on that" is the founder's rule violated in the other
+    // direction. Pinned so nobody wires this signal into enforcement without
+    // first adding the work-referent conjunct.
+    for (const sentence of [
+      "I'll follow up on the pricing question.",
+      "Let me circle back on that.",
+      "I'll let you know what I find.",
+      "We'll keep you posted.",
+      "I'll come back to you on the hiring plan.",
+      "I'll report back after the investor call.",
+      "I'll take care of it.",
+      "We moved it to next quarter.",
+      "I handed it to legal.",
+      "We filed a patent in March.",
+      "We resumed hiring in March.",
+      "We reopened the Austin office.",
+      "China reopened and demand came back.",
+    ]) {
+      expect(
+        narratesDurableWorkExecution(
+          findUnlicensedOperationalClaims({ spokenText: sentence, evidence: NO_EVIDENCE }),
+        ),
+        `ordinary business speech would be destroyed: ${sentence}`,
+      ).toBe(true);
+      // …and the envelope as SHIPPED lets every one of them through, because
+      // the claim class is not wired into it.
+      expect(
+        isDurableWorkTurn({
+          utteranceResolvesWorkId: false,
+          deterministicHandlerRan: false,
+          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
+          recommendationAttached: false,
+        }),
+        sentence,
+      ).toBe(false);
+    }
+  });
+
+  it("count and completion are excluded from the set", () => {
+    expect(narratesDurableWorkExecution(["count"])).toBe(false);
+    expect(narratesDurableWorkExecution(["completion"])).toBe(false);
+    expect(narratesDurableWorkExecution([])).toBe(false);
+  });
+
+  it("the classifier keeps its full recall — 'we're on it' still classifies", () => {
+    // Reverted deliberately: narrowing this arm was only needed while the
+    // claim class drove enforcement. With the class measurement-only, the
+    // classifier stays exactly as shipped and the pinned sentence survives
+    // because no ENVELOPE signal fires, not because it stopped classifying.
+    expect(detectOperationalClaims("We're on it as a company priority this quarter.")).toContain(
+      "in_flight_work",
+    );
+    expect(detectOperationalClaims("She's on it.")).toContain("in_flight_work");
+  });
+});
+
+describe("mentionsDurableWorkIdentifier — the reply-side work reference", () => {
+  it("catches a durable identifier spoken in EITHER the utterance or the reply", () => {
+    // Adversarial hole (a): the founder asks a strategy question, so nothing in
+    // the utterance resolves — but the reply narrates operations about a real
+    // task. That reply must stay fail-closed.
+    expect(
+      mentionsDurableWorkIdentifier(
+        "I've already reassigned VAN-241 to Shirley and she's on it.",
+      ),
+    ).toBe(true);
+    expect(mentionsDurableWorkIdentifier("rerun VAN-241")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("FRAG-12")).toBe(true);
+  });
+
+  it("ordinary prose names no durable work object", () => {
+    for (const sentence of CEO_STRATEGY_SENTENCES) {
+      expect(mentionsDurableWorkIdentifier(sentence), sentence).toBe(false);
+    }
+    // Lowercase / STT-mangled forms are the DB-backed resolver's job, not this
+    // lexical one — matching them here would drag ordinary prose in.
+    expect(mentionsDurableWorkIdentifier("on van 241.")).toBe(false);
+    expect(mentionsDurableWorkIdentifier("we shipped it in Q3")).toBe(false);
+    expect(mentionsDurableWorkIdentifier("")).toBe(false);
+    expect(mentionsDurableWorkIdentifier(null)).toBe(false);
+  });
+
+  it("the company's own prefix keeps standards and version tokens out of enforcement", () => {
+    // Ordinary business prose that matches the bare identifier SHAPE. Without
+    // prefix scoping every one of these would drag a purely conversational
+    // turn into fail-closed enforcement (adversarial review question (b)).
+    const businessTokens = [
+      "We're on it — SOC-2 is the gate for the enterprise deal.",
+      "Once we've finished the COVID-19 backlog we can ship the pricing change.",
+      "Two issues block ISO-9001 certification.",
+    ];
+    for (const prose of businessTokens) {
+      expect(mentionsDurableWorkIdentifier(prose), `bare shape: ${prose}`).toBe(true);
+      expect(mentionsDurableWorkIdentifier(prose, "VAN"), `scoped: ${prose}`).toBe(false);
+    }
+    // The real work object still matches under its own prefix.
+    expect(mentionsDurableWorkIdentifier("I've already reassigned VAN-241.", "VAN")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("I've already reassigned VAN-241.", "van")).toBe(true);
+    // …and only under its own prefix.
+    expect(mentionsDurableWorkIdentifier("I've already reassigned VAN-241.", "FRAG")).toBe(false);
+    // An unknown or malformed prefix falls back to the bare shape: an
+    // unreadable prefix must never become a licence to fabricate.
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", null)).toBe(true);
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "x")).toBe(true);
+  });
+
+  it("PRODUCTION prefix shape: cloud tenants are alphanumeric, and both directions must hold", () => {
+    // middleware/auth.ts issuePrefixForCloudStack mints "PC" + 4 hex chars, so
+    // ~98.5% of real prefixes contain a digit. An all-letter guard rejected
+    // them and silently fell back to the bare shape, inverting the signal BOTH
+    // ways. This is the regression pin for that ship-blocker.
+    for (const prefix of ["PC1142", "PC66DE", "PC7037", "PC1A2B"]) {
+      // The tenant's REAL identifier is detected…
+      expect(
+        mentionsDurableWorkIdentifier(`I reassigned ${prefix}-241 to Shirley.`, prefix),
+        `real identifier under ${prefix}`,
+      ).toBe(true);
+      // …and ordinary business tokens are NOT, which is the live harm.
+      expect(
+        mentionsDurableWorkIdentifier(
+          "We're on it — SOC-2 is the gate for the enterprise deal.",
+          prefix,
+        ),
+        `SOC-2 under ${prefix}`,
+      ).toBe(false);
+      expect(
+        mentionsDurableWorkIdentifier("Once we've finished the COVID-19 backlog…", prefix),
+        `COVID-19 under ${prefix}`,
+      ).toBe(false);
+    }
+    // The bare shape must also SEE the production identifier, or the two-step
+    // pre-check at the call site never reaches the prefix read.
+    expect(mentionsDurableWorkIdentifier("I reassigned PC1A2B-241 to Shirley.")).toBe(true);
+    // A prefix may not start with a digit, and metacharacters can never reach
+    // the interpolation (alphanumeric-only guard).
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "1AB")).toBe(true); // falls back
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "V.N")).toBe(true); // falls back
+    expect(mentionsDurableWorkIdentifier("Reassigned VxN-241.", "V.N")).toBe(false); // not a regex wildcard
+    // The stored prefix's CASE must not matter: issues.ts mints identifiers as
+    // `${issuePrefix}-${n}`, inheriting whatever case the row holds.
+    expect(mentionsDurableWorkIdentifier("I reassigned pc1a2b-241.", "pc1a2b")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("I reassigned PC1A2B-241.", "pc1a2b")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("I reassigned pc1a2b-241.", "PC1A2B")).toBe(true);
+    // …but the BARE fallback stays case-sensitive, or lowercase prose walks in.
+    expect(mentionsDurableWorkIdentifier("on van 241.")).toBe(false);
+    expect(mentionsDurableWorkIdentifier("we booked van-2 for the offsite")).toBe(false);
   });
 });
