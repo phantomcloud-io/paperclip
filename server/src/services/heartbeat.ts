@@ -1966,6 +1966,14 @@ const heartbeatRunSafeResultJsonColumn = sql<Record<string, unknown> | null>`
         'result', left(${heartbeatRuns.resultJson} ->> 'result', ${HEARTBEAT_RUN_RESULT_SUMMARY_MAX_CHARS}),
         'message', left(${heartbeatRuns.resultJson} ->> 'message', ${HEARTBEAT_RUN_RESULT_SUMMARY_MAX_CHARS}),
         'error', left(${heartbeatRuns.resultJson} ->> 'error', ${HEARTBEAT_RUN_RESULT_SUMMARY_MAX_CHARS}),
+        -- Receipts are the run's evidence, not model prose: bounded counts plus a
+        -- short shim build id. Carrying them verbatim cannot reintroduce the
+        -- oversize this guard exists for (that is stdout/stderr/summary text), and
+        -- dropping them made an oversized run indistinguishable from a run that did
+        -- nothing. jsonb_strip_nulls keeps an absent block absent rather than
+        -- inventing an empty one.
+        'receipts', ${heartbeatRuns.resultJson} -> 'receipts',
+        'shimVersion', ${heartbeatRuns.resultJson} -> 'shimVersion',
         'stdout', left(${heartbeatRuns.resultJson} ->> 'stdout', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stderr', left(${heartbeatRuns.resultJson} ->> 'stderr', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stdoutTruncated', case
