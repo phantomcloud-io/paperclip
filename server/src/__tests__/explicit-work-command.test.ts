@@ -335,9 +335,18 @@ describeEmbeddedPostgres("STT homophone ambiguity + confirmed reopen (reopen reg
       })
       .returning()
       .then((r) => r[0]!.id);
-    // VAN-341 exists but VAN-3 does NOT: "van 3 for 1" -> only the expanded
-    // reading is real -> confident (no clarification).
+    // VAN-341 exists but VAN-3 does NOT: "van 3 for 1" -> the expanded reading
+    // is real -> clarify (never a confident dispatch).
     await db.insert(issues).values({ companyId, identifier: "VAN-341", title: "Only the expanded reading", status: "in_review", assigneeAgentId: shirleyId });
+    // Review-of-#287 battery: single-trailing-token must NOT expand.
+    // VAN-72 real + VAN-7 ABSENT ("van 7 too" must not become VAN-72);
+    // VAN-22 real + VAN-2 real ("van 2 too" must not clarify VAN-22);
+    // VAN-24 real ("van 2 for" must not become VAN-24).
+    await db.insert(issues).values([
+      { companyId, identifier: "VAN-72", title: "Adverb collision guard", status: "in_review" },
+      { companyId, identifier: "VAN-22", title: "Double-two guard", status: "in_review" },
+      { companyId, identifier: "VAN-24", title: "For-as-4 guard", status: "in_review" },
+    ]);
   }, 30_000);
 
   afterAll(async () => {
@@ -364,9 +373,13 @@ describeEmbeddedPostgres("STT homophone ambiguity + confirmed reopen (reopen reg
     expect(await resolve("rerun van 2 4 1")).toMatchObject({ kind: "target", target: { identifier: "VAN-241" } });
   });
 
-  it("homophone confident when only the expanded reading is real: 'rerun van 3 for 1' -> VAN-341", async () => {
-    // VAN-3 does not exist; VAN-341 does -> exactly one real reading -> target.
-    expect(await resolve("rerun van 3 for 1")).toMatchObject({ kind: "target", target: { identifier: "VAN-341" } });
+  it("homophone-expanded reading is NEVER confident: 'rerun van 3 for 1' -> clarify VAN-341, not a dispatch", async () => {
+    // VAN-3 absent, VAN-341 real. A homophone substitution may only ever be the
+    // `suggested` of a clarify — never a confident target (review of #287:
+    // base-absent + expanded-exists must not re-dispatch the wrong issue).
+    const result = await resolve("rerun van 3 for 1");
+    expect(result?.kind).toBe("clarify");
+    expect((result as { suggested: { identifier: string | null } }).suggested.identifier).toBe("VAN-341");
   });
 
   it("clause-final guard extends to homophones: 'rerun van 2 for 3 hours' stays VAN-2 (VAN-243 not confident)", async () => {
@@ -377,6 +390,19 @@ describeEmbeddedPostgres("STT homophone ambiguity + confirmed reopen (reopen reg
 
   it("nonexistent mangled ID -> honest not-found, never a fabricated target", async () => {
     expect(await resolve("rerun van 9 9 9")).toEqual({ kind: "not_found", identifier: "VAN-999" });
+  });
+
+  it("single trailing adverb/homophone token does NOT expand (>=2 tokens required, review of #287)", async () => {
+    // "van 7 too" = "rerun VAN-7 also": VAN-7 is absent, so honest not-found —
+    // NEVER a confident VAN-72 dispatch and never a clarify.
+    expect(await resolve("rerun van 7 too")).toEqual({ kind: "not_found", identifier: "VAN-7" });
+    expect(await resolve("rerun van 7 to")).toEqual({ kind: "not_found", identifier: "VAN-7" });
+    // "van 2 too" = "rerun VAN-2 also": VAN-2 is real -> resolve VAN-2, never
+    // clarify VAN-22 (which is also real).
+    expect(await resolve("rerun van 2 too")).toMatchObject({ kind: "target", target: { identifier: "VAN-2" } });
+    expect(await resolve("just rerun van 2 to")).toMatchObject({ kind: "target", target: { identifier: "VAN-2" } });
+    // "van 2 for" (single token) -> VAN-2, never VAN-24.
+    expect(await resolve("rerun van 2 for")).toMatchObject({ kind: "target", target: { identifier: "VAN-2" } });
   });
 
   it("AFFIRMATIVE BINDING: 'Yes' after the clarify resolves VAN-241 with reopenConfirmed", () => {

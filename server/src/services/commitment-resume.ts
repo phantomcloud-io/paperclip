@@ -187,6 +187,7 @@ function expandSpokenDigitRun(rest: string, baseDigits: string): string | null {
   let digits = baseDigits;
   let cursor = 0;
   let sawWord = false;
+  let tokens = 0;
   const tokenRe = /^[ -]([A-Za-z]+|\d{1,6})/;
   for (;;) {
     const m = tokenRe.exec(rest.slice(cursor));
@@ -204,8 +205,12 @@ function expandSpokenDigitRun(rest: string, baseDigits: string): string | null {
     if (digits.length + value.length > 6) break;
     digits += value;
     cursor += m[0].length;
+    tokens += 1;
   }
   if (!sawWord) return null; // pure-digit run: literal path owns it
+  // Require >=2 trailing tokens (review of #287): a single trailing adverb
+  // ("van 2 too") is not a dictated ID — expanding it would over-clarify.
+  if (tokens < 2) return null;
   if (!DIGIT_RUN_CLAUSE_FINAL_RE.test(rest.slice(cursor))) return null;
   return digits;
 }
@@ -288,19 +293,24 @@ export async function resolveExplicitWorkCommand(
       greetingMessageId: null,
     };
   };
-  // Utterance order: the FIRST match that resolves to a real reading wins.
+  // Utterance order: the FIRST match with a real reading wins.
   for (const cands of perMatch) {
-    const realIds = [...new Set(cands.filter((c) => rowById.has(c.id)).map((c) => c.id))];
-    if (realIds.length === 0) continue;
-    if (realIds.length === 1) {
-      return { kind: "target", target: toTarget(realIds[0]!) };
+    const literal = cands.find((c) => !c.expanded)!;
+    const expanded = cands.find((c) => c.expanded);
+    const literalReal = rowById.has(literal.id);
+    const expandedReal = Boolean(expanded && rowById.has(expanded.id));
+    if (!literalReal && !expandedReal) continue;
+    // A homophone-EXPANDED reading may NEVER be dispatched confidently (review
+    // of #287: "van 7 too" must not silently re-run VAN-72). Whenever the
+    // expanded reading is real it becomes a clarify `suggested` — asked, never
+    // resolved — regardless of whether the literal is also real.
+    if (expandedReal && expanded) {
+      const alternatives = [literal.id, expanded.id].filter((id) => rowById.has(id));
+      return { kind: "clarify", suggested: toTarget(expanded.id), alternatives };
     }
-    // One mangled ID, >1 real reading: fail closed. Suggest the homophone-
-    // expanded reading (the fuller dictated ID), else the longest.
-    const suggestedId =
-      cands.find((c) => c.expanded && rowById.has(c.id))?.id ??
-      realIds.slice().sort((a, b) => b.length - a.length)[0]!;
-    return { kind: "clarify", suggested: toTarget(suggestedId), alternatives: realIds };
+    // Only the literal reading is real: confident target (all-digit #284 runs
+    // included — they never use a homophone substitution).
+    return { kind: "target", target: toTarget(literal.id) };
   }
   // Unknown ID: claim the turn ONLY when the prefix is plausibly this company's
   // (configured prefix, or a prefix its existing identifiers use). Foreign
