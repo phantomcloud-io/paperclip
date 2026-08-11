@@ -17,8 +17,77 @@ env:
   APP_NAME: paperclip
 
 jobs:
+  # --- Stability gate (#271): red required CI cannot silently reach production ---
+  # deploy-production is push-to-main triggered, so on its own it would ship
+  # whatever landed on main — including code whose required checks failed (admin
+  # bypass) or code pushed straight to main. These two jobs run BEFORE anything
+  # is built or shipped and block the whole pipeline when the deploy SHA is not
+  # provably green.
+
+  require-ci-gate:
+    name: Require green CI on deploy SHA
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Require required checks green for this SHA
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # "verify" is the aggregate required PR check (typecheck + tests +
+          # build, and — once wired in pr.yml — the Scenario Contract Suite).
+          # A FAILED required check blocks the deploy; a MISSING one (squash /
+          # direct-push SHAs carry no PR checks) is tolerated because the
+          # scenario-contract job below re-runs on this exact SHA. Flip on
+          # --strict-missing once a merge queue guarantees checks on merged SHAs.
+          node scripts/require-green-ci.mjs \
+            --repo "${{ github.repository }}" \
+            --sha "${{ github.sha }}" \
+            --require "verify"
+
+  scenario-contract:
+    name: Scenario Contract Suite
+    # Self-contained gate: runs the REQUIRED suite on the exact SHA being
+    # deployed, so red Proxy/Judgment/Execution contracts cannot ship no matter
+    # how the code reached main (founder invariant: the suite is a required
+    # shipping gate for those paths).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Scenario Contract Suite (deploy SHA)
+        run: node scripts/run-scenario-contract-suite.mjs
+
   verify-build:
     name: Verify production build
+    needs: [require-ci-gate, scenario-contract]
     # Fail fast on TypeScript/build errors before the slower ACR image build (~5–10 min).
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -96,6 +165,19 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Compute build metadata (bake running SHA into image)
+        id: meta
+        run: |
+          set -euo pipefail
+          # The image has no .git (see .dockerignore), so the running server
+          # cannot recover its own commit at runtime. Bake it in here so
+          # /api/version can report the exact code that shipped.
+          echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$(git rev-parse --short=7 "${GITHUB_SHA}")" >> "$GITHUB_OUTPUT"
+          echo "committed_at=$(git show -s --format=%cI "${GITHUB_SHA}")" >> "$GITHUB_OUTPUT"
+          # Subject is single-line (%s); keep it as one build-arg line.
+          echo "subject=$(git show -s --format=%s "${GITHUB_SHA}" | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push (linux/arm64)
         id: build
         uses: docker/build-push-action@v7
@@ -104,6 +186,11 @@ jobs:
           push: true
           provenance: false
           sbom: false
+          build-args: |
+            PAPERCLIP_GIT_SHA=${{ steps.meta.outputs.sha }}
+            PAPERCLIP_GIT_SHA_SHORT=${{ steps.meta.outputs.short_sha }}
+            PAPERCLIP_GIT_COMMITTED_AT=${{ steps.meta.outputs.committed_at }}
+            PAPERCLIP_GIT_SUBJECT=${{ steps.meta.outputs.subject }}
           cache-from: |
             type=gha
             type=registry,ref=${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:buildcache
@@ -358,3 +445,26 @@ jobs:
           done
           echo "Public health check failed"
           exit 1
+
+      - name: Setup Node.js (for SHA self-verify)
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Verify deployed version (running SHA == merged SHA)
+        # "Healthy" is not "running the code we just shipped." Query the public
+        # /version surface and fail the deploy unless the live process reports
+        # exactly ${{ github.sha }}. Formalizes the ad-hoc SSM SHA check into a
+        # hard pipeline gate: a stale image or a container that never restarted
+        # fails here instead of silently serving old code.
+        run: |
+          set -euo pipefail
+          url="${{ vars.PAPERCLIP_PUBLIC_VERSION_URL }}"
+          if [ -z "$url" ]; then
+            url="https://paperclip.phantomagent.io/api/version"
+          fi
+          node scripts/verify-deployed-sha.mjs \
+            --url "$url" \
+            --expected-sha "${GITHUB_SHA}" \
+            --attempts 30 \
+            --interval-ms 4000

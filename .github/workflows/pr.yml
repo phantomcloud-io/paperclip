@@ -55,6 +55,9 @@ jobs:
       - name: Test no-git-push check
         run: node --test ./scripts/check-no-git-push.test.mjs
 
+      - name: Test deploy stability-gate scripts
+        run: node --test ./scripts/require-green-ci.test.mjs ./scripts/verify-deployed-sha.test.mjs
+
       - name: Test general-server shard partition
         run: node --test ./scripts/__tests__/run-vitest-stable-shard.test.mjs
 
@@ -195,11 +198,79 @@ jobs:
             pnpm test:run:general -- --group '${{ matrix.group }}'
           fi
 
+  scenario_contract:
+    # REQUIRED shipping gate for Proxy/Judgment/Execution changes (founder
+    # invariant). The job always runs so it stays a stable required check, but
+    # only executes the suite when relevant paths changed — otherwise it passes
+    # as not-applicable. This same suite runs again on the deploy SHA in
+    # deploy-production, so what guards the merge also guards what ships.
+    name: Scenario Contract Suite
+    needs: [policy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect Proxy/Judgment/Execution changes
+        id: scope
+        run: |
+          changed="$(git diff --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}")"
+          # Heuristic path set for the Proxy/Judgment/Execution flows. Inclusive
+          # by design (over-running the suite is safe; missing a change is not).
+          # Lane B owns the authoritative list of covered flows — coordinate when
+          # the suite lands so this stays in sync.
+          pje='scenario-contract|proxy|conference-room|commitment|execution-workspace|/approvals?|/judgment|proxy-coordination|phantomagent-plugin-paperclip|/recovery/'
+          if printf '%s\n' "$changed" | grep -Eq "$pje"; then
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+            echo "Proxy/Judgment/Execution paths changed — Scenario Contract Suite is REQUIRED."
+          else
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+            echo "No Proxy/Judgment/Execution changes — Scenario Contract Suite not applicable."
+          fi
+
+      - name: Setup pnpm
+        if: steps.scope.outputs.changed == '1'
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.4
+
+      - name: Restore regenerated PR lockfile (if policy uploaded one)
+        if: steps.scope.outputs.changed == '1'
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: pr-lockfile
+          path: .
+
+      - name: Setup Node.js
+        if: steps.scope.outputs.changed == '1'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.scope.outputs.changed == '1'
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Scenario Contract Suite
+        if: steps.scope.outputs.changed == '1'
+        run: node scripts/run-scenario-contract-suite.mjs
+
+      - name: Not applicable
+        if: steps.scope.outputs.changed != '1'
+        run: |
+          echo "Scenario Contract Suite skipped - no Proxy/Judgment/Execution changes in this PR."
+
   verify:
     # Preserve the legacy required-check name while the underlying work runs in parallel.
     name: verify
     if: ${{ always() }}
-    needs: [typecheck_release_registry, general_tests, build]
+    needs: [typecheck_release_registry, general_tests, build, scenario_contract]
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -209,10 +280,12 @@ jobs:
           TYPECHECK_RELEASE_REGISTRY_RESULT: ${{ needs.typecheck_release_registry.result }}
           GENERAL_TESTS_RESULT: ${{ needs.general_tests.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          SCENARIO_CONTRACT_RESULT: ${{ needs.scenario_contract.result }}
         run: |
           test "$TYPECHECK_RELEASE_REGISTRY_RESULT" = "success"
           test "$GENERAL_TESTS_RESULT" = "success"
           test "$BUILD_RESULT" = "success"
+          test "$SCENARIO_CONTRACT_RESULT" = "success"
 
   build:
     name: Build
