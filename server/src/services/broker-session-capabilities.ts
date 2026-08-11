@@ -39,8 +39,14 @@ import { secretService } from "./secrets.js";
  * bound re-checked every request. */
 export const DEFAULT_CAPABILITY_TTL_MS = 60 * 60 * 1000;
 
-/** provider_connections statuses that mean custody is dead (revocation-sensitive). */
-const DEAD_CONNECTION_STATUSES = new Set(["revoked", "failed"]);
+/**
+ * The ONLY provider_connections status under which a credential may resolve. A
+ * POSITIVE allowlist (not a denylist): `pending`/`revoking`/`reauth_required`/
+ * `failed`/`revoked` — and any future status — all FAIL CLOSED. This closes the
+ * revocation-latency window (a `revoking` connection) and is safe against new
+ * statuses added later.
+ */
+const LIVE_CONNECTION_STATUS = "active";
 
 /** Either the top-level Db or an in-flight transaction handle (same query builder). */
 export type DbOrTx = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -329,6 +335,13 @@ export function brokerSessionCapabilityService(db: Db) {
       if (!auth.companyId || !auth.credentialRefIntegrationId) {
         return { ok: false, reason: "not_live" };
       }
+      // Defense-in-depth (matches the schema's documented contract): the
+      // capability's frozen companyId snapshot must equal the authorization's
+      // authoritative companyId — they are written together at redeem, so a
+      // mismatch signals tampering/corruption. Fail closed.
+      if (cap.companyId !== auth.companyId) {
+        return { ok: false, reason: "capability_invalid" };
+      }
 
       // Model / op scope — taken from THIS request, authorized against the frozen scope.
       if (cap.permittedModels.length > 0) {
@@ -371,7 +384,7 @@ export function brokerSessionCapabilityService(db: Db) {
           ),
         )
         .then((rows) => rows[0] ?? null);
-      if (!connection || DEAD_CONNECTION_STATUSES.has(connection.status)) {
+      if (!connection || connection.status !== LIVE_CONNECTION_STATUS) {
         return { ok: false, reason: "not_connected" };
       }
       if (projection.secretId !== connection.secretId || auth.secretId !== projection.secretId) {
@@ -383,6 +396,11 @@ export function brokerSessionCapabilityService(db: Db) {
       try {
         token = await secrets.resolveSecretValue(auth.companyId, projection.secretId, "latest");
       } catch {
+        return { ok: false, reason: "resolve_unavailable" };
+      }
+      // An empty resolved secret is treated as unavailable (fail closed) rather
+      // than returned as a valid credential.
+      if (!token) {
         return { ok: false, reason: "resolve_unavailable" };
       }
       const tokenType =

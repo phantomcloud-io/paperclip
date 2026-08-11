@@ -9,6 +9,7 @@ import {
   companyModelProviders,
   createDb,
   getEmbeddedPostgresTestSupport,
+  providerConnections,
   providerResolutionJtis,
   startEmbeddedPostgresTestDatabase,
   type Db,
@@ -199,6 +200,34 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
     expect(decision.runtime).toBe("claude");
     expect(decision.executionId).toBe(fixture.executionId);
     expect(decision.attemptId).toBe(fixture.attemptId);
+  });
+
+  it("authorize-request fails closed for any non-active connection status (positive allowlist)", async () => {
+    const { fixture, service } = await setupLive();
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    expect(redeemed.ok).toBe(true);
+    if (!redeemed.ok) return;
+
+    // The happy path first — confirms the seeded connection is genuinely `active`.
+    expect((await service.authorizeRequest({ capability: redeemed.capability })).ok).toBe(true);
+
+    // Every non-active status (incl. mid-revocation, stale, and an unknown future
+    // value) FAILS CLOSED — not just the two old denylist entries.
+    for (const status of ["revoking", "reauth_required", "pending", "some_future_status"]) {
+      await db
+        .update(providerConnections)
+        .set({ status })
+        .where(eq(providerConnections.id, fixture.connectionId));
+      const decision = await service.authorizeRequest({ capability: redeemed.capability });
+      expect(decision).toEqual({ ok: false, reason: "not_connected" });
+    }
+
+    // Restoring to active resolves again (proves it was the status, not another gate).
+    await db
+      .update(providerConnections)
+      .set({ status: "active" })
+      .where(eq(providerConnections.id, fixture.connectionId));
+    expect((await service.authorizeRequest({ capability: redeemed.capability })).ok).toBe(true);
   });
 
   it("authorize-request rejects a tampered secret / unknown token / malformed capability", async () => {
