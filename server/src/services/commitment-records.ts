@@ -224,15 +224,30 @@ export function commitmentRecordService(db: Db) {
         .where(eq(commitmentRecords.id, id));
     },
 
+    /**
+     * Idempotent on (refType, refId), matching appendRun/appendInteraction above. Run
+     * finalization is re-entrant -- the delegated-run-review interaction is idempotent and
+     * RETURNS the existing row rather than throwing, so a re-finalized run falls straight
+     * through to its evidence writes a second time. Unguarded, that grew the jsonb array
+     * without bound and crowded the genuinely distinct facts out of the founder's
+     * briefing, which renders only the first few verified labels.
+     */
     appendEvidence: async (
       id: string,
       ref: { refType: string; refId: string; tier: CommitmentEvidenceTier; label?: string },
     ): Promise<void> => {
       const entry: CommitmentEvidenceRef = { ...ref, at: new Date().toISOString() };
+      // Match on the identity of the fact (refType + refId), not the whole entry: `at`
+      // and `label` differ between appends of the same underlying fact.
+      const duplicate = JSON.stringify([{ refType: ref.refType, refId: ref.refId }]);
       await db
         .update(commitmentRecords)
         .set({
-          evidence: sql`${commitmentRecords.evidence} || ${JSON.stringify([entry])}::jsonb`,
+          evidence: sql`(
+            CASE WHEN ${commitmentRecords.evidence} @> ${duplicate}::jsonb
+            THEN ${commitmentRecords.evidence}
+            ELSE ${commitmentRecords.evidence} || ${JSON.stringify([entry])}::jsonb END
+          )`,
           updatedAt: new Date(),
         })
         .where(eq(commitmentRecords.id, id));

@@ -7790,6 +7790,11 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     tier: "unverified_worker_claim",
                     label: reportedExcerpt || "run finished without a recorded next step",
                   });
+                  await commitments.appendInteraction(record.id, reviewNotice.id);
+                  await commitments.transitionDelivery(record.id, "delivery_pending", {
+                    refType: "issue_thread_interaction",
+                    refId: reviewNotice.id,
+                  });
                   // Delivery facts are PLATFORM-OBSERVED, not claimed: Phantom ran git in
                   // the workspace and asked the authenticated remote before deleting it. That
                   // is why these land at verified tier while the worker's own summary above
@@ -7799,9 +7804,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                   // this codebase means "the founder has been briefed" (commitment-briefing.ts
                   // transitions to `delivered` with refType room_message — a chat message).
                   // Routing code-shipping through that state machine would conflate two
-                  // unrelated meanings of "delivery" and corrupt the briefing lane.
-                  // hasTrustedDeliveryEvidence scans evidence[] only, so appending is both
-                  // sufficient and side-effect-free.
+                  // unrelated meanings of "delivery" and corrupt the briefing lane. This
+                  // leaves deliveryState untouched.
+                  //
+                  // Appending is NOT side-effect-free: hasTrustedDeliveryEvidence keys on
+                  // refType, so which refType the evaluator chose decides whether the
+                  // founder's next "Reviewed" click can close the task. That choice is the
+                  // evaluator's alone -- an unpushed commit comes back as
+                  // `commit_observed_unpushed`, outside the trusted set, so it records the
+                  // fact without opening the gate.
+                  //
+                  // Runs LAST in this block on purpose. It used to precede the disposition
+                  // writes, so a transient DB error on any evidence row skipped
+                  // appendInteraction/transitionDelivery (observeCommitment swallows the
+                  // rejection) and the record never reached delivery_pending -- meaning the
+                  // founder was never briefed at all. Evidence is additive; the disposition
+                  // is not.
                   const deliveryEval = evaluateRepositoryDeliveryReceipt({
                     resultJson: parseObject(run.resultJson),
                   });
@@ -7828,11 +7846,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                       "delivery claimed under an author identity not authorized for this execution",
                     );
                   }
-                  await commitments.appendInteraction(record.id, reviewNotice.id);
-                  await commitments.transitionDelivery(record.id, "delivery_pending", {
-                    refType: "issue_thread_interaction",
-                    refId: reviewNotice.id,
-                  });
                 }),
             );
           } catch (err) {

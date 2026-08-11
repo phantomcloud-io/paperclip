@@ -343,8 +343,26 @@ export function evaluateRepositoryMaterializationReceipt(input: {
 //     requirement: an agent may legitimately push a branch for a lead to review.
 // ---------------------------------------------------------------------------
 
-/** Evidence refTypes this evaluator may emit. Both are in DELIVERY_EVIDENCE_REF_TYPES. */
-export type DeliveryEvidenceRefType = "repository_pushed" | "commit_created";
+/**
+ * Evidence refTypes this evaluator may emit.
+ *
+ * `repository_pushed` and `commit_created` are in DELIVERY_EVIDENCE_REF_TYPES, the set the
+ * accept-path gate treats as PROOF OF DELIVERY (issue-thread-interactions.ts). They are
+ * therefore emitted ONLY when the remote confirms the work.
+ *
+ * `commit_observed_unpushed` is deliberately OUTSIDE that set. A commit that never left
+ * the workspace is a real, verified fact worth recording -- but the workspace is
+ * os.RemoveAll'd seconds after the model exits, so the work is unrecoverable and must not
+ * be able to close a task. Writing it as `commit_created` would do exactly that: the gate
+ * matches on refType alone, so a produced-but-unshipped commit would let the founder's
+ * "Reviewed" click mark the task done and have Proxy announce "delivery is verified" for
+ * code that no longer exists anywhere. That is the acceptance theater founder ruling B
+ * exists to prevent.
+ */
+export type DeliveryEvidenceRefType =
+  | "repository_pushed"
+  | "commit_created"
+  | "commit_observed_unpushed";
 
 export interface DeliveryEvidenceRef {
   refType: DeliveryEvidenceRefType;
@@ -362,7 +380,12 @@ export type RepositoryDeliveryFailureReason =
   /** Nothing was produced: no commit, no edit. */
   | "no_work_observed"
   /** Commits exist but every one of them is empty — a commit is not automatically work. */
-  | "no_file_changes";
+  | "no_file_changes"
+  /**
+   * A commit was authored by an identity not authorized for this execution. Only
+   * reachable once the sibling identity lane arms `enforceAuthorIdentity`.
+   */
+  | "unauthorized_author";
 
 /**
  * Result of judging a delivery receipt.
@@ -538,6 +561,15 @@ export function evaluateRepositoryDeliveryReceipt(
     return notDelivered("unobservable", emptyIdentity);
   }
 
+  // ANY unobservable repo poisons the whole receipt, even when a sibling repo shows a
+  // clean push. On a multi-repo run "we could not look at repo A" plus "repo B was
+  // pushed" is not a delivery -- it is a delivery with a hole in it, and the hole is
+  // exactly where a failure would hide. This holds without the spec being in scope, which
+  // matters because the production caller does not have it.
+  if (receipt.repos.some((repo) => repo.observationStatus !== "observed")) {
+    return notDelivered("unobservable", emptyIdentity);
+  }
+
   const authors: string[] = [];
   const commitRefs: DeliveryEvidenceRef[] = [];
   const pushRefs: DeliveryEvidenceRef[] = [];
@@ -557,7 +589,12 @@ export function evaluateRepositoryDeliveryReceipt(
     const substantiveShas = new Set<string>();
     for (const commit of newCommits) {
       anyCommit = true;
-      const label = `${shortSha(commit.sha)} ${commit.subject ?? ""}`.trim();
+      // The sha is a platform fact; the SUBJECT is model-authored free text. Evidence
+      // labels are rendered into the founder's briefing prompt as "Platform fact"
+      // (commitment-briefing.ts), so putting worker prose there would both lend it a
+      // trust label it has not earned and open a prompt-injection and exfiltration
+      // channel that key-name-based redaction cannot see. Keep the label verifiable.
+      const label = `commit ${shortSha(commit.sha)}`;
       commitRefs.push({ refType: "commit_created", refId: commit.sha, label });
       if (commit.authorEmail) authors.push(commit.authorEmail);
       else if (commit.authorName) authors.push(commit.authorName);
@@ -578,6 +615,7 @@ export function evaluateRepositoryDeliveryReceipt(
         refType: "repository_pushed",
         refId: `${refIdBase}@${pushed.ref}`,
         label: `${shortSha(pushed.commit)} on ${pushed.ref} (confirmed by ${pushed.verifiedBy})`,
+        // Everything in this label is remote-reported or a constant -- no model prose.
       });
     }
   }
@@ -592,10 +630,23 @@ export function evaluateRepositoryDeliveryReceipt(
   if (!anyFileChange) {
     return notDelivered("no_file_changes", authorIdentity);
   }
+  // Armed only by the sibling identity lane. Today enforceAuthorIdentity is false
+  // everywhere, so this branch is unreachable in production -- but it is REAL, so flipping
+  // the flag actually enforces instead of silently doing nothing.
+  if (authorIdentity.enforced) {
+    return notDelivered("unauthorized_author", authorIdentity);
+  }
   if (pushRefs.length === 0) {
-    // Produced, not delivered. `commit_created` is honest and verified — the platform ran git
-    // and saw it — but it is deliberately not enough to open the gate.
-    return { status: "committed_not_pushed", refs: commitRefs, authorIdentity };
+    // Produced, not delivered. The commit is honest and verified — the platform ran git
+    // and saw it — but it is recorded under a refType the accept-path gate does NOT
+    // trust, so the founder's "Reviewed" click cannot close the task on it. Writing it as
+    // `commit_created` would open that gate, because the gate matches on refType alone.
+    // See DeliveryEvidenceRefType.
+    return {
+      status: "committed_not_pushed",
+      refs: commitRefs.map((ref) => ({ ...ref, refType: "commit_observed_unpushed" as const })),
+      authorIdentity,
+    };
   }
   return { status: "delivered", refs: [...pushRefs, ...commitRefs], authorIdentity };
 }

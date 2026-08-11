@@ -174,6 +174,26 @@ describeEmbeddedPostgres("commitment record service contract", () => {
     ).toBe(true);
     // Recording shipped code must NOT move deliveryState: that lane means "briefed".
     expect(after?.deliveryState).toBe("undelivered");
+
+    // Idempotent on (refType, refId). Run finalization is re-entrant — the
+    // delegated-run-review interaction is idempotent and RETURNS the existing row rather
+    // than throwing, so a re-finalized run reaches these writes a second time. Unguarded,
+    // the jsonb array grew without bound and duplicates crowded the genuinely distinct
+    // facts out of the founder's briefing, which renders only the first few labels.
+    await svc.appendEvidence(record.id, {
+      refType: "repository_pushed",
+      refId: "Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation",
+      tier: "verified_result",
+      label: "a second finalization of the same run",
+    });
+    const afterReplay = await svc.getById(record.id);
+    expect(
+      (afterReplay?.evidence ?? []).filter((e) => e.refType === "repository_pushed"),
+    ).toHaveLength(1);
+    // The first write wins; a replay must not rewrite history either.
+    expect(
+      (afterReplay?.evidence ?? []).find((e) => e.refType === "repository_pushed")?.label,
+    ).toContain("ls-remote");
   });
 
   it("refuses illegal completion transitions and appends nothing", async () => {

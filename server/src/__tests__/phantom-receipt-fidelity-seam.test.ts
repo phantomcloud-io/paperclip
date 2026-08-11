@@ -87,9 +87,10 @@ const PHANTOM_ADAPTER_RESULT_JSON: Record<string, unknown> = {
         localBranches: ["fix/org-refresh-after-agent-creation"],
         pushedRefs: [
           {
-            remote: "origin",
+            remote: "https://github.com/Org/paperclip",
             ref: "refs/heads/fix/org-refresh-after-agent-creation",
             commit: "1d78e06936656b31ec72e2b5230247f02bef6671",
+            previousCommit: "53ca84fe" + "0".repeat(32),
             verifiedBy: "ls-remote",
           },
         ],
@@ -269,6 +270,8 @@ describe("delivery receipt survives storage and produces delivery-qualifying evi
     const evaluation = evaluateRepositoryDeliveryReceipt({ resultJson: localOnly });
     expect(evaluation.status).toBe("committed_not_pushed");
     expect(evaluation.refs.some((ref) => ref.refType === "repository_pushed")).toBe(false);
+    // And, decisively, none of what it DOES write can open the accept-path gate.
+    expect(evaluation.refs.map((ref) => ref.refType)).toEqual(["commit_observed_unpushed"]);
   });
 
   it("is adapter-agnostic: any adapter that reports the receipt feeds the same evaluator", () => {
