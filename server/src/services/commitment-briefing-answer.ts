@@ -12,9 +12,10 @@
  * a clarification request posted on the task, receipted on the record —
  * and says exactly what it did.
  */
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import {
   agents,
+  companies,
   issueComments,
   issues,
   type CommitmentEvidenceRef,
@@ -94,6 +95,139 @@ export function detectBriefingQuestion(input: {
     const referenced = readReferencedWork(message.metadata);
     if (!referenced) return null;
     return { ...referenced, greetingMessageId: message.id ?? null };
+  }
+  return null;
+}
+
+/**
+ * Explicit-ID status query (founder dogfood 2026-08-10): "What's the status of
+ * VAN-241?" must be answered FROM DURABLE RECORDS, never routed to a background
+ * lookup ("I don't have that available right now, and I couldn't start a
+ * background look-up"). Unlike detectBriefingQuestion — which resolves the
+ * target from a prior greeting's referencedWork metadata — this resolves an
+ * explicit durable ID the founder named in the QUESTION itself, against the
+ * store. Same STT/ID doctrine as the explicit-work COMMAND resolver, but with
+ * no resume verb: this is a question, and the answer path is answerBriefingQuestion.
+ *
+ * Precision (review of #285): the explicit ID must be GOVERNED by the status
+ * construct — merely co-present is not enough. "what's for lunch? also I filed
+ * van 241 yesterday" must NOT answer VAN-241, because a thin record makes
+ * answerBriefingQuestion POST a clarification comment on the incidentally-named
+ * issue (a mutation). Each pattern binds a status/what-happened construct
+ * directly to the ID; the ID is always the last three capture groups
+ * (prefix, separator, digits). The store-resolved ID then guarantees a match
+ * answers about the RIGHT work.
+ */
+const STATUS_ID = "([A-Za-z]{2,12})([ -])(\\d{1,6})";
+// CORE-CUT (review 4 of #285, reviewer verdict): polysemy is unbounded —
+// done/ready/live/working/blocked are ordinary predicates, "up"/"out" leak, a
+// determiner guard misses "its"/bare verb-objects, and bare "where's" locates.
+// So the resolver keeps ONLY the high-precision governed core, where the ID is
+// bound by a preposition, a possessive, or an interrogative; pure juxtaposition
+// ("is <ID> done", "did <ID> ship", bare "where's <ID>", clause-final "<ID>
+// status" with no possessive/'?') falls through to today's model behavior (or
+// the future #276 ask-flow). The governed core was leak-free across all rounds.
+// VOICE CONSTRAINT: the founder's channel is voice and STT emits NO "?", so the
+// core is NOT gated on a trailing "?"; the preposition/possessive forms are the
+// disambiguator for voice AND text. The founder's real failing case
+// "what's the status of VAN-241" is "status of <ID>" -> KEPT.
+const GOVERNED_STATUS_PATTERNS: RegExp[] = [
+  // Preposition-bound: "what's the status/result/outcome/update/latest/progress/
+  // news of|on|for|with|about <ID>", "what happened with <ID>", "what's going on
+  // with <ID>", and bare "status|update|progress|news|result|outcome|the latest
+  // ... of|on|for|with|about <ID>". The preposition binds the ID as the object.
+  new RegExp(
+    `(?:what(?:'s| is| was)?\\s+(?:happened|going\\s+on|the\\s+(?:status|result|outcome|update|latest|deal|news|progress))|the\\s+latest|(?:any\\s+)?(?:status|update|progress|news|result|outcome))\\s+(?:with|of|on|for|about)\\s+${STATUS_ID}`,
+    "gi",
+  ),
+  // Interrogative "how('s| is| are| did| goes| going) <ID> ...": the how-suffix
+  // is REQUIRED (bare "how <ID>" is not a status query), AND the ID must bind to
+  // STATUS INTENT — clause-final or followed by a progress token (review 4b of
+  // #285). Otherwise non-status "how" questions mis-answer with a status
+  // readout: "how is van 241 different from van 4" (comparison), "how did van
+  // 241 become a blocker" (causation), "how are van 241 tickets triaged"
+  // (process), "how's van 241 spelled" (spelling).
+  new RegExp(
+    `how(?:'s|\\s+is|\\s+are|\\s+did|\\s+goes|\\s+going)\\s+(?:is\\s+|are\\s+)?${STATUS_ID}(?=\\s*(?:[.!?,;)]|$)|\\s+(?:go|goes|going|come|comes|coming|doing|looking|progressing|along|tracking|track|stand|stands|standing)\\b)`,
+    "gi",
+  ),
+  // "where do things stand with <ID>" (governed). Bare "where's <ID>" is DROPPED
+  // (it locates, it doesn't query status).
+  new RegExp(
+    `where\\s+do(?:es)?\\s+(?:we|things|it)\\s+stand(?:s)?\\s+(?:with|on)\\s+${STATUS_ID}\\b`,
+    "gi",
+  ),
+  // "what's up with <ID>".
+  new RegExp(`what(?:'s| is| was)?\\s+up\\s+with\\s+${STATUS_ID}`, "gi"),
+  // "tell me about|the status of <ID>".
+  new RegExp(`tell\\s+me\\s+(?:about|the\\s+status\\s+of)\\s+${STATUS_ID}`, "gi"),
+  // "give me a(n) update|status of|on|for <ID>".
+  new RegExp(
+    `give\\s+me\\s+(?:an?\\s+)?(?:update|status)\\s+(?:of|on|for)\\s+${STATUS_ID}`,
+    "gi",
+  ),
+  // Possessive "<ID>'s status|update|progress" (the possessive binds), clause-
+  // final so "van 241's status page" does not leak. Works for voice.
+  new RegExp(
+    `${STATUS_ID}'s\\s+(?:status|update|progress)(?=\\s*(?:[.!?,;)]|$))`,
+    "gi",
+  ),
+  // Question-marked TEXT form "<ID> status?" — an explicit "?" is REQUIRED for
+  // this non-possessive juxtaposition (kept for typed chat; voice never emits
+  // "?" and relies on the preposition/possessive forms above).
+  new RegExp(`${STATUS_ID}\\s+(?:status|update|progress)\\s*\\?`, "gi"),
+];
+
+export async function resolveExplicitStatusQuery(
+  db: Db,
+  input: { companyId: string; body: string },
+): Promise<BriefingQuestionTarget | null> {
+  const trimmed = input.body.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  // Collect every governed ID mention, in utterance order.
+  const mentions: { index: number; prefix: string; sep: string; digits: string }[] = [];
+  for (const re of GOVERNED_STATUS_PATTERNS) {
+    for (const m of trimmed.matchAll(re)) {
+      const [prefix, sep, digits] = m.slice(-3) as [string, string, string];
+      mentions.push({ index: m.index ?? 0, prefix, sep, digits });
+    }
+  }
+  if (mentions.length === 0) return null;
+  mentions.sort((a, b) => a.index - b.index);
+  const company = await db
+    .select({ issuePrefix: companies.issuePrefix })
+    .from(companies)
+    .where(eq(companies.id, input.companyId))
+    .then((r) => r[0] ?? null);
+  const configured = company?.issuePrefix?.trim().toUpperCase() ?? null;
+  const candidates: string[] = [];
+  for (const mention of mentions) {
+    const prefix = mention.prefix.toUpperCase();
+    const spaceSeparated = mention.sep === " ";
+    // Same STT trust rule as resolveExplicitWorkCommand (#273): space
+    // normalization ("van 241" -> VAN-241) is trusted ONLY for the configured
+    // prefix; every other prefix needs the strict hyphenated/uppercase form,
+    // so "the status of step 4" cannot resolve an unrelated STEP-4.
+    if (spaceSeparated && mention.prefix !== prefix && prefix !== configured) continue;
+    const normalized = `${prefix}-${mention.digits}`;
+    if (!candidates.includes(normalized)) candidates.push(normalized);
+  }
+  if (candidates.length === 0) return null;
+  const rows = await db
+    .select({ id: issues.id, identifier: issues.identifier, title: issues.title })
+    .from(issues)
+    .where(and(eq(issues.companyId, input.companyId), inArray(issues.identifier, candidates)));
+  // Utterance order wins when several IDs are named.
+  for (const candidate of candidates) {
+    const row = rows.find((r) => r.identifier === candidate);
+    if (row) {
+      return {
+        issueId: row.id,
+        identifier: row.identifier,
+        title: row.title ?? "",
+        greetingMessageId: null,
+      };
+    }
   }
   return null;
 }

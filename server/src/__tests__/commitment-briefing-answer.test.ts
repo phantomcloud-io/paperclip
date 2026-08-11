@@ -27,6 +27,7 @@ import {
   answerBriefingQuestion,
   detectBriefingQuestion,
   isBriefingQuestion,
+  resolveExplicitStatusQuery,
 } from "../services/commitment-briefing-answer.js";
 import { commitmentRecordService } from "../services/commitment-records.js";
 
@@ -387,5 +388,153 @@ describeEmbeddedPostgres("answerBriefingQuestion (real rows)", () => {
     expect(
       await db.select().from(issueComments).where(eq(issueComments.issueId, bare.id)),
     ).toHaveLength(0);
+  });
+});
+
+describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founder dogfood 2026-08-10)", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let companyId!: string;
+  let van241Id!: string;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-status-query-");
+    db = createDb(tempDb.connectionString);
+    const company = await db
+      .insert(companies)
+      .values({ name: "Status Co", issuePrefix: "VAN" })
+      .returning()
+      .then((rows) => rows[0]!);
+    companyId = company.id;
+    van241Id = await db
+      .insert(issues)
+      .values({ companyId, identifier: "VAN-241", title: "Look into why the org view doesn't refresh", status: "in_review" })
+      .returning()
+      .then((rows) => rows[0]!.id);
+    // Seed the low-numbered colliding ID so the governance null-cases below
+    // fail for the RIGHT reason (not-governed), not merely because it's absent.
+    await db.insert(issues).values({ companyId, identifier: "VAN-4", title: "Unrelated low-numbered task", status: "todo" });
+  }, 30_000);
+
+  afterAll(async () => {
+    await db.$client.end({ timeout: 5 });
+    await tempDb?.cleanup();
+  });
+
+  const resolve = (body: string) => resolveExplicitStatusQuery(db, { companyId, body });
+
+  // GOVERNED CORE (review 4 of #285 = CORE-CUT): the ID is bound by a
+  // preposition, a possessive, or an interrogative. Leak-free across all rounds.
+  it.each([
+    "What's the status of van 241?",
+    "what is the status of VAN-241",
+    "status of van 241",
+    "status of VAN-241?",
+    "the status of van 241",
+    "any update on VAN-241?",
+    "give me an update on van 241",
+    "how's van 241 going",
+    "how did van 241 go",
+    "how did VAN-241 go?",
+    "how is van 241 going?",
+    "how's van 241 coming along",
+    "how's van 241?",
+    "how is van 241 doing",
+    "what happened with van 241",
+    "what happened with VAN-241?",
+    "what's up with van 241",
+    "where do things stand with van 241",
+    "tell me about van 241",
+    "van 241's status",
+    "what's van 241's status?",
+    // Question-marked TEXT form (typed chat); voice uses the forms above.
+    "van 241 status?",
+  ])("resolves the governed explicit-ID status query: %j", async (body) => {
+    expect(await resolve(body), body).toMatchObject({ issueId: van241Id, identifier: "VAN-241" });
+  });
+
+  it.each([
+    // CORE-CUT drops pure juxtaposition to today's model behavior (polysemy is
+    // unbounded; harm is bounded — mis-answer/comment, no re-dispatch).
+    "is van 241 done",
+    "is van 241 done yet",
+    "is van 241 working from home",
+    "is van 4 ready for lunch",
+    "is van 241 live on stage tonight",
+    "is van 241 blocked in traffic",
+    "was van 4 resolved to a duplicate",
+    "is van 241 up next on the agenda",
+    "is van 4 out of scope",
+    "did van 241 ship",
+    "did van 241 cause the outage",
+    // Interrogative "how <ID>" must bind to STATUS intent (review 4b): a
+    // comparison/causation/process/spelling "how" is not a status query.
+    "how is van 241 different from van 4",
+    "how did van 241 become a blocker",
+    "how are van 241 tickets triaged",
+    "how's van 241 spelled",
+    "where is van 241",
+    "where's van 4.",
+    "where's van 4 in the list",
+    // Clause-final "<ID> status" with no possessive/'?' -> dropped.
+    "van 241 status",
+    "check its van 241 status",
+    "logged van 241 progress",
+    "finished van 241 update",
+    // Governed-ID incidental co-presence (prior rounds) still null.
+    "what's for lunch? also I filed van 241 yesterday",
+    "what's the plan today, unrelated I closed van 4 already",
+    "what's the weather, remind me about van 4 sometime",
+    "the status meeting is about van 241 tomorrow",
+    // Noun-phrase / determiner-led document uses (prior rounds) still null.
+    "send the van 241 update to the team",
+    "the van 241 progress report is due friday",
+    "van 241 status page is down",
+    "attach the van 241 update to the email",
+    "the van 4 status dashboard needs fixing",
+    "i pushed the van 241 update",
+    "here's the van 241 status",
+    "review the van 241 progress",
+    "pull up the van 241 status.",
+    "open the van 241 update,",
+    "is van 241 a duplicate of van 4",
+    // Commands are owned by resolveExplicitWorkCommand, not the status path.
+    "rerun van 241",
+    "restart VAN-241",
+    // No durable ID named -> nothing to answer deterministically.
+    "what's the runway?",
+    "how are we doing this quarter?",
+  ])("does not claim %j", async (body) => {
+    expect(await resolve(body)).toBeNull();
+  });
+
+  it("non-configured prefix needs the strict form (no unrelated STEP-4 status)", async () => {
+    await db.insert(issues).values({ companyId, identifier: "STEP-4", title: "Rollout step four", status: "todo" });
+    // Lowercase space-separated non-configured prefix falls through.
+    expect(await resolve("what's the status of step 4")).toBeNull();
+    // The configured prefix still resolves from the same utterance shape.
+    expect(await resolve("what's the status of van 241")).toMatchObject({ identifier: "VAN-241" });
+  });
+
+  it("unknown configured-prefix ID does not fabricate a target (falls through, no false answer)", async () => {
+    expect(await resolve("what's the status of VAN-99999")).toBeNull();
+  });
+
+  it("end-to-end: a resolved explicit-ID status query is answered from durable records, NEVER a background lookup", async () => {
+    const target = await resolve("What's the status of van 241?");
+    expect(target).not.toBeNull();
+    const answer = await answerBriefingQuestion(db, {
+      companyId,
+      target: target!,
+      actorUserId: "u1",
+      postComment: async () => ({ id: randomUUID() }),
+    });
+    expect(answer.kind).toBe("answered");
+    const prose = (answer as { prose: string }).prose;
+    // The exact failure string from the dogfood must never appear.
+    expect(prose).not.toContain("background look");
+    expect(prose).not.toContain("don't have that available");
+    // No record yet -> honest receipts-absent answer sourced from the task itself.
+    expect(prose).toContain("durable receipts");
   });
 });

@@ -129,6 +129,7 @@ import {
 import {
   answerBriefingQuestion,
   detectBriefingQuestion,
+  resolveExplicitStatusQuery,
 } from "../services/commitment-briefing-answer.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
 import {
@@ -2041,11 +2042,19 @@ export function conferenceRoomRoutes(
       explicitWorkCommand ||
       continuationTarget
         ? null
-        : detectBriefingQuestion({
+        : // First the greeting-referenced case (P2b); then an explicit durable
+          // ID named in the question itself ("What's the status of VAN-241?"),
+          // answered from durable records rather than a background lookup
+          // (founder dogfood 2026-08-10). Both route through answerBriefingQuestion.
+          detectBriefingQuestion({
             history: historyForAffirmation,
             userMessageBody: messageBody,
             ceoAgentId,
-          });
+          }) ??
+          (await resolveExplicitStatusQuery(db, {
+            companyId: room.companyId,
+            body: messageBody,
+          }));
     const messagesWithUserModel = appendUserModelTurnDirective(
       llmMessages,
       understandingPromptOptions.userModelMarkdown,
