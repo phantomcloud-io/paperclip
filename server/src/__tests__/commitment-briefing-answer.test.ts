@@ -423,67 +423,73 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
 
   const resolve = (body: string) => resolveExplicitStatusQuery(db, { companyId, body });
 
+  // GOVERNED CORE (review 4 of #285 = CORE-CUT): the ID is bound by a
+  // preposition, a possessive, or an interrogative. Leak-free across all rounds.
   it.each([
     "What's the status of van 241?",
     "what is the status of VAN-241",
+    "status of van 241",
     "status of VAN-241?",
-    "how did VAN-241 go?",
-    "how is van 241 going?",
-    "tell me about van 241",
+    "the status of van 241",
     "any update on VAN-241?",
     "give me an update on van 241",
-    "what happened with VAN-241?",
-    // Clause-final / question-marked <ID> status (pattern 5, gated) — with NO
-    // determiner before the ID.
-    "van 241 status",
-    "van 241 status?",
-    "what's van 241's status?",
-    // Natural-speech recall (each still governed by a status-intent phrase).
-    "what's up with van 241",
-    "is van 241 done",
-    "is van 241 done yet",
-    "is van 241 merged",
-    "did van 241 ship",
+    "how's van 241 going",
+    "how did van 241 go",
+    "how did VAN-241 go?",
+    "how is van 241 going?",
     "how's van 241 coming along",
-    "where's van 241 at",
-    "where's van 241?",
-  ])("resolves the explicit durable ID from the question: %j", async (body) => {
+    "what happened with van 241",
+    "what happened with VAN-241?",
+    "what's up with van 241",
+    "where do things stand with van 241",
+    "tell me about van 241",
+    "van 241's status",
+    "what's van 241's status?",
+    // Question-marked TEXT form (typed chat); voice uses the forms above.
+    "van 241 status?",
+  ])("resolves the governed explicit-ID status query: %j", async (body) => {
     expect(await resolve(body), body).toMatchObject({ issueId: van241Id, identifier: "VAN-241" });
   });
 
   it.each([
-    // Governed-ID (review of #285): an ID that is merely CO-PRESENT with a
-    // status word — not the object the status construct governs — must NOT be
-    // answered (a thin record would post a clarification comment on it).
+    // CORE-CUT drops pure juxtaposition to today's model behavior (polysemy is
+    // unbounded; harm is bounded — mis-answer/comment, no re-dispatch).
+    "is van 241 done",
+    "is van 241 done yet",
+    "is van 241 working from home",
+    "is van 4 ready for lunch",
+    "is van 241 live on stage tonight",
+    "is van 241 blocked in traffic",
+    "was van 4 resolved to a duplicate",
+    "is van 241 up next on the agenda",
+    "is van 4 out of scope",
+    "did van 241 ship",
+    "did van 241 cause the outage",
+    "where is van 241",
+    "where's van 4.",
+    "where's van 4 in the list",
+    // Clause-final "<ID> status" with no possessive/'?' -> dropped.
+    "van 241 status",
+    "check its van 241 status",
+    "logged van 241 progress",
+    "finished van 241 update",
+    // Governed-ID incidental co-presence (prior rounds) still null.
     "what's for lunch? also I filed van 241 yesterday",
     "what's the plan today, unrelated I closed van 4 already",
     "what's the weather, remind me about van 4 sometime",
-    // An incidental ID mention in a non-status sentence must not trigger.
     "the status meeting is about van 241 tomorrow",
-    // Noun-phrase over-fire (review 2 of #285): status/update/progress used as a
-    // DOCUMENT/artifact noun with a continuation after it is not a query — the
-    // pattern-5 word must be clause-final or question-marked.
+    // Noun-phrase / determiner-led document uses (prior rounds) still null.
     "send the van 241 update to the team",
     "the van 241 progress report is due friday",
     "van 241 status page is down",
     "attach the van 241 update to the email",
     "the van 4 status dashboard needs fixing",
-    // Determiner-led noun phrase (review 3): clause-final but a determiner
-    // before the ID marks it as a statement's noun, not a query.
     "i pushed the van 241 update",
     "here's the van 241 status",
     "review the van 241 progress",
     "pull up the van 241 status.",
     "open the van 241 update,",
-    // "where's <ID>" must be a status locate, not an arbitrary one (review 3).
-    "where's van 4 in the list",
-    // Polysemous completion words dropped (review 3): "up"/"out" are not status.
-    "is van 241 up next on the agenda",
-    "is van 4 out of scope",
-    // Recall patterns must not over-fire: an ID with is/did but NO status
-    // completion word is not a status query.
     "is van 241 a duplicate of van 4",
-    "did van 241 cause the outage",
     // Commands are owned by resolveExplicitWorkCommand, not the status path.
     "rerun van 241",
     "restart VAN-241",

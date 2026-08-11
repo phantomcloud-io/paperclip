@@ -119,20 +119,41 @@ export function detectBriefingQuestion(input: {
  * answers about the RIGHT work.
  */
 const STATUS_ID = "([A-Za-z]{2,12})([ -])(\\d{1,6})";
+// CORE-CUT (review 4 of #285, reviewer verdict): polysemy is unbounded —
+// done/ready/live/working/blocked are ordinary predicates, "up"/"out" leak, a
+// determiner guard misses "its"/bare verb-objects, and bare "where's" locates.
+// So the resolver keeps ONLY the high-precision governed core, where the ID is
+// bound by a preposition, a possessive, or an interrogative; pure juxtaposition
+// ("is <ID> done", "did <ID> ship", bare "where's <ID>", clause-final "<ID>
+// status" with no possessive/'?') falls through to today's model behavior (or
+// the future #276 ask-flow). The governed core was leak-free across all rounds.
+// VOICE CONSTRAINT: the founder's channel is voice and STT emits NO "?", so the
+// core is NOT gated on a trailing "?"; the preposition/possessive forms are the
+// disambiguator for voice AND text. The founder's real failing case
+// "what's the status of VAN-241" is "status of <ID>" -> KEPT.
 const GOVERNED_STATUS_PATTERNS: RegExp[] = [
-  // "what's the status/result/... of|with|on|for <ID>", "what happened with
-  // <ID>", "what's going on with <ID>", bare "status|update|progress|news|
-  // any update ... of|on|for <ID>".
+  // Preposition-bound: "what's the status/result/outcome/update/latest/progress/
+  // news of|on|for|with|about <ID>", "what happened with <ID>", "what's going on
+  // with <ID>", and bare "status|update|progress|news|result|outcome|the latest
+  // ... of|on|for|with|about <ID>". The preposition binds the ID as the object.
   new RegExp(
-    `(?:what(?:'s| is| was)?\\s+(?:happened|going\\s+on|the\\s+(?:status|result|outcome|update|latest|deal|news))|the\\s+latest|(?:any\\s+)?(?:status|update|progress|news))\\s+(?:with|of|on|for|about)\\s+${STATUS_ID}`,
+    `(?:what(?:'s| is| was)?\\s+(?:happened|going\\s+on|the\\s+(?:status|result|outcome|update|latest|deal|news|progress))|the\\s+latest|(?:any\\s+)?(?:status|update|progress|news|result|outcome))\\s+(?:with|of|on|for|about)\\s+${STATUS_ID}`,
     "gi",
   ),
-  // "how('s| is| are| did| goes| going) <ID> ...", "where (do things stand
-  // with) <ID>".
+  // Interrogative "how('s| is| are| did| goes| going) <ID> ...": the how-suffix
+  // is REQUIRED (bare "how <ID>" is not a status query).
   new RegExp(
-    `(?:how(?:'s|\\s+is|\\s+are|\\s+did|\\s+goes|\\s+going)?|where(?:\\s+do(?:es)?\\s+(?:we|things|it)\\s+stand(?:s)?\\s+(?:with|on))?)\\s+(?:is\\s+|are\\s+)?${STATUS_ID}\\b`,
+    `how(?:'s|\\s+is|\\s+are|\\s+did|\\s+goes|\\s+going)\\s+(?:is\\s+|are\\s+)?${STATUS_ID}\\b`,
     "gi",
   ),
+  // "where do things stand with <ID>" (governed). Bare "where's <ID>" is DROPPED
+  // (it locates, it doesn't query status).
+  new RegExp(
+    `where\\s+do(?:es)?\\s+(?:we|things|it)\\s+stand(?:s)?\\s+(?:with|on)\\s+${STATUS_ID}\\b`,
+    "gi",
+  ),
+  // "what's up with <ID>".
+  new RegExp(`what(?:'s| is| was)?\\s+up\\s+with\\s+${STATUS_ID}`, "gi"),
   // "tell me about|the status of <ID>".
   new RegExp(`tell\\s+me\\s+(?:about|the\\s+status\\s+of)\\s+${STATUS_ID}`, "gi"),
   // "give me a(n) update|status of|on|for <ID>".
@@ -140,43 +161,16 @@ const GOVERNED_STATUS_PATTERNS: RegExp[] = [
     `give\\s+me\\s+(?:an?\\s+)?(?:update|status)\\s+(?:of|on|for)\\s+${STATUS_ID}`,
     "gi",
   ),
-  // "<ID>('s) status|update|progress" — but ONLY when the status word is
-  // CLAUSE-FINAL or question-marked (review of #285): the same #284/#283
-  // discriminator. A continuation after it makes the word a NOUN (a document /
-  // page / report), not a query: "van 241 update to the team", "van 241 status
-  // page is down" must NOT resolve; "van 241 status?" / "...van 241 status"
-  // (clause-final) does.
-  // ...AND not preceded by a determiner (review 3 of #285): a determiner before
-  // the ID marks a noun phrase even when clause-final — "i pushed the van 241
-  // update", "here's the van 241 status" are statements, not queries.
+  // Possessive "<ID>'s status|update|progress" (the possessive binds), clause-
+  // final so "van 241's status page" does not leak. Works for voice.
   new RegExp(
-    `(?<!\\b(?:the|this|that|a|an|my|our|your)\\s)${STATUS_ID}(?:'s)?\\s+(?:status|update|progress)(?=\\s*(?:[?.!,;)]|$))`,
+    `${STATUS_ID}'s\\s+(?:status|update|progress)(?=\\s*(?:[.!?,;)]|$))`,
     "gi",
   ),
-  // Natural-speech recall, each still GOVERNED (the status intent binds the ID):
-  // "what's up with <ID>".
-  new RegExp(`what(?:'s| is| was)?\\s+up\\s+with\\s+${STATUS_ID}`, "gi"),
-  // "is|was|has <ID> done|shipped|... (yet)?" — a status-completion word must
-  // follow the ID, so "is van 241 a duplicate" does NOT resolve. "up"/"out" are
-  // dropped (review 3): too polysemous ("is van 241 up next", "is van 4 out of
-  // scope").
-  new RegExp(
-    `(?:is|are|was|were|has|have)\\s+${STATUS_ID}\\s+(?:done|shipped|finished|ready|live|merged|complete(?:d)?|working|fixed|resolved|blocked)\\b`,
-    "gi",
-  ),
-  // "did <ID> ship|land|merge|..." — a status verb must follow, so "did van 241
-  // cause the outage" does NOT resolve.
-  new RegExp(
-    `did\\s+${STATUS_ID}\\s+(?:ship|land|merge|finish|complete|deploy|work|go\\s+out|get\\s+(?:done|fixed|merged|finished))\\b`,
-    "gi",
-  ),
-  // "where's|where is|where are <ID>" — gated (review 3) on clause-final OR a
-  // trailing status token ("at"/"stand(s|ing)"), so the non-status locate
-  // "where's van 4 in the list" does NOT resolve.
-  new RegExp(
-    `where(?:'s|\\s+is|\\s+are)\\s+${STATUS_ID}(?=\\s*(?:[?.!,;)]|$)|\\s+(?:at|stand(?:s|ing)?)\\b)`,
-    "gi",
-  ),
+  // Question-marked TEXT form "<ID> status?" — an explicit "?" is REQUIRED for
+  // this non-possessive juxtaposition (kept for typed chat; voice never emits
+  // "?" and relies on the preposition/possessive forms above).
+  new RegExp(`${STATUS_ID}\\s+(?:status|update|progress)\\s*\\?`, "gi"),
 ];
 
 export async function resolveExplicitStatusQuery(
