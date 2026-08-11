@@ -20,9 +20,18 @@ jobs:
   # --- Stability gate (#271): red required CI cannot silently reach production ---
   # deploy-production is push-to-main triggered, so on its own it would ship
   # whatever landed on main — including code whose required checks failed (admin
-  # bypass) or code pushed straight to main. These two jobs run BEFORE anything
-  # is built or shipped and block the whole pipeline when the deploy SHA is not
-  # provably green.
+  # "merge without waiting" / bypass) or code pushed straight to main. The gate
+  # jobs below run on the EXACT deploy SHA and block the whole pipeline before
+  # anything is built or shipped.
+  #
+  # The load-bearing guarantee is re-execution on the deploy SHA (deploy-tests +
+  # scenario-contract + verify-build): a red test/contract/build cannot ship no
+  # matter how the code reached main, because the SHA that deploys is the SHA the
+  # gates run against. require-ci-gate is defense-in-depth ON TOP of that — it
+  # queries recorded check status, which is only present on the deploy SHA for
+  # merge strategies that preserve it (merge commit / merge queue); squash/rebase
+  # /direct-push produce a fresh SHA with no PR checks, so require-ci-gate is a
+  # no-op there and the re-execution jobs carry the guarantee.
 
   require-ci-gate:
     name: Require green CI on deploy SHA
@@ -45,16 +54,57 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # "verify" is the aggregate required PR check (typecheck + tests +
-          # build, and — once wired in pr.yml — the Scenario Contract Suite).
-          # A FAILED required check blocks the deploy; a MISSING one (squash /
-          # direct-push SHAs carry no PR checks) is tolerated because the
-          # scenario-contract job below re-runs on this exact SHA. Flip on
-          # --strict-missing once a merge queue guarantees checks on merged SHAs.
+          # Defense-in-depth only (see job graph note above). "verify" is the
+          # aggregate required PR check and ALWAYS runs (never GitHub-"skipped"),
+          # so it cannot be laundered green by a path-skip — see the skipped/
+          # neutral note in scripts/require-green-ci.mjs. Only pass always-on
+          # aggregate contexts to --require; a path-filtered leaf check that
+          # GitHub records as "skipped" would count as success. On squash/rebase
+          # /direct-push the deploy SHA carries no checks (verify=missing,
+          # tolerated) — the deploy-tests + scenario-contract jobs below re-run on
+          # this exact SHA and are the real guarantee. Flip --strict-missing on
+          # once a merge queue guarantees checks on the merged SHA.
           node scripts/require-green-ci.mjs \
             --repo "${{ github.repository }}" \
             --sha "${{ github.sha }}" \
             --require "verify"
+
+  deploy-tests:
+    name: Full test suite (deploy SHA)
+    # THE #271 guarantee for test regressions. The PR "verify" check only exists
+    # on the PR-head SHA; the deploy runs on a different (merge/squash/rebase)
+    # SHA, and verify-build only re-runs build+tsc. Without this job a PR that
+    # breaks a vitest test but still compiles could reach main via bypass/direct
+    # push and SHIP RED. Re-running the full vitest suite on the exact deploy SHA
+    # closes that: a red test blocks the deploy regardless of merge path.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Same code paths as the required PR test lanes (general_tests +
+      # verify_serialized_server), just unsharded so the whole suite runs in one
+      # job against the deploy SHA.
+      - name: Run general test suites
+        run: pnpm test:run:general
+
+      - name: Run serialized server suites
+        run: pnpm test:run:serialized
 
   scenario-contract:
     name: Scenario Contract Suite
@@ -83,11 +133,17 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run Scenario Contract Suite (deploy SHA)
+        # Deploy ships everything, so the suite is always in scope here. Set the
+        # repo variable PAPERCLIP_SCENARIO_CONTRACT_REQUIRED=1 once Lane B's suite
+        # lands so a deleted/absent suite becomes a hard failure instead of a
+        # silent skip (coordinate on Lane B's final path).
+        env:
+          PAPERCLIP_SCENARIO_CONTRACT_REQUIRED: ${{ vars.PAPERCLIP_SCENARIO_CONTRACT_REQUIRED || '0' }}
         run: node scripts/run-scenario-contract-suite.mjs
 
   verify-build:
     name: Verify production build
-    needs: [require-ci-gate, scenario-contract]
+    needs: [require-ci-gate, deploy-tests, scenario-contract]
     # Fail fast on TypeScript/build errors before the slower ACR image build (~5–10 min).
     runs-on: ubuntu-latest
     timeout-minutes: 20

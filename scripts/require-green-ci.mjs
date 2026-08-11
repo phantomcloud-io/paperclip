@@ -2,13 +2,23 @@
 /**
  * require-green-ci.mjs
  *
- * Blocks a production deploy when a REQUIRED CI check for the deploy SHA is not
- * green. This is the code-side half of issue #271: "red required CI cannot
- * silently reach production." deploy-production.yml is push-to-main triggered
- * and, on its own, will happily build and ship whatever landed on main —
- * including code whose required PR checks failed (admin bypass) or code pushed
- * straight to main. This gate re-reads the check state for the exact SHA being
- * deployed and refuses when a required context is failing.
+ * DEFENSE-IN-DEPTH for issue #271 ("red required CI cannot silently reach
+ * production"). It re-reads recorded check status for the exact deploy SHA and
+ * refuses when a required context is failing.
+ *
+ * IMPORTANT — this is NOT the load-bearing guarantee. Recorded PR checks live on
+ * the PR-head SHA; squash/rebase/direct-push produce a DIFFERENT SHA on main
+ * with no checks, so a required context reads "missing" (tolerated) and this
+ * gate is a no-op on those merges. The real guarantee is deploy-production
+ * re-EXECUTING the full test suite, the scenario-contract suite, and the build
+ * on the deploy SHA (see deploy-production.yml). This job adds value only when
+ * checks ARE present on the deploy SHA (merge-commit / merge-queue strategies)
+ * or when someone bypass-merges a PR whose checks are recorded and red.
+ *
+ * CONTEXT SELECTION: only pass contexts that ALWAYS run to --require. A
+ * path-filtered leaf check that GitHub records as "skipped" normalizes to
+ * "success" here (see checkRunState), so it cannot be used to block — use an
+ * always-on aggregate like "verify" instead.
  *
  * Policy:
  *   - required context FAILED   -> block (this is the #271 case).
@@ -54,6 +64,14 @@ function checkRunState(run) {
     case "success":
     case "neutral":
     case "skipped":
+      // GUARD/CAVEAT: "skipped" and "neutral" count as green on purpose —
+      // GitHub records a conditionally-not-run check (e.g. path-filtered) as
+      // "skipped", and blocking on it would wedge every unrelated deploy. The
+      // consequence is that a path-filtered REQUIRED leaf check which skips
+      // reads as green here. Mitigation: only ever require always-on aggregate
+      // contexts (see the CONTEXT SELECTION note in the header); the leaf
+      // Scenario Contract gate is enforced by re-execution on the deploy SHA,
+      // not by this status query.
       return "success";
     default:
       // failure, timed_out, cancelled, action_required, startup_failure, stale, null

@@ -13,11 +13,19 @@
  *     server/src/__tests__/scenario-contract/
  *
  * COORDINATION: this runner only REFERENCES that path — it never edits the
- * suite. Until Lane B's files land, the directory is absent; this runner then
- * skips with a loud notice (exit 0) so it does not break existing CI. The
- * moment real *.test.ts files appear at that path, the suite is executed and
- * its failures propagate (fail-closed). Set PAPERCLIP_SCENARIO_CONTRACT_REQUIRED=1
- * to turn absence itself into a failure (use once Lane B has merged).
+ * suite. It classifies the directory into four states so absence, deletion, or
+ * a naming mismatch can never silently revert the gate to fail-open:
+ *
+ *   - absent / empty : Lane B has not landed the suite yet. Skips with a loud
+ *     notice (exit 0) so it does not break CI BEFORE the suite exists — UNLESS
+ *     PAPERCLIP_SCENARIO_CONTRACT_REQUIRED=1, which makes absence fatal. Flip
+ *     that repo variable on the moment Lane B merges (coordinate on the path).
+ *   - misnamed : the directory exists and has files, but none look like tests
+ *     (*.test.ts / *.spec.ts and js/tsx/mts/cts variants). This is FATAL
+ *     regardless of the required flag — a populated suite dir that runs zero
+ *     tests is a silently-dead gate, exactly the failure this guard prevents.
+ *   - ready : real test files exist → run them and propagate failures
+ *     (fail-closed).
  *
  * Usage: node scripts/run-scenario-contract-suite.mjs
  */
@@ -32,24 +40,52 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const SUITE_REL = "server/src/__tests__/scenario-contract";
 const suiteDir = path.join(repoRoot, SUITE_REL);
 
-function hasTestFiles(dir) {
-  let found = false;
+// Accept both *.test.* and *.spec.* across ts/tsx/mts/cts and js variants, so
+// Lane B naming the files differently cannot make the gate silently no-op.
+export const RECOGNIZED_TEST_RE = /\.(test|spec)\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+/**
+ * Pure classifier so the state machine is unit-testable without a real tree.
+ * @param {{ exists: boolean, files: string[] }} input - `files` is the flat
+ *   list of file paths found under the directory ([] when none / not present).
+ * @returns {"absent" | "empty" | "misnamed" | "ready"}
+ */
+export function classifySuite({ exists, files }) {
+  if (!exists) return "absent";
+  if (!files || files.length === 0) return "empty";
+  if (files.some((file) => RECOGNIZED_TEST_RE.test(file))) return "ready";
+  return "misnamed";
+}
+
+function listFilesRecursively(dir) {
+  const files = [];
   const walk = (current) => {
     for (const entry of readdirSync(current)) {
       const abs = path.join(current, entry);
       if (statSync(abs).isDirectory()) walk(abs);
-      else if (/\.test\.(ts|tsx|mts|cts)$/.test(entry)) found = true;
-      if (found) return;
+      else files.push(abs);
     }
   };
   walk(dir);
-  return found;
+  return files;
 }
 
 function main() {
   const requireSuite = process.env.PAPERCLIP_SCENARIO_CONTRACT_REQUIRED === "1";
+  const exists = existsSync(suiteDir) && statSync(suiteDir).isDirectory();
+  const files = exists ? listFilesRecursively(suiteDir) : [];
+  const state = classifySuite({ exists, files });
 
-  if (!existsSync(suiteDir) || !statSync(suiteDir).isDirectory() || !hasTestFiles(suiteDir)) {
+  if (state === "misnamed") {
+    console.error(
+      `::error::${SUITE_REL} exists with ${files.length} file(s) but none match ` +
+        `*.test.* / *.spec.* — the Scenario Contract gate would run zero tests. ` +
+        `Refusing to silently skip (coordinate on Lane B's file naming).`,
+    );
+    process.exit(1);
+  }
+
+  if (state === "absent" || state === "empty") {
     const message = `Scenario Contract Suite not present yet at ${SUITE_REL} (Lane B dependency).`;
     if (requireSuite) {
       console.error(`::error::${message} PAPERCLIP_SCENARIO_CONTRACT_REQUIRED=1 makes this fatal.`);
@@ -59,7 +95,8 @@ function main() {
     process.exit(0);
   }
 
-  console.log(`Running Scenario Contract Suite: ${SUITE_REL}`);
+  // state === "ready"
+  console.log(`Running Scenario Contract Suite: ${SUITE_REL} (${files.length} file(s))`);
   const result = spawnSync(
     "pnpm",
     ["exec", "vitest", "run", "--project", "@paperclipai/server", SUITE_REL],
@@ -73,4 +110,8 @@ function main() {
   console.log("Scenario Contract Suite passed.");
 }
 
-main();
+const invokedDirectly =
+  process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+if (invokedDirectly) {
+  main();
+}
