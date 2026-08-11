@@ -95,10 +95,72 @@ describe("detectOperationalClaims — the incident and its paraphrases", () => {
       "Is anyone assigned to VAN-241?",
       "Is she still working on the refresh issue?",
       "Should I have Shirley take a look?",
+      "Should I ask Shirley to rerun it, or wait until tomorrow?",
       "Who should own this?",
+      "You want me to rerun it?",
     ]) {
       expect(detectOperationalClaims(question), question).toEqual([]);
     }
+  });
+
+  it("a claim fused to a question tail is STILL a claim (adversarial finding 1)", () => {
+    // Whole-sentence question exemption was a structural bypass: the verbatim
+    // incident text comma-spliced to a follow-up question went invisible.
+    expect(
+      detectOperationalClaims(
+        "Shirley Nguyen is currently assigned to rerun the task VAN-241, and I'll update you " +
+          "once there are findings — anything else you need?",
+      ),
+    ).toEqual(expect.arrayContaining(["in_flight_work"]));
+    for (const [fused, expected] of [
+      ["She's already rerunning it — anything else?", "reopen_or_resume"],
+      ["It's done — want a summary?", "completion"],
+      ["I reassigned it to Shirley — want me to do anything else?", "assignment"],
+      ["You have 3 approvals waiting — should I walk you through them?", "count"],
+      ["It's done, right?", "completion"],
+    ] as const) {
+      expect(detectOperationalClaims(fused), fused).toContain(expected);
+    }
+  });
+
+  it("catches copular state, perfective events, and passive past (adversarial finding 2)", () => {
+    for (const [claim, expected] of [
+      ["The rerun is underway.", "in_flight_work"],
+      ["It's in progress.", "in_flight_work"],
+      ["The investigation is ongoing.", "in_flight_work"],
+      ["That's with Shirley now.", "in_flight_work"],
+      ["She has it now.", "in_flight_work"],
+      ["They have it from here.", "in_flight_work"],
+      ["Shirley is on top of it.", "in_flight_work"],
+      ["Shirley picked it up this morning.", "in_flight_work"],
+      ["She took it over.", "in_flight_work"],
+      ["Work on VAN-241 has started.", "in_flight_work"],
+      ["The team already started on that.", "in_flight_work"],
+      ["The rerun on VAN-241 went out an hour ago.", "in_flight_work"],
+      ["I've already sent it back to Shirley.", "reopen_or_resume"],
+      ["VAN-241 was rerun this morning.", "reopen_or_resume"],
+      ["It got restarted overnight.", "reopen_or_resume"],
+    ] as const) {
+      expect(detectOperationalClaims(claim), claim).toContain(expected);
+    }
+    // "The ball is with you" / diagnostic "is with the <thing>" shapes stay
+    // conversational — only pronoun-subject possession claims classify.
+    expect(detectOperationalClaims("The decision is with you.")).toEqual([]);
+    expect(detectOperationalClaims("The problem is with the cache configuration.")).toEqual([]);
+  });
+
+  it("history-framed prose is not an in-flight claim (adversarial finding 5)", () => {
+    for (const history of [
+      "Historically, Shirley was assigned to similar work.",
+      "Last sprint, Michael was assigned to the login issues.",
+      "Previously she was assigned to the refresh work, so she knows the area.",
+    ]) {
+      expect(detectOperationalClaims(history), history).toEqual([]);
+    }
+    // Without the historical frame, past-tense assignment still classifies.
+    expect(detectOperationalClaims("Shirley was assigned to the refresh work.")).toContain(
+      "in_flight_work",
+    );
   });
 
   it("the gate's replacement lines and the owned-work honest strings pass clean", () => {

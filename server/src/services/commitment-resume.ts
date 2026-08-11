@@ -239,13 +239,19 @@ export async function resolveExplicitWorkCommand(
  * negation ANYWHERE kills the reference (a "don't touch van 241" fragment
  * must never seed a rerun clarify). Resolves and reads; mutates nothing.
  */
+/** Broader than EXPLICIT_NEGATION_RE (which is shared with the command path
+ * and must not change behavior there): a FRAGMENT carrying any negative or
+ * dismissive token must never seed a rerun clarify — "not van 241" names a
+ * target the founder is steering AWAY from. */
+const REFERENCE_NEGATION_RE = /\b(?:not|no|nope|never|leave|forget|ignore|skip|without)\b/i;
+
 export async function resolveWorkIdReference(
   db: Db,
   input: { companyId: string; body: string },
 ): Promise<ExplicitWorkResolution | null> {
   const trimmed = input.body.trim();
   if (!trimmed || trimmed.length > 200) return null;
-  if (EXPLICIT_NEGATION_RE.test(trimmed)) return null;
+  if (EXPLICIT_NEGATION_RE.test(trimmed) || REFERENCE_NEGATION_RE.test(trimmed)) return null;
   return scanWorkIdCandidates(db, { companyId: input.companyId, trimmed });
 }
 

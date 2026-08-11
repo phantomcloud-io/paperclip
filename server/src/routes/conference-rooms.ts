@@ -1724,7 +1724,13 @@ export function conferenceRoomRoutes(
           explicitNotFound ||
           resumeOutcomeKind ||
           briefingAnswerKind ||
-          delegationOutcome ||
+          // Delegation: materialized/missing_decision/error prose is authored
+          // by the governed machinery. Outcome "primary" keeps the MODEL's
+          // own prose alongside its card, so it is NOT exempt — the gate
+          // judges it with delegation+card evidence (which licenses
+          // offer/dispatch narration but never completion or counts).
+          // Adversarial review finding 6.
+          (delegationOutcome && delegationOutcome !== "primary") ||
           ownedWorkGated.ownedWorkJobId ||
           recommendationJustAccepted ||
           // Affirmation-consumption turns: the founder said yes to a prior
@@ -1735,9 +1741,18 @@ export function conferenceRoomRoutes(
           // idle disposition the metadata assembly attaches below.
           userAffirmedAfterInvestigationAck ||
           userAffirmedWithoutPendingRec ||
+          // Verbal-accept failure: the prompt directs the model to state the
+          // failure plainly and the turn carries the durable
+          // verbalAcceptFailed marker; an honest "I'll retry the filing"
+          // must not be replaced with a reprompt (adversarial review
+          // finding 7).
+          verbalAcceptFailed ||
           effectiveSummarizeIssueId ||
           endingBrainstorm ||
-          retryUserMessageId ||
+          // NOTE deliberately NOT exempt: retryUserMessageId. A retry
+          // replays the original utterance with every deterministic handler
+          // disabled — pure model text. Exempting it replayed the production
+          // fabrication ungated (adversarial review finding 4).
           errorMessage ||
           forceStopped,
       );
@@ -1745,6 +1760,7 @@ export function conferenceRoomRoutes(
         const unlicensedClaims = findUnlicensedOperationalClaims({
           spokenText: finalResponse,
           evidence: {
+            delegationOutcome,
             recommendationAttached: finalRecommendation != null,
             knowledgeAnsweredInline: ownedWorkGated.knowledgeDisposition === "answered_inline",
             approvalsPendingCount,

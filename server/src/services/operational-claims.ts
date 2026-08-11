@@ -95,8 +95,11 @@ export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{
     re: /\b(?:already\s+done|is\s+done|are\s+done|marked\s+(?:it\s+)?done|finished|completed|shipped|delivered|wrapped(?:\s+up)?|taken\s+care\s+of|handled\s+(?:it|that)|all\s+set|good\s+to\s+go|sorted|it'?s\s+(?:live|ready|done|complete))\b/i,
   },
   {
+    // Includes the passive/perfective past of the incident's own verb
+    // ("VAN-241 was rerun this morning") — a stale-false "was rerun" is the
+    // 2026-08-11 narrative in past tense (adversarial review).
     name: "reopen_or_resume",
-    re: /\b(?:reopened|re-?opening|resuming|resumed|rerunning|re-?ran|re-?dispatch(?:ed)?|dispatch(?:ed|ing)|kicked\s+(?:it\s+|that\s+|this\s+)?off|picking\s+it\s+back\s+up|sent\s+back|back\s+up\s+now)\b/i,
+    re: /\b(?:reopened|re-?opening|resuming|resumed|rerunning|re-?ran|re-?dispatch(?:ed)?|dispatch(?:ed|ing)|kicked\s+(?:it\s+|that\s+|this\s+)?off|picking\s+it\s+back\s+up|sent\s+(?:it\s+|this\s+|that\s+)?back|back\s+up\s+now|(?:was|were|got|been)\s+(?:re-?run|re-?ran|re-?dispatched|re-?opened|re-?started|re-?tried))\b/i,
   },
   {
     name: "creation",
@@ -111,17 +114,20 @@ export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{
     re: new RegExp(`\\b(?:\\d+|${SPELLED_COUNT})\\s+(?:${COUNT_NOUN})\\b`, "i"),
   },
   {
-    // Present-tense (and near-future) operational STATE: "X is currently
-    // assigned to rerun …", "she's investigating", "findings from her
-    // investigation", "Shirley will rerun it". Added for the 2026-08-11
-    // production failure, where a truncated utterance ("on van 241.") drew a
-    // fabricated in-flight narrative — no resume receipt, no wakeup, no run —
-    // that none of the action-verb classes matched (audit finding 2: this
-    // shape was invisible to every detector on the path). A statement that a
-    // worker IS (or WILL BE) doing something is as much an operational fact
-    // as a statement that something was done.
+    // Present-tense (and near-future, and just-happened) operational STATE:
+    // "X is currently assigned to rerun …", "she's investigating", "findings
+    // from her investigation", "Shirley will rerun it", "the rerun is
+    // underway", "she picked it up this morning", "that's with Shirley now".
+    // Added for the 2026-08-11 production failure, where a truncated
+    // utterance ("on van 241.") drew a fabricated in-flight narrative — no
+    // resume receipt, no wakeup, no run — that none of the action-verb
+    // classes matched. A statement that a worker IS (or WILL BE, or JUST
+    // STARTED) doing something is as much an operational fact as a statement
+    // that something was done. Adversarial review 2026-08-11 added the
+    // copular-state and perfective-event arms (whole grammatical families of
+    // the incident class previously sailed through).
     name: "in_flight_work",
-    re: /\b(?:is|are|was|were)\s+(?:currently\s+|now\s+|already\s+)?assigned\s+to\b|\bcurrently\s+(?:assigned|investigating|running|working|looking\s+into)\b|\b(?:is|are)\s+(?:currently\s+|now\s+|already\s+)?(?:investigating|working\s+on|looking\s+into)\b|\b(?:is|are|was|were|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\s+(?:currently\s+|now\s+|already\s+|still\s+)?(?:running|re-?running|handling|picking\s+(?:it|this|that)\s+(?:back\s+)?up)\b|\b(?:is|are|was|were|it(?:'|’)s)\s+being\s+(?:worked\s+on|handled|investigated|re-?run|looked\s+into|picked\s+(?:back\s+)?up)\b|\b(?:she|he|they|we)(?:'|’)(?:s|re)\s+on\s+(?:it|this|that)\b|\b(?:will|going\s+to)\s+(?:re-?run|re-?start|retry|handle|investigate|look\s+into|pick\s+(?:it|this|that)\s+(?:back\s+)?up|kick\s+(?:it\s+|this\s+|that\s+)?off)\b|\bfindings\s+from\s+(?:her|his|their|its|the)\s+(?:investigation|run|work)\b/i,
+    re: /\b(?:is|are|was|were)\s+(?:currently\s+|now\s+|already\s+)?assigned\s+to\b|\bcurrently\s+(?:assigned|investigating|running|working|looking\s+into)\b|\b(?:is|are)\s+(?:currently\s+|now\s+|already\s+)?(?:investigating|working\s+on|looking\s+into)\b|\b(?:is|are|was|were|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\s+(?:currently\s+|now\s+|already\s+|still\s+)?(?:running|re-?running|handling|picking\s+(?:it|this|that)\s+(?:back\s+)?up)\b|\b(?:is|are|was|were|it(?:'|’)s)\s+being\s+(?:worked\s+on|handled|investigated|re-?run|looked\s+into|picked\s+(?:back\s+)?up)\b|\b(?:she|he|they|we)(?:'|’)(?:s|re)\s+on\s+(?:it|this|that)\b|\b(?:will|going\s+to)\s+(?:re-?run|re-?start|retry|handle|investigate|look\s+into|pick\s+(?:it|this|that)\s+(?:back\s+)?up|kick\s+(?:it\s+|this\s+|that\s+)?off)\b|\bfindings\s+from\s+(?:her|his|their|its|the)\s+(?:investigation|run|work)\b|\b(?:is|are|was|were|(?:it|that|this)(?:'|’)s)\s+(?:currently\s+|now\s+|already\s+|still\s+)?(?:underway|in\s+progress|ongoing|in\s+flight|in\s+motion|in\s+hand)\b|\b(?:it|that|this)(?:'|’)s\s+with\s+(?!(?:you|me|us)\b)\w+\b|\b(?:it|that|this)\s+is\s+with\s+(?!(?:you|me|us)\b)\w+\b|\b(?:is|are|(?:she|he|they|we)(?:'|’)(?:s|re))\s+on\s+top\s+of\s+(?:it|this|that)\b|\b(?:she|he|they)\s+(?:has|have)\s+(?:it|this|that)\b|\b(?:has|have)\s+(?:it|this|that)\s+(?:now|in\s+hand|from\s+here)\b|\bpicked\s+(?:it|this|that)\s+(?:back\s+)?up\b|\b(?:took|taken|takes)\s+(?:it|this|that)\s+over\b|\b(?:has|have|had)\s+(?:already\s+)?(?:started|begun)\s+(?:on|working|rerunning|re-running|investigating|looking)\b|\b(?:work|run|rerun|task|job|investigation)\b[^.!?]{0,40}\bhas\s+(?:started|begun|gone\s+out)\b|\balready\s+started\s+on\b|\b(?:rerun|run|dispatch|job|fix)\b[^.!?]{0,40}\bwent\s+out\b/i,
   },
   {
     // A promise that a progress notification will arrive. Only honest when a
@@ -148,20 +154,59 @@ export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{
 
 /**
  * A question asserts nothing — and the gate's own clarify line ("Did you want
- * me to rerun VAN-241?") must never read as a claim. Claims are therefore
- * detected per sentence, skipping interrogative sentences.
+ * me to rerun VAN-241?") must never read as a claim. But a claim FUSED to a
+ * question tail ("She's already rerunning it — anything else?") is still a
+ * claim: adversarial review proved whole-sentence question exemption was a
+ * structural bypass (append "— anything else?" and every class went blind,
+ * including on the verbatim incident text). So the exemption is CLAUSE-level:
+ *   - a sentence that opens interrogatively ("Did/Should/What …?") is exempt
+ *     in full;
+ *   - any other "?"-terminated sentence keeps every clause EXCEPT the
+ *     trailing one (the question tail); a single-clause "?" sentence
+ *     ("You want me to rerun it?") stays exempt.
+ * Non-question sentences are kept whole (never clause-split), so patterns
+ * spanning commas keep matching.
  */
-function declarativeText(text: string): string {
-  return text
-    .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => !sentence.trimEnd().endsWith("?"))
-    .join(" ");
+const INTERROGATIVE_OPENER_RE =
+  /^(?:do|does|did|is|are|was|were|will|would|can|could|should|shall|may|might|am|have|has|had|who|whom|whose|what|which|when|where|why|how|anything|any)\b/i;
+
+/** Prose explicitly framed as history is not an IN-FLIGHT claim ("Historically,
+ * Shirley was assigned to similar work") — adversarial review finding: the
+ * past-tense assigned-to arm gated honest retrospective answers. Only the
+ * in_flight_work class is suppressed on such units; completion/count/etc.
+ * still classify (history does not license "she finished it"). */
+const HISTORICAL_CONTEXT_RE =
+  /\b(?:historically|previously|in\s+the\s+past|back\s+then|at\s+the\s+time|originally|used\s+to|last\s+(?:week|month|sprint|quarter|year|time))\b/i;
+
+function declarativeUnits(text: string): string[] {
+  const units: string[] = [];
+  for (const sentence of (text ?? "").split(/(?<=[.!?])\s+/)) {
+    const trimmed = sentence.trim();
+    if (!trimmed) continue;
+    if (!trimmed.endsWith("?")) {
+      units.push(trimmed);
+      continue;
+    }
+    if (INTERROGATIVE_OPENER_RE.test(trimmed)) continue; // a true question
+    const clauses = trimmed.split(/\s*(?:—|–|;|,)\s*/).filter(Boolean);
+    if (clauses.length <= 1) continue; // single-clause question, exempt
+    units.push(...clauses.slice(0, -1)); // question tail exempt; body classifies
+  }
+  return units;
 }
 
 export function detectOperationalClaims(text: string): OperationalClaimClass[] {
-  const declarative = declarativeText(text ?? "");
-  if (!declarative.trim()) return [];
-  return OPERATIONAL_CLAIM_CLASSES.filter((c) => c.re.test(declarative)).map((c) => c.name);
+  const units = declarativeUnits(text ?? "");
+  if (units.length === 0) return [];
+  const found = new Set<OperationalClaimClass>();
+  for (const unit of units) {
+    const historical = HISTORICAL_CONTEXT_RE.test(unit);
+    for (const claimClass of OPERATIONAL_CLAIM_CLASSES) {
+      if (claimClass.name === "in_flight_work" && historical) continue;
+      if (claimClass.re.test(unit)) found.add(claimClass.name);
+    }
+  }
+  return OPERATIONAL_CLAIM_CLASSES.map((c) => c.name).filter((name) => found.has(name));
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +380,7 @@ export function findUnlicensedOperationalClaims(input: {
 }): OperationalClaimClass[] {
   const claims = detectOperationalClaims(input.spokenText ?? "");
   if (claims.length === 0) return [];
-  const declarative = declarativeText(input.spokenText ?? "");
+  const declarative = declarativeUnits(input.spokenText ?? "").join(" ");
   return claims.filter((claim) => {
     if (claim === "count") return !countClaimLicensed(declarative, input.evidence);
     return !CLAIM_LICENSES[claim](input.evidence);
