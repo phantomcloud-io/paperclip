@@ -38,6 +38,9 @@ export const logger = pino({
     // cleartext logs either.
     'req.headers["x-internal-service-key"]',
     'req.headers["x-phantom-execution-assertion"]',
+    // The reusable broker-session capability (<tokenId>.<secret>) is a bearer
+    // credential the child presents on every upstream call. Never in cleartext logs.
+    'req.headers["x-broker-session-capability"]',
   ],
 }, pino.transport({
   targets: [

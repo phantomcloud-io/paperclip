@@ -108,6 +108,7 @@ export { providerConnections } from "./provider_connections.js";
 export { providerAuthenticationSessions } from "./provider_authentication_sessions.js";
 export { providerExecutionAuthorizations } from "./provider_execution_authorizations.js";
 export { providerResolutionJtis } from "./provider_resolution_jtis.js";
+export { brokerSessionCapabilities } from "./broker_session_capabilities.js";
 export { sensitiveInteractionInputs } from "./sensitive_interaction_inputs.js";
 export { companyRuntimeProviders } from "./company_runtime_providers.js";
 export { companySecretVersions } from "./company_secret_versions.js";

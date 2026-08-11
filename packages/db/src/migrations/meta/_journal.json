@@ -1128,6 +1128,13 @@
       "when": 1785923300000,
       "tag": "0162_provider_execution_authorizations_company_nullable",
       "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1785923400000,
+      "tag": "0163_broker_session_capabilities",
+      "breakpoints": true
     }
   ]
 }

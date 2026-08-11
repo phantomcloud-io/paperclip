@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { providerExecutionAuthorizations } from "@paperclipai/db";
+import { revokeCapabilitiesForAuthorization } from "./broker-session-capabilities.js";
 
 /**
  * providerExecutionAuthorizationService — the ordered state machine that is the
@@ -262,6 +263,12 @@ export function providerExecutionAuthorizationService(db: Db) {
           })
           .where(matchAttempt(input.executionId, input.attemptId))
           .returning();
+        // Revoke the (single) capability bound to this authorization in the SAME
+        // transaction that holds the FOR UPDATE lock on this row — so a concurrent
+        // redeem cannot interleave: terminate-first ⇒ redeem sees `terminated` and
+        // fails closed; redeem-first ⇒ this revokes the just-minted capability, so
+        // the next authorize-request fails closed. Idempotent (no-op if none/already).
+        await revokeCapabilitiesForAuthorization(tx, existing.id, now);
         return updated;
       });
     },
