@@ -124,8 +124,14 @@ import {
 import {
   detectContinuationSettlement,
   resolveExplicitWorkCommand,
+  resolveWorkIdReference,
   resumeCommitmentWork,
 } from "../services/commitment-resume.js";
+import {
+  detectOperationalClaims,
+  findUnlicensedOperationalClaims,
+  type FabricationGateReceipt,
+} from "../services/operational-claims.js";
 import {
   answerBriefingQuestion,
   detectBriefingQuestion,
@@ -1688,8 +1694,153 @@ export function conferenceRoomRoutes(
       const understandingReceipt = understanding
         ? buildUnderstandingReceipt(understandingBundle, understanding)
         : undefined;
+      // ── RECEIPTS-OR-SILENCE GATE (founder-approved, 2026-08-11) ──────────
+      // The last check before a reply persists: if the outgoing text asserts
+      // operational facts (assignment, execution, completion, counts,
+      // in-flight work, notification promises — see operational-claims.ts)
+      // that NO durable evidence produced this turn licenses, the reply is
+      // REPLACED deterministically. Production fixture: the committed
+      // fragment "on van 241." reached the model with no deterministic
+      // handler, and the model paraphrased an hour-old resume template into
+      // "Shirley Nguyen is currently assigned to rerun the task VAN-241.
+      // I'll update you once there are findings from her investigation." —
+      // fabricated (and stale-false) assignment + execution + notification
+      // claims with empty metadata: no receipt, no mutation, no wakeup.
+      //
+      // Deterministic-handler turns are licensed by definition — their prose
+      // is authored by the state machine that just produced the receipts
+      // (resume/clarify/not-found/briefing/delegation/owned-work/accept/
+      // summary). The gate judges only unlicensed MODEL text. Replacement is
+      // never silent: a fabricationGateReceipt + INFO log always record what
+      // was blocked. Handoff turns (advisor-authored context) are observed,
+      // not replaced — enforcement wording is founder-utterance-shaped.
+      let finalResponse = cleanedResponse;
+      let finalRecommendation = postRecommendation;
+      let fabricationGateReceipt: FabricationGateReceipt | null = null;
+      const approvalsPendingCount =
+        understandingBundle.company.snapshot?.pendingApprovals?.length ?? null;
+      const deterministicallyLicensedTurn = Boolean(
+        explicitClarifyReference ||
+          explicitNotFound ||
+          resumeOutcomeKind ||
+          briefingAnswerKind ||
+          // Delegation: materialized/missing_decision/error prose is authored
+          // by the governed machinery. Outcome "primary" keeps the MODEL's
+          // own prose alongside its card, so it is NOT exempt — the gate
+          // judges it with delegation+card evidence (which licenses
+          // offer/dispatch narration but never completion or counts).
+          // Adversarial review finding 6.
+          (delegationOutcome && delegationOutcome !== "primary") ||
+          ownedWorkGated.ownedWorkJobId ||
+          recommendationJustAccepted ||
+          // Investigation-ack affirmation: the approval-execution gate has
+          // already substituted the deterministic pending ack ("Still looking
+          // — I'll notify you when I have it.") and the voice session closes
+          // on it; gating would replace an honest ack with a reprompt while
+          // the metadata said idle.
+          //
+          // NOTE deliberately NOT exempt: userAffirmedWithoutPendingRec. Its
+          // no-recommendation branch keeps full model prose after
+          // theater-stripping with nothing durable behind it — the documented
+          // 2026-08-08 stranded-yes shape ("Great — I've kicked it off;
+          // Shirley's on it.") must stay gated. The with-card branch is
+          // licensed by recommendationAttached; honest no-card replies
+          // classify clean (re-review must-fix 1).
+          userAffirmedAfterInvestigationAck ||
+          // Verbal-accept failure: the prompt directs the model to state the
+          // failure plainly and the turn carries the durable
+          // verbalAcceptFailed marker; an honest "I'll retry the filing"
+          // must not be replaced with a reprompt (adversarial review
+          // finding 7).
+          verbalAcceptFailed ||
+          effectiveSummarizeIssueId ||
+          endingBrainstorm ||
+          // NOTE deliberately NOT exempt: retryUserMessageId. A retry
+          // replays the original utterance with every deterministic handler
+          // disabled — pure model text. Exempting it replayed the production
+          // fabrication ungated (adversarial review finding 4).
+          errorMessage ||
+          forceStopped,
+      );
+      if (finalResponse && !deterministicallyLicensedTurn) {
+        const unlicensedClaims = findUnlicensedOperationalClaims({
+          spokenText: finalResponse,
+          evidence: {
+            delegationOutcome,
+            recommendationAttached: finalRecommendation != null,
+            knowledgeAnsweredInline: ownedWorkGated.knowledgeDisposition === "answered_inline",
+            approvalsPendingCount,
+          },
+        });
+        if (unlicensedClaims.length > 0 && respondingToAdvisorHandoff) {
+          fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "observed" };
+          logger.info(
+            {
+              roomId,
+              triggerMessageId: userMessage.id,
+              blockedClaims: unlicensedClaims,
+              surface: "facilitator_stream_handoff",
+            },
+            "receipts-or-silence gate observed unlicensed operational claims (handoff turn, not replaced)",
+          );
+        } else if (unlicensedClaims.length > 0) {
+          // The founder's utterance may still name a durable work ID (the
+          // production shape: a voice-truncated fragment). Resolve it
+          // READ-ONLY with the explicit-work-command candidate machinery and
+          // route into the live #287 clarify path — referencedWork +
+          // clarifyResumeReopen persist below, so the founder's "yes" binds
+          // to the RIGHT task through the existing continuation settlement.
+          const reference = await resolveWorkIdReference(db, {
+            companyId: room.companyId,
+            body: messageBody,
+          });
+          const referenceTarget =
+            reference?.kind === "target"
+              ? reference.target
+              : reference?.kind === "clarify"
+                ? reference.suggested
+                : null;
+          if (referenceTarget) {
+            explicitClarifyReference = {
+              issueId: referenceTarget.issueId,
+              identifier: referenceTarget.identifier,
+              title: referenceTarget.title,
+            };
+            finalResponse =
+              `I only caught part of that. Did you want me to rerun ` +
+              `${referenceTarget.identifier ?? referenceTarget.title}?`;
+            fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "clarify" };
+          } else {
+            finalResponse = "I didn't catch enough to act on that. Could you say it again?";
+            fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "reprompt" };
+          }
+          finalRecommendation = null;
+          logger.info(
+            {
+              roomId,
+              triggerMessageId: userMessage.id,
+              blockedClaims: unlicensedClaims,
+              action: fabricationGateReceipt.action,
+              referencedIssueId: explicitClarifyReference?.issueId ?? null,
+              surface: "facilitator_stream",
+            },
+            "receipts-or-silence gate replaced unlicensed operational reply",
+          );
+        }
+      }
+      // Canonical approvals projection receipt: when a count claim ships on a
+      // model turn, the projection that licensed it is stamped into the reply
+      // metadata so the spoken number stays provable from durable state.
+      const approvalsProjectionReceipt =
+        !deterministicallyLicensedTurn &&
+        !fabricationGateReceipt &&
+        approvalsPendingCount != null &&
+        finalResponse &&
+        detectOperationalClaims(finalResponse).includes("count")
+          ? { pendingCount: approvalsPendingCount }
+          : null;
       let assistantMessageId: string | null = null;
-      if ((cleanedResponse || postRecommendation) && !forceStopped) {
+      if ((finalResponse || finalRecommendation) && !forceStopped) {
         try {
           const facilitatorExtraMetadata = {
             ...(ownedWorkGated.ownedWorkJobId
@@ -1787,13 +1938,21 @@ export function conferenceRoomRoutes(
                   knowledgeQueryHash: ownedWorkGated.knowledgeQueryHash,
                 }
               : {}),
+            // Receipts-or-silence gate observability: which claim classes were
+            // blocked (or observed, on the handoff surface) and what the gate
+            // did about it. Never a license — it records that the gate acted.
+            ...(fabricationGateReceipt ? { fabricationGateReceipt } : {}),
+            // Canonical approvals projection that licensed a spoken count.
+            ...(approvalsProjectionReceipt
+              ? { approvalsProjection: approvalsProjectionReceipt }
+              : {}),
           };
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
             {
-              body: cleanedResponse || postRecommendation?.title || "",
+              body: finalResponse || finalRecommendation?.title || "",
               inReplyToRoomMessageId: userMessage.id,
-              recommendation: postRecommendation,
+              recommendation: finalRecommendation,
               extraMetadata:
                 Object.keys(facilitatorExtraMetadata).length > 0
                   ? facilitatorExtraMetadata
@@ -1807,7 +1966,7 @@ export function conferenceRoomRoutes(
           // never disturbs the reply path.
           {
             const commitments = commitmentRecordService(db);
-            if (delegationIntent && postRecommendation && assistantMessageId) {
+            if (delegationIntent && finalRecommendation && assistantMessageId) {
               await observeCommitment(
                 commitments.create({
                   companyId: room.companyId,
@@ -1817,11 +1976,11 @@ export function conferenceRoomRoutes(
                   originMessageId: userMessage.id,
                   requestExcerpt: messageBody,
                   requestedAt: new Date(userMessage.createdAt),
-                  executorRole: postRecommendation.assigneeRole ?? null,
+                  executorRole: finalRecommendation.assigneeRole ?? null,
                   recommendationMessageId: assistantMessageId,
                 }),
               );
-            } else if (offerSettlement && postRecommendation && assistantMessageId) {
+            } else if (offerSettlement && finalRecommendation && assistantMessageId) {
               await observeCommitment(
                 commitments.create({
                   companyId: room.companyId,
@@ -1831,7 +1990,7 @@ export function conferenceRoomRoutes(
                   originMessageId: userMessage.id,
                   requestExcerpt: offerSettlement.offerSentence,
                   requestedAt: new Date(userMessage.createdAt),
-                  executorRole: postRecommendation.assigneeRole ?? null,
+                  executorRole: finalRecommendation.assigneeRole ?? null,
                   recommendationMessageId: assistantMessageId,
                 }),
               );
@@ -1863,7 +2022,7 @@ export function conferenceRoomRoutes(
           }
           // Founder already said yes to a prose-only offer; if this turn finally
           // emitted a recommendation, Accept immediately — don't ask again.
-          if (userAffirmedWithoutPendingRec && postRecommendation && assistantMessageId) {
+          if (userAffirmedWithoutPendingRec && finalRecommendation && assistantMessageId) {
             try {
               await service.acceptRoomRecommendation(roomId, assistantMessageId, {}, actor);
             } catch (error) {
@@ -1912,10 +2071,10 @@ export function conferenceRoomRoutes(
         }
       }
       const streamFollowUp =
-        assistantMessageId && cleanedResponse && !endingBrainstorm && !errorMessage && !forceStopped
+        assistantMessageId && finalResponse && !endingBrainstorm && !errorMessage && !forceStopped
           ? resolveAgentReplyFollowUp(
               {
-                body: cleanedResponse,
+                body: finalResponse,
                 authorAgentId: ceoAgentId,
                 assistantMessageId,
                 facilitator: { agentId: ceoAgentId, name: ceoAgentRow?.name ?? "CEO" },
@@ -2366,6 +2525,25 @@ export function conferenceRoomRoutes(
       releaseRoomFloor();
       const forceStopped = options?.forceStopped === true || isConferenceRoomForceStopAbort(abortController.signal);
       const cleanedResponse = stripFacilitatorActionSignals(fullResponse).trim();
+      // Receipts-or-silence observability (advisor surface): advisor replies
+      // are advisory seats with no deterministic handlers and no receipt
+      // machinery, so nothing here can license an operational claim yet. The
+      // same classifier the facilitator gate enforces OBSERVES this surface
+      // (audit 2026-08-11: it previously shipped model text with zero gates,
+      // not even the lint) so fabrication here is measurable before any
+      // enforcement is designed for it.
+      if (cleanedResponse && !forceStopped) {
+        const observedClaims = findUnlicensedOperationalClaims({
+          spokenText: cleanedResponse,
+          evidence: {},
+        });
+        if (observedClaims.length > 0) {
+          logger.info(
+            { roomId, agentId, blockedClaims: observedClaims, surface: "advisor_stream" },
+            "receipts-or-silence gate observed unlicensed operational claims (advisor surface, not replaced)",
+          );
+        }
+      }
       let assistantMessageId: string | null = null;
       if (cleanedResponse && !forceStopped) {
         try {
