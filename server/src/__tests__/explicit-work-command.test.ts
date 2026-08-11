@@ -12,7 +12,11 @@ import {
   getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
-import { resolveExplicitWorkCommand, resumeCommitmentWork } from "../services/commitment-resume.js";
+import {
+  resolveExplicitWorkCommand,
+  resumeCommitmentWork,
+  detectContinuationSettlement,
+} from "../services/commitment-resume.js";
 import { eq } from "drizzle-orm";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -276,5 +280,188 @@ describeEmbeddedPostgres("resolveExplicitWorkCommand (real rows)", () => {
       .then((rows) => rows[0]!);
     const result = await resolve("rerun VAN-300 and then VAN-241");
     expect(result).toMatchObject({ kind: "target", target: { issueId: other.id } });
+  });
+});
+
+/**
+ * STT-mangled ID + affirmative-reopen regression (founder transcript 2026-08-10):
+ * "Rerun van 2 for 1" (STT of "VAN two-four-one", four->for) must NOT confidently
+ * resolve VAN-2. It resolves to BOTH VAN-2 and VAN-241 (homophone expansion),
+ * both real -> ONE clarification, no mutation; then "Yes" binds the durable
+ * reference and resumes the RIGHT task (reopen-if-terminal, correct executor).
+ */
+describeEmbeddedPostgres("STT homophone ambiguity + confirmed reopen (reopen regression)", () => {
+  let db!: ReturnType<typeof createDb>;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  let companyId!: string;
+  let roomId!: string;
+  let ceoAgentId!: string;
+  let shirleyId!: string;
+  let van241Id!: string;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-reopen-regression-");
+    db = createDb(tempDb.connectionString);
+    companyId = await db
+      .insert(companies)
+      .values({ name: "Reopen Co", issuePrefix: "VAN" })
+      .returning()
+      .then((r) => r[0]!.id);
+    roomId = await db
+      .insert(rooms)
+      .values({ companyId, title: "Proxy", kind: "conference", status: "active", createdByUserId: "u1" })
+      .returning()
+      .then((r) => r[0]!.id);
+    const mkAgent = (name: string, role: string) =>
+      db
+        .insert(agents)
+        .values({
+          companyId, name, role, title: role, status: "idle", adapterType: "claude_local",
+          adapterConfig: {}, runtimeConfig: {}, permissions: {}, budgetMonthlyCents: 0, spentMonthlyCents: 0,
+        })
+        .returning()
+        .then((r) => r[0]!.id);
+    ceoAgentId = await mkAgent("Proxy", "ceo");
+    shirleyId = await mkAgent("Shirley Nguyen", "engineer");
+    // VAN-2 (the wrong task the founder's utterance mis-resolved to) AND VAN-241
+    // (the intended one, in_review, owned by Shirley) both exist -> ambiguous.
+    await db.insert(issues).values({ companyId, identifier: "VAN-2", title: "Refresh the wiki index", status: "done" });
+    van241Id = await db
+      .insert(issues)
+      .values({
+        companyId, identifier: "VAN-241",
+        title: "Look into why the organization view doesn't refresh",
+        status: "in_review", assigneeAgentId: shirleyId,
+      })
+      .returning()
+      .then((r) => r[0]!.id);
+    // VAN-341 exists but VAN-3 does NOT: "van 3 for 1" -> only the expanded
+    // reading is real -> confident (no clarification).
+    await db.insert(issues).values({ companyId, identifier: "VAN-341", title: "Only the expanded reading", status: "in_review", assigneeAgentId: shirleyId });
+  }, 30_000);
+
+  afterAll(async () => {
+    await db.$client.end({ timeout: 5 });
+    await tempDb?.cleanup();
+  });
+
+  const resolve = (body: string) => resolveExplicitWorkCommand(db, { companyId, body });
+
+  it("FIXTURE #1: 'Rerun van 2 for 1' is AMBIGUOUS -> clarify VAN-241, mutate nothing", async () => {
+    const result = await resolve("Rerun van 2 for 1.");
+    expect(result?.kind).toBe("clarify");
+    const clarify = result as { kind: "clarify"; suggested: { identifier: string | null }; alternatives: string[] };
+    expect(clarify.suggested.identifier).toBe("VAN-241");
+    expect(clarify.alternatives).toEqual(expect.arrayContaining(["VAN-2", "VAN-241"]));
+    // The resolver is pure read: nothing mutated. VAN-2 stays done, VAN-241 stays in_review.
+    const van2 = await db.select().from(issues).where(eq(issues.identifier, "VAN-2")).then((r) => r[0]!);
+    const van241 = await db.select().from(issues).where(eq(issues.identifier, "VAN-241")).then((r) => r[0]!);
+    expect(van2.status).toBe("done");
+    expect(van241.status).toBe("in_review");
+  });
+
+  it("#284 direct resolution still works: 'rerun van 2 4 1' -> VAN-241 (no clarify)", async () => {
+    expect(await resolve("rerun van 2 4 1")).toMatchObject({ kind: "target", target: { identifier: "VAN-241" } });
+  });
+
+  it("homophone confident when only the expanded reading is real: 'rerun van 3 for 1' -> VAN-341", async () => {
+    // VAN-3 does not exist; VAN-341 does -> exactly one real reading -> target.
+    expect(await resolve("rerun van 3 for 1")).toMatchObject({ kind: "target", target: { identifier: "VAN-341" } });
+  });
+
+  it("clause-final guard extends to homophones: 'rerun van 2 for 3 hours' stays VAN-2 (VAN-243 not confident)", async () => {
+    // The expanded run is followed by a unit -> not clause-final -> no VAN-243
+    // candidate; only VAN-2 (real) remains -> confident, no clarify.
+    expect(await resolve("rerun van 2 for 3 hours")).toMatchObject({ kind: "target", target: { identifier: "VAN-2" } });
+  });
+
+  it("nonexistent mangled ID -> honest not-found, never a fabricated target", async () => {
+    expect(await resolve("rerun van 9 9 9")).toEqual({ kind: "not_found", identifier: "VAN-999" });
+  });
+
+  it("AFFIRMATIVE BINDING: 'Yes' after the clarify resolves VAN-241 with reopenConfirmed", () => {
+    // The clarify reply persisted referencedWork + clarifyResumeReopen.
+    const history = [
+      { id: "m1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "Rerun van 2 for 1.", metadata: null },
+      {
+        id: "m2", authorType: "agent" as const, authorAgentId: ceoAgentId, authorUserId: null,
+        body: "I want to run the right one. Did you mean VAN-241? Say yes and I'll pick it back up.",
+        metadata: {
+          referencedWork: { issueId: van241Id, identifier: "VAN-241", title: "Look into why the organization view doesn't refresh" },
+          clarifyResumeReopen: true,
+        },
+      },
+      { id: "m3", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "Yes", metadata: null },
+    ];
+    const target = detectContinuationSettlement({ history, userMessageBody: "Yes", ceoAgentId });
+    expect(target).toMatchObject({ issueId: van241Id, identifier: "VAN-241", reopenConfirmed: true });
+  });
+
+  it("an ordinary greeting reference (no clarify marker) is NOT reopenConfirmed", () => {
+    const history = [
+      { id: "g1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "hi", metadata: null },
+      {
+        id: "g2", authorType: "agent" as const, authorAgentId: ceoAgentId, authorUserId: null,
+        body: "Shirley reports finishing VAN-241. Ask me what happened.",
+        metadata: { referencedWork: { issueId: van241Id, identifier: "VAN-241", title: "t" } },
+      },
+      { id: "g3", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "yes continue", metadata: null },
+    ];
+    const target = detectContinuationSettlement({ history, userMessageBody: "yes continue", ceoAgentId });
+    expect(target).toMatchObject({ issueId: van241Id });
+    expect(target?.reopenConfirmed ?? false).toBe(false);
+  });
+
+  it("confirmed 'Yes' RESUMES VAN-241 (in_review): dispatch + receipt + correct executor", async () => {
+    const yesMsgId = await db
+      .insert(roomMessages)
+      .values({ roomId, companyId, authorType: "user", authorUserId: "u1", body: "Yes" })
+      .returning()
+      .then((r) => r[0]!.id);
+    const updates: Array<{ issueId: string; data: Record<string, unknown> }> = [];
+    const wakes: Array<{ id: string }> = [];
+    const resume = await resumeCommitmentWork(db, {
+      companyId, roomId,
+      target: { issueId: van241Id, identifier: "VAN-241", title: "t", greetingMessageId: "m2", reopenConfirmed: true },
+      continuationMessageId: yesMsgId, continuationBody: "Yes", actorUserId: "u1",
+      allowReopen: true,
+      updateIssue: async (issueId, data) => { updates.push({ issueId, data }); },
+      queueWake: async (issue) => { wakes.push({ id: issue.id }); },
+    });
+    expect(resume.kind).toBe("resumed");
+    expect((resume as { executorName: string }).executorName).toBe("Shirley Nguyen");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]!.data).toMatchObject({ status: "todo", assigneeAgentId: shirleyId });
+    expect(wakes).toHaveLength(1);
+  });
+
+  it("reopen-if-terminal: allowReopen reopens a DONE task; without it, a reopen decision is asked", async () => {
+    const done = await db
+      .insert(issues)
+      .values({ companyId, identifier: "VAN-500", title: "Shipped thing", status: "done", assigneeAgentId: shirleyId })
+      .returning()
+      .then((r) => r[0]!);
+    const mxId = await db
+      .insert(roomMessages)
+      .values({ roomId, companyId, authorType: "user", authorUserId: "u1", body: "Yes" })
+      .returning()
+      .then((r) => r[0]!.id);
+    const base = {
+      companyId, roomId,
+      target: { issueId: done.id, identifier: "VAN-500", title: "Shipped thing", greetingMessageId: null },
+      continuationMessageId: mxId, continuationBody: "Yes", actorUserId: "u1",
+      queueWake: async () => undefined,
+    };
+    // Without confirmation: ask before reopening terminal work.
+    const asked = await resumeCommitmentWork(db, { ...base, updateIssue: async () => undefined });
+    expect(asked.kind).toBe("decision_needed");
+    // With confirmation: reopen + resume (status -> todo), correct executor.
+    const reopenUpdates: Array<{ data: Record<string, unknown> }> = [];
+    const reopened = await resumeCommitmentWork(db, {
+      ...base, allowReopen: true,
+      updateIssue: async (_id, data) => { reopenUpdates.push({ data }); },
+    });
+    expect(reopened.kind).toBe("resumed");
+    expect(reopenUpdates[0]!.data).toMatchObject({ status: "todo", assigneeAgentId: shirleyId });
   });
 });
