@@ -588,6 +588,28 @@ export interface FabricationGateReceipt {
  * 241." → fabricated in-flight dispatch narrative) RESOLVES A WORK ID, so it
  * lands squarely inside the envelope and stays fully fail-closed. Every prior
  * fabrication pin is a work-object turn and stays blocked.
+ *
+ * SAFETY PROPERTY (why this cannot introduce a new over-fire). The envelope is
+ * an extra CONJUNCT on the pre-existing replace condition:
+ *
+ *   before:  unlicensedClaims && !handoff              -> replace
+ *   after:   unlicensedClaims && !handoff && envelope  -> replace
+ *
+ * so the set of turns that get replaced after this change is a strict SUBSET
+ * of the set before it. Every envelope signal can only restore behavior that
+ * already shipped; none can create it. The one classifier edit in the same
+ * change (dropping first-person "we're on it") only ever REMOVES a detected
+ * class. Enforcement is therefore monotonically reduced, never widened.
+ *
+ * KNOWN RESIDUAL, measured and deliberately unchanged: conversational
+ * first-person promises still enter the envelope via notification_promise /
+ * execution_promise ("I'll follow up with the investors next week", "We're
+ * going to kick off the rebrand next quarter"). They were enforced before this
+ * change too, so nothing regressed — and most never reach this gate, because
+ * owned-work-investigation.ts intercepts self-follow-up promises upstream and
+ * either enqueues a durable job (which then LICENSES the promise) or rewrites
+ * to its honest gap string. Narrowing them is a separate lane: it is a
+ * question about which promises Proxy may make, not about this envelope.
  */
 export interface DurableWorkTurnSignals {
   /** The founder's utterance resolved to a real durable work ID this turn

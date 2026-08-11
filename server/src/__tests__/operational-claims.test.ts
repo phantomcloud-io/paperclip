@@ -583,9 +583,35 @@ describe("narratesDurableWorkExecution — the claim classes that ARE work execu
   });
 
   it("ordinary CEO strategy prose narrates no work execution", () => {
-    for (const sentence of CEO_STRATEGY_SENTENCES) {
+    // A wider corpus than the eight audited sentences: the claim-class signal
+    // is the riskiest part of the envelope (it is the one signal derived from
+    // Proxy's own words rather than from durable state), so it is measured
+    // against ordinary founder conversation, not just the reported harm.
+    const ordinaryConversation = [
+      ...CEO_STRATEGY_SENTENCES,
+      "We should hire a designer before we scale the team.",
+      "I'd move the roadmap review to Thursday and keep Monday for deep work.",
+      "My instinct is to raise prices 10% and see what churn does.",
+      "Let's take the enterprise deal even if it stretches us.",
+      "Investors will ask about retention before they ask about growth.",
+      "The market is consolidating, so distribution matters more than features.",
+      "Our differentiation is speed of setup, not breadth.",
+      "Honestly I'm torn between the two options.",
+      "That reframing helps — the real constraint is trust, not throughput.",
+      "Let's park that and come back to it next week.",
+      "If we do that, onboarding gets simpler for everyone.",
+      "You could pilot it with a few accounts before committing.",
+      "I'd start with the pricing page and measure conversion.",
+      "Planning is underway for the offsite.",
+      "Raising the price takes it over our target.",
+      "Nice — that's a much cleaner framing.",
+      "That's the right call.",
+    ];
+    for (const sentence of ordinaryConversation) {
       expect(
-        narratesDurableWorkExecution(detectOperationalClaims(sentence)),
+        narratesDurableWorkExecution(
+          findUnlicensedOperationalClaims({ spokenText: sentence, evidence: NO_EVIDENCE }),
+        ),
         sentence,
       ).toBe(false);
     }
