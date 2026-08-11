@@ -31,8 +31,29 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { issueService } from "../services/issues.js";
-import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
+import {
+  issueThreadInteractionService,
+  DELEGATED_RUN_REVIEW_CARD_TITLE,
+  delegatedRunReviewCardPrompt,
+} from "../services/issue-thread-interactions.js";
 import { commitmentRecordService } from "../services/commitment-records.js";
+
+describe("delegated-run review card copy (founder dogfood 2026-08-10)", () => {
+  it("title distinguishes 'run ended' from 'work shipped' — never overclaims delivery", () => {
+    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).toBe("Worker run finished — review outcome");
+    // Must not claim the WORK is finished/done/shipped/delivered (delivery is
+    // frequently still unverified when this card is minted).
+    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).not.toMatch(/work (finished|done|shipped|delivered|complete)/i);
+  });
+
+  it("prompt says a RUN finished, not the work, and never names the backend", () => {
+    const prompt = delegatedRunReviewCardPrompt("Shirley Nguyen");
+    expect(prompt).toContain("Shirley Nguyen finished a run on this work");
+    expect(prompt).toContain("Review the run summary and confirm the outcome.");
+    expect(prompt).not.toMatch(/finished this work/i);
+    expect(prompt).not.toMatch(/paperclip/i);
+  });
+});
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -202,7 +223,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         kind: "request_confirmation",
         idempotencyKey: opts.ordinary ? `board-approve:${randomUUID()}` : `delegated-run-review:${randomUUID()}`,
         continuationPolicy: "none",
-        title: "Delegated work finished",
+        title: "Worker run finished — review outcome",
         ...(opts.withExecutor ? { sourceRunId } : {}),
         payload: {
           version: 1,

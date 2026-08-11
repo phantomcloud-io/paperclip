@@ -235,11 +235,22 @@ function hydrateInteraction(
 }
 
 /**
- * A delegated-run review confirmation ("Delegated work finished", Reviewed /
- * Needs more work) minted by the heartbeat finalizer. Discriminated by its
- * idempotency key so this disposition logic never fires on Face ID grants,
- * browser-takeover, or other request_confirmations.
+ * A delegated-run review confirmation ("Worker run finished — review outcome",
+ * Reviewed / Needs more work) minted by the heartbeat finalizer. Discriminated
+ * by its idempotency key so this disposition logic never fires on Face ID
+ * grants, browser-takeover, or other request_confirmations.
  */
+
+/**
+ * User-facing copy for the delegated-run review card. "the run ended" is NOT
+ * "the work shipped": delivery is frequently still unverified at finalization,
+ * so the title must not claim the work is finished (founder dogfood 2026-08-10).
+ * Single source of truth so the heartbeat finalizer and its tests never drift.
+ */
+export const DELEGATED_RUN_REVIEW_CARD_TITLE = "Worker run finished — review outcome";
+export function delegatedRunReviewCardPrompt(agentName: string): string {
+  return `${agentName} finished a run on this work and did not record a next step. Review the run summary and confirm the outcome.`;
+}
 /**
  * Who a rejected ("Needs more work") delegated-run review should return the
  * work to: the run's own agent, else the commitment record's executor. Skips
