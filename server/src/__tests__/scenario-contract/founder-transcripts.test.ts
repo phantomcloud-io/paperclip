@@ -1,0 +1,942 @@
+/**
+ * Scenario Contract Suite — founder transcripts.
+ *
+ * PERMANENT, language-level acceptance tests. Each case is an ACTUAL phrase the
+ * founder spoke to Proxy this week, driven through the REAL conference-rooms
+ * route (and, for review dispositions, the REAL issue-thread-interaction
+ * service) against REAL embedded-Postgres rows. Only the model transports are
+ * faked.
+ *
+ * Every assertion is a DURABLE OUTCOME — the right durable object changed,
+ * exactly one task exists, the right worker woke, the session closed, a
+ * disposition/approval row armed — plus the reusable invariant that NO operational
+ * claim is spoken without a durable record produced that turn. Nothing here
+ * asserts on wording: the words are the model's; the durable state is the
+ * contract. See docs/PROXY_OPERATING_DOCTRINE.md.
+ *
+ * Why this suite exists: this week nearly every Proxy failure reduced to the LLM
+ * owning operational truth (does a task exist, is it done, was it reopened, did a
+ * worker finish, how many approvals). Manual dogfood kept rediscovering the same
+ * bug class. This suite pins the contract so the class is caught in CI, forever.
+ */
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import {
+  commitmentRecords,
+  createDb,
+  issueComments,
+  issues,
+  issueThreadInteractions,
+  roomMessages,
+} from "@paperclipai/db";
+import {
+  getEmbeddedPostgresTestSupport,
+  startEmbeddedPostgresTestDatabase,
+} from "../helpers/embedded-postgres.js";
+import {
+  assertNoUnbackedOperationalClaims,
+  assertReplyClaimsAreBacked,
+  enableConferenceRooms,
+  getAgentByName,
+  getCeoAgentId,
+  latestAgentReply,
+  ownedWorkRowCount,
+  seedScenarioCompany,
+  speakToProxy,
+  type Db,
+} from "./harness.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
+const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+
+// Only the model/transport seams are faked. Everything else is the real route,
+// real services, real rows.
+const mockStreamLlm = vi.hoisted(() => vi.fn());
+const mockStreamViaPhantom = vi.hoisted(() => vi.fn());
+const mockResolvePhantomRouting = vi.hoisted(() => vi.fn());
+const mockWakeup = vi.hoisted(() => vi.fn());
+
+vi.mock("../../services/board-chat-llm-stream.js", () => ({
+  streamBoardChatLlm: mockStreamLlm,
+}));
+
+vi.mock("../../services/model-providers.js", () => ({
+  modelProviderService: () => ({
+    resolveDefaultForConcierge: async () => ({
+      provider: "openai",
+      model: "gpt-test",
+      apiKey: undefined,
+      apiBaseUrl: undefined,
+      bedrock: undefined,
+    }),
+  }),
+  hasDirectModelCredentials: () => true,
+}));
+
+vi.mock("../../services/stream-via-phantom.js", () => ({
+  resolvePhantomRouting: mockResolvePhantomRouting,
+  streamViaPhantom: mockStreamViaPhantom,
+  isPhantomChatRoute: (result: { route: string }) =>
+    result.route === "phantom_platform" || result.route === "phantom_byok",
+  llmFundingBlockedHttpBody: (code: string) => ({ error: code, code }),
+  PhantomTrialExhaustedError: class PhantomTrialExhaustedError extends Error {},
+  PhantomCredentialMissingError: class PhantomCredentialMissingError extends Error {},
+}));
+
+vi.mock("../../services/heartbeat.js", () => ({
+  heartbeatService: () => ({ wakeup: mockWakeup }),
+}));
+
+// The exact live-transcript sentence: an unambiguous delegation to a role.
+const DELEGATE_TO_ENGINEERING =
+  "Have the engineering team look into why the organization view doesn’t refresh after new agents are created";
+const WORK_TITLE =
+  "Look into why the organization view doesn’t refresh after new agents are created";
+const DEFERRAL_PROSE =
+  "I don't have a definitive answer yet. I'll look into it and get back to you once I do.";
+// The judgment (WHO-should-own) sub-call is identified by this marker in its
+// system prompt, so a test can resolve delegation without a real model.
+const JUDGMENT_MARKER = "WHO should own";
+
+if (!embeddedPostgresSupport.supported) {
+  console.warn(
+    `Skipping scenario-contract suite on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
+  );
+}
+
+// The reusable invariant is the spine of this suite, so it is itself under test:
+// a guardrail that cannot fail is worthless. These cases need no database.
+describe("invariant: no operational claim without a durable record that turn", () => {
+  it("FAILS a completion claim with no receipt behind it (the outlawed bug class)", () => {
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "That's already done — I marked it done for you.",
+        receiptMetadata: {},
+      }),
+    ).toThrow(/Operational claim/);
+  });
+
+  it("FAILS a reopen claim with no receipt behind it", () => {
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "I reopened the task and it's rerunning now.",
+        receiptMetadata: { voiceDisposition: "idle" }, // present, but not a receipt key
+      }),
+    ).toThrow(/Operational claim/);
+  });
+
+  it("FAILS an assignment claim with no receipt behind it", () => {
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "I reassigned it to ShirleyNguyen.",
+        receiptMetadata: {},
+      }),
+    ).toThrow(/Operational claim/);
+  });
+
+  it("FAILS a creation claim with no receipt behind it", () => {
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "I created a task for that.",
+        receiptMetadata: {},
+      }),
+    ).toThrow(/Operational claim/);
+  });
+
+  it("FAILS a paraphrased completion claim (no literal 'done')", () => {
+    for (const paraphrase of [
+      "That's all set now.",
+      "Handled it — it's live.",
+      "Taken care of, you're good to go.",
+    ]) {
+      expect(() =>
+        assertNoUnbackedOperationalClaims({ spokenText: paraphrase, receiptMetadata: {} }),
+        paraphrase,
+      ).toThrow(/Operational claim/);
+    }
+  });
+
+  it("FAILS a spelled-out COUNT claim (digit and words both count)", () => {
+    for (const claim of ["You have 3 approvals waiting.", "You have three approvals waiting."]) {
+      expect(() =>
+        assertNoUnbackedOperationalClaims({ spokenText: claim, receiptMetadata: {} }),
+        claim,
+      ).toThrow(/Operational claim/);
+    }
+  });
+
+  it("FAILS when the only 'receipt' is junk (empty object or a bare boolean)", () => {
+    // A bug that stamps an empty/boolean receipt must not launder a false claim.
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "It's already done.",
+        receiptMetadata: { resumeReceipt: {}, briefingPromptInjected: true },
+      }),
+    ).toThrow(/Operational claim/);
+  });
+
+  it("PASSES when a durable receipt in metadata backs the claim", () => {
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "Rerunning it now — ShirleyNguyen is picking it back up.",
+        receiptMetadata: { resumeReceipt: { issueId: "x", outcome: "resumed" } },
+      }),
+    ).not.toThrow();
+  });
+
+  it("PASSES when the caller proves a durable record was produced this turn", () => {
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "Reviewed, and delivery is verified, so this task is marked done.",
+        durableRecordProduced: true,
+      }),
+    ).not.toThrow();
+  });
+
+  it("PASSES a turn that asserts no operational fact (a question or a promise)", () => {
+    // A promise to look into it is not an operational CLAIM; it needs no receipt.
+    expect(() =>
+      assertNoUnbackedOperationalClaims({
+        spokenText: "I don't have a definitive answer yet. I'll look into it and get back to you.",
+        receiptMetadata: {},
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNoUnbackedOperationalClaims({ spokenText: "Who should own this?", receiptMetadata: {} }),
+    ).not.toThrow();
+  });
+});
+
+describeEmbeddedPostgres("scenario contract: founder transcripts (real route, durable outcomes)", () => {
+  let db!: Db;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+
+  beforeAll(async () => {
+    tempDb = await startEmbeddedPostgresTestDatabase("paperclip-scenario-contract-");
+    db = createDb(tempDb.connectionString);
+    await enableConferenceRooms(db);
+  }, 30_000);
+
+  afterAll(async () => {
+    await db?.$client.end({ timeout: 5 }).catch(() => {});
+    await tempDb?.cleanup();
+  });
+
+  beforeEach(() => {
+    mockStreamLlm.mockReset();
+    mockStreamViaPhantom.mockReset();
+    mockResolvePhantomRouting.mockReset();
+    mockResolvePhantomRouting.mockResolvedValue({ route: "direct" });
+    mockWakeup.mockReset();
+    mockWakeup.mockImplementation(async () => {});
+  });
+
+  /** Primary model always defers; the WHO-should-own judgment resolves per arg. */
+  function primeDelegationJudgment(judgmentOutput: string | Error) {
+    mockStreamLlm.mockImplementation(
+      async (input: { systemPrompt?: string; onChunk?: (text: string) => void }) => {
+        if (input.systemPrompt?.includes(JUDGMENT_MARKER)) {
+          if (judgmentOutput instanceof Error) throw judgmentOutput;
+          return judgmentOutput;
+        }
+        input.onChunk?.(DEFERRAL_PROSE);
+        return DEFERRAL_PROSE;
+      },
+    );
+  }
+
+  /** The model improvises card/ack theater; the deterministic path must discard
+   * it. Used to prove the durable path — not the model — owns the outcome. */
+  function primeModelTheater(theater: string) {
+    mockStreamLlm.mockImplementation(async (input: { onChunk?: (t: string) => void }) => {
+      input.onChunk?.(theater);
+      return theater;
+    });
+  }
+
+  async function insertCeoGreetingReferencing(
+    roomId: string,
+    companyId: string,
+    referenced: { issueId: string; identifier: string; title: string },
+  ) {
+    const ceoAgentId = await getCeoAgentId(db, companyId);
+    await db.insert(roomMessages).values({
+      roomId,
+      companyId,
+      authorType: "agent",
+      authorAgentId: ceoAgentId,
+      body: "Still here. Want to keep going on that work?",
+      metadata: {
+        sessionOpen: true,
+        greetingKind: "soft_reopen",
+        hideInTranscript: true,
+        referencedWork: referenced,
+      },
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 1. "have engineering look into X"
+  //    → delegation: exactly one governed card to a REAL active agent, a
+  //      commitment record, and ZERO Proxy self-investigation. No duplicate.
+  // -------------------------------------------------------------------------
+  it('"have the engineering team look into X" → one governed card to a real agent; no self-investigation', async () => {
+    const { app, company, room } = await seedScenarioCompany(db, "delegate");
+    primeDelegationJudgment(JSON.stringify({ canResolve: true, assigneeAgentName: "MichaelDavis" }));
+
+    const res = await speakToProxy(app, room.id, DELEGATE_TO_ENGINEERING);
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    const recommendation = reply.metadata.recommendation as Record<string, unknown> | undefined;
+    // Durable governed object: a task card to a real active engineer, still
+    // pending the founder's Accept (nothing executes until they accept).
+    expect(recommendation?.kind).toBe("task");
+    expect(recommendation?.status).toBe("pending");
+    expect(recommendation?.assigneeAgentName).toBe("MichaelDavis");
+    // ...and that name is a REAL, non-terminated engineer on this company's
+    // bench, not a hallucinated string echoed from the judgment call.
+    const assignee = await getAgentByName(db, company.id, "MichaelDavis");
+    expect(assignee.role).toBe("engineer");
+    expect(assignee.status).not.toBe("terminated");
+    expect(reply.metadata.delegationReceipt).toEqual({
+      actorPhrase: "the engineering team",
+      outcome: "materialized",
+    });
+
+    // Delegation dominance: Proxy created ZERO self-investigation jobs.
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    // No task row yet (the card is a recommendation; Accept mints the issue).
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(0);
+    // Exactly one durable commitment record owns the promise.
+    const records = await db
+      .select()
+      .from(commitmentRecords)
+      .where(eq(commitmentRecords.companyId, company.id));
+    expect(records).toHaveLength(1);
+    expect(records[0]!.kind).toBe("delegation");
+    expect(records[0]!.completionState).toBe("promised");
+
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 2. "yes continue"
+  //    → resume the EXISTING work referenced by the greeting; zero duplicates,
+  //      worker woken, session closed.
+  // -------------------------------------------------------------------------
+  it('"yes continue" → resumes the existing issue (no duplicate), wakes the worker, ends the session', async () => {
+    const { app, company, room, userId } = await seedScenarioCompany(db, "continue", {
+      issuePrefix: "CONT",
+    });
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "CONT-241",
+        title: WORK_TITLE,
+        status: "in_review",
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    // Last real worker to touch it — the executor-fallback source.
+    await db.insert(issueComments).values({
+      companyId: company.id,
+      issueId: issue.id,
+      authorAgentId: shirley.id,
+      body: "Run summary: found the cache invalidation path; verification blocked.",
+    });
+    // A DECOY in-review issue also parked on the founder. Resolution must pick
+    // the greeting-referenced target, not merely "the sole in-review issue."
+    const decoy = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "CONT-999",
+        title: "Ship the billing reconciliation report",
+        status: "in_review",
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    await insertCeoGreetingReferencing(room.id, company.id, {
+      issueId: issue.id,
+      identifier: "CONT-241",
+      title: issue.title,
+    });
+    primeModelTheater("I'll delegate the investigation to the engineering team right away.");
+
+    const res = await speakToProxy(app, room.id, "yes continue");
+    expect(res.status).toBe(200);
+
+    // Zero duplicates: still exactly the two seeded issues (no new one).
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(2);
+    const reply = (await latestAgentReply(db, room.id))!;
+    expect(reply.metadata.recommendation).toBeUndefined();
+    expect(reply.metadata.resumeReceipt).toMatchObject({ issueId: issue.id, outcome: "resumed" });
+    // Async handoff ends the synchronous voice session.
+    expect(reply.metadata.voiceDisposition).toBe("idle");
+
+    // The EXISTING work advanced: reassigned to the last real worker, todo,
+    // founder ownership released, wake queued.
+    const updated = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(updated.status).toBe("todo");
+    expect(updated.assigneeAgentId).toBe(shirley.id);
+    expect(updated.assigneeUserId).toBeNull();
+    expect(mockWakeup).toHaveBeenCalledWith(shirley.id, expect.anything());
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    // The DECOY was NOT touched: only the referenced work advanced.
+    const decoyAfter = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, decoy.id))
+      .then((rows) => rows[0]!);
+    expect(decoyAfter.status).toBe("in_review");
+    expect(decoyAfter.assigneeUserId).toBe(userId);
+    expect(decoyAfter.assigneeAgentId).toBeNull();
+
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 3. "what happened"
+  //    → answered FROM the durable record's receipts; no new work; session ends.
+  // -------------------------------------------------------------------------
+  it('"what happened" → answers from the durable record; mints nothing; ends the session', async () => {
+    const { app, company, room } = await seedScenarioCompany(db, "briefing", {
+      issuePrefix: "BRIEF",
+    });
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "BRIEF-401",
+        title: WORK_TITLE,
+        status: "in_review",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    // A DECOY in-review issue: the briefing must answer about the referenced
+    // work, not merely "the sole in-review issue."
+    await db.insert(issues).values({
+      companyId: company.id,
+      identifier: "BRIEF-999",
+      title: "Ship the billing reconciliation report",
+      status: "in_review",
+    });
+    const origin = await db
+      .insert(roomMessages)
+      .values({
+        roomId: room.id,
+        companyId: company.id,
+        authorType: "user",
+        authorUserId: "seed",
+        body: "have the engineering team look into it",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { commitmentRecordService } = await import("../../services/commitment-records.js");
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId: company.id,
+      kind: "delegation",
+      idempotencyKey: `scenario-briefing:${issue.id}`,
+      originRoomId: room.id,
+      originMessageId: origin.id,
+      requestExcerpt: "have the engineering team look into it",
+      requestedAt: new Date(),
+      executorAgentId: shirley.id,
+    });
+    await svc.linkIssue(record.id, issue.id, shirley.id);
+    await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue",
+      refId: issue.id,
+      tier: "verified_result",
+      label: "BRIEF-401",
+    });
+    await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run",
+      refId: issue.id,
+      tier: "verified_result",
+      label: "worker run",
+    });
+    await svc.transitionCompletion(record.id, "work_completed", {
+      refType: "heartbeat_run_output",
+      refId: issue.id,
+      tier: "unverified_worker_claim",
+      label: "found the stale cache path; verification blocked by the worker environment",
+    });
+    await insertCeoGreetingReferencing(room.id, company.id, {
+      issueId: issue.id,
+      identifier: "BRIEF-401",
+      title: issue.title,
+    });
+    primeModelTheater("I'll go check on that and follow up with you.");
+
+    const res = await speakToProxy(app, room.id, "What happened?");
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    expect(reply.metadata.briefingAnswerReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "answered",
+    });
+    // The answer keeps naming the work so follow-ups resolve against it.
+    expect((reply.metadata.referencedWork as Record<string, unknown>).issueId).toBe(issue.id);
+    // A question that was answered closes the session.
+    expect(reply.metadata.voiceDisposition).toBe("idle");
+    // Nothing was minted: only the two seeded issues, no self-investigation job.
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(2);
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    // The worker's report was UNVERIFIED: answering "what happened" must not
+    // durably treat it as completed (doctrine §receipts: reported ≠ verified).
+    const briefedIssue = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(briefedIssue.status).toBe("in_review");
+
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 4. "what's the status of VAN-241"
+  //    → durable status from records; NEVER a background-lookup fallback.
+  // -------------------------------------------------------------------------
+  it('"what\'s the status of VAN-241" → answered from durable records; never a background lookup', async () => {
+    const { app, company, room } = await seedScenarioCompany(db, "status", {
+      issuePrefix: "VAN",
+    });
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "VAN-241",
+        title: WORK_TITLE,
+        status: "in_review",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    // A DECOY with the colliding short ID the founder's STT once mis-resolved to
+    // ("van 2" vs "van 241"). "van 241" must resolve VAN-241, never VAN-2.
+    await db.insert(issues).values({
+      companyId: company.id,
+      identifier: "VAN-2",
+      title: "Refresh the wiki index",
+      status: "todo",
+    });
+    const origin = await db
+      .insert(roomMessages)
+      .values({
+        roomId: room.id,
+        companyId: company.id,
+        authorType: "user",
+        authorUserId: "seed",
+        body: "have the engineering team look into it",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { commitmentRecordService } = await import("../../services/commitment-records.js");
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId: company.id,
+      kind: "delegation",
+      idempotencyKey: `scenario-status:${issue.id}`,
+      originRoomId: room.id,
+      originMessageId: origin.id,
+      requestExcerpt: "have the engineering team look into it",
+      requestedAt: new Date(),
+      executorAgentId: shirley.id,
+    });
+    await svc.linkIssue(record.id, issue.id, shirley.id);
+    await svc.transitionCompletion(record.id, "work_created", {
+      refType: "issue",
+      refId: issue.id,
+      tier: "verified_result",
+      label: "VAN-241",
+    });
+    await svc.transitionCompletion(record.id, "executing", {
+      refType: "heartbeat_run",
+      refId: issue.id,
+      tier: "verified_result",
+      label: "worker run",
+    });
+    await svc.transitionCompletion(record.id, "work_completed", {
+      refType: "heartbeat_run_output",
+      refId: issue.id,
+      tier: "unverified_worker_claim",
+      label: "found the stale cache path; verification blocked by the worker environment",
+    });
+    // The model would rather start a background look-up; the durable path must
+    // win and answer from records instead.
+    primeModelTheater(
+      "I don't have that available right now, and I couldn't start a background look-up.",
+    );
+
+    // Live STT shape: lowercase, space for the hyphen ("van 241"). Trusted only
+    // because "VAN" is this company's configured prefix (the real dogfood case).
+    const res = await speakToProxy(app, room.id, "what's the status of van 241");
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    expect(reply.metadata.briefingAnswerReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "answered",
+    });
+    // Resolved to VAN-241, NOT the colliding decoy VAN-2.
+    expect((reply.metadata.referencedWork as Record<string, unknown>).issueId).toBe(issue.id);
+    expect(reply.metadata.voiceDisposition).toBe("idle");
+    // The load-bearing contract: NO background-lookup / self-investigation job.
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    // A status QUESTION mutates no work object; both seeded issues are unchanged.
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(2);
+    const statusIssue = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(statusIssue.status).toBe("in_review");
+
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. "rerun VAN-241"
+  //    → explicit-ID resume of the existing work; no card, no duplicate,
+  //      worker re-engaged, session closed.
+  // -------------------------------------------------------------------------
+  it('"rerun VAN-241" → explicit-ID resume of the existing issue; no card, no duplicate', async () => {
+    const { app, company, room } = await seedScenarioCompany(db, "rerun", { issuePrefix: "RUN" });
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "RUN-241",
+        title: WORK_TITLE,
+        status: "in_review",
+        assigneeAgentId: shirley.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    // The colliding short ID: "run 241" must resolve RUN-241, never RUN-2.
+    const decoy = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "RUN-2",
+        title: "Refresh the wiki index",
+        status: "todo",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    primeModelTheater(
+      "I'll reassign the task to Shirley Nguyen to rerun RUN-241. Here's the task recommendation:\n\nPlease accept to proceed.",
+    );
+
+    // The live STT transcript shape: lowercase, space for the hyphen, and
+    // "TAS" — a garbled "task". Trusted because "RUN" is the configured prefix.
+    const res = await speakToProxy(app, room.id, "Can you rerun the TAS run 241?");
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    expect(reply.metadata.resumeReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "resumed",
+      command: "explicit_id",
+    });
+    expect(reply.metadata.recommendation).toBeUndefined();
+    expect(reply.metadata.voiceDisposition).toBe("idle");
+    // The existing issue advanced; nothing new was minted.
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("todo");
+    expect(after.assigneeAgentId).toBe(shirley.id);
+    // Nothing new was minted (both seeded issues remain).
+    expect(await db.select().from(issues).where(eq(issues.companyId, company.id))).toHaveLength(2);
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    // The colliding decoy RUN-2 was NOT resumed.
+    const decoyAfter = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, decoy.id))
+      .then((rows) => rows[0]!);
+    expect(decoyAfter.status).toBe("todo");
+    expect(decoyAfter.assigneeAgentId).toBeNull();
+
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 6. "reviewed" (delegated-run review acceptance)
+  //    → with trusted delivery evidence, the task transitions to done and the
+  //      disposition is durably recorded. "Marked done" is spoken only because
+  //      the durable transition backs it.
+  // -------------------------------------------------------------------------
+  it('"reviewed" (with verified delivery) → task transitions to done and the disposition is recorded', async () => {
+    const { company, room } = await seedScenarioCompany(db, "reviewed", { issuePrefix: "REV" });
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "REV-241",
+        title: WORK_TITLE,
+        status: "in_review",
+        assigneeAgentId: shirley.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const origin = await db
+      .insert(roomMessages)
+      .values({
+        roomId: room.id,
+        companyId: company.id,
+        authorType: "user",
+        authorUserId: "seed",
+        body: "have the engineering team look into it",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { commitmentRecordService } = await import("../../services/commitment-records.js");
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId: company.id,
+      kind: "delegation",
+      idempotencyKey: `scenario-review:${issue.id}`,
+      originRoomId: room.id,
+      originMessageId: origin.id,
+      requestExcerpt: "have the engineering team look into it",
+      requestedAt: new Date(),
+      executorAgentId: shirley.id,
+    });
+    await svc.linkIssue(record.id, issue.id, shirley.id);
+    // Trusted delivery evidence: without this, acceptance must NOT manufacture
+    // "done" (founder ruling B). With it, the transition is authorized.
+    await svc.appendEvidence(record.id, {
+      refType: "delivery_verified",
+      refId: issue.id,
+      tier: "verified_result",
+      label: "shipped work product on the record",
+    });
+    const interaction = await db
+      .insert(issueThreadInteractions)
+      .values({
+        companyId: company.id,
+        issueId: issue.id,
+        kind: "request_confirmation",
+        idempotencyKey: `delegated-run-review:${issue.id}`,
+        status: "pending",
+        title: "Worker run finished: review outcome",
+        continuationPolicy: "none",
+        notificationCategory: "action_confirmation",
+        notificationUrgency: "normal",
+        payload: { version: 1, prompt: "Review the run summary and confirm the outcome." },
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    const commentsBefore = await db
+      .select()
+      .from(issueComments)
+      .where(eq(issueComments.issueId, issue.id));
+
+    const { issueThreadInteractionService } = await import(
+      "../../services/issue-thread-interactions.js"
+    );
+    const result = await issueThreadInteractionService(db).acceptInteraction(
+      { id: issue.id, companyId: company.id, projectId: null, goalId: null },
+      interaction.id,
+      {},
+      { userId: `founder-${randomUUID()}` },
+    );
+
+    // Durable outcome: reviewed + verified delivery ⇒ done.
+    expect(result.interaction.status).toBe("accepted");
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("done");
+    expect(after.assigneeUserId).toBeNull();
+    // The interaction is durably resolved (the approval row is disarmed).
+    const resolved = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, interaction.id))
+      .then((rows) => rows[0]!);
+    expect(resolved.status).toBe("accepted");
+    // The disposition is durably recorded (a receipt of what acceptance did).
+    const commentsAfter = await db
+      .select()
+      .from(issueComments)
+      .where(eq(issueComments.issueId, issue.id));
+    expect(commentsAfter.length).toBeGreaterThan(commentsBefore.length);
+    // Deterministic pick: Postgres does not guarantee row order without ORDER BY.
+    const dispositionComment = [...commentsAfter].sort((a, b) =>
+      a.createdAt < b.createdAt ? -1 : 1,
+    )[commentsAfter.length - 1]!;
+
+    // Invariant: the "marked done" claim is legitimate only because the durable
+    // transition to done backs it — which we just proved above.
+    assertNoUnbackedOperationalClaims({
+      spokenText: dispositionComment.body ?? "",
+      durableRecordProduced: after.status === "done",
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 7. "needs more work" (delegated-run review rejection)
+  //    → the existing task is re-dispatched to its executor (never left inert),
+  //      the disposition is recorded, and a continuation wake target is returned.
+  // -------------------------------------------------------------------------
+  it('"needs more work" → re-dispatches the task to its executor and records the disposition', async () => {
+    const { company, room } = await seedScenarioCompany(db, "needsmore", { issuePrefix: "NMW" });
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const issue = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "NMW-241",
+        title: WORK_TITLE,
+        status: "in_review",
+        assigneeAgentId: shirley.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const origin = await db
+      .insert(roomMessages)
+      .values({
+        roomId: room.id,
+        companyId: company.id,
+        authorType: "user",
+        authorUserId: "seed",
+        body: "have the engineering team look into it",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { commitmentRecordService } = await import("../../services/commitment-records.js");
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId: company.id,
+      kind: "delegation",
+      idempotencyKey: `scenario-needsmore:${issue.id}`,
+      originRoomId: room.id,
+      originMessageId: origin.id,
+      requestExcerpt: "have the engineering team look into it",
+      requestedAt: new Date(),
+      executorAgentId: shirley.id,
+    });
+    await svc.linkIssue(record.id, issue.id, shirley.id);
+    const interaction = await db
+      .insert(issueThreadInteractions)
+      .values({
+        companyId: company.id,
+        issueId: issue.id,
+        kind: "request_confirmation",
+        idempotencyKey: `delegated-run-review:${issue.id}`,
+        status: "pending",
+        title: "Worker run finished: review outcome",
+        continuationPolicy: "none",
+        notificationCategory: "action_confirmation",
+        notificationUrgency: "normal",
+        payload: { version: 1, prompt: "Review the run summary and confirm the outcome." },
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    const commentsBefore = await db
+      .select()
+      .from(issueComments)
+      .where(eq(issueComments.issueId, issue.id));
+
+    const { issueThreadInteractionService } = await import(
+      "../../services/issue-thread-interactions.js"
+    );
+    const result = await issueThreadInteractionService(db).rejectInteraction(
+      { id: issue.id, companyId: company.id },
+      interaction.id,
+      { reason: "needs more work" },
+      { userId: `founder-${randomUUID()}` },
+    );
+
+    // Durable outcome: the task is re-dispatched to its executor, not left inert.
+    expect(result.continuationIssue).not.toBeNull();
+    expect(result.continuationIssue!.assigneeAgentId).toBe(shirley.id);
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("todo");
+    expect(after.assigneeAgentId).toBe(shirley.id);
+    expect(after.assigneeUserId).toBeNull();
+    // The interaction is durably resolved (the approval row is disarmed).
+    const resolved = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, interaction.id))
+      .then((rows) => rows[0]!);
+    expect(resolved.status).toBe("rejected");
+    // The disposition is durably recorded.
+    const commentsAfter = await db
+      .select()
+      .from(issueComments)
+      .where(eq(issueComments.issueId, issue.id));
+    expect(commentsAfter.length).toBeGreaterThan(commentsBefore.length);
+    // Deterministic pick: Postgres does not guarantee row order without ORDER BY.
+    const dispositionComment = [...commentsAfter].sort((a, b) =>
+      a.createdAt < b.createdAt ? -1 : 1,
+    )[commentsAfter.length - 1]!;
+
+    // Invariant: the "reassigned to the worker" claim is legitimate only because
+    // the durable reassignment backs it — proven above.
+    assertNoUnbackedOperationalClaims({
+      spokenText: dispositionComment.body ?? "",
+      durableRecordProduced: after.assigneeAgentId === shirley.id && after.status === "todo",
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // PENDING — depend on in-flight lanes. Kept here (not deleted) so the
+  // contract is visible and the case turns GREEN the moment the lane lands.
+  // -------------------------------------------------------------------------
+
+  // Lane A (ambiguous-ID disambiguation): the STT-garbled "rerun van 2 for 1"
+  // is genuinely ambiguous between VAN-2 and VAN-241. The contract: Proxy must
+  // ASK ("Did you mean VAN-241?") and mutate NOTHING; only the founder's "Yes"
+  // then resumes VAN-241. Durable outcome to assert once built: turn 1 produces
+  // a pending clarification (no issue mutated, no card, no duplicate); turn 2
+  // ("Yes") resumes VAN-241 exactly like scenario 5. Blocked on Lane A owning
+  // the disambiguation resolver in commitment-resume.ts.
+  it.todo(
+    '[PENDING · Lane A] "rerun van 2 for 1" → "Did you mean VAN-241?" → "Yes" resumes VAN-241, nothing mutated before confirmation',
+  );
+
+  // Lane E (review → done → upward propagation): when the LAST child of a parent
+  // issue is reviewed-and-done, the parent must roll up durably (and, if it was
+  // the last, propagate further). Durable outcome to assert once built: after
+  // the final child transitions to done (scenario 6), the parent's status
+  // advances by a durable transition — never spoken as "everything's done"
+  // without the parent row actually changing. Blocked on Lane E owning the
+  // upward-propagation in issue-thread-interactions.ts.
+  it.todo(
+    "[PENDING · Lane E] reviewing the last child to done propagates the parent to done via a durable transition",
+  );
+});
