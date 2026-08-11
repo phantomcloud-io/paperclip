@@ -348,6 +348,85 @@ describeEmbeddedPostgres("heartbeat list", () => {
     expect((result?.receipts as Record<string, unknown>).mcpCalls).toBe(0);
   });
 
+  it("keeps the repo-delivery receipts when result json is oversized", async () => {
+    // Same argument as receipts/shimVersion above, higher stakes: dropping these made an
+    // oversized run that genuinely SHIPPED read as a run with no delivery evidence, so the
+    // accept-path gate would refuse to close a task whose code was already on the remote.
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const runId = randomUUID();
+    const oversizedStdout = Array.from({ length: 8_000 }, (_, index) =>
+      `${index.toString(16).padStart(4, "0")}-${randomUUID()}`,
+    ).join("|");
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "CodexCoder",
+      role: "engineer",
+      status: "running",
+      adapterType: "codex_phantom_agent",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+
+    const deliveryReceipt = {
+      version: 1,
+      repos: [
+        {
+          name: "paperclip",
+          url: "https://github.com/Org/paperclip",
+          baseCommit: "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          headCommit: "1d78e06936656b31ec72e2b5230247f02bef6671",
+          newCommits: [{ sha: "1d78e06936656b31ec72e2b5230247f02bef6671", filesChanged: 1 }],
+          pushedRefs: [
+            {
+              remote: "https://github.com/Org/paperclip",
+              ref: "refs/heads/fix/org-refresh-after-agent-creation",
+              commit: "1d78e06936656b31ec72e2b5230247f02bef6671",
+              previousCommit: "53ca84fed6960d05df8dc3ad79ff502107db371c",
+              verifiedBy: "ls-remote",
+            },
+          ],
+          observationStatus: "observed",
+        },
+      ],
+    };
+    const materialization = {
+      version: 1,
+      allMaterialized: true,
+      repos: [{ name: "paperclip", status: "materialized" }],
+    };
+
+    await db.insert(heartbeatRuns).values({
+      id: runId,
+      companyId,
+      agentId,
+      invocationSource: "assignment",
+      status: "succeeded",
+      resultJson: {
+        summary: "completed",
+        stdout: oversizedStdout,
+        repositoryMaterialization: materialization,
+        repositoryDeliveryReceipt: deliveryReceipt,
+      },
+    });
+
+    const run = await heartbeatService(db).getRun(runId);
+    const result = run?.resultJson as Record<string, unknown> | null;
+
+    expect(result).toMatchObject({ truncated: true, truncationReason: "oversized_result_json" });
+    expect(result?.repositoryDeliveryReceipt).toEqual(deliveryReceipt);
+    expect(result?.repositoryMaterialization).toEqual(materialization);
+  });
+
   it("does not invent receipts for an oversized run that reported none", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();

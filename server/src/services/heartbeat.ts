@@ -1975,6 +1975,13 @@ const heartbeatRunSafeResultJsonColumn = sql<Record<string, unknown> | null>`
         -- inventing an empty one.
         'receipts', ${heartbeatRuns.resultJson} -> 'receipts',
         'shimVersion', ${heartbeatRuns.resultJson} -> 'shimVersion',
+        -- Same argument, and the stakes are higher: these two are the repo-delivery
+        -- receipts. They are bounded structured facts (shas, ref names, counts), so
+        -- they cannot reintroduce the oversize this guard exists for -- and dropping
+        -- them made an oversized run that genuinely SHIPPED read as a run with no
+        -- delivery evidence, which is the exact failure this lane exists to end.
+        'repositoryMaterialization', ${heartbeatRuns.resultJson} -> 'repositoryMaterialization',
+        'repositoryDeliveryReceipt', ${heartbeatRuns.resultJson} -> 'repositoryDeliveryReceipt',
         'stdout', left(${heartbeatRuns.resultJson} ->> 'stdout', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stderr', left(${heartbeatRuns.resultJson} ->> 'stderr', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stdoutTruncated', case
