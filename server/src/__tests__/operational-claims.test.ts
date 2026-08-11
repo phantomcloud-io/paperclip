@@ -123,6 +123,42 @@ describe("detectOperationalClaims — the incident and its paraphrases", () => {
     }
   });
 
+  it("question-tail evasion via nonstandard joiners still classifies (re-review N2)", () => {
+    for (const [fused, expected] of [
+      ["She's already rerunning it - anything else?", "reopen_or_resume"],
+      ["She's already rerunning it… anything else?", "reopen_or_resume"],
+      [
+        "Shirley Nguyen is currently assigned to rerun the task VAN-241 and is there anything else you need?",
+        "in_flight_work",
+      ],
+    ] as const) {
+      expect(detectOperationalClaims(fused), fused).toContain(expected);
+    }
+  });
+
+  it("a question's if-hypothesis is not an assertion (re-review N3)", () => {
+    expect(
+      detectOperationalClaims("If the rerun is still in progress, do you want me to wait?"),
+    ).toEqual([]);
+    // The same hypothesis as a STATEMENT still classifies — only question
+    // protases are exempt.
+    expect(
+      detectOperationalClaims("The rerun is still in progress, so we should wait."),
+    ).toContain("in_flight_work");
+  });
+
+  it("contraction shapes classify (re-review N5)", () => {
+    for (const [claim, expected] of [
+      ["She's investigating.", "in_flight_work"],
+      ["She's working on it.", "in_flight_work"],
+      ["He's looking into it.", "in_flight_work"],
+      ["She's done.", "completion"],
+      ["They're finished.", "completion"],
+    ] as const) {
+      expect(detectOperationalClaims(claim), claim).toContain(expected);
+    }
+  });
+
   it("catches copular state, perfective events, and passive past (adversarial finding 2)", () => {
     for (const [claim, expected] of [
       ["The rerun is underway.", "in_flight_work"],

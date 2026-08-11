@@ -99,7 +99,7 @@ const WITH_IDIOM_LOOKAHEAD =
 const IN_FLIGHT_PRESENT_RE = new RegExp(
   "\\b(?:is|are)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?assigned\\s+to\\b" +
     "|\\bcurrently\\s+(?:assigned|investigating|running|working|looking\\s+into)\\b" +
-    "|\\b(?:is|are)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:investigating|working\\s+on|looking\\s+into)\\b" +
+    "|\\b(?:is|are|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:investigating|working\\s+on|looking\\s+into)\\b" +
     "|\\b(?:is|are|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\\s+(?:currently\\s+|now\\s+|already\\s+|still\\s+)?(?:running|re-?running|handling|picking\\s+(?:it|this|that)\\s+(?:back\\s+)?up)\\b" +
     "|\\b(?:is|are|was|were|it(?:'|’)s)\\s+being\\s+(?:worked\\s+on|handled|investigated|re-?run|looked\\s+into|picked\\s+(?:back\\s+)?up)\\b" +
     "|\\b(?:she|he|they|we)(?:'|’)(?:s|re)\\s+on\\s+(?:it|this|that)\\b" +
@@ -159,7 +159,7 @@ export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{
 }> = [
   {
     name: "completion",
-    re: /\b(?:already\s+done|is\s+done|are\s+done|marked\s+(?:it\s+)?done|finished|completed|shipped|delivered|wrapped(?:\s+up)?|taken\s+care\s+of|handled\s+(?:it|that)|consider\s+it\s+(?:handled|done|sorted|closed)|all\s+set|good\s+to\s+go|sorted|it'?s\s+(?:live|ready|done|complete))\b/i,
+    re: /\b(?:already\s+done|is\s+done|are\s+done|marked\s+(?:it\s+)?done|finished|completed|shipped|delivered|wrapped(?:\s+up)?|taken\s+care\s+of|handled\s+(?:it|that)|consider\s+it\s+(?:handled|done|sorted|closed)|all\s+set|good\s+to\s+go|sorted|it'?s\s+(?:live|ready|done|complete)|(?:she|he)(?:'|’)s\s+(?:done|finished)|they(?:'|’)re\s+(?:done|finished))\b/i,
   },
   {
     // Includes the passive/perfective past of the incident's own verb
@@ -251,9 +251,15 @@ const INTERROGATIVE_OPENER_RE =
 const HISTORICAL_CONTEXT_RE =
   /\b(?:historically|previously|in\s+the\s+past|back\s+then|at\s+the\s+time|originally|used\s+to|last\s+(?:week|month|sprint|quarter|year|time))\b/i;
 
+/** A clause opening with a subordinator inside a question is the QUESTION's
+ * hypothesis, not an assertion: "If the rerun is still in progress, do you
+ * want me to wait?" asserts nothing (re-review N3). */
+const SUBORDINATOR_OPENER_RE =
+  /^(?:if|whether|unless|once|when|while|in\s+case|assuming|supposing|suppose|should|given)\b/i;
+
 function declarativeUnits(text: string): string[] {
   const units: string[] = [];
-  for (const sentence of (text ?? "").split(/(?<=[.!?])\s+/)) {
+  for (const sentence of (text ?? "").split(/(?<=[.!?…])\s+/)) {
     const trimmed = sentence.trim();
     if (!trimmed) continue;
     if (!trimmed.endsWith("?")) {
@@ -261,9 +267,16 @@ function declarativeUnits(text: string): string[] {
       continue;
     }
     if (INTERROGATIVE_OPENER_RE.test(trimmed)) continue; // a true question
-    const clauses = trimmed.split(/\s*(?:—|–|;|,)\s*/).filter(Boolean);
+    // Clause separators include the hyphen-as-dash, unicode ellipsis, and
+    // bare conjunctions (re-review N2: "… VAN-241 and is there anything else
+    // you need?" must not launder the declarative body).
+    const clauses = trimmed
+      .split(/\s*(?:—|–|;|,|…|\s-\s)\s*|\s+(?:and|but|or)\s+/i)
+      .filter(Boolean);
     if (clauses.length <= 1) continue; // single-clause question, exempt
-    units.push(...clauses.slice(0, -1)); // question tail exempt; body classifies
+    units.push(
+      ...clauses.slice(0, -1).filter((clause) => !SUBORDINATOR_OPENER_RE.test(clause.trim())),
+    );
   }
   return units;
 }
