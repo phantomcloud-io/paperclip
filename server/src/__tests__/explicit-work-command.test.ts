@@ -134,6 +134,19 @@ describeEmbeddedPostgres("resolveExplicitWorkCommand (real rows)", () => {
     expect(await resolve("rerun van 2 and van 241")).toMatchObject({ target: { identifier: "VAN-2" } });
   });
 
+  it("clause-final gate: a trailing quantity is NOT eaten into the ID (#284 review)", async () => {
+    // "3 times" is a count, not a digit-run: the run must END the clause.
+    await db.insert(issues).values({ companyId, identifier: "VAN-23", title: "Quantity collision guard", status: "todo" });
+    // "rerun van 2 3 times" -> VAN-2 (the 3 belongs to "times"), never VAN-23.
+    expect(await resolve("rerun van 2 3 times")).toMatchObject({ target: { identifier: "VAN-2" } });
+    // "rerun van 23 1 more time" -> VAN-23 (the 1 belongs to "more time"), never VAN-231.
+    expect(await resolve("rerun van 23 1 more time")).toMatchObject({ target: { identifier: "VAN-23" } });
+    // Clause-final digit-runs still concatenate (regression guard).
+    expect(await resolve("rerun van 2 4 1")).toMatchObject({ target: { identifier: "VAN-241" } });
+    expect(await resolve("rerun van 2 4 1 please")).toMatchObject({ target: { identifier: "VAN-241" } });
+    expect(await resolve("rerun van 2-4-1.")).toMatchObject({ target: { identifier: "VAN-241" } });
+  });
+
   it("STT digit-run is configured-prefix ONLY: 'STEP 4 1' must not fabricate STEP-41", async () => {
     await db.insert(issues).values({ companyId, identifier: "STEP-41", title: "Rollout step forty-one", status: "todo" });
     // Non-configured prefix: the run is NOT concatenated. Uppercase-strict
