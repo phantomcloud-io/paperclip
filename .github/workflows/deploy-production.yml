@@ -70,15 +70,46 @@ jobs:
             --require "verify"
 
   deploy-tests:
-    name: Full test suite (deploy SHA)
+    name: Test shard (deploy SHA - ${{ matrix.label }})
     # THE #271 guarantee for test regressions. The PR "verify" check only exists
     # on the PR-head SHA; the deploy runs on a different (merge/squash/rebase)
-    # SHA, and verify-build only re-runs build+tsc. Without this job a PR that
-    # breaks a vitest test but still compiles could reach main via bypass/direct
-    # push and SHIP RED. Re-running the full vitest suite on the exact deploy SHA
-    # closes that: a red test blocks the deploy regardless of merge path.
+    # SHA, and verify-build only re-runs build+tsc. Without this a PR that breaks
+    # a vitest test but still compiles could reach main via bypass/direct push
+    # and SHIP RED. This re-runs the FULL vitest suite on the exact deploy SHA
+    # (checkout defaults to github.sha on push), so a red test blocks the deploy
+    # regardless of merge path.
+    #
+    # SHARDED to match the PR CI's proven-reliable structure: the same
+    # run-vitest-stable commands PR CI uses (general_tests + verify_serialized_
+    # server), same shard indices/counts. An UNSHARDED full-serialized run
+    # reliably trips the #254 embedded-Postgres teardown-under-load flake
+    # (CONNECTION_ENDED) that the sharded PR lanes do not; each shard is also
+    # wrapped in run-flaky-suite.mjs to rerun ONCE on that infra signature so a
+    # residual blip can't wedge a legit deploy (real regressions still fail).
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: general-server 1/3
+            cmd: "pnpm test:run:general -- --group general-server --shard-index 0 --shard-count 3"
+          - label: general-server 2/3
+            cmd: "pnpm test:run:general -- --group general-server --shard-index 1 --shard-count 3"
+          - label: general-server 3/3
+            cmd: "pnpm test:run:general -- --group general-server --shard-index 2 --shard-count 3"
+          - label: general-workspaces-a
+            cmd: "pnpm test:run:general -- --group general-workspaces-a"
+          - label: general-workspaces-b
+            cmd: "pnpm test:run:general -- --group general-workspaces-b"
+          - label: serialized 1/4
+            cmd: "pnpm test:run:serialized -- --shard-index 0 --shard-count 4"
+          - label: serialized 2/4
+            cmd: "pnpm test:run:serialized -- --shard-index 1 --shard-count 4"
+          - label: serialized 3/4
+            cmd: "pnpm test:run:serialized -- --shard-index 2 --shard-count 4"
+          - label: serialized 4/4
+            cmd: "pnpm test:run:serialized -- --shard-index 3 --shard-count 4"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -97,14 +128,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Same code paths as the required PR test lanes (general_tests +
-      # verify_serialized_server), just unsharded so the whole suite runs in one
-      # job against the deploy SHA.
-      - name: Run general test suites
-        run: pnpm test:run:general
-
-      - name: Run serialized server suites
-        run: pnpm test:run:serialized
+      - name: Run test shard on deploy SHA (rerun once on #254 infra flake)
+        run: node scripts/run-flaky-suite.mjs ${{ matrix.cmd }}
 
   scenario-contract:
     name: Scenario Contract Suite
