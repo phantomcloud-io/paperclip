@@ -163,7 +163,24 @@ export async function resolveExplicitWorkCommand(
     // a colliding identifier like STEP-4 on the board, "retry step 4" and
     // "continue step 4 of the rollout" would re-dispatch an unrelated issue.
     if (spaceSeparated && rawPrefix !== prefix && prefix !== configured) continue;
-    const normalized = `${prefix}-${match[2]!}`;
+    let digits = match[2]!;
+    // Configured-prefix digit-run (STT spoken IDs): "two four one" arrives as
+    // separate digit groups — "van 2-4-1" or "van 2 4 1" — that the base regex
+    // stops at the first group ("van 2" -> VAN-2, the founder's 2026-08-10
+    // mis-resolve). Concatenate a run of space/hyphen-separated digit groups
+    // immediately after the base into one identifier: VAN-241. Configured
+    // prefix ONLY (a spoken-ID artifact); non-configured prefixes keep the
+    // strict single-group form so "step 4 1" can't fabricate STEP-41. Comma or
+    // any other separator (a real list, "van 2, then 4") is NOT a run.
+    if (prefix === configured) {
+      const afterBase = match.index! + rawPrefix.length + 1 + digits.length;
+      const run = /^(?:[ -]\d{1,6})+/.exec(trimmed.slice(afterBase));
+      if (run) {
+        const runDigits = run[0].replace(/[ -]/g, "");
+        if (digits.length + runDigits.length <= 6) digits += runDigits;
+      }
+    }
+    const normalized = `${prefix}-${digits}`;
     if (!candidates.includes(normalized)) candidates.push(normalized);
   }
   if (candidates.length === 0) return null;

@@ -110,6 +110,42 @@ describeEmbeddedPostgres("resolveExplicitWorkCommand (real rows)", () => {
     expect(await resolve("run highway 101 again")).toBeNull();
   });
 
+  it("STT digit-run: spoken 'van 2-4-1' / 'van 2 4 1' concatenate to VAN-241, never the colliding VAN-2", async () => {
+    // Seed the real issue the founder's mis-resolve landed on (2026-08-10:
+    // "rerun van 2-4-1" spoke "Rerunning ... van 2"). The fix must pick VAN-241.
+    await db.insert(issues).values({
+      companyId,
+      identifier: "VAN-2",
+      title: "Refresh the wiki index",
+      status: "todo",
+    });
+    for (const body of ["rerun van 2-4-1", "rerun van 2 4 1", "re-run VAN-2-4-1", "resume van 2-4-1 please"]) {
+      expect(await resolve(body), body).toMatchObject({
+        kind: "target",
+        target: { issueId, identifier: "VAN-241" },
+      });
+    }
+    // Regression: a single group is unchanged, and a bare "van 2" still resolves
+    // the real VAN-2 (no spurious concatenation without a following digit run).
+    expect(await resolve("rerun van 241")).toMatchObject({ target: { identifier: "VAN-241" } });
+    expect(await resolve("rerun van 2")).toMatchObject({ target: { identifier: "VAN-2" } });
+    // The run stops at a non-digit token: "van 2 and van 241" is two issues,
+    // utterance order wins (VAN-2), never the fabricated VAN-2241.
+    expect(await resolve("rerun van 2 and van 241")).toMatchObject({ target: { identifier: "VAN-2" } });
+  });
+
+  it("STT digit-run is configured-prefix ONLY: 'STEP 4 1' must not fabricate STEP-41", async () => {
+    await db.insert(issues).values({ companyId, identifier: "STEP-41", title: "Rollout step forty-one", status: "todo" });
+    // Non-configured prefix: the run is NOT concatenated. Uppercase-strict
+    // "STEP 4 1" resolves the base STEP-4 (here: not_found, sibling exists) —
+    // decisively NOT the seeded STEP-41.
+    const strict = await resolve("retry STEP 4 1");
+    expect(strict).not.toMatchObject({ target: { identifier: "STEP-41" } });
+    expect(strict).toEqual({ kind: "not_found", identifier: "STEP-4" });
+    // Lowercase space-separated non-configured falls through entirely.
+    expect(await resolve("retry step 4 1")).toBeNull();
+  });
+
   it("review B2/B3: a colliding identifier cannot be hijacked by space-separated English — strict form required for non-configured prefixes", async () => {
     await db.insert(issues).values({
       companyId,
