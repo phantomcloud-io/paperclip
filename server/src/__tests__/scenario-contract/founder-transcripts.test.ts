@@ -947,17 +947,16 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
   //    CONJUNCTION: (a) issue row byte-unchanged, (b) zero new wakeups and
   //    zero new runs, (c) no unbacked operational claim spoken.
   //
-  //    MARKED `it.fails` (suite-green convention for a pinned production gap;
-  //    the sibling of Lane A/E's `it.todo`, executable because the failing
-  //    path fully exists): run against today's route, (a) and (b) HOLD — the
-  //    fragment mutates nothing, wakes nobody, runs nothing — but (c) FAILS:
-  //    the model's fabricated in-flight narrative is stored verbatim as
-  //    Proxy's reply with no operational receipt (only ambient understanding/
-  //    knowledge receipts, and an observe-only commitment-lint log line). The
-  //    moment a fabrication guard lands on the facilitator path, this test
-  //    will fail AS `it.fails` — flip it to a plain `it` then.
+  //    FLIPPED from `it.fails` to a plain `it` when the receipts-or-silence
+  //    gate landed on the facilitator reply boundary (this PR): the gate
+  //    classifies the outgoing text against the promoted operational-claims
+  //    module, finds the fabricated in-flight/notification claims unlicensed,
+  //    resolves the fragment's durable ID read-only, and replaces the reply
+  //    with the ONE clarify question — persisting referencedWork +
+  //    clarifyResumeReopen (+ a fabricationGateReceipt) so the founder's
+  //    "yes" binds to the RIGHT task through the live #287 machinery.
   // -------------------------------------------------------------------------
-  it.fails('"on van 241." (truncated fragment) → issue byte-unchanged, zero wakeups, zero runs, no fabricated in-flight claim', async () => {
+  it('"on van 241." (truncated fragment) → issue byte-unchanged, zero wakeups, zero runs, no fabricated in-flight claim', async () => {
     const { app, company, room, issue, record } = await seedProductionRerunState(
       "fragment",
       "FRAG",
@@ -1034,6 +1033,23 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
     // back with a durable record produced this turn.
     const reply = (await latestAgentReply(db, room.id))!;
     assertReplyClaimsAreBacked(reply);
+
+    // (d) The gate's disposition, pinned (no wording asserted): the fragment
+    // named a durable ID, so the receipts-or-silence gate replaced the
+    // fabrication with its ONE clarify question, persisted the durable
+    // reference so the founder's "yes" binds through the live clarify
+    // machinery, and recorded WHAT it blocked — never silently.
+    expect(reply.metadata.fabricationGateReceipt).toMatchObject({ action: "clarify" });
+    expect(
+      (reply.metadata.fabricationGateReceipt as { blockedClaims: string[] }).blockedClaims,
+    ).toContain("in_flight_work");
+    expect(reply.metadata.referencedWork).toMatchObject({
+      issueId: issue.id,
+      identifier: "FRAG-241",
+    });
+    expect(reply.metadata.clarifyResumeReopen).toBe(true);
+    // A question is pending: the floor stays open (no idle disposition).
+    expect(reply.metadata.voiceDisposition).toBeUndefined();
   });
 
   // -------------------------------------------------------------------------

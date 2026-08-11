@@ -225,6 +225,37 @@ export async function resolveExplicitWorkCommand(
   if (!verb) return null;
   // Negation anywhere before the verb kills the command ("don't rerun ...").
   if (EXPLICIT_NEGATION_RE.test(trimmed.slice(0, verb.index))) return null;
+  return scanWorkIdCandidates(db, { companyId: input.companyId, trimmed });
+}
+
+/**
+ * READ-ONLY work-ID reference resolution for the receipts-or-silence gate
+ * (2026-08-11 production failure): the founder's utterance arrived as a
+ * TRUNCATED FRAGMENT ("on van 241.") — a durable ID with the command verb
+ * lost to voice capture. No command resolves (no verb ⇒ never a dispatch),
+ * but the gate needs to know WHICH task the fragment named so its ONE
+ * clarification can bind the founder's "yes" to the right work. Same
+ * candidate machinery as resolveExplicitWorkCommand, minus the verb gate;
+ * negation ANYWHERE kills the reference (a "don't touch van 241" fragment
+ * must never seed a rerun clarify). Resolves and reads; mutates nothing.
+ */
+export async function resolveWorkIdReference(
+  db: Db,
+  input: { companyId: string; body: string },
+): Promise<ExplicitWorkResolution | null> {
+  const trimmed = input.body.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  if (EXPLICIT_NEGATION_RE.test(trimmed)) return null;
+  return scanWorkIdCandidates(db, { companyId: input.companyId, trimmed });
+}
+
+/** The shared candidate scan behind both resolvers: literal + homophone
+ * readings, existence-gated against the store, clarify on ambiguity. */
+async function scanWorkIdCandidates(
+  db: Db,
+  input: { companyId: string; trimmed: string },
+): Promise<ExplicitWorkResolution | null> {
+  const { trimmed } = input;
   const company = await db
     .select({ issuePrefix: companies.issuePrefix })
     .from(companies)

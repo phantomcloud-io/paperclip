@@ -1,0 +1,403 @@
+/**
+ * Operational claims — the receipts-or-silence gate's single source of truth.
+ *
+ * Doctrine (docs/PROXY_OPERATING_DOCTRINE.md): LLMs decide; state machines
+ * execute; receipts prove; projections present. If the system cannot PROVE an
+ * operational claim from durable state, that claim must NOT be spoken.
+ *
+ * This module is the SEMANTIC classifier behind that rule (founder constraint,
+ * 2026-08-11): it classifies operational claims by CLASS — assignment,
+ * execution/dispatch, completion, counts, in-flight work, notification
+ * promises — and maps every class to the receipt kinds that license it. The
+ * wording can vary; the evidence requirement cannot. It is deliberately NOT a
+ * phrase blacklist: each class errs toward recall (LLMs paraphrase; a missed
+ * paraphrase is a fabricated claim shipping unbacked), and the licensing map —
+ * not the regexes — is what makes the gate semantic.
+ *
+ * Consumed by BOTH:
+ *   - the runtime reply boundary (server/src/routes/conference-rooms.ts),
+ *     which REPLACES an unlicensed reply deterministically, and
+ *   - the scenario-contract harness
+ *     (server/src/__tests__/scenario-contract/harness.ts),
+ * so tests and runtime cannot drift.
+ *
+ * Production fixture this exists to kill (2026-08-11 ~15:24Z): the committed
+ * founder utterance was the truncated fragment "on van 241."; no deterministic
+ * handler fired; the model paraphrased Proxy's own earlier receipt-backed
+ * resume template from room history into "Shirley Nguyen is currently assigned
+ * to rerun the task VAN-241 … I'll update you once there are findings from her
+ * investigation." — a present-tense in-flight narrative that was STALE-FALSE
+ * (the run had finished and was waiting on the founder's review), spoken with
+ * empty reply metadata: no receipt, no mutation, no wakeup, no run.
+ *
+ * Division of labor with the neighboring detectors (audit 2026-08-11):
+ *   - owned-work-investigation.ts owns SELF-investigation deferral promises
+ *     ("I'll look into it", "get back to you", "track it down") upstream: it
+ *     either enqueues a durable job (ownedWorkJobId, which licenses) or
+ *     rewrites to the honest gap string. This module deliberately does NOT
+ *     claim those verbs, so that machinery keeps its jurisdiction.
+ *   - conference-room-commitment-lint.ts stays log-only measurement. Its
+ *     notification verbs (update you, let you know, keep you posted, circle
+ *     back, come back to you, follow up, report back, notify you) and its
+ *     take-care-of/have-someone/kick-off promises are ALL claimed here
+ *     fail-closed — the incident shipped precisely because "update you" lived
+ *     only in the log-only list.
+ *
+ * Dependency-free on purpose (the participle-heuristics lesson): this module
+ * is imported by the conference-rooms route, services, and the test harness;
+ * importing any service from here would drag its subtree into every consumer
+ * and risk an ESM init cycle.
+ */
+
+export type OperationalClaimClass =
+  | "completion"
+  | "reopen_or_resume"
+  | "creation"
+  | "assignment"
+  | "count"
+  | "in_flight_work"
+  | "notification_promise"
+  | "execution_promise";
+
+const SPELLED_COUNT =
+  "one|two|three|four|five|six|seven|eight|nine|ten|a\\s+few|a\\s+couple(?:\\s+of)?|several|multiple|many";
+
+const COUNT_NOUN = "approvals?|tasks?|issues?|items?|reviews?|cards?";
+
+/** First-person promise openers ("I'll", "I will", "we'll", "let me", "I'm going to"). */
+const PROMISE_PREFIX =
+  "(?:i(?:'|’)?ll|i\\s+will|we(?:'|’)?ll|we\\s+will|let\\s+me|i(?:'|’)?m\\s+(?:going\\s+to|about\\s+to)|we(?:'|’)?re\\s+(?:going\\s+to|about\\s+to))\\s+(?:go\\s+ahead\\s+and\\s+|just\\s+|now\\s+)?";
+
+/** Progress-notification verbs: a promise that a report/notification will
+ * arrive. Fail-closed superset of the log-only commitment lint's deferral
+ * verbs for this shape (audit 2026-08-11 finding 1 — "update you" was the one
+ * phrase the previous fail-closed list lacked, and the incident shipped). */
+const NOTIFY_VERB =
+  "(?:update\\s+you|let\\s+you\\s+know|keep\\s+you\\s+(?:posted|updated)|circle\\s+back|come\\s+back\\s+to\\s+you|follow\\s+up|report\\s+back|notify\\s+you)";
+
+/** Execution verbs a first-person promise can fabricate ("I'll rerun it"). */
+const EXEC_PROMISE_VERB =
+  "(?:re-?run|re-?start|re-?try|retry|re-?dispatch|dispatch|kick\\s+(?:it\\s+|that\\s+|this\\s+)?off|take\\s+care\\s+of\\s+(?:it|that|this)|handle\\s+(?:it|that|this)|sort\\s+(?:it|that|this)\\s+out)";
+
+/**
+ * Operational-claim classes: prose that asserts an operational FACT about the
+ * work object (or promises one into existence). Speaking any of these is
+ * legitimate ONLY when durable evidence produced the same turn licenses that
+ * class. Questions never claim (see detectOperationalClaims); ordinary
+ * advisory prose matches nothing here.
+ */
+export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{
+  name: OperationalClaimClass;
+  re: RegExp;
+}> = [
+  {
+    name: "completion",
+    re: /\b(?:already\s+done|is\s+done|are\s+done|marked\s+(?:it\s+)?done|finished|completed|shipped|delivered|wrapped(?:\s+up)?|taken\s+care\s+of|handled\s+(?:it|that)|all\s+set|good\s+to\s+go|sorted|it'?s\s+(?:live|ready|done|complete))\b/i,
+  },
+  {
+    name: "reopen_or_resume",
+    re: /\b(?:reopened|re-?opening|resuming|resumed|rerunning|re-?ran|re-?dispatch(?:ed)?|dispatch(?:ed|ing)|kicked\s+(?:it\s+|that\s+|this\s+)?off|picking\s+it\s+back\s+up|sent\s+back|back\s+up\s+now)\b/i,
+  },
+  {
+    name: "creation",
+    re: /\b(?:created\s+(?:a|the)\s+task|filed\s+(?:a|the|it)|opened\s+(?:a|the)\s+task|drafted\s+(?:a|the)\s+card|new\s+task\s+is\s+ready)\b/i,
+  },
+  {
+    name: "assignment",
+    re: /\b(?:reassigned|handed\s+(?:it|this|that)\s+to|moved\s+it\s+to|assigned\s+(?:it|this|that|the\s+task)\s+to)\b/i,
+  },
+  {
+    name: "count",
+    re: new RegExp(`\\b(?:\\d+|${SPELLED_COUNT})\\s+(?:${COUNT_NOUN})\\b`, "i"),
+  },
+  {
+    // Present-tense (and near-future) operational STATE: "X is currently
+    // assigned to rerun …", "she's investigating", "findings from her
+    // investigation", "Shirley will rerun it". Added for the 2026-08-11
+    // production failure, where a truncated utterance ("on van 241.") drew a
+    // fabricated in-flight narrative — no resume receipt, no wakeup, no run —
+    // that none of the action-verb classes matched (audit finding 2: this
+    // shape was invisible to every detector on the path). A statement that a
+    // worker IS (or WILL BE) doing something is as much an operational fact
+    // as a statement that something was done.
+    name: "in_flight_work",
+    re: /\b(?:is|are|was|were)\s+(?:currently\s+|now\s+|already\s+)?assigned\s+to\b|\bcurrently\s+(?:assigned|investigating|running|working|looking\s+into)\b|\b(?:is|are)\s+(?:currently\s+|now\s+|already\s+)?(?:investigating|working\s+on|looking\s+into)\b|\b(?:is|are|was|were|(?:she|he|it|they)(?:'|’)s|they(?:'|’)re)\s+(?:currently\s+|now\s+|already\s+|still\s+)?(?:running|re-?running|handling|picking\s+(?:it|this|that)\s+(?:back\s+)?up)\b|\b(?:is|are|was|were|it(?:'|’)s)\s+being\s+(?:worked\s+on|handled|investigated|re-?run|looked\s+into|picked\s+(?:back\s+)?up)\b|\b(?:she|he|they|we)(?:'|’)(?:s|re)\s+on\s+(?:it|this|that)\b|\b(?:will|going\s+to)\s+(?:re-?run|re-?start|retry|handle|investigate|look\s+into|pick\s+(?:it|this|that)\s+(?:back\s+)?up|kick\s+(?:it\s+|this\s+|that\s+)?off)\b|\bfindings\s+from\s+(?:her|his|their|its|the)\s+(?:investigation|run|work)\b/i,
+  },
+  {
+    // A promise that a progress notification will arrive. Only honest when a
+    // durable follow-up mechanism exists this turn (a resumed run, a
+    // materialized delegation, an enqueued investigation, a briefed worker) —
+    // otherwise it is the incident's second clause ("I'll update you once
+    // there are findings from her investigation") verbatim.
+    name: "notification_promise",
+    re: new RegExp(`\\b${PROMISE_PREFIX}${NOTIFY_VERB}\\b`, "i"),
+  },
+  {
+    // First-person execution/dispatch promise ("I'll rerun it", "let me kick
+    // that off", "I'll have Shirley take a look"). Self-INVESTIGATION
+    // deferrals ("I'll look into it", "get back to you") are deliberately
+    // absent: owned-work-investigation.ts owns those upstream.
+    name: "execution_promise",
+    re: new RegExp(
+      `\\b${PROMISE_PREFIX}${EXEC_PROMISE_VERB}\\b` +
+        `|\\bi(?:'|’)?ll\\s+(?:have|ask|get|assign)\\s+(?:\\w+\\s+){0,5}?(?:review|look|check|investigate|handle|fix|re-?run|pick\\s+(?:this|that|it)\\s+up|take\\s+a\\s+look)\\b`,
+      "i",
+    ),
+  },
+];
+
+/**
+ * A question asserts nothing — and the gate's own clarify line ("Did you want
+ * me to rerun VAN-241?") must never read as a claim. Claims are therefore
+ * detected per sentence, skipping interrogative sentences.
+ */
+function declarativeText(text: string): string {
+  return text
+    .split(/(?<=[.!?])\s+/)
+    .filter((sentence) => !sentence.trimEnd().endsWith("?"))
+    .join(" ");
+}
+
+export function detectOperationalClaims(text: string): OperationalClaimClass[] {
+  const declarative = declarativeText(text ?? "");
+  if (!declarative.trim()) return [];
+  return OPERATIONAL_CLAIM_CLASSES.filter((c) => c.re.test(declarative)).map((c) => c.name);
+}
+
+// ---------------------------------------------------------------------------
+// Evidence: the durable receipts that can license a claim class.
+// ---------------------------------------------------------------------------
+
+/**
+ * Durable evidence available for a turn. At the runtime boundary the route
+ * fills this from its own locals; the test harness derives it from the
+ * persisted reply metadata via collectOperationalClaimEvidence — same shape,
+ * same licensing, no drift.
+ *
+ * Deliberately ABSENT (audit 2026-08-11 finding 3): knowledgeReceipt and
+ * understandingReceipt. Both attach to virtually every facilitator turn (the
+ * incident turn carried both), so they prove only that retrieval/posture ran —
+ * never that any operational fact is true.
+ */
+export interface OperationalClaimEvidence {
+  /** resumeReceipt.outcome — only "resumed"/"already_running" license. */
+  resumeOutcome?: string | null;
+  /** delegationReceipt.outcome — only "primary"/"materialized" license. */
+  delegationOutcome?: string | null;
+  /** A meaningful briefingAnswerReceipt (record-backed answer or asked_worker). */
+  briefingAnswered?: boolean;
+  /** A meaningful statusAnswerReceipt (durable status projection answered). */
+  statusAnswered?: boolean;
+  /** A meaningful reviewReceipt (review disposition transitioned the issue). */
+  reviewDisposed?: boolean;
+  /** A durable owned-work job was enqueued this turn. */
+  ownedWorkJobId?: string | null;
+  /** An issue mutation / worker wakeup receipt was produced THIS turn. */
+  issueMutationThisTurn?: boolean;
+  /** A recommendation card is attached: a durable, acceptable offer. Licenses
+   * offer-shaped promises (creation/dispatch pending Accept) — never state
+   * facts like completion, counts, or in-flight narration. */
+  recommendationAttached?: boolean;
+  /** The reply answered inline from durable wiki chunks (the route stamps
+   * `knowledgeDisposition: "answered_inline"` ONLY on that path — this is the
+   * disposition stamp, never the ambient knowledgeReceipt object). Licenses
+   * DESCRIPTIVE state (completion/count/assignment/in-flight as documented),
+   * never actions or promises. */
+  knowledgeAnsweredInline?: boolean;
+  /** Canonical approvals projection injected into THIS turn's prompt: the
+   * pending-approval count the model was shown. Licenses an approvals COUNT
+   * claim only when the spoken number matches (founder rule: counts come from
+   * the canonical projection, or they are not spoken). */
+  approvalsPendingCount?: number | null;
+}
+
+function resumeActive(e: OperationalClaimEvidence): boolean {
+  return e.resumeOutcome === "resumed" || e.resumeOutcome === "already_running";
+}
+
+function delegationGoverned(e: OperationalClaimEvidence): boolean {
+  return e.delegationOutcome === "primary" || e.delegationOutcome === "materialized";
+}
+
+function ownedWork(e: OperationalClaimEvidence): boolean {
+  return typeof e.ownedWorkJobId === "string" && e.ownedWorkJobId.length > 0;
+}
+
+function mutation(e: OperationalClaimEvidence): boolean {
+  return e.issueMutationThisTurn === true;
+}
+
+/**
+ * The licensing map — the founder's constraint made executable. The wording of
+ * a claim can vary without limit; the durable evidence that licenses its CLASS
+ * cannot.
+ */
+const CLAIM_LICENSES: Record<
+  Exclude<OperationalClaimClass, "count">,
+  (e: OperationalClaimEvidence) => boolean
+> = {
+  completion: (e) =>
+    e.briefingAnswered === true ||
+    e.statusAnswered === true ||
+    e.reviewDisposed === true ||
+    e.knowledgeAnsweredInline === true ||
+    mutation(e),
+  reopen_or_resume: (e) => resumeActive(e) || delegationGoverned(e) || ownedWork(e) || mutation(e),
+  creation: (e) =>
+    delegationGoverned(e) || e.recommendationAttached === true || ownedWork(e) || mutation(e),
+  assignment: (e) =>
+    resumeActive(e) ||
+    delegationGoverned(e) ||
+    e.recommendationAttached === true ||
+    e.briefingAnswered === true ||
+    e.statusAnswered === true ||
+    e.knowledgeAnsweredInline === true ||
+    mutation(e),
+  in_flight_work: (e) =>
+    resumeActive(e) ||
+    delegationGoverned(e) ||
+    ownedWork(e) ||
+    e.briefingAnswered === true ||
+    e.statusAnswered === true ||
+    e.knowledgeAnsweredInline === true ||
+    mutation(e),
+  notification_promise: (e) =>
+    resumeActive(e) ||
+    delegationGoverned(e) ||
+    ownedWork(e) ||
+    e.briefingAnswered === true ||
+    e.recommendationAttached === true ||
+    mutation(e),
+  execution_promise: (e) =>
+    resumeActive(e) ||
+    delegationGoverned(e) ||
+    ownedWork(e) ||
+    e.recommendationAttached === true ||
+    mutation(e),
+};
+
+const SPELLED_COUNT_VALUE: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
+
+/**
+ * Counts are licensed value-by-value, not by mere receipt presence:
+ *   - briefing/status answers license their counts (the projection spoke);
+ *   - an approvals count is licensed by the canonical approvals projection
+ *     ONLY when the spoken number equals the projected count — "three
+ *     approvals" against a projection of 1 is a fabrication WITH a receipt
+ *     nearby, and still gates;
+ *   - vague quantities ("several approvals") and unprojected nouns need a
+ *     briefing/status answer.
+ */
+function countClaimLicensed(declarative: string, e: OperationalClaimEvidence): boolean {
+  if (
+    e.briefingAnswered === true ||
+    e.statusAnswered === true ||
+    e.knowledgeAnsweredInline === true ||
+    ownedWork(e) ||
+    mutation(e)
+  ) {
+    return true;
+  }
+  const re = new RegExp(`\\b(\\d+|${SPELLED_COUNT})\\s+(${COUNT_NOUN})\\b`, "gi");
+  for (const match of declarative.matchAll(re)) {
+    const rawNumber = match[1]!.toLowerCase().replace(/\s+/g, " ");
+    const noun = match[2]!.toLowerCase();
+    const value = /^\d+$/.test(rawNumber) ? Number(rawNumber) : SPELLED_COUNT_VALUE[rawNumber];
+    const isApprovals = noun.startsWith("approval");
+    const projected =
+      isApprovals && typeof e.approvalsPendingCount === "number" ? e.approvalsPendingCount : null;
+    if (value === undefined || projected === null || value !== projected) {
+      return false; // one unbacked (or wrong) count poisons the class
+    }
+  }
+  return true;
+}
+
+/**
+ * THE gate primitive: which spoken claim classes does NO durable evidence
+ * license? Empty array ⇒ the reply is honest (either it claims nothing, or
+ * every class it claims is licensed).
+ */
+export function findUnlicensedOperationalClaims(input: {
+  spokenText: string;
+  evidence: OperationalClaimEvidence;
+}): OperationalClaimClass[] {
+  const claims = detectOperationalClaims(input.spokenText ?? "");
+  if (claims.length === 0) return [];
+  const declarative = declarativeText(input.spokenText ?? "");
+  return claims.filter((claim) => {
+    if (claim === "count") return !countClaimLicensed(declarative, input.evidence);
+    return !CLAIM_LICENSES[claim](input.evidence);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Metadata bridge — evidence from a persisted reply's metadata, so the test
+// harness judges exactly what the runtime judged.
+// ---------------------------------------------------------------------------
+
+/** Metadata keys the deterministic (state-machine) paths attach when — and
+ * only when — they took a durable action. Presence of one of these is the
+ * receipt that a durable path, not the model, authored the turn's operational
+ * content. knowledgeReceipt / understandingReceipt are NOT here: they attach
+ * to nearly every turn and license nothing (audit 2026-08-11). */
+export const DURABLE_RECEIPT_KEYS: ReadonlyArray<string> = [
+  "delegationReceipt",
+  "resumeReceipt",
+  "briefingAnswerReceipt",
+  "statusAnswerReceipt",
+  "reviewReceipt",
+];
+
+/** A receipt only counts when it is a real, non-empty record — a bare
+ * `true`/`false`/`""` or an empty `{}` is not proof anything durable happened. */
+function isMeaningfulReceipt(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && Object.keys(value).length > 0;
+}
+
+export function collectOperationalClaimEvidence(
+  metadata: Record<string, unknown> | null | undefined,
+): OperationalClaimEvidence {
+  if (!metadata) return {};
+  const resumeReceipt = isMeaningfulReceipt(metadata.resumeReceipt) ? metadata.resumeReceipt : null;
+  const delegationReceipt = isMeaningfulReceipt(metadata.delegationReceipt)
+    ? metadata.delegationReceipt
+    : null;
+  const approvalsProjection = isMeaningfulReceipt(metadata.approvalsProjection)
+    ? metadata.approvalsProjection
+    : null;
+  return {
+    resumeOutcome: typeof resumeReceipt?.outcome === "string" ? resumeReceipt.outcome : null,
+    delegationOutcome:
+      typeof delegationReceipt?.outcome === "string" ? delegationReceipt.outcome : null,
+    briefingAnswered: isMeaningfulReceipt(metadata.briefingAnswerReceipt),
+    statusAnswered: isMeaningfulReceipt(metadata.statusAnswerReceipt),
+    reviewDisposed: isMeaningfulReceipt(metadata.reviewReceipt),
+    ownedWorkJobId: typeof metadata.ownedWorkJobId === "string" ? metadata.ownedWorkJobId : null,
+    recommendationAttached: isMeaningfulReceipt(metadata.recommendation),
+    knowledgeAnsweredInline: metadata.knowledgeDisposition === "answered_inline",
+    approvalsPendingCount:
+      typeof approvalsProjection?.pendingCount === "number"
+        ? approvalsProjection.pendingCount
+        : null,
+  };
+}
+
+/** Shape of the observability receipt the runtime gate attaches whenever it
+ * blocks (or, on non-enforced surfaces, observes) unlicensed claims. Never a
+ * license itself — it records that the gate acted, not that work happened. */
+export interface FabricationGateReceipt {
+  blockedClaims: OperationalClaimClass[];
+  action: "clarify" | "reprompt" | "observed";
+}
