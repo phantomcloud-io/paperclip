@@ -117,7 +117,11 @@ export const repositoryDeliveryPushedRefSchema = z.object({
    * hop of a four-repo chain. The push-vs-pull decision is made in Phantom, but the
    * deciding side must be able to see and re-verify the fact it rests on.
    */
-  previousCommit: z.string().trim().optional(),
+  // .nullish(), matching every other optional field on this contract. A stricter
+  // .optional() would reject an explicit null, and because this sits inside
+  // z.array(...) inside the repo object, ONE null here would fail the entire receipt
+  // parse and turn a real delivery into "receipt_missing".
+  previousCommit: z.string().trim().nullish(),
   verifiedBy: z.string().trim().min(1),
 });
 

@@ -403,6 +403,15 @@ describe("evaluateRepositoryDeliveryReceipt", () => {
     // OUTSIDE the set the accept path trusts, or the task closes as delivered anyway.
   });
 
+  it("does not let one null field collapse an entire honest receipt", () => {
+    // previousCommit sits inside z.array(...) inside the repo object, so a stricter
+    // .optional() would make ONE explicit null fail the whole parse and turn a real
+    // delivery into "receipt_missing".
+    const receipt = deliveryReceipt();
+    (receipt.repos[0].pushedRefs[0] as Record<string, unknown>).previousCommit = null;
+    expect(evaluate(receipt).status).toBe("delivered");
+  });
+
   it("preserves previousCommit through the shared schema", () => {
     // The push-vs-pull decision is made in Phantom, but the deciding side must be able to
     // see the fact it rests on. zod's default is to STRIP undeclared keys, so an
