@@ -683,4 +683,38 @@ describe("mentionsDurableWorkIdentifier — the reply-side work reference", () =
     expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "")).toBe(true);
     expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "x")).toBe(true);
   });
+
+  it("PRODUCTION prefix shape: cloud tenants are alphanumeric, and both directions must hold", () => {
+    // middleware/auth.ts issuePrefixForCloudStack mints "PC" + 4 hex chars, so
+    // ~98.5% of real prefixes contain a digit. An all-letter guard rejected
+    // them and silently fell back to the bare shape, inverting the signal BOTH
+    // ways. This is the regression pin for that ship-blocker.
+    for (const prefix of ["PC1142", "PC66DE", "PC7037", "PC1A2B"]) {
+      // The tenant's REAL identifier is detected…
+      expect(
+        mentionsDurableWorkIdentifier(`I reassigned ${prefix}-241 to Shirley.`, prefix),
+        `real identifier under ${prefix}`,
+      ).toBe(true);
+      // …and ordinary business tokens are NOT, which is the live harm.
+      expect(
+        mentionsDurableWorkIdentifier(
+          "We're on it — SOC-2 is the gate for the enterprise deal.",
+          prefix,
+        ),
+        `SOC-2 under ${prefix}`,
+      ).toBe(false);
+      expect(
+        mentionsDurableWorkIdentifier("Once we've finished the COVID-19 backlog…", prefix),
+        `COVID-19 under ${prefix}`,
+      ).toBe(false);
+    }
+    // The bare shape must also SEE the production identifier, or the two-step
+    // pre-check at the call site never reaches the prefix read.
+    expect(mentionsDurableWorkIdentifier("I reassigned PC1A2B-241 to Shirley.")).toBe(true);
+    // A prefix may not start with a digit, and metacharacters can never reach
+    // the interpolation (alphanumeric-only guard).
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "1AB")).toBe(true); // falls back
+    expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "V.N")).toBe(true); // falls back
+    expect(mentionsDurableWorkIdentifier("Reassigned VxN-241.", "V.N")).toBe(false); // not a regex wildcard
+  });
 });

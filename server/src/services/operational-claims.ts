@@ -599,10 +599,20 @@ export interface FabricationGateReceipt {
  * KNOWN ESCAPE, deliberately left open on this merge (see
  * narratesDurableWorkExecution below): a fabricated claim about durable work
  * that names NO identifier — "Shirley Nguyen is currently assigned to rerun
- * the task." — is observed, not replaced. That escape is PRE-EXISTING relative
- * to the harm this merge fixes, and the obvious closure (enforce on the claim
- * class alone) was measured and rejected: it destroyed 22 of 25 ordinary CEO
- * sentences. Closing it needs a WORK REFERENT, which is the follow-up lane.
+ * the task." — is observed, not replaced.
+ *
+ * Say this precisely, because the subset property makes it easy to mislead:
+ * shrinking enforcement IS growing escapes. On main today that fabrication is
+ * REPLACED. This merge NEWLY PERMITS it. It is not pre-existing against the
+ * merge target — it is newly permitted relative to #293, accepted as the cost
+ * of ending the over-fire. The trade is deliberate (the over-fire hit ordinary
+ * conversation constantly; this shape is rarer and is recorded on every turn
+ * it happens), but nothing here should let a future reader believe nothing was
+ * given up.
+ *
+ * The obvious closure — enforce on the claim class alone — was measured and
+ * rejected: it destroyed 22 of 25 ordinary CEO sentences. Closing it properly
+ * needs a WORK REFERENT, which is the follow-up lane.
  */
 export interface DurableWorkTurnSignals {
   /** The founder's utterance resolved to a real durable work ID this turn
@@ -667,8 +677,16 @@ export interface DurableWorkTurnSignals {
  * shape is only the fallback for when the prefix is unknown — fail-closed,
  * since an unknown prefix must not become a licence to fabricate.
  */
-const DURABLE_WORK_IDENTIFIER_RE = /\b[A-Z]{2,12}-\d{1,6}\b/;
-const VALID_ISSUE_PREFIX_RE = /^[A-Z]{2,12}$/;
+/** Prefixes are ALPHANUMERIC, not alphabetic. Cloud tenants are minted as
+ * `"PC" + sha256(stackId).slice(0,4).toUpperCase()` (middleware/auth.ts
+ * issuePrefixForCloudStack) — PC1142, PC66DE, PC7037. An all-letter guard
+ * accepted only ~1.5% of them, and for the rest this function silently fell
+ * back to the bare shape, which inverted the signal BOTH ways: "SOC-2" opened
+ * the envelope (the exact live harm this lane exists to end) while the tenant's
+ * REAL identifier "PC1A2B-241" went undetected. Alphanumeric-only keeps the
+ * interpolation below injection-safe: no regex metacharacter can survive it. */
+const DURABLE_WORK_IDENTIFIER_RE = /\b[A-Z][A-Z0-9]{1,11}-\d{1,6}\b/;
+const VALID_ISSUE_PREFIX_RE = /^[A-Z][A-Z0-9]{1,11}$/;
 
 export function mentionsDurableWorkIdentifier(
   text: string | null | undefined,

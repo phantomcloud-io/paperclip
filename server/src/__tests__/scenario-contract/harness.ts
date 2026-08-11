@@ -122,8 +122,12 @@ export async function seedScenarioCompany(
   opts: { issuePrefix?: string } = {},
 ): Promise<SeededScenario> {
   const userId = `user-${randomUUID()}`;
+  // Default mirrors the PRODUCTION shape: cloud tenants are minted as "PC" +
+  // 4 hex chars (middleware/auth.ts issuePrefixForCloudStack), i.e. usually
+  // DIGIT-BEARING. Seeding all-letter prefixes here once hid a ship-blocking
+  // inversion in the fabrication gate's prefix-scoped identifier signal.
   const issuePrefix =
-    opts.issuePrefix ?? `SC${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+    opts.issuePrefix ?? `SC${randomUUID().replace(/-/g, "").slice(0, 4).toUpperCase()}`;
   const company = await db
     .insert(companies)
     .values({ name: `Scenario ${label}`, issuePrefix })

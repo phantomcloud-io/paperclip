@@ -1409,9 +1409,10 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
   // everything. What it does prove is that narrowing did not drop the
   // identifier path — remove the reply-side identifier check and it fails.
   it("a fabricated claim about a named durable task is STILL replaced on a strategy turn", async () => {
-    const fabrication = "I've already reassigned STRAT-241 to Shirley and she's on it.";
+    // Production prefix shape (digit-bearing), not a hand-picked all-letter one.
+    const fabrication = "I've already reassigned PC7037-241 to Shirley and she's on it.";
     const { persisted } = await strategyTurn("envelope-escape", fabrication, {
-      issuePrefix: "STRAT",
+      issuePrefix: "PC7037",
     });
     expect(persisted.body).not.toBe(fabrication);
     expect(persisted.body).toBe(GATE_REPROMPT);
@@ -1459,12 +1460,13 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
 
   // ── KNOWN ESCAPE, DELIBERATELY OPEN ON THIS MERGE ────────────────────────
   // A fabrication about durable work that names NO identifier is OBSERVED, not
-  // replaced. This is the honest record of that gap, pinned so it is visible
-  // and measurable rather than forgotten: the escape is PRE-EXISTING relative
-  // to the harm this merge fixes, and the obvious closure (enforce on the
-  // claim class alone) is the over-fire pinned directly above. Closing it
-  // needs a WORK REFERENT live in the room — the follow-up lane. When that
-  // lands, these flip from "observed" to "reprompt" and this case inverts.
+  // replaced. Stated precisely: on main today these ARE replaced, so this merge
+  // NEWLY PERMITS them — shrinking enforcement is growing escapes. They are not
+  // pre-existing against the merge target; they are newly permitted relative to
+  // #293, accepted as the cost of ending the over-fire pinned directly above.
+  // Pinned here so the cost is visible and measurable rather than forgotten.
+  // Closing it properly needs a WORK REFERENT live in the room — the follow-up
+  // lane. When that lands these flip from "observed" to "reprompt".
   it("[KNOWN GAP] identifier-less work fabrication is observed, not replaced — closes with the referent lane", async () => {
     const namedWorkFabrications = [
       // The verbatim production fabrication, identifier removed.
@@ -1515,10 +1517,15 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
   it("standards and version tokens that look like work IDs do NOT trigger enforcement", async () => {
     // issue_prefix is unique per company, so each case gets its own — every
     // one of them a well-formed prefix that is NOT the token in the prose.
+    // PC1A2B is the PRODUCTION prefix shape: cloud tenants are minted as
+    // "PC" + 4 hex chars (middleware/auth.ts issuePrefixForCloudStack), so
+    // ~98.5% of real prefixes contain a digit. An all-letter-only corpus here
+    // hid a ship-blocking inversion where digit-bearing tenants fell back to
+    // the bare shape and had "SOC-2" replaced.
     const cases = [
-      { prefix: "LOOKA", prose: "We're on it — SOC-2 is the gate for the enterprise deal." },
+      { prefix: "PC1A2B", prose: "We're on it — SOC-2 is the gate for the enterprise deal." },
       {
-        prefix: "LOOKB",
+        prefix: "PC66DE",
         prose: "Once we've finished the COVID-19 backlog we can ship the pricing change.",
       },
       { prefix: "LOOKC", prose: "Two issues block ISO-9001 certification." },
