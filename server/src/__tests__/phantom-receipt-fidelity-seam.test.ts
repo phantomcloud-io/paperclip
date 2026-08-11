@@ -282,6 +282,7 @@ describe("delivery receipt survives storage and produces delivery-qualifying evi
     expect(evaluation.refs.some((ref) => ref.refType === "repository_pushed")).toBe(false);
     // And, decisively, none of what it DOES write can open the accept-path gate.
     expect(evaluation.refs.map((ref) => ref.refType)).toEqual(["commit_observed_unpushed"]);
+    expect(evaluation.refs[0].label).toContain("local only");
   });
 
   it("is adapter-agnostic: any adapter that reports the receipt feeds the same evaluator", () => {

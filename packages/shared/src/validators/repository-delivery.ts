@@ -107,7 +107,10 @@ export const repositoryDeliveryCommitFactSchema = z.object({
 });
 
 export const repositoryDeliveryPushedRefSchema = z.object({
-  remote: z.string().trim().min(1).default("origin"),
+  // Never defaults to "origin": this field is the host-pinned clone URL that was actually
+  // interrogated, so inventing a local remote NAME would misrepresent the provenance of
+  // the one fact the delivery decision rests on.
+  remote: z.string().trim().default(""),
   ref: z.string().trim().min(1),
   commit: z.string().trim().min(1),
   /**

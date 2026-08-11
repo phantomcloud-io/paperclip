@@ -422,6 +422,53 @@ describe("evaluateRepositoryDeliveryReceipt", () => {
     expect(parsed?.repos[0].pushedRefs?.[0].remote).toBe("https://github.com/Org/paperclip");
   });
 
+  it("does not mark unconfirmed commits as delivered work on the delivered path", () => {
+    // A run that pushes 1 of 4 commits used to write 4 TRUSTED commit_created rows, so the
+    // founder read "Platform fact: commit cccc3333" about work that died with the
+    // workspace. ls-remote cannot tell an ancestor of a pushed tip from a sibling branch
+    // that never shipped, so anything that is not itself a confirmed tip is unconfirmed.
+    const receipt = deliveryReceipt({
+      newCommits: [
+        { sha: "a".repeat(40), subject: "one", filesChanged: 1 },
+        { sha: DELIVERED_COMMIT, subject: "two", filesChanged: 1 },
+        { sha: "c".repeat(40), subject: "three", filesChanged: 1 },
+      ],
+    });
+    const result = evaluate(receipt);
+    expect(result.status).toBe("delivered");
+
+    const trusted = result.refs.filter((ref) => ref.refType === "commit_created");
+    expect(trusted.map((ref) => ref.refId)).toEqual([DELIVERED_COMMIT]);
+
+    const unconfirmed = result.refs.filter((ref) => ref.refType === "commit_observed_unpushed");
+    expect(unconfirmed.map((ref) => ref.refId).sort()).toEqual(["a".repeat(40), "c".repeat(40)]);
+    // Truthful wording: these MAY be ancestors of the pushed tip, so we must not claim
+    // they never reached the remote — only that we did not confirm them.
+    expect(unconfirmed[0].label).toContain("not confirmed on the remote");
+    expect(unconfirmed[0].label).not.toContain("never reached the remote");
+
+    // Only the confirmed rows may carry a refType the accept gate trusts.
+    const trustedSet = new Set(acceptGateTrustedRefTypes());
+    for (const ref of result.refs) {
+      if (trustedSet.has(ref.refType)) {
+        expect([DELIVERED_COMMIT, `Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation`])
+          .toContain(ref.refId);
+      }
+    }
+  });
+
+  it("bounds the evidence written for one run", () => {
+    // The host appends these serially, each rewriting the whole jsonb array, and the
+    // briefing renders only the first few labels.
+    const many = Array.from({ length: 400 }, (_, i) => ({
+      sha: i.toString(16).padStart(40, "0"),
+      subject: "c",
+      filesChanged: 1,
+    }));
+    const result = evaluate(deliveryReceipt({ newCommits: many, pushedRefs: [] }));
+    expect(result.refs.length).toBeLessThanOrEqual(50);
+  });
+
   it("does not accept a remote ref that is not one of THIS run's new commits", () => {
     // A branch already sitting at the pinned base proves nothing about this run.
     const result = evaluate(

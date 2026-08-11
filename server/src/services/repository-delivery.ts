@@ -509,6 +509,21 @@ function buildAuthorIdentityAssessment(
   };
 }
 
+/**
+ * Bound the evidence written for one run. The host appends these in a serial loop, each
+ * append rewriting the whole jsonb array, and the founder's briefing renders only the
+ * first few labels — so an unbounded list is both a slow self-inflicted write storm and a
+ * way to crowd the genuinely distinct facts out of the brief. Phantom caps its side too;
+ * this is the host refusing to depend on that.
+ */
+const MAX_DELIVERY_EVIDENCE_REFS = 50;
+
+function capRefs(refs: DeliveryEvidenceRef[]): DeliveryEvidenceRef[] {
+  return refs.length > MAX_DELIVERY_EVIDENCE_REFS
+    ? refs.slice(0, MAX_DELIVERY_EVIDENCE_REFS)
+    : refs;
+}
+
 function notDelivered(
   reason: RepositoryDeliveryFailureReason,
   authorIdentity: DeliveryAuthorIdentityAssessment,
@@ -572,6 +587,7 @@ export function evaluateRepositoryDeliveryReceipt(
 
   const authors: string[] = [];
   const commitRefs: DeliveryEvidenceRef[] = [];
+  const unconfirmedCommitRefs: DeliveryEvidenceRef[] = [];
   const pushRefs: DeliveryEvidenceRef[] = [];
   let anyCommit = false;
   let anyFileChange = false;
@@ -589,13 +605,6 @@ export function evaluateRepositoryDeliveryReceipt(
     const substantiveShas = new Set<string>();
     for (const commit of newCommits) {
       anyCommit = true;
-      // The sha is a platform fact; the SUBJECT is model-authored free text. Evidence
-      // labels are rendered into the founder's briefing prompt as "Platform fact"
-      // (commitment-briefing.ts), so putting worker prose there would both lend it a
-      // trust label it has not earned and open a prompt-injection and exfiltration
-      // channel that key-name-based redaction cannot see. Keep the label verifiable.
-      const label = `commit ${shortSha(commit.sha)}`;
-      commitRefs.push({ refType: "commit_created", refId: commit.sha, label });
       if (commit.authorEmail) authors.push(commit.authorEmail);
       else if (commit.authorName) authors.push(commit.authorName);
       // `filesChanged` absent is treated as unproven, not as zero: the receipt is required
@@ -609,8 +618,10 @@ export function evaluateRepositoryDeliveryReceipt(
     // A pushed ref only counts when the REMOTE's tip is one of THIS run's substantive new
     // commits. A remote branch that merely exists, or one already sitting at the pinned base,
     // proves nothing about this run.
+    const remoteConfirmedShas = new Set<string>();
     for (const pushed of repo.pushedRefs ?? []) {
       if (!substantiveShas.has(pushed.commit.trim().toLowerCase())) continue;
+      remoteConfirmedShas.add(pushed.commit.trim().toLowerCase());
       pushRefs.push({
         refType: "repository_pushed",
         refId: `${refIdBase}@${pushed.ref}`,
@@ -620,6 +631,38 @@ export function evaluateRepositoryDeliveryReceipt(
         // so it is attacker-influenced text -- narrower than free-form commit prose, and
         // charset-constrained by git, but not nothing. Do not describe it as inert.
       });
+    }
+
+    // Per-commit evidence, decided AFTER the push facts are known. Only a commit the
+    // remote itself reports at a ref tip earns `commit_created` (a trusted refType). The
+    // rest are unverified: the receipt proves they exist locally, and `ls-remote` cannot
+    // prove whether they are ancestors of a pushed tip or a sibling branch that never
+    // shipped. Emitting them all as `commit_created` meant a run that pushed 1 of 4
+    // commits wrote 4 trusted rows and told the founder "Platform fact: commit cccc3333"
+    // about work that died with the workspace -- the same defect as the unpushed case, in
+    // the branch nobody re-checked.
+    for (const commit of newCommits) {
+      const sha = commit.sha.trim().toLowerCase();
+      // The sha is a platform fact; the SUBJECT is model-authored free text. Evidence
+      // labels are rendered into the founder's briefing prompt as "Platform fact"
+      // (commitment-briefing.ts), so putting worker prose there would both lend it a
+      // trust label it has not earned and open a prompt-injection and exfiltration
+      // channel that key-name-based redaction cannot see. Keep the label verifiable.
+      if (remoteConfirmedShas.has(sha)) {
+        commitRefs.push({
+          refType: "commit_created",
+          refId: commit.sha,
+          label: `commit ${shortSha(commit.sha)}`,
+        });
+      } else {
+        // Deliberately NOT "never reached the remote": it may well be an ancestor of a
+        // pushed tip. The honest claim is that we did not confirm it.
+        unconfirmedCommitRefs.push({
+          refType: "commit_observed_unpushed",
+          refId: commit.sha,
+          label: `commit ${shortSha(commit.sha)} (not confirmed on the remote)`,
+        });
+      }
     }
   }
 
@@ -650,15 +693,21 @@ export function evaluateRepositoryDeliveryReceipt(
     // "- Platform fact: <label>". An unchanged label would therefore describe a commit
     // that died with the workspace in exactly the same words as a delivered one -- the
     // same acceptance theater the refType change just closed, in a different window.
+    // Nothing moved on the remote at all, so the stronger claim is warranted here.
     return {
       status: "committed_not_pushed",
-      refs: commitRefs.map((ref) => ({
-        ...ref,
-        refType: "commit_observed_unpushed" as const,
-        label: `${ref.label} (local only — never reached the remote)`,
-      })),
+      refs: capRefs(
+        unconfirmedCommitRefs.map((ref) => ({
+          ...ref,
+          label: `commit ${shortSha(ref.refId)} (local only — never reached the remote)`,
+        })),
+      ),
       authorIdentity,
     };
   }
-  return { status: "delivered", refs: [...pushRefs, ...commitRefs], authorIdentity };
+  return {
+    status: "delivered",
+    refs: capRefs([...pushRefs, ...commitRefs, ...unconfirmedCommitRefs]),
+    authorIdentity,
+  };
 }

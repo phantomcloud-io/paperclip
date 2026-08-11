@@ -181,13 +181,17 @@ describeEmbeddedPostgres("commitment record service contract", () => {
     // the jsonb array grew without bound and duplicates crowded the genuinely distinct
     // facts out of the founder's briefing, which renders only the first few labels.
     // A real replay re-runs the same evaluator over the same resultJson, so it produces a
-    // byte-identical entry.
-    await svc.appendEvidence(record.id, {
-      refType: "repository_pushed",
-      refId: "Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation",
-      tier: "verified_result",
-      label: "1d78e069 on refs/heads/fix/org-refresh-after-agent-creation (confirmed by ls-remote)",
-    });
+    // byte-identical entry. The delivery seam opts into dedupe; nothing else does.
+    await svc.appendEvidence(
+      record.id,
+      {
+        refType: "repository_pushed",
+        refId: "Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation",
+        tier: "verified_result",
+        label: "1d78e069 on refs/heads/fix/org-refresh-after-agent-creation (confirmed by ls-remote)",
+      },
+      { dedupe: true },
+    );
     const afterReplay = await svc.getById(record.id);
     expect(
       (afterReplay?.evidence ?? []).filter((e) => e.refType === "repository_pushed"),
@@ -197,39 +201,40 @@ describeEmbeddedPostgres("commitment record service contract", () => {
     ).toContain("ls-remote");
   });
 
-  it("keeps repeated events that share a refId but describe different things", async () => {
-    // The guard must dedupe REPLAYS, not distinct events. The resume lane appends
-    // issue_reopened / issue_resumed / issue_resume_wake_failed with the SAME refId (the
-    // issue) every time they happen, and the label is where the from-status and the new
-    // executor live. Deduping on (refType, refId) alone erased every resume after the
-    // first — including one that handed the work to a different agent.
+  it("does not dedupe by default, so genuinely repeated events all survive", async () => {
+    // The resume lane appends issue_reopened / issue_resumed / issue_resume_wake_failed
+    // against the SAME issue id every time they occur, and issue_resume_wake_failed's
+    // label is a CONSTANT — so any content-based guard erases the second and every later
+    // occurrence. A repeated wake failure is exactly what an operator needs to see twice.
     const svc = commitmentRecordService(db);
     const record = await baseCreate("repeat-evidence-1");
     const issueId = randomUUID();
 
-    await svc.appendEvidence(record.id, {
-      refType: "issue_resumed",
-      refId: issueId,
-      tier: "verified_result",
-      label: "resumed by Shirley",
-    });
-    await svc.appendEvidence(record.id, {
-      refType: "issue_resumed",
-      refId: issueId,
-      tier: "verified_result",
-      label: "resumed by Dana",
-    });
-    // Byte-identical: a genuine replay, not a second event.
-    await svc.appendEvidence(record.id, {
-      refType: "issue_resumed",
-      refId: issueId,
-      tier: "verified_result",
-      label: "resumed by Dana",
-    });
+    for (const label of ["resumed by Shirley", "resumed by Dana", "resumed by Dana"]) {
+      await svc.appendEvidence(record.id, {
+        refType: "issue_resumed",
+        refId: issueId,
+        tier: "verified_result",
+        label,
+      });
+    }
+    // Identical label, repeated: still a real second failure, not a replay.
+    for (let i = 0; i < 2; i++) {
+      await svc.appendEvidence(record.id, {
+        refType: "issue_resume_wake_failed",
+        refId: issueId,
+        tier: "blocker",
+        label: "wake failed",
+      });
+    }
 
     const after = await svc.getById(record.id);
-    const resumes = (after?.evidence ?? []).filter((e) => e.refType === "issue_resumed");
-    expect(resumes.map((e) => e.label)).toEqual(["resumed by Shirley", "resumed by Dana"]);
+    expect(
+      (after?.evidence ?? []).filter((e) => e.refType === "issue_resumed").map((e) => e.label),
+    ).toEqual(["resumed by Shirley", "resumed by Dana", "resumed by Dana"]);
+    expect(
+      (after?.evidence ?? []).filter((e) => e.refType === "issue_resume_wake_failed"),
+    ).toHaveLength(2);
   });
 
   it("refuses illegal completion transitions and appends nothing", async () => {

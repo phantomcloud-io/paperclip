@@ -7831,12 +7831,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     resultJson: parseObject(run.resultJson),
                   });
                   for (const ref of deliveryEval.refs) {
-                    await commitments.appendEvidence(record.id, {
-                      refType: ref.refType,
-                      refId: ref.refId,
-                      tier: "verified_result",
-                      label: ref.label,
-                    });
+                    await commitments.appendEvidence(
+                      record.id,
+                      {
+                        refType: ref.refType,
+                        refId: ref.refId,
+                        tier: "verified_result",
+                        label: ref.label,
+                      },
+                      // Finalization is re-entrant and the evaluator is deterministic, so a
+                      // replay reproduces these rows byte for byte. Opt in here and nowhere
+                      // else: repeatable events elsewhere must keep repeating.
+                      { dedupe: true },
+                    );
                   }
                   if (deliveryEval.authorIdentity.status === "unauthorized") {
                     // Warn-only, by design. The author-identity invariant is armed by the
