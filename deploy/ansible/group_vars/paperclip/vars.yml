@@ -53,6 +53,25 @@ paperclip_google_sso_enabled: true
 paperclip_google_hd: phantomagent.io
 paperclip_apple_sso_enabled: true
 paperclip_apple_app_bundle_identifier: io.phantomagent.paperclip
+
+# Agent git identity: the domain agents author commits under. AWAITING FOUNDER
+# CHOICE -- deliberately unset, so a deployment fails loudly rather than signing
+# an agent's work with an address we do not control (or a human's).
+#
+# It must NOT be phantomagent.io itself: that is the Google Workspace domain above,
+# where dev@phantomagent.io is a real person. An agent signing there is exactly how
+# commit 1d78e069 landed on the founder's GitHub account.
+#
+# Candidates, in the order they were considered:
+#   agents.phantomagent.io   -- subdomain of the domain this org already runs DNS
+#                               for (paperclip./api. both live there); no human
+#                               mailbox can ever collide; needs no MX record
+#                               because these addresses are never delivered to.
+#   noreply.phantomagent.io  -- same, named after its non-deliverability.
+# Rejected: paperclip.ing (upstream product's domain, not ours) and anything .local
+# (mDNS-reserved; some git/forge tooling refuses it for authorship).
+# paperclip_agent_git_email_domain: agents.phantomagent.io
+
 # Invite-only email registration; Google SSO still allows first-time @hd users.
 paperclip_auth_disable_sign_up: true
 
