@@ -433,6 +433,16 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
     "any update on VAN-241?",
     "give me an update on van 241",
     "what happened with VAN-241?",
+    // Clause-final / question-marked <ID> status (pattern 5, gated).
+    "van 241 status?",
+    "what's van 241's status?",
+    // Natural-speech recall (each still governed by a status-intent phrase).
+    "what's up with van 241",
+    "is van 241 done",
+    "is van 241 done yet",
+    "did van 241 ship",
+    "how's van 241 coming along",
+    "where's van 241 at",
   ])("resolves the explicit durable ID from the question: %j", async (body) => {
     expect(await resolve(body), body).toMatchObject({ issueId: van241Id, identifier: "VAN-241" });
   });
@@ -446,6 +456,18 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
     "what's the weather, remind me about van 4 sometime",
     // An incidental ID mention in a non-status sentence must not trigger.
     "the status meeting is about van 241 tomorrow",
+    // Noun-phrase over-fire (review 2 of #285): status/update/progress used as a
+    // DOCUMENT/artifact noun with a continuation after it is not a query — the
+    // pattern-5 word must be clause-final or question-marked.
+    "send the van 241 update to the team",
+    "the van 241 progress report is due friday",
+    "van 241 status page is down",
+    "attach the van 241 update to the email",
+    "the van 4 status dashboard needs fixing",
+    // Recall patterns must not over-fire: an ID with is/did but NO status
+    // completion word is not a status query.
+    "is van 241 a duplicate of van 4",
+    "did van 241 cause the outage",
     // Commands are owned by resolveExplicitWorkCommand, not the status path.
     "rerun van 241",
     "restart VAN-241",

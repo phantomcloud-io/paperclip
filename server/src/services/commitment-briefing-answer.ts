@@ -140,8 +140,33 @@ const GOVERNED_STATUS_PATTERNS: RegExp[] = [
     `give\\s+me\\s+(?:an?\\s+)?(?:update|status)\\s+(?:of|on|for)\\s+${STATUS_ID}`,
     "gi",
   ),
-  // "<ID>('s) status|update|progress".
-  new RegExp(`${STATUS_ID}(?:'s)?\\s+(?:status|update|progress)\\b`, "gi"),
+  // "<ID>('s) status|update|progress" — but ONLY when the status word is
+  // CLAUSE-FINAL or question-marked (review of #285): the same #284/#283
+  // discriminator. A continuation after it makes the word a NOUN (a document /
+  // page / report), not a query: "van 241 update to the team", "van 241 status
+  // page is down" must NOT resolve; "van 241 status?" / "...van 241 status"
+  // (clause-final) does.
+  new RegExp(
+    `${STATUS_ID}(?:'s)?\\s+(?:status|update|progress)(?=\\s*(?:[?.!,;)]|$))`,
+    "gi",
+  ),
+  // Natural-speech recall, each still GOVERNED (the status intent binds the ID):
+  // "what's up with <ID>".
+  new RegExp(`what(?:'s| is| was)?\\s+up\\s+with\\s+${STATUS_ID}`, "gi"),
+  // "is|was|has <ID> done|shipped|... (yet)?" — a status-completion word must
+  // follow the ID, so "is van 241 a duplicate" does NOT resolve.
+  new RegExp(
+    `(?:is|are|was|were|has|have)\\s+${STATUS_ID}\\s+(?:done|shipped|finished|ready|live|out|merged|complete(?:d)?|working|fixed|resolved|blocked|up)\\b`,
+    "gi",
+  ),
+  // "did <ID> ship|land|merge|..." — a status verb must follow, so "did van 241
+  // cause the outage" does NOT resolve.
+  new RegExp(
+    `did\\s+${STATUS_ID}\\s+(?:ship|land|merge|finish|complete|deploy|work|go\\s+out|get\\s+(?:done|fixed|merged|finished))\\b`,
+    "gi",
+  ),
+  // "where's|where is|where are <ID>" (location/status of the work).
+  new RegExp(`where(?:'s|\\s+is|\\s+are)\\s+${STATUS_ID}\\b`, "gi"),
 ];
 
 export async function resolveExplicitStatusQuery(
