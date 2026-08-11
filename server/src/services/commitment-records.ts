@@ -237,9 +237,21 @@ export function commitmentRecordService(db: Db) {
       ref: { refType: string; refId: string; tier: CommitmentEvidenceTier; label?: string },
     ): Promise<void> => {
       const entry: CommitmentEvidenceRef = { ...ref, at: new Date().toISOString() };
-      // Match on the identity of the fact (refType + refId), not the whole entry: `at`
-      // and `label` differ between appends of the same underlying fact.
-      const duplicate = JSON.stringify([{ refType: ref.refType, refId: ref.refId }]);
+      // Match on the whole fact EXCEPT `at`. Deduping on (refType, refId) alone was
+      // wrong: the resume lane legitimately re-appends issue_reopened / issue_resumed /
+      // issue_resume_wake_failed with the SAME refId (the issue) and a DIFFERENT label
+      // carrying the from-status or the new executor, and a replay of one of those is a
+      // distinct event, not a duplicate. A true replay of the same finalization produces a
+      // byte-identical label, so the delivery case still dedupes.
+      const identity: Record<string, unknown> = {
+        refType: ref.refType,
+        refId: ref.refId,
+        tier: ref.tier,
+      };
+      if (ref.label !== undefined) {
+        identity.label = ref.label;
+      }
+      const duplicate = JSON.stringify([identity]);
       await db
         .update(commitmentRecords)
         .set({

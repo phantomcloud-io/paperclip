@@ -180,20 +180,56 @@ describeEmbeddedPostgres("commitment record service contract", () => {
     // than throwing, so a re-finalized run reaches these writes a second time. Unguarded,
     // the jsonb array grew without bound and duplicates crowded the genuinely distinct
     // facts out of the founder's briefing, which renders only the first few labels.
+    // A real replay re-runs the same evaluator over the same resultJson, so it produces a
+    // byte-identical entry.
     await svc.appendEvidence(record.id, {
       refType: "repository_pushed",
       refId: "Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation",
       tier: "verified_result",
-      label: "a second finalization of the same run",
+      label: "1d78e069 on refs/heads/fix/org-refresh-after-agent-creation (confirmed by ls-remote)",
     });
     const afterReplay = await svc.getById(record.id);
     expect(
       (afterReplay?.evidence ?? []).filter((e) => e.refType === "repository_pushed"),
     ).toHaveLength(1);
-    // The first write wins; a replay must not rewrite history either.
     expect(
       (afterReplay?.evidence ?? []).find((e) => e.refType === "repository_pushed")?.label,
     ).toContain("ls-remote");
+  });
+
+  it("keeps repeated events that share a refId but describe different things", async () => {
+    // The guard must dedupe REPLAYS, not distinct events. The resume lane appends
+    // issue_reopened / issue_resumed / issue_resume_wake_failed with the SAME refId (the
+    // issue) every time they happen, and the label is where the from-status and the new
+    // executor live. Deduping on (refType, refId) alone erased every resume after the
+    // first — including one that handed the work to a different agent.
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("repeat-evidence-1");
+    const issueId = randomUUID();
+
+    await svc.appendEvidence(record.id, {
+      refType: "issue_resumed",
+      refId: issueId,
+      tier: "verified_result",
+      label: "resumed by Shirley",
+    });
+    await svc.appendEvidence(record.id, {
+      refType: "issue_resumed",
+      refId: issueId,
+      tier: "verified_result",
+      label: "resumed by Dana",
+    });
+    // Byte-identical: a genuine replay, not a second event.
+    await svc.appendEvidence(record.id, {
+      refType: "issue_resumed",
+      refId: issueId,
+      tier: "verified_result",
+      label: "resumed by Dana",
+    });
+
+    const after = await svc.getById(record.id);
+    const resumes = (after?.evidence ?? []).filter((e) => e.refType === "issue_resumed");
+    expect(resumes.map((e) => e.label)).toEqual(["resumed by Shirley", "resumed by Dana"]);
   });
 
   it("refuses illegal completion transitions and appends nothing", async () => {

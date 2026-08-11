@@ -615,7 +615,10 @@ export function evaluateRepositoryDeliveryReceipt(
         refType: "repository_pushed",
         refId: `${refIdBase}@${pushed.ref}`,
         label: `${shortSha(pushed.commit)} on ${pushed.ref} (confirmed by ${pushed.verifiedBy})`,
-        // Everything in this label is remote-reported or a constant -- no model prose.
+        // The sha and verifiedBy are remote-reported constants. The ref NAME is
+        // remote-reported but model-CHOSEN (`git push origin HEAD:refs/heads/<anything>`),
+        // so it is attacker-influenced text -- narrower than free-form commit prose, and
+        // charset-constrained by git, but not nothing. Do not describe it as inert.
       });
     }
   }
@@ -642,9 +645,18 @@ export function evaluateRepositoryDeliveryReceipt(
     // trust, so the founder's "Reviewed" click cannot close the task on it. Writing it as
     // `commit_created` would open that gate, because the gate matches on refType alone.
     // See DeliveryEvidenceRefType.
+    // The label matters as much as the refType. commitment-briefing.ts buckets evidence by
+    // TIER ALONE and renders every verified_result label to the founder as
+    // "- Platform fact: <label>". An unchanged label would therefore describe a commit
+    // that died with the workspace in exactly the same words as a delivered one -- the
+    // same acceptance theater the refType change just closed, in a different window.
     return {
       status: "committed_not_pushed",
-      refs: commitRefs.map((ref) => ({ ...ref, refType: "commit_observed_unpushed" as const })),
+      refs: commitRefs.map((ref) => ({
+        ...ref,
+        refType: "commit_observed_unpushed" as const,
+        label: `${ref.label} (local only — never reached the remote)`,
+      })),
       authorIdentity,
     };
   }

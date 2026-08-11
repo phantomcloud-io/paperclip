@@ -10,6 +10,7 @@ import {
 } from "../services/heartbeat-stop-metadata.js";
 import { parseObject } from "../adapters/utils.js";
 import { evaluateRepositoryDeliveryReceipt } from "../services/repository-delivery.js";
+import { parseRepositoryDeliveryReceipt } from "@paperclipai/shared";
 
 /**
  * Cross-repo seam test for the Phantom -> Paperclip receipt projection.
@@ -71,7 +72,7 @@ const PHANTOM_ADAPTER_RESULT_JSON: Record<string, unknown> = {
       {
         name: "paperclip",
         url: "https://github.com/Org/paperclip",
-        baseCommit: "53ca84fe" + "0".repeat(32),
+        baseCommit: "53ca84fed6960d05df8dc3ad79ff502107db371c",
         headCommit: "1d78e06936656b31ec72e2b5230247f02bef6671",
         newCommits: [
           {
@@ -90,7 +91,7 @@ const PHANTOM_ADAPTER_RESULT_JSON: Record<string, unknown> = {
             remote: "https://github.com/Org/paperclip",
             ref: "refs/heads/fix/org-refresh-after-agent-creation",
             commit: "1d78e06936656b31ec72e2b5230247f02bef6671",
-            previousCommit: "53ca84fe" + "0".repeat(32),
+            previousCommit: "53ca84fed6960d05df8dc3ad79ff502107db371c",
             verifiedBy: "ls-remote",
           },
         ],
@@ -244,6 +245,15 @@ describe("delivery receipt survives storage and produces delivery-qualifying evi
   it("stores the worker's delivery receipt verbatim", () => {
     expect(stored.repositoryDeliveryReceipt).toEqual(
       PHANTOM_ADAPTER_RESULT_JSON.repositoryDeliveryReceipt,
+    );
+  });
+
+  it("keeps previousCommit readable on the deciding side", () => {
+    // Storage fidelity is not enough: the shared zod schema strips undeclared keys, so
+    // this asserts the PARSED view — the hop that was silently dropping it.
+    const parsed = parseRepositoryDeliveryReceipt(stored.repositoryDeliveryReceipt);
+    expect(parsed?.repos[0].pushedRefs?.[0].previousCommit).toBe(
+      "53ca84fed6960d05df8dc3ad79ff502107db371c",
     );
   });
 

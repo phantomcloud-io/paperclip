@@ -136,9 +136,16 @@ export interface RepositoryDeliveryCommitFact {
  * describes a directory that is deleted seconds later.
  */
 export interface RepositoryDeliveryPushedRef {
+  /** The host-pinned clone URL that was interrogated — not a local remote NAME. */
   remote: string;
   ref: string;
   commit: string;
+  /**
+   * What the same remote reported at this ref BEFORE the model ran; absent when the ref
+   * did not exist. This is what separates a push from a pull: without it, `git pull` on a
+   * repo whose branch advanced since dispatch is indistinguishable from shipped work.
+   */
+  previousCommit?: string;
   /** How the push was confirmed. "ls-remote" today. */
   verifiedBy: string;
 }

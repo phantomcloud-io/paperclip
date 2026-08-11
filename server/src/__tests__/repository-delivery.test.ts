@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { parseRepositoryDeliveryReceipt } from "@paperclipai/shared";
 import { describe, expect, it } from "vitest";
 import type { CredentialRef, RepositoryDeliverySpec } from "@paperclipai/shared";
 import { repositoryDeliverySpecSchema } from "@paperclipai/shared";
@@ -351,9 +352,10 @@ function deliveryReceipt(overrides: Record<string, unknown> = {}) {
         localBranches: ["fix/org-refresh-after-agent-creation"],
         pushedRefs: [
           {
-            remote: "origin",
+            remote: "https://github.com/Org/paperclip",
             ref: "refs/heads/fix/org-refresh-after-agent-creation",
             commit: DELIVERED_COMMIT,
+            previousCommit: PINNED_BASE,
             verifiedBy: "ls-remote",
           },
         ],
@@ -391,8 +393,24 @@ describe("evaluateRepositoryDeliveryReceipt", () => {
     expect(result.status).toBe("committed_not_pushed");
     expect(result.refs.map((ref) => ref.refType)).toEqual(["commit_observed_unpushed"]);
     expect(result.refs.some((ref) => ref.refType === "repository_pushed")).toBe(false);
+    // The label must ALSO say so. commitment-briefing.ts buckets by tier alone and renders
+    // every verified_result label to the founder as "Platform fact: <label>", so an
+    // unchanged label would describe a commit that died with the workspace in exactly the
+    // same words as a delivered one.
+    expect(result.refs[0].label).toContain("local only");
+    expect(result.refs[0].label).toContain("never reached the remote");
     // The decisive assertion is in the "accept gate" describe below: this refType must be
     // OUTSIDE the set the accept path trusts, or the task closes as delivered anyway.
+  });
+
+  it("preserves previousCommit through the shared schema", () => {
+    // The push-vs-pull decision is made in Phantom, but the deciding side must be able to
+    // see the fact it rests on. zod's default is to STRIP undeclared keys, so an
+    // undeclared field vanishes silently at the last hop of a four-repo chain — the exact
+    // fixed-key-allowlist failure this lane exists to end.
+    const parsed = parseRepositoryDeliveryReceipt(deliveryReceipt());
+    expect(parsed?.repos[0].pushedRefs?.[0].previousCommit).toBe(PINNED_BASE);
+    expect(parsed?.repos[0].pushedRefs?.[0].remote).toBe("https://github.com/Org/paperclip");
   });
 
   it("does not accept a remote ref that is not one of THIS run's new commits", () => {

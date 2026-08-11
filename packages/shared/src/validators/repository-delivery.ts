@@ -110,6 +110,14 @@ export const repositoryDeliveryPushedRefSchema = z.object({
   remote: z.string().trim().min(1).default("origin"),
   ref: z.string().trim().min(1),
   commit: z.string().trim().min(1),
+  /**
+   * What the same remote reported at this ref BEFORE the model ran; absent when the ref
+   * did not exist. Declared here or zod strips it: this schema is non-strict, and zod's
+   * default is to DROP unknown keys, so an undeclared field vanishes silently at the last
+   * hop of a four-repo chain. The push-vs-pull decision is made in Phantom, but the
+   * deciding side must be able to see and re-verify the fact it rests on.
+   */
+  previousCommit: z.string().trim().optional(),
   verifiedBy: z.string().trim().min(1),
 });
 
