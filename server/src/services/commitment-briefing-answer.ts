@@ -146,17 +146,22 @@ const GOVERNED_STATUS_PATTERNS: RegExp[] = [
   // page / report), not a query: "van 241 update to the team", "van 241 status
   // page is down" must NOT resolve; "van 241 status?" / "...van 241 status"
   // (clause-final) does.
+  // ...AND not preceded by a determiner (review 3 of #285): a determiner before
+  // the ID marks a noun phrase even when clause-final — "i pushed the van 241
+  // update", "here's the van 241 status" are statements, not queries.
   new RegExp(
-    `${STATUS_ID}(?:'s)?\\s+(?:status|update|progress)(?=\\s*(?:[?.!,;)]|$))`,
+    `(?<!\\b(?:the|this|that|a|an|my|our|your)\\s)${STATUS_ID}(?:'s)?\\s+(?:status|update|progress)(?=\\s*(?:[?.!,;)]|$))`,
     "gi",
   ),
   // Natural-speech recall, each still GOVERNED (the status intent binds the ID):
   // "what's up with <ID>".
   new RegExp(`what(?:'s| is| was)?\\s+up\\s+with\\s+${STATUS_ID}`, "gi"),
   // "is|was|has <ID> done|shipped|... (yet)?" — a status-completion word must
-  // follow the ID, so "is van 241 a duplicate" does NOT resolve.
+  // follow the ID, so "is van 241 a duplicate" does NOT resolve. "up"/"out" are
+  // dropped (review 3): too polysemous ("is van 241 up next", "is van 4 out of
+  // scope").
   new RegExp(
-    `(?:is|are|was|were|has|have)\\s+${STATUS_ID}\\s+(?:done|shipped|finished|ready|live|out|merged|complete(?:d)?|working|fixed|resolved|blocked|up)\\b`,
+    `(?:is|are|was|were|has|have)\\s+${STATUS_ID}\\s+(?:done|shipped|finished|ready|live|merged|complete(?:d)?|working|fixed|resolved|blocked)\\b`,
     "gi",
   ),
   // "did <ID> ship|land|merge|..." — a status verb must follow, so "did van 241
@@ -165,8 +170,13 @@ const GOVERNED_STATUS_PATTERNS: RegExp[] = [
     `did\\s+${STATUS_ID}\\s+(?:ship|land|merge|finish|complete|deploy|work|go\\s+out|get\\s+(?:done|fixed|merged|finished))\\b`,
     "gi",
   ),
-  // "where's|where is|where are <ID>" (location/status of the work).
-  new RegExp(`where(?:'s|\\s+is|\\s+are)\\s+${STATUS_ID}\\b`, "gi"),
+  // "where's|where is|where are <ID>" — gated (review 3) on clause-final OR a
+  // trailing status token ("at"/"stand(s|ing)"), so the non-status locate
+  // "where's van 4 in the list" does NOT resolve.
+  new RegExp(
+    `where(?:'s|\\s+is|\\s+are)\\s+${STATUS_ID}(?=\\s*(?:[?.!,;)]|$)|\\s+(?:at|stand(?:s|ing)?)\\b)`,
+    "gi",
+  ),
 ];
 
 export async function resolveExplicitStatusQuery(

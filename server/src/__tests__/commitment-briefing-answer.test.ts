@@ -433,16 +433,20 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
     "any update on VAN-241?",
     "give me an update on van 241",
     "what happened with VAN-241?",
-    // Clause-final / question-marked <ID> status (pattern 5, gated).
+    // Clause-final / question-marked <ID> status (pattern 5, gated) — with NO
+    // determiner before the ID.
+    "van 241 status",
     "van 241 status?",
     "what's van 241's status?",
     // Natural-speech recall (each still governed by a status-intent phrase).
     "what's up with van 241",
     "is van 241 done",
     "is van 241 done yet",
+    "is van 241 merged",
     "did van 241 ship",
     "how's van 241 coming along",
     "where's van 241 at",
+    "where's van 241?",
   ])("resolves the explicit durable ID from the question: %j", async (body) => {
     expect(await resolve(body), body).toMatchObject({ issueId: van241Id, identifier: "VAN-241" });
   });
@@ -464,6 +468,18 @@ describeEmbeddedPostgres("resolveExplicitStatusQuery (explicit-ID status, founde
     "van 241 status page is down",
     "attach the van 241 update to the email",
     "the van 4 status dashboard needs fixing",
+    // Determiner-led noun phrase (review 3): clause-final but a determiner
+    // before the ID marks it as a statement's noun, not a query.
+    "i pushed the van 241 update",
+    "here's the van 241 status",
+    "review the van 241 progress",
+    "pull up the van 241 status.",
+    "open the van 241 update,",
+    // "where's <ID>" must be a status locate, not an arbitrary one (review 3).
+    "where's van 4 in the list",
+    // Polysemous completion words dropped (review 3): "up"/"out" are not status.
+    "is van 241 up next on the agenda",
+    "is van 4 out of scope",
     // Recall patterns must not over-fire: an ID with is/did but NO status
     // completion word is not a status query.
     "is van 241 a duplicate of van 4",
