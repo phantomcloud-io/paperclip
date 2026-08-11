@@ -1727,6 +1727,14 @@ export function conferenceRoomRoutes(
           delegationOutcome ||
           ownedWorkGated.ownedWorkJobId ||
           recommendationJustAccepted ||
+          // Affirmation-consumption turns: the founder said yes to a prior
+          // durable offer/ack; the approval-execution gate has already
+          // rewritten this turn's text deterministically (short-ack
+          // enforcement), and the voice session closes on it. Gating here
+          // would replace an honest ack with a reprompt AND contradict the
+          // idle disposition the metadata assembly attaches below.
+          userAffirmedAfterInvestigationAck ||
+          userAffirmedWithoutPendingRec ||
           effectiveSummarizeIssueId ||
           endingBrainstorm ||
           retryUserMessageId ||
