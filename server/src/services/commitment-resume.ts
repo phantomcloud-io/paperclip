@@ -131,6 +131,11 @@ const EXPLICIT_WORK_VERB_RE =
 const EXPLICIT_NEGATION_RE =
   /\b(?:don'?t|do\s+not|never|stop|cancel|hold(?:\s+off)?|pause)\b/i;
 const WORK_ID_CANDIDATE_RE = /\b([A-Za-z]{2,12})[ -](\d{1,6})\b/g;
+// A digit-run concatenates into an identifier ONLY when it ends the clause:
+// end-of-string, clause punctuation, or trailing politeness. A unit/word after
+// the run marks the trailing digits as a quantity, not part of the ID.
+const DIGIT_RUN_CLAUSE_FINAL_RE =
+  /^\s*(?:[.!?;,)"']|$)|^\s+(?:please|thanks|thank you|for me)\b/i;
 
 export type ExplicitWorkResolution =
   | { kind: "target"; target: ContinuationTarget }
@@ -163,7 +168,37 @@ export async function resolveExplicitWorkCommand(
     // a colliding identifier like STEP-4 on the board, "retry step 4" and
     // "continue step 4 of the rollout" would re-dispatch an unrelated issue.
     if (spaceSeparated && rawPrefix !== prefix && prefix !== configured) continue;
-    const normalized = `${prefix}-${match[2]!}`;
+    let digits = match[2]!;
+    // Configured-prefix digit-run (STT spoken IDs): "two four one" arrives as
+    // separate digit groups — "van 2-4-1" or "van 2 4 1" — that the base regex
+    // stops at the first group ("van 2" -> VAN-2, the founder's 2026-08-10
+    // mis-resolve). Concatenate a run of space/hyphen-separated digit groups
+    // immediately after the base into one identifier: VAN-241. Configured
+    // prefix ONLY (a spoken-ID artifact); non-configured prefixes keep the
+    // strict single-group form so "step 4 1" can't fabricate STEP-41. Comma or
+    // any other separator (a real list, "van 2, then 4") is NOT a run.
+    //
+    // CLAUSE-FINAL GATE (review of #284, same discriminator as #283 round-3):
+    // only concatenate a run that ENDS the clause. A unit/word after the run
+    // means the trailing digits are a QUANTITY, not part of the ID:
+    // "rerun van 2 3 times" -> VAN-2 (the 3 is a count), "van 23 1 more time"
+    // -> VAN-23. The founder's spoken-ID forms are all clause-final, so this
+    // has zero recall cost.
+    if (prefix === configured) {
+      const afterBase = match.index! + rawPrefix.length + 1 + digits.length;
+      const run = /^(?:[ -]\d{1,6})+/.exec(trimmed.slice(afterBase));
+      if (run) {
+        const afterRun = trimmed.slice(afterBase + run[0].length);
+        const runDigits = run[0].replace(/[ -]/g, "");
+        if (
+          DIGIT_RUN_CLAUSE_FINAL_RE.test(afterRun) &&
+          digits.length + runDigits.length <= 6
+        ) {
+          digits += runDigits;
+        }
+      }
+    }
+    const normalized = `${prefix}-${digits}`;
     if (!candidates.includes(normalized)) candidates.push(normalized);
   }
   if (candidates.length === 0) return null;
