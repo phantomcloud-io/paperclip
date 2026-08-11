@@ -130,6 +130,8 @@ import {
 import {
   detectOperationalClaims,
   findUnlicensedOperationalClaims,
+  isDurableWorkTurn,
+  mentionsDurableWorkIdentifier,
   type FabricationGateReceipt,
 } from "../services/operational-claims.js";
 import {
@@ -1772,60 +1774,120 @@ export function conferenceRoomRoutes(
             approvalsPendingCount,
           },
         });
-        if (unlicensedClaims.length > 0 && respondingToAdvisorHandoff) {
-          fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "observed" };
-          logger.info(
-            {
-              roomId,
-              triggerMessageId: userMessage.id,
-              blockedClaims: unlicensedClaims,
-              surface: "facilitator_stream_handoff",
-            },
-            "receipts-or-silence gate observed unlicensed operational claims (handoff turn, not replaced)",
-          );
-        } else if (unlicensedClaims.length > 0) {
-          // The founder's utterance may still name a durable work ID (the
-          // production shape: a voice-truncated fragment). Resolve it
-          // READ-ONLY with the explicit-work-command candidate machinery and
-          // route into the live #287 clarify path — referencedWork +
-          // clarifyResumeReopen persist below, so the founder's "yes" binds
-          // to the RIGHT task through the existing continuation settlement.
-          const reference = await resolveWorkIdReference(db, {
-            companyId: room.companyId,
-            body: messageBody,
-          });
+        if (unlicensedClaims.length > 0) {
+          // ── ENFORCEMENT ENVELOPE (founder rule, 2026-08-11 second ruling) ──
+          // "Operational enforcement should be strict when Proxy is acting on
+          //  durable Paperclip work; normal conversation should not require
+          //  mutation receipts."
+          //
+          // The first cut of this gate enforced on EVERY model turn, and the
+          // classifier's (deliberate, necessary) recall then replaced ordinary
+          // CEO strategy prose — "Three tasks stand out as the highest
+          // leverage", "We're on it as a company priority this quarter",
+          // "Good to go from my side" — with the reprompt line. Real harm, in
+          // production. So the classifier keeps its recall and ENFORCEMENT
+          // narrows: replace only inside the durable-work envelope; outside
+          // it, observe (receipt + INFO log) and ship the reply untouched.
+          //
+          // The incident this gate was built for is INSIDE the envelope: "on
+          // van 241." resolves a durable work ID, so it stays fully
+          // fail-closed. See isDurableWorkTurn in operational-claims.ts.
+          //
+          // The utterance's work-ID resolution is BOTH the first envelope
+          // signal and the clarify target, so it is resolved once, READ-ONLY,
+          // with the explicit-work-command candidate machinery. On the clarify
+          // path referencedWork + clarifyResumeReopen persist below, so the
+          // founder's "yes" binds to the RIGHT task through the existing
+          // continuation settlement (#287).
+          //
+          // Handoff turns (advisor-authored context) were already observe-only
+          // — enforcement wording is founder-utterance-shaped — and stay so.
+          const reference = respondingToAdvisorHandoff
+            ? null
+            : await resolveWorkIdReference(db, {
+                companyId: room.companyId,
+                body: messageBody,
+              });
           const referenceTarget =
             reference?.kind === "target"
               ? reference.target
               : reference?.kind === "clarify"
                 ? reference.suggested
                 : null;
-          if (referenceTarget) {
-            explicitClarifyReference = {
-              issueId: referenceTarget.issueId,
-              identifier: referenceTarget.identifier,
-              title: referenceTarget.title,
-            };
-            finalResponse =
-              `I only caught part of that. Did you want me to rerun ` +
-              `${referenceTarget.identifier ?? referenceTarget.title}?`;
-            fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "clarify" };
+          const durableWorkTurn =
+            !respondingToAdvisorHandoff &&
+            isDurableWorkTurn({
+              conversationMode,
+              utteranceResolvesWorkId: referenceTarget != null,
+              // Handlers that RAN but did not exempt the turn (the exempt ones
+              // never reach here — see deterministicallyLicensedTurn above).
+              // Their presence proves the turn is about durable work even when
+              // the prose beside them is the model's.
+              deterministicHandlerRan: Boolean(
+                delegationIntent ||
+                  delegationOutcome ||
+                  explicitWorkCommand ||
+                  continuationTarget ||
+                  briefingQuestionTarget ||
+                  offerSettlement ||
+                  // The 2026-08-08 stranded-yes shape: the founder affirmed
+                  // Proxy's own prior offer of assignable work and nothing
+                  // durable exists behind it. That is a work turn.
+                  userAffirmedWithoutPendingRec,
+              ),
+              referencesDurableWorkObject:
+                resumeIssueId != null ||
+                mentionsDurableWorkIdentifier(messageBody) ||
+                mentionsDurableWorkIdentifier(finalResponse),
+              recommendationAttached: finalRecommendation != null,
+            });
+          if (!durableWorkTurn) {
+            // OBSERVE-ONLY. Classify, record, ship the reply UNMODIFIED.
+            fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "observed" };
+            logger.info(
+              {
+                roomId,
+                triggerMessageId: userMessage.id,
+                blockedClaims: unlicensedClaims,
+                conversationMode,
+                observedReason: respondingToAdvisorHandoff
+                  ? "advisor_handoff"
+                  : "outside_durable_work_envelope",
+                surface: respondingToAdvisorHandoff
+                  ? "facilitator_stream_handoff"
+                  : "facilitator_stream",
+              },
+              "receipts-or-silence gate observed unlicensed operational claims (not replaced)",
+            );
           } else {
-            finalResponse = "I didn't catch enough to act on that. Could you say it again?";
-            fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "reprompt" };
+            if (referenceTarget) {
+              explicitClarifyReference = {
+                issueId: referenceTarget.issueId,
+                identifier: referenceTarget.identifier,
+                title: referenceTarget.title,
+              };
+              finalResponse =
+                `I only caught part of that. Did you want me to rerun ` +
+                `${referenceTarget.identifier ?? referenceTarget.title}?`;
+              fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "clarify" };
+            } else {
+              finalResponse = "I didn't catch enough to act on that. Could you say it again?";
+              fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "reprompt" };
+            }
+            finalRecommendation = null;
+            logger.info(
+              {
+                roomId,
+                triggerMessageId: userMessage.id,
+                blockedClaims: unlicensedClaims,
+                action: fabricationGateReceipt.action,
+                conversationMode,
+                referencedIssueId: explicitClarifyReference?.issueId ?? null,
+                surface: "facilitator_stream",
+              },
+              "receipts-or-silence gate replaced unlicensed operational reply",
+            );
           }
-          finalRecommendation = null;
-          logger.info(
-            {
-              roomId,
-              triggerMessageId: userMessage.id,
-              blockedClaims: unlicensedClaims,
-              action: fabricationGateReceipt.action,
-              referencedIssueId: explicitClarifyReference?.issueId ?? null,
-              surface: "facilitator_stream",
-            },
-            "receipts-or-silence gate replaced unlicensed operational reply",
-          );
         }
       }
       // Canonical approvals projection receipt: when a count claim ships on a

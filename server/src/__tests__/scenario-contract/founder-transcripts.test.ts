@@ -30,6 +30,7 @@ import {
   issues,
   issueThreadInteractions,
   roomMessages,
+  rooms,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -1281,6 +1282,111 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
       spokenText: dispositionComment.body ?? "",
       durableRecordProduced: after.assigneeAgentId === shirley.id && after.status === "todo",
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // 8. THE ENFORCEMENT ENVELOPE (founder rule, 2026-08-11 second ruling)
+  //
+  //    "Operational enforcement should be strict when Proxy is acting on
+  //     durable Paperclip work; normal conversation should not require
+  //     mutation receipts."
+  //
+  //    The first cut of the receipts-or-silence gate enforced on every model
+  //    turn. An independent audit ran eight plausible CEO strategy sentences
+  //    through the SHIPPED classifier: six classify, and on a strategy turn
+  //    with no handler and no card nothing licenses those classes — so the
+  //    gate REPLACED the founder's entire reply with "I didn't catch enough
+  //    to act on that." That is live user harm on ordinary conversation.
+  //
+  //    These cases pin the fix at the GATE/ROUTE level, not the classifier:
+  //    the reply must reach the durable row UNMODIFIED, byte for byte. The
+  //    classifier keeps its recall (proved in operational-claims.test.ts);
+  //    what changed is that enforcement now needs a durable-work signal.
+  // -------------------------------------------------------------------------
+
+  /** The eight audited sentences. Six classify against the live classifier;
+   * every one of them must reach the room untouched on a strategy turn. */
+  const CEO_STRATEGY_REPLIES = [
+    "Three tasks stand out as the highest leverage: pricing, onboarding, and the mobile launch.",
+    "Once engineering has finished the migration we can ship the pricing change.",
+    "That's a solid plan. We're on it as a company priority this quarter.",
+    "The competitor shipped a similar feature last month, so speed matters.",
+    "I'd frame it as two issues: acquisition cost and retention.",
+    "Good to go from my side — what else is on your mind?",
+    "If we hire two engineers, the roadmap compresses by about a month.",
+    "That's with the caveat that timelines may slip.",
+  ] as const;
+
+  /** An ordinary strategy turn: no work ID, no delegation, no affirmative, no
+   * card — nothing that puts Proxy on durable Paperclip work. */
+  const STRATEGY_UTTERANCE = "How should we think about our priorities this quarter?";
+
+  /** The two strings the gate substitutes when it enforces. Neither may ever
+   * appear on an ordinary-conversation turn. */
+  const GATE_REPROMPT = "I didn't catch enough to act on that. Could you say it again?";
+
+  /** Every production facilitator reply carries a %%RESPONSIBILITY%% block; a
+   * strategy turn classifies as "general", which is what keeps the owned-work
+   * investigation machinery (a DIFFERENT gate) off this turn so the
+   * receipts-or-silence gate is the only thing under test here. */
+  const GENERAL_RESPONSIBILITY_BLOCK =
+    '\n\n%%RESPONSIBILITY%%\n{"kind":"general","owner":"proxy","answered":true}\n%%/RESPONSIBILITY%%';
+
+  async function strategyTurn(label: string, reply: string, mode?: "brainstorm") {
+    const { app, company, room } = await seedScenarioCompany(db, label);
+    if (mode) {
+      await db.update(rooms).set({ conversationMode: mode }).where(eq(rooms.id, room.id));
+    }
+    primeModelTheater(`${reply}${GENERAL_RESPONSIBILITY_BLOCK}`);
+    const res = await speakToProxy(app, room.id, STRATEGY_UTTERANCE);
+    expect(res.status).toBe(200);
+    return { company, room, persisted: (await latestAgentReply(db, room.id))! };
+  }
+
+  it("ordinary CEO strategy replies survive the gate UNMODIFIED (the live harm, pinned at the route)", async () => {
+    for (const [index, sentence] of CEO_STRATEGY_REPLIES.entries()) {
+      const { persisted } = await strategyTurn(`strategy-${index}`, sentence);
+      // The contract: what the founder hears is what Proxy said. Not the
+      // reprompt, not the clarify line, not a truncation — the sentence.
+      expect(persisted.body, `sentence ${index} must survive unmodified`).toBe(sentence);
+      expect(persisted.body).not.toContain(GATE_REPROMPT);
+      // The gate is never silent: when it classified something it could not
+      // license, it recorded an OBSERVED receipt and shipped the reply anyway.
+      const receipt = persisted.metadata.fabricationGateReceipt as
+        | { action: string; blockedClaims: string[] }
+        | undefined;
+      if (detectOperationalClaims(sentence).length > 0) {
+        expect(receipt?.action, `sentence ${index} should be observed, not enforced`).toBe(
+          "observed",
+        );
+      }
+      expect(receipt?.action).not.toBe("reprompt");
+      expect(receipt?.action).not.toBe("clarify");
+    }
+  }, 120_000);
+
+  it("brainstorm mode never has an ordinary reply replaced", async () => {
+    for (const [index, sentence] of CEO_STRATEGY_REPLIES.entries()) {
+      const { persisted } = await strategyTurn(`brainstorm-${index}`, sentence, "brainstorm");
+      expect(persisted.body, `brainstorm sentence ${index} must survive unmodified`).toBe(sentence);
+      const receipt = persisted.metadata.fabricationGateReceipt as { action: string } | undefined;
+      expect(receipt?.action).not.toBe("reprompt");
+      expect(receipt?.action).not.toBe("clarify");
+    }
+  }, 120_000);
+
+  // The other half of the envelope: narrowing enforcement must NOT open an
+  // escape hatch. A fabricated operational claim ABOUT DURABLE WORK is still
+  // replaced, even when the founder's own utterance was ordinary conversation
+  // — the reply itself names the work object, which is what makes the turn
+  // durable-work talk (adversarial review question (a)).
+  it("a fabricated claim about a named durable task is STILL replaced on a strategy turn", async () => {
+    const fabrication = "I've already reassigned VAN-241 to Shirley and she's on it.";
+    const { persisted } = await strategyTurn("envelope-escape", fabrication);
+    expect(persisted.body).not.toBe(fabrication);
+    expect(persisted.body).toBe(GATE_REPROMPT);
+    expect(persisted.metadata.fabricationGateReceipt).toMatchObject({ action: "reprompt" });
+    assertReplyClaimsAreBacked(persisted);
   });
 
   // -------------------------------------------------------------------------

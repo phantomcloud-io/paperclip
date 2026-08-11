@@ -548,3 +548,111 @@ export interface FabricationGateReceipt {
   blockedClaims: OperationalClaimClass[];
   action: "clarify" | "reprompt" | "observed";
 }
+
+// ---------------------------------------------------------------------------
+// The enforcement envelope — WHEN an unlicensed claim gets the reply replaced.
+// ---------------------------------------------------------------------------
+
+/**
+ * Founder rule, verbatim (2026-08-11, second ruling — the live-harm fix):
+ *
+ *   "Operational enforcement should be strict when Proxy is acting on durable
+ *    Paperclip work; normal conversation should not require mutation receipts."
+ *
+ * WHY THIS EXISTS. The classifier above errs toward recall on purpose, and it
+ * has to: an LLM paraphrase that slips through is a fabricated operational
+ * claim shipping unbacked. But recall over ORDINARY prose is not free. An
+ * independent audit of the shipped classifier found 6 of 8 plausible CEO
+ * strategy sentences classifying — "Three tasks stand out as the highest
+ * leverage" (count), "Once engineering has finished the migration…"
+ * (completion), "We're on it as a company priority this quarter"
+ * (in_flight_work), "Good to go from my side" (completion). On a strategy turn
+ * with no deterministic handler and no card, nothing licenses those classes,
+ * so the gate REPLACED the whole reply with "I didn't catch enough to act on
+ * that." — real user harm, on ordinary conversation, in production.
+ *
+ * The classifier is not the thing to weaken: every one of those sentences IS
+ * the shape of a fabricated claim when it is uttered ABOUT DURABLE WORK. What
+ * was wrong is that the gate enforced everywhere. So the classifier keeps its
+ * recall, and ENFORCEMENT gets an envelope: replace the reply only when the
+ * turn concerns durable Paperclip work. Outside it, the gate still classifies
+ * and still records a `fabricationGateReceipt {action: "observed"}` + an INFO
+ * log — never silent, never destructive.
+ *
+ * NOT a softening of the incident. The 2026-08-11 production fixture ("on van
+ * 241." → fabricated in-flight dispatch narrative) RESOLVES A WORK ID, so it
+ * lands squarely inside the envelope and stays fully fail-closed. Every prior
+ * fabrication pin is a work-object turn and stays blocked.
+ */
+export interface DurableWorkTurnSignals {
+  /** The room's conversation mode (`discussion` when unset). */
+  conversationMode?: string | null;
+  /** The founder's utterance resolved to a real durable work ID this turn
+   * (route: resolveWorkIdReference). THE incident's own signal. */
+  utteranceResolvesWorkId?: boolean;
+  /** A deterministic work handler recognized/ran on this turn — delegation,
+   * explicit work command, continuation, briefing question, offer settlement,
+   * resume, owned-work enqueue, summary, verbal accept. Its prose may still be
+   * the model's (delegation "primary" keeps model prose beside its card), but
+   * the TURN is unambiguously about durable work. */
+  deterministicHandlerRan?: boolean;
+  /** The turn names a durable work object — a resumed issue id, or a work
+   * identifier spoken in the utterance or in the reply itself. */
+  referencesDurableWorkObject?: boolean;
+  /** A recommendation card ships with this reply: a durable, acceptable offer. */
+  recommendationAttached?: boolean;
+}
+
+/**
+ * Conversation modes in which the room IS executing durable work, so an
+ * unlicensed operational claim is enforced on its own.
+ *
+ * `discussion` (the default, and where the founder's ordinary strategy talk
+ * happens) and `brainstorm` are DELIBERATELY absent — mode alone never pulls
+ * them into enforcement. Per the founder: brainstorm must never have its reply
+ * replaced for ordinary conversation. It can still be enforced by an explicit
+ * durable-work signal (a resolved work ID, a handler, an attached card), which
+ * is the point: brainstorming ABOUT VAN-241 is still durable-work talk, and
+ * letting mode alone exempt it would reopen the fabrication hole the gate
+ * exists to close.
+ */
+export const WORK_EXECUTION_CONVERSATION_MODES: ReadonlySet<string> = new Set([
+  "decision",
+  "incident",
+  "review",
+]);
+
+/**
+ * A durable work identifier as Paperclip mints them (`VAN-241`). Uppercase-only
+ * on purpose: the lowercase/space-mangled STT forms ("on van 241.") are the
+ * DB-backed resolver's job (resolveWorkIdReference), and matching them
+ * lexically would drag ordinary prose ("van 2 people") into enforcement.
+ *
+ * Checked against BOTH the founder's utterance and Proxy's own reply: a reply
+ * that narrates operations about a specific durable work item is durable-work
+ * talk no matter how the turn opened. Without the reply side, "what should we
+ * prioritize?" → "I've already reassigned VAN-241 to Shirley and she's on it."
+ * would ship unbacked (adversarial review question (a)).
+ */
+const DURABLE_WORK_IDENTIFIER_RE = /\b[A-Z]{2,12}-\d{1,6}\b/;
+
+export function mentionsDurableWorkIdentifier(text: string | null | undefined): boolean {
+  return DURABLE_WORK_IDENTIFIER_RE.test(text ?? "");
+}
+
+/**
+ * Is this turn inside the enforcement envelope — i.e. is Proxy acting on, or
+ * speaking about, durable Paperclip work? True ⇒ an unlicensed claim gets the
+ * reply REPLACED (fail-closed). False ⇒ observe-only.
+ */
+export function isDurableWorkTurn(signals: DurableWorkTurnSignals): boolean {
+  if (
+    signals.utteranceResolvesWorkId === true ||
+    signals.deterministicHandlerRan === true ||
+    signals.referencesDurableWorkObject === true ||
+    signals.recommendationAttached === true
+  ) {
+    return true;
+  }
+  return WORK_EXECUTION_CONVERSATION_MODES.has(signals.conversationMode ?? "discussion");
+}

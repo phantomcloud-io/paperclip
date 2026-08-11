@@ -16,6 +16,8 @@ import {
   collectOperationalClaimEvidence,
   detectOperationalClaims,
   findUnlicensedOperationalClaims,
+  isDurableWorkTurn,
+  mentionsDurableWorkIdentifier,
   type OperationalClaimEvidence,
 } from "../services/operational-claims.js";
 import {
@@ -453,5 +455,138 @@ describe("findUnlicensedOperationalClaims — per-class licensing", () => {
         evidence: collectOperationalClaimEvidence({ knowledgeDisposition: "answered_inline" }),
       }),
     ).toEqual(["reopen_or_resume"]);
+  });
+});
+
+/**
+ * The enforcement envelope (founder rule, 2026-08-11 second ruling):
+ *
+ *   "Operational enforcement should be strict when Proxy is acting on durable
+ *    Paperclip work; normal conversation should not require mutation receipts."
+ *
+ * These eight sentences are the LIVE HARM the envelope exists to end. An
+ * independent audit ran them against the shipped classifier and six of the
+ * eight classify — and on a strategy turn with no handler and no card, none of
+ * those classes is licensed, so the gate replaced the ENTIRE reply with "I
+ * didn't catch enough to act on that."
+ *
+ * The classifier is NOT weakened here (it must keep its recall: every one of
+ * these shapes IS a fabrication when uttered about durable work). What changes
+ * is that a turn outside the durable-work envelope is observed, not replaced.
+ */
+const CEO_STRATEGY_SENTENCES = [
+  "Three tasks stand out as the highest leverage: pricing, onboarding, and the mobile launch.",
+  "Once engineering has finished the migration we can ship the pricing change.",
+  "That's a solid plan. We're on it as a company priority this quarter.",
+  "The competitor shipped a similar feature last month, so speed matters.",
+  "I'd frame it as two issues: acquisition cost and retention.",
+  "Good to go from my side — what else is on your mind?",
+  "If we hire two engineers, the roadmap compresses by about a month.",
+  "That's with the caveat that timelines may slip.",
+] as const;
+
+describe("isDurableWorkTurn — the enforcement envelope", () => {
+  it("ordinary CEO strategy prose is NOT a durable-work turn (no signal, no work identifier)", () => {
+    for (const sentence of CEO_STRATEGY_SENTENCES) {
+      expect(
+        isDurableWorkTurn({
+          conversationMode: "discussion",
+          utteranceResolvesWorkId: false,
+          deterministicHandlerRan: false,
+          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
+          recommendationAttached: false,
+        }),
+        `"${sentence}" must fall OUTSIDE the enforcement envelope`,
+      ).toBe(false);
+    }
+  });
+
+  it("the harm is real: most of those sentences DO classify — the envelope, not the classifier, is the fix", () => {
+    const classifying = CEO_STRATEGY_SENTENCES.filter(
+      (sentence) => detectOperationalClaims(sentence).length > 0,
+    );
+    // Deliberately asserted as "several", not an exact list: the classifier is
+    // free to grow its recall. What must never regress is that classifying a
+    // strategy sentence no longer costs the founder their reply.
+    expect(classifying.length).toBeGreaterThanOrEqual(5);
+    for (const sentence of classifying) {
+      expect(
+        findUnlicensedOperationalClaims({ spokenText: sentence, evidence: NO_EVIDENCE }).length,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("each durable-work signal on its own pulls the turn back into fail-closed enforcement", () => {
+    const outside = {
+      conversationMode: "discussion",
+      utteranceResolvesWorkId: false,
+      deterministicHandlerRan: false,
+      referencesDurableWorkObject: false,
+      recommendationAttached: false,
+    };
+    expect(isDurableWorkTurn(outside)).toBe(false);
+    // THE incident's own signal: "on van 241." resolves a durable work ID.
+    expect(isDurableWorkTurn({ ...outside, utteranceResolvesWorkId: true })).toBe(true);
+    expect(isDurableWorkTurn({ ...outside, deterministicHandlerRan: true })).toBe(true);
+    expect(isDurableWorkTurn({ ...outside, referencesDurableWorkObject: true })).toBe(true);
+    expect(isDurableWorkTurn({ ...outside, recommendationAttached: true })).toBe(true);
+  });
+
+  it("mode: discussion and brainstorm are conversation; decision/incident/review are work execution", () => {
+    const bare = {
+      utteranceResolvesWorkId: false,
+      deterministicHandlerRan: false,
+      referencesDurableWorkObject: false,
+      recommendationAttached: false,
+    };
+    expect(isDurableWorkTurn({ ...bare, conversationMode: "discussion" })).toBe(false);
+    expect(isDurableWorkTurn({ ...bare, conversationMode: null })).toBe(false);
+    expect(isDurableWorkTurn({ ...bare, conversationMode: undefined })).toBe(false);
+    // Brainstorm is never replaced for ordinary conversation…
+    expect(isDurableWorkTurn({ ...bare, conversationMode: "brainstorm" })).toBe(false);
+    for (const sentence of CEO_STRATEGY_SENTENCES) {
+      expect(
+        isDurableWorkTurn({
+          ...bare,
+          conversationMode: "brainstorm",
+          referencesDurableWorkObject: mentionsDurableWorkIdentifier(sentence),
+        }),
+      ).toBe(false);
+    }
+    // …but brainstorming ABOUT a durable task is still durable-work talk. Mode
+    // alone must never launder a fabricated dispatch claim.
+    expect(
+      isDurableWorkTurn({ ...bare, conversationMode: "brainstorm", utteranceResolvesWorkId: true }),
+    ).toBe(true);
+    for (const mode of ["decision", "incident", "review"]) {
+      expect(isDurableWorkTurn({ ...bare, conversationMode: mode })).toBe(true);
+    }
+  });
+});
+
+describe("mentionsDurableWorkIdentifier — the reply-side work reference", () => {
+  it("catches a durable identifier spoken in EITHER the utterance or the reply", () => {
+    // Adversarial hole (a): the founder asks a strategy question, so nothing in
+    // the utterance resolves — but the reply narrates operations about a real
+    // task. That reply must stay fail-closed.
+    expect(
+      mentionsDurableWorkIdentifier(
+        "I've already reassigned VAN-241 to Shirley and she's on it.",
+      ),
+    ).toBe(true);
+    expect(mentionsDurableWorkIdentifier("rerun VAN-241")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("FRAG-12")).toBe(true);
+  });
+
+  it("ordinary prose names no durable work object", () => {
+    for (const sentence of CEO_STRATEGY_SENTENCES) {
+      expect(mentionsDurableWorkIdentifier(sentence), sentence).toBe(false);
+    }
+    // Lowercase / STT-mangled forms are the DB-backed resolver's job, not this
+    // lexical one — matching them here would drag ordinary prose in.
+    expect(mentionsDurableWorkIdentifier("on van 241.")).toBe(false);
+    expect(mentionsDurableWorkIdentifier("we shipped it in Q3")).toBe(false);
+    expect(mentionsDurableWorkIdentifier("")).toBe(false);
+    expect(mentionsDurableWorkIdentifier(null)).toBe(false);
   });
 });
