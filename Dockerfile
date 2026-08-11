@@ -98,6 +98,20 @@ ENV NODE_ENV=production \
   OPENCODE_ALLOW_ALL_MODELS=true \
   GEMINI_SANDBOX=false
 
+# Bake the commit that built this image so the running artifact can report its
+# own version. The image has no .git (see .dockerignore), so the runtime `git`
+# command cannot recover the SHA — server-info.ts reads PAPERCLIP_GIT_SHA
+# instead. CI passes these via docker build --build-arg (deploy-production.yml).
+# Empty by default so local `docker build` still works (falls back to git/dev).
+ARG PAPERCLIP_GIT_SHA=""
+ARG PAPERCLIP_GIT_SHA_SHORT=""
+ARG PAPERCLIP_GIT_COMMITTED_AT=""
+ARG PAPERCLIP_GIT_SUBJECT=""
+ENV PAPERCLIP_GIT_SHA=${PAPERCLIP_GIT_SHA} \
+  PAPERCLIP_GIT_SHA_SHORT=${PAPERCLIP_GIT_SHA_SHORT} \
+  PAPERCLIP_GIT_COMMITTED_AT=${PAPERCLIP_GIT_COMMITTED_AT} \
+  PAPERCLIP_GIT_SUBJECT=${PAPERCLIP_GIT_SUBJECT}
+
 EXPOSE 3100
 
 ENTRYPOINT ["docker-entrypoint.sh"]

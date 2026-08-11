@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   createServerInfoSnapshot,
+  getRunningGitInfo,
   getServerInfoSnapshot,
   resetServerInfoCacheForTests,
 } from "../server-info.js";
@@ -147,5 +148,83 @@ describe("getServerInfoSnapshot", () => {
     const first = getServerInfoSnapshot({ now: 0, gitCommand: gitCommandFor("aaaaaaa", "a") });
     const second = getServerInfoSnapshot({ now: 5000, gitCommand: gitCommandFor("bbbbbbb", "b") });
     expect(second.processStartedAt).toBe(first.processStartedAt);
+  });
+});
+
+describe("baked-in git SHA (production image)", () => {
+  beforeEach(() => {
+    resetServerInfoCacheForTests();
+  });
+
+  const bakedEnv = {
+    PAPERCLIP_GIT_SHA: "0123456789abcdef0123456789abcdef01234567",
+    PAPERCLIP_GIT_SHA_SHORT: "0123456",
+    PAPERCLIP_GIT_SUBJECT: "Ship the deploy gate",
+    PAPERCLIP_GIT_COMMITTED_AT: "2026-08-10T12:00:00.000Z",
+  } as unknown as NodeJS.ProcessEnv;
+
+  it("reports the env-baked SHA over any live checkout and marks the source", () => {
+    // Even if a live `git` command is available, the baked SHA wins because it
+    // is authoritative for the running artifact.
+    const result = getRunningGitInfo({
+      env: bakedEnv,
+      gitCommand: gitCommandFor("fffffff", "A different local commit"),
+    });
+
+    expect(result.source).toBe("env");
+    expect(result.git).toEqual({
+      available: true,
+      fullSha: "0123456789abcdef0123456789abcdef01234567",
+      shortSha: "0123456",
+      subject: "Ship the deploy gate",
+      committedAt: "2026-08-10T12:00:00.000Z",
+      localChanges: {
+        available: true,
+        hasLocalChanges: false,
+        stagedFileCount: 0,
+        unstagedFileCount: 0,
+        untrackedFileCount: 0,
+      },
+    });
+  });
+
+  it("derives a short SHA when only the full SHA is baked", () => {
+    const result = getRunningGitInfo({
+      env: {
+        PAPERCLIP_GIT_SHA: "0123456789abcdef0123456789abcdef01234567",
+      } as unknown as NodeJS.ProcessEnv,
+      gitCommand: () => {
+        throw new Error("no git in image");
+      },
+    });
+
+    expect(result.source).toBe("env");
+    if (!result.git.available) throw new Error("expected git info available");
+    expect(result.git.shortSha).toBe("0123456");
+    expect(result.git.subject).toBe("No commit subject");
+    expect(result.git.committedAt).toBeNull();
+  });
+
+  it("ignores a malformed baked SHA and falls back to the live checkout", () => {
+    const result = getRunningGitInfo({
+      env: { PAPERCLIP_GIT_SHA: "not-a-sha" } as unknown as NodeJS.ProcessEnv,
+      gitCommand: gitCommandFor("abcdef0", "Local dev commit"),
+      gitStatusCommand: () => "",
+    });
+
+    expect(result.source).toBe("git");
+    expect(result.git).toMatchObject({ available: true, shortSha: "abcdef0" });
+  });
+
+  it("reports source 'unavailable' when neither env nor git yields a SHA", () => {
+    const result = getRunningGitInfo({
+      env: {} as unknown as NodeJS.ProcessEnv,
+      gitCommand: () => {
+        throw new Error("fatal: not a git repository");
+      },
+    });
+
+    expect(result.source).toBe("unavailable");
+    expect(result.git).toEqual({ available: false, unavailableReason: "git_unavailable" });
   });
 });
