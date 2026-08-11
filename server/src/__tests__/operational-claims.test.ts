@@ -716,5 +716,13 @@ describe("mentionsDurableWorkIdentifier — the reply-side work reference", () =
     expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "1AB")).toBe(true); // falls back
     expect(mentionsDurableWorkIdentifier("Reassigned VAN-241.", "V.N")).toBe(true); // falls back
     expect(mentionsDurableWorkIdentifier("Reassigned VxN-241.", "V.N")).toBe(false); // not a regex wildcard
+    // The stored prefix's CASE must not matter: issues.ts mints identifiers as
+    // `${issuePrefix}-${n}`, inheriting whatever case the row holds.
+    expect(mentionsDurableWorkIdentifier("I reassigned pc1a2b-241.", "pc1a2b")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("I reassigned PC1A2B-241.", "pc1a2b")).toBe(true);
+    expect(mentionsDurableWorkIdentifier("I reassigned pc1a2b-241.", "PC1A2B")).toBe(true);
+    // …but the BARE fallback stays case-sensitive, or lowercase prose walks in.
+    expect(mentionsDurableWorkIdentifier("on van 241.")).toBe(false);
+    expect(mentionsDurableWorkIdentifier("we booked van-2 for the offsite")).toBe(false);
   });
 });

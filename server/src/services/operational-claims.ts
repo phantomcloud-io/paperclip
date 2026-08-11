@@ -694,7 +694,15 @@ export function mentionsDurableWorkIdentifier(
 ): boolean {
   const prefix = issuePrefix?.trim().toUpperCase();
   if (prefix && VALID_ISSUE_PREFIX_RE.test(prefix)) {
-    return new RegExp(`\\b${prefix}-\\d{1,6}\\b`).test(text ?? "");
+    // Case-INSENSITIVE, but only for the CONSTRUCTED prefix regex. companies
+    // .issuePrefix has no case constraint and issues.ts mints identifiers as
+    // `${issuePrefix}-${n}`, inheriting the stored case — so a row holding
+    // "pc1a2b" would otherwise build an uppercase-only pattern and miss that
+    // tenant's own identifiers. Under-fire only, no over-fire risk, since the
+    // pattern is still anchored to THIS company's prefix. The bare fallback
+    // below stays case-SENSITIVE on purpose: relaxing it would let ordinary
+    // lowercase prose ("van 2") back in.
+    return new RegExp(`\\b${prefix}-\\d{1,6}\\b`, "i").test(text ?? "");
   }
   return DURABLE_WORK_IDENTIFIER_RE.test(text ?? "");
 }
