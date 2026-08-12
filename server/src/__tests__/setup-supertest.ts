@@ -30,6 +30,16 @@ if (!process.env.CODEX_HOME) {
   process.env.CODEX_HOME = codexHome;
 }
 
+// Agent git identity is required configuration: a Phantom Agent run whose author
+// cannot be derived is a ConfigurationIncompleteFailure, by design (see
+// services/agent-git-identity.ts). Provision a non-deliverable test domain the
+// same way CODEX_HOME is provisioned above, so suites exercising dispatch are
+// testing dispatch and not an unconfigured deployment. `.invalid` is reserved by
+// RFC 2606 and can never resolve, so no test can accidentally mail a human.
+if (!process.env.PAPERCLIP_AGENT_GIT_EMAIL_DOMAIN) {
+  process.env.PAPERCLIP_AGENT_GIT_EMAIL_DOMAIN = "agents.paperclip-vitest.invalid";
+}
+
 if (!SupertestTest.prototype.__paperclipLoopbackPatched) {
   SupertestTest.prototype.serverAddress = function serverAddress(app, path) {
     const addr = app.address();

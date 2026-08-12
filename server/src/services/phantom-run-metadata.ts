@@ -62,6 +62,18 @@ export const PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY = "paperclipPhantomHy
  * commit is known (workspace materialized host-side).
  */
 export const PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY = "paperclipPhantomRepositoryDelivery";
+/**
+ * Adapter context key for the run's agent git identity (`{name, email}`, no
+ * secrets). The Phantom worker writes it into the workspace git config as
+ * `[user]`, so every vendor runtime commits AS THE AGENT.
+ *
+ * Deliberately its own key, sibling to — never inside — the credential channel:
+ * identity is execution context, authentication is not (founder ruling
+ * 2026-08-11). The worker reads it off the dispatch build as `agentGitIdentity`,
+ * the same `paperclipPhantom*` → lower-camel mapping the repository-delivery and
+ * credentialRefs keys already use.
+ */
+export const PAPERCLIP_PHANTOM_AGENT_GIT_IDENTITY_CONTEXT_KEY = "paperclipPhantomAgentGitIdentity";
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
@@ -228,6 +240,46 @@ export function resolveAndAttachRepositoryDeliveryRunMetadata(
   assertNoSecretMaterialInObserveModePayload(parsed.data);
   context[PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY] = parsed.data;
   return parsed.data;
+}
+
+/**
+ * Attach the run's agent git identity onto outbound run-task context (same bag
+ * pattern as the hydration-grant and repository-delivery metadata).
+ *
+ * Attaching is MANDATORY for Phantom Agent facade adapters: the worker fails the
+ * run closed when the key is absent, on purpose. That is the fail-loud half of
+ * the ruling — a run that cannot say who it is must not run, because the
+ * alternative is a runtime reading `git log` and committing as a human.
+ *
+ * `assertNoSecretMaterialInObserveModePayload` still guards it, even though a
+ * name and an address are non-secret by construction: this bag is persisted to
+ * `heartbeat_runs.context_snapshot` and the invariant is worth keeping uniform.
+ */
+export function attachAgentGitIdentityRunMetadata(
+  context: Record<string, unknown>,
+  identity: { name: string; email: string } | null | undefined,
+): void {
+  const name = readNonEmptyString(identity?.name);
+  const email = readNonEmptyString(identity?.email);
+  if (!name || !email) {
+    delete context[PAPERCLIP_PHANTOM_AGENT_GIT_IDENTITY_CONTEXT_KEY];
+    return;
+  }
+  const payload = { name, email };
+  assertNoSecretMaterialInObserveModePayload(payload);
+  context[PAPERCLIP_PHANTOM_AGENT_GIT_IDENTITY_CONTEXT_KEY] = payload;
+}
+
+/** Read a previously-attached agent git identity off a run context bag. */
+export function readAttachedAgentGitIdentity(
+  context: Record<string, unknown> | null | undefined,
+): { name: string; email: string } | null {
+  if (!context) return null;
+  const raw = context[PAPERCLIP_PHANTOM_AGENT_GIT_IDENTITY_CONTEXT_KEY];
+  if (!raw || typeof raw !== "object") return null;
+  const name = readNonEmptyString((raw as { name?: unknown }).name);
+  const email = readNonEmptyString((raw as { email?: unknown }).email);
+  return name && email ? { name, email } : null;
 }
 
 /** Read a previously-attached RepositoryDeliverySpec off a run context bag. */

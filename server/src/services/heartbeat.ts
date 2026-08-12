@@ -148,6 +148,7 @@ import {
   sanitizeRuntimeServiceBaseEnv,
 } from "./workspace-runtime.js";
 import {
+  attachAgentGitIdentityRunMetadata,
   attachObserveModeRunMetadata,
   isPhantomAgentAdapter,
   resolveAndAttachHydrationGrantRunMetadata,
@@ -155,6 +156,9 @@ import {
   resolveAndAttachRepositoryDeliveryRunMetadata,
   readAttachedRepositoryDeliverySpec,
 } from "./phantom-run-metadata.js";
+import {
+  tryDeriveAgentGitIdentity,
+} from "./agent-git-identity.js";
 import {
   REPOSITORY_MATERIALIZATION_FAILED_CODE,
   buildRepositoryDeliverySpec,
@@ -10853,6 +10857,34 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const runtime = await ensureRuntimeState(agent);
     const context = parseObject(run.contextSnapshot);
     if (isPhantomAgentAdapter(agent.adapterType)) {
+      // Agent git identity (identity lane, founder ruling 2026-08-11). Paperclip
+      // owns agent identity and supplies it here, on its own run-task metadata
+      // key — alongside, never inside, the credential plumbing. The worker writes
+      // it into the workspace git config as [user] so every vendor runtime
+      // commits AS THE AGENT.
+      //
+      // This is the ONLY attach in this block that is not catch-and-warn. Without
+      // an identity a runtime falls back to the host config or `git log` and
+      // lands the work under a human's GitHub account (commit 1d78e069). So a
+      // failure here is a pre-dispatch configuration blocker routed to a human,
+      // exactly like a missing credential binding — not a silently degraded run.
+      const agentGitIdentity = tryDeriveAgentGitIdentity({ id: agent.id, name: agent.name });
+      if (!agentGitIdentity.identity) {
+        throw new ConfigurationIncompleteFailure(
+          `configuration incomplete: ${agentGitIdentity.error.message}`,
+          {
+            configurationIncomplete: {
+              reason: "agent_git_identity_unavailable",
+              detail: agentGitIdentity.error.reason,
+              companyId: agent.companyId,
+              agentId: agent.id,
+              adapterType: agent.adapterType,
+              missingBindings: [],
+            },
+          },
+        );
+      }
+      attachAgentGitIdentityRunMetadata(context, agentGitIdentity.identity);
       try {
         await attachObserveModeRunMetadata(db, context, {
           companyId: agent.companyId,
