@@ -113,7 +113,13 @@ export function brokerSessionRoutes(db: Db, options: BrokerSessionRoutesOptions 
       res.status(e.status).json({ code: e.code, message: e.message });
 
     // Layer 2: verify the single-use execution-bound assertion (asymmetric key).
-    const verified = verifyProviderResolveAssertion(req.header(ASSERTION_HEADER), options.assertion);
+    // Issuer pinning is MANDATORY on the broker path (requireIssuer): a missing
+    // issuer configuration fails closed rather than silently accepting an unpinned
+    // issuer. The test seam may still override via options.assertion.
+    const verified = verifyProviderResolveAssertion(req.header(ASSERTION_HEADER), {
+      requireIssuer: true,
+      ...options.assertion,
+    });
     if (!verified.ok) return fail(ERRORS.ASSERTION_INVALID);
 
     const body = req.body as z.infer<typeof redeemSchema>;

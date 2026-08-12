@@ -56,6 +56,15 @@ export type AssertionVerifierOptions = {
   expectedIss?: string;
   expectedAction?: string;
   maxExpFutureSeconds?: number;
+  /**
+   * When true, an issuer MUST be configured (via `expectedIss` or the
+   * `PHANTOM_PROVIDER_ASSERTION_ISSUER` env) AND match — a missing issuer config
+   * FAILS CLOSED (`issuer-not-configured`) rather than silently skipping the
+   * check. The broker routes set this so production cannot accept an assertion
+   * from an unpinned issuer. Defaults to false to preserve the legacy resolve
+   * endpoint's behavior (it may be enabled there separately).
+   */
+  requireIssuer?: boolean;
   /** Injectable clock (seconds since epoch) for deterministic tests. */
   nowSeconds?: () => number;
 };
@@ -199,6 +208,11 @@ export function verifyProviderResolveAssertion(
 
   if (payload.aud !== expectedAud) return { ok: false, reason: "bad-aud" };
   if (payload.action !== expectedAction) return { ok: false, reason: "bad-action" };
+  // Issuer pinning. When required (broker routes / production) a MISSING issuer
+  // config fails closed — never silently accepts an unpinned issuer.
+  if (options.requireIssuer && !expectedIss) {
+    return { ok: false, reason: "issuer-not-configured" };
+  }
   if (expectedIss && payload.iss !== expectedIss) return { ok: false, reason: "bad-iss" };
 
   const exp = typeof payload.exp === "number" ? payload.exp : null;
