@@ -4035,7 +4035,7 @@ describeEmbeddedPostgres("workspace runtime startup reconciliation", () => {
   }, 20_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   afterEach(async () => {

@@ -32,7 +32,7 @@ describeEmbeddedPostgres("heartbeat list", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("returns runs even when the linked db schema lacks processGroupId", async () => {

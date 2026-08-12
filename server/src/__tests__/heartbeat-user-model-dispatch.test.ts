@@ -140,7 +140,7 @@ describeEmbeddedPostgres("heartbeat dispatch user-model wiring", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function waitForRun(runId: string) {

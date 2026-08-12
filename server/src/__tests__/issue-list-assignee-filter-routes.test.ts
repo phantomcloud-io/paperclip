@@ -39,7 +39,7 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createApp(companyId: string) {

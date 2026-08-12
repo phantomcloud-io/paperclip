@@ -112,7 +112,7 @@ describeEmbeddedPostgres("heartbeat issue graph liveness escalation", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function enableAutoRecovery() {

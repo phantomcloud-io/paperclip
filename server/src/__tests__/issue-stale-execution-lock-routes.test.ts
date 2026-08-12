@@ -51,7 +51,7 @@ describeEmbeddedPostgres("stale issue execution lock routes", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createApp(actor: Express.Request["actor"]) {

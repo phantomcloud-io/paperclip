@@ -57,7 +57,7 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createApp(actor: Express.Request["actor"]) {

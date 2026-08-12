@@ -152,7 +152,7 @@ describeEmbeddedPostgres("loadReturnBriefs + markBriefsDelivered (real rows)", (
   }, 30_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("loads delivery_pending finished work with tiered labels, then delivers with a greeting receipt", async () => {

@@ -39,10 +39,6 @@ async function waitFor(condition: () => boolean | Promise<boolean>, timeoutMs = 
   throw new Error("Timed out waiting for condition");
 }
 
-async function closeDbClient(db: ReturnType<typeof createDb> | undefined) {
-  await db?.$client?.end?.({ timeout: 0 });
-}
-
 async function createControlledGatewayServer() {
   const server = createServer();
   const wss = new WebSocketServer({ server });
@@ -171,8 +167,7 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
   }, 120_000);
 
   afterAll(async () => {
-    await closeDbClient(db);
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   afterEach(() => {

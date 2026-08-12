@@ -68,7 +68,7 @@ describeEmbeddedPostgres("plugin issue interaction host services (Slice 1)", () 
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompanyIssue() {

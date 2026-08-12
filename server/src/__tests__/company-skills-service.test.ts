@@ -50,7 +50,7 @@ describeEmbeddedPostgres("companySkillService.list", () => {
     if (paperclipHome) {
       await fs.rm(paperclipHome, { recursive: true, force: true });
     }
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("lists skills without exposing markdown content", async () => {

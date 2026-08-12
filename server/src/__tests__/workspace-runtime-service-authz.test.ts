@@ -50,7 +50,7 @@ describeEmbeddedPostgres("workspace runtime service authz helper", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompany() {

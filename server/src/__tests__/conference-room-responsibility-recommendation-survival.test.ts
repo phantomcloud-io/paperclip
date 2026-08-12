@@ -126,7 +126,7 @@ describeEmbeddedPostgres("recommendation survival across responsibility turns", 
   }, 30_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   beforeEach(() => {

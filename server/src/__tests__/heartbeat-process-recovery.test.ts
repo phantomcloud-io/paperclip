@@ -440,7 +440,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     }
     cleanupPids.clear();
     runningProcesses.clear();
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedRunFixture(input?: {

@@ -39,7 +39,7 @@ describeEmbeddedPostgres("Shared Projects Phase 2 — issue execution attributio
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompany(label: string) {

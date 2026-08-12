@@ -143,8 +143,7 @@ describeEmbeddedPostgres("accepted plan workspace refresh", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedAcceptedPlanClaim(args: {

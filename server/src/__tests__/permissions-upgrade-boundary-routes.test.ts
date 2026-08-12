@@ -128,7 +128,7 @@ describeEmbeddedPostgres("permissions upgrade visibility and route boundaries", 
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("keeps V1 private agent visibility from becoming issue, comment, document, attachment, activity, or work product privacy", { timeout: 20_000 }, async () => {

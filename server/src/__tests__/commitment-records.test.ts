@@ -74,7 +74,7 @@ describeEmbeddedPostgres("commitment record service contract", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function baseCreate(key: string) {

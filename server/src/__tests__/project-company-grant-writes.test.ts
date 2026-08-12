@@ -158,7 +158,7 @@ describeEmbeddedPostgres("project-company grant write APIs", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("owner invites → active grant; collaborator listed on connections", async () => {

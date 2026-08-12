@@ -309,8 +309,7 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
   }, 30_000);
 
   afterAll(async () => {
-    await db?.$client.end({ timeout: 5 }).catch(() => {});
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   beforeEach(() => {

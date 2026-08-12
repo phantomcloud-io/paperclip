@@ -94,7 +94,7 @@ describeEmbeddedPostgres("heartbeat responsible-user invariant", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompany() {

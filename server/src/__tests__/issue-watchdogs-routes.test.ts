@@ -63,7 +63,7 @@ describeEmbeddedPostgres("issue watchdog routes", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createApp(companyId: string, actor?: Record<string, unknown>) {

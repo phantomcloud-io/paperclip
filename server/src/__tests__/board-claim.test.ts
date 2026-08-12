@@ -42,7 +42,7 @@ describeEmbeddedPostgres("board claim", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("lets a signed-in user claim a local-board-only authenticated instance", async () => {

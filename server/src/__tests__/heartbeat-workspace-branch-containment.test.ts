@@ -875,8 +875,7 @@ describeEmbeddedPostgres("heartbeat workspace branch containment", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it.each([

@@ -52,7 +52,7 @@ describeEmbeddedPostgres("deleted issue comment redaction", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedIssue() {

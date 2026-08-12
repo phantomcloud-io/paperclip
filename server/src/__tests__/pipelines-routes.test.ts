@@ -93,7 +93,7 @@ describeEmbeddedPostgres("pipeline routes", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function app(actor: Express.Request["actor"]) {
