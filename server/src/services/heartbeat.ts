@@ -162,6 +162,7 @@ import {
 import {
   REPOSITORY_MATERIALIZATION_FAILED_CODE,
   buildRepositoryDeliverySpec,
+  evaluateRepositoryDeliveryReceipt,
   evaluateRepositoryMaterializationReceipt,
   evaluateRepositoryScopeForRun,
   pickGitCredentialRef,
@@ -1978,6 +1979,13 @@ const heartbeatRunSafeResultJsonColumn = sql<Record<string, unknown> | null>`
         -- inventing an empty one.
         'receipts', ${heartbeatRuns.resultJson} -> 'receipts',
         'shimVersion', ${heartbeatRuns.resultJson} -> 'shimVersion',
+        -- Same argument, and the stakes are higher: these two are the repo-delivery
+        -- receipts. They are bounded structured facts (shas, ref names, counts), so
+        -- they cannot reintroduce the oversize this guard exists for -- and dropping
+        -- them made an oversized run that genuinely SHIPPED read as a run with no
+        -- delivery evidence, which is the exact failure this lane exists to end.
+        'repositoryMaterialization', ${heartbeatRuns.resultJson} -> 'repositoryMaterialization',
+        'repositoryDeliveryReceipt', ${heartbeatRuns.resultJson} -> 'repositoryDeliveryReceipt',
         'stdout', left(${heartbeatRuns.resultJson} ->> 'stdout', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stderr', left(${heartbeatRuns.resultJson} ->> 'stderr', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stdoutTruncated', case
@@ -7798,6 +7806,64 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                     refType: "issue_thread_interaction",
                     refId: reviewNotice.id,
                   });
+                  // Delivery facts are PLATFORM-OBSERVED, not claimed: Phantom ran git in
+                  // the workspace and asked the authenticated remote before deleting it. That
+                  // is why these land at verified tier while the worker's own summary above
+                  // stays an unverified claim.
+                  //
+                  // appendEvidence, deliberately NOT transitionDelivery: `deliveryState` in
+                  // this codebase means "the founder has been briefed" (commitment-briefing.ts
+                  // transitions to `delivered` with refType room_message — a chat message).
+                  // Routing code-shipping through that state machine would conflate two
+                  // unrelated meanings of "delivery" and corrupt the briefing lane. This
+                  // leaves deliveryState untouched.
+                  //
+                  // Appending is NOT side-effect-free: hasTrustedDeliveryEvidence keys on
+                  // refType, so which refType the evaluator chose decides whether the
+                  // founder's next "Reviewed" click can close the task. That choice is the
+                  // evaluator's alone -- an unpushed commit comes back as
+                  // `commit_observed_unpushed`, outside the trusted set, so it records the
+                  // fact without opening the gate.
+                  //
+                  // Runs LAST in this block on purpose. It used to precede the disposition
+                  // writes, so a transient DB error on any evidence row skipped
+                  // appendInteraction/transitionDelivery (observeCommitment swallows the
+                  // rejection) and the record never reached delivery_pending -- meaning the
+                  // founder was never briefed at all. Evidence is additive; the disposition
+                  // is not.
+                  const deliveryEval = evaluateRepositoryDeliveryReceipt({
+                    resultJson: parseObject(run.resultJson),
+                  });
+                  for (const ref of deliveryEval.refs) {
+                    await commitments.appendEvidence(
+                      record.id,
+                      {
+                        refType: ref.refType,
+                        refId: ref.refId,
+                        tier: "verified_result",
+                        label: ref.label,
+                      },
+                      // Finalization is re-entrant and the evaluator is deterministic, so a
+                      // replay reproduces these rows byte for byte. Opt in here and nowhere
+                      // else: repeatable events elsewhere must keep repeating.
+                      { dedupe: true },
+                    );
+                  }
+                  if (deliveryEval.authorIdentity.status === "unauthorized") {
+                    // Warn-only, by design. The author-identity invariant is armed by the
+                    // sibling identity lane; until per-agent git identity exists, every
+                    // worker commit carries a scraped human identity and enforcing here
+                    // would fail-closed on every delivery.
+                    logger.warn(
+                      {
+                        runId: run.id,
+                        issueId: issue.id,
+                        unauthorizedAuthors: deliveryEval.authorIdentity.unauthorizedAuthors,
+                        enforced: deliveryEval.authorIdentity.enforced,
+                      },
+                      "delivery claimed under an author identity not authorized for this execution",
+                    );
+                  }
                 }),
             );
           } catch (err) {

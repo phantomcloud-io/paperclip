@@ -224,15 +224,60 @@ export function commitmentRecordService(db: Db) {
         .where(eq(commitmentRecords.id, id));
     },
 
+    /**
+     * Appends by default. Pass `{ dedupe: true }` to suppress a byte-identical replay.
+     *
+     * Only the delivery seam opts in: run finalization is re-entrant (the
+     * delegated-run-review interaction is idempotent and RETURNS the existing row rather
+     * than throwing, so a re-finalized run falls straight through to its evidence writes
+     * again), and re-running the same evaluator over the same resultJson reproduces the
+     * same rows exactly. Making that guard universal was a mistake -- it silently erased
+     * the resume lane's repeated events, whose whole point is that they repeat.
+     */
     appendEvidence: async (
       id: string,
       ref: { refType: string; refId: string; tier: CommitmentEvidenceTier; label?: string },
+      opts?: { dedupe?: boolean },
     ): Promise<void> => {
       const entry: CommitmentEvidenceRef = { ...ref, at: new Date().toISOString() };
+      if (!opts?.dedupe) {
+        // Default: append. Most events are genuinely repeatable — the resume lane records
+        // issue_resumed / issue_reopened / issue_resume_wake_failed against the SAME issue
+        // id every time they occur, and issue_resume_wake_failed's label is a constant, so
+        // any content-based guard would erase the second and every later occurrence. A
+        // repeated wake failure is exactly the signal an operator needs to see twice.
+        await db
+          .update(commitmentRecords)
+          .set({
+            evidence: sql`${commitmentRecords.evidence} || ${JSON.stringify([entry])}::jsonb`,
+            updatedAt: new Date(),
+          })
+          .where(eq(commitmentRecords.id, id));
+        return;
+      }
+      // Opt-in, used by the delivery seam only. Match on the whole fact EXCEPT `at`. Deduping on (refType, refId) alone was
+      // wrong: the resume lane legitimately re-appends issue_reopened / issue_resumed /
+      // issue_resume_wake_failed with the SAME refId (the issue) and a DIFFERENT label
+      // carrying the from-status or the new executor, and a replay of one of those is a
+      // distinct event, not a duplicate. A true replay of the same finalization produces a
+      // byte-identical label, so the delivery case still dedupes.
+      const identity: Record<string, unknown> = {
+        refType: ref.refType,
+        refId: ref.refId,
+        tier: ref.tier,
+      };
+      if (ref.label !== undefined) {
+        identity.label = ref.label;
+      }
+      const duplicate = JSON.stringify([identity]);
       await db
         .update(commitmentRecords)
         .set({
-          evidence: sql`${commitmentRecords.evidence} || ${JSON.stringify([entry])}::jsonb`,
+          evidence: sql`(
+            CASE WHEN ${commitmentRecords.evidence} @> ${duplicate}::jsonb
+            THEN ${commitmentRecords.evidence}
+            ELSE ${commitmentRecords.evidence} || ${JSON.stringify([entry])}::jsonb END
+          )`,
           updatedAt: new Date(),
         })
         .where(eq(commitmentRecords.id, id));

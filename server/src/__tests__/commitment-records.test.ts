@@ -131,6 +131,112 @@ describeEmbeddedPostgres("commitment record service contract", () => {
     ]);
   });
 
+  it("records delivery evidence the accept-path gate will trust", async () => {
+    // The other half of the delivery lane's contract. issue-thread-interactions.ts's
+    // hasTrustedDeliveryEvidence scans evidence[] for a `verified_result` ref whose refType
+    // is one of repository_pushed / commit_created / pull_request / delivery_verified. That
+    // gate has been correct since it was written and has never once matched, because nothing
+    // produced these refTypes (they trace to a single commit in this repo's history: the
+    // contract definition itself). This asserts the row shape the producer now writes.
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("delivery-evidence-1");
+
+    await svc.appendEvidence(record.id, {
+      refType: "commit_created",
+      refId: "1d78e06936656b31ec72e2b5230247f02bef6671",
+      tier: "verified_result",
+      label: "1d78e069 fix(ui): refresh org after agent creation",
+    });
+    await svc.appendEvidence(record.id, {
+      refType: "repository_pushed",
+      refId: "Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation",
+      tier: "verified_result",
+      label: "1d78e069 on refs/heads/fix/org-refresh-after-agent-creation (confirmed by ls-remote)",
+    });
+
+    const after = await svc.getById(record.id);
+    const delivery = (after?.evidence ?? []).filter((e) =>
+      ["repository_pushed", "commit_created"].includes(e.refType),
+    );
+    expect(delivery).toHaveLength(2);
+    // refType, tier AND label survive verbatim. transitionDelivery would have overwritten
+    // label with the constant "delivery receipt", which is why the producer uses
+    // appendEvidence — and why it leaves deliveryState (which means "the founder has been
+    // briefed", not "the code shipped") entirely alone.
+    expect(delivery.every((e) => e.tier === "verified_result")).toBe(true);
+    expect(delivery.find((e) => e.refType === "repository_pushed")?.label).toContain("ls-remote");
+
+    // The predicate the accept path evaluates, asserted directly.
+    expect(
+      (after?.evidence ?? []).some(
+        (e) => e.tier === "verified_result" && e.refType === "repository_pushed",
+      ),
+    ).toBe(true);
+    // Recording shipped code must NOT move deliveryState: that lane means "briefed".
+    expect(after?.deliveryState).toBe("undelivered");
+
+    // Idempotent on (refType, refId). Run finalization is re-entrant — the
+    // delegated-run-review interaction is idempotent and RETURNS the existing row rather
+    // than throwing, so a re-finalized run reaches these writes a second time. Unguarded,
+    // the jsonb array grew without bound and duplicates crowded the genuinely distinct
+    // facts out of the founder's briefing, which renders only the first few labels.
+    // A real replay re-runs the same evaluator over the same resultJson, so it produces a
+    // byte-identical entry. The delivery seam opts into dedupe; nothing else does.
+    await svc.appendEvidence(
+      record.id,
+      {
+        refType: "repository_pushed",
+        refId: "Org/paperclip@refs/heads/fix/org-refresh-after-agent-creation",
+        tier: "verified_result",
+        label: "1d78e069 on refs/heads/fix/org-refresh-after-agent-creation (confirmed by ls-remote)",
+      },
+      { dedupe: true },
+    );
+    const afterReplay = await svc.getById(record.id);
+    expect(
+      (afterReplay?.evidence ?? []).filter((e) => e.refType === "repository_pushed"),
+    ).toHaveLength(1);
+    expect(
+      (afterReplay?.evidence ?? []).find((e) => e.refType === "repository_pushed")?.label,
+    ).toContain("ls-remote");
+  });
+
+  it("does not dedupe by default, so genuinely repeated events all survive", async () => {
+    // The resume lane appends issue_reopened / issue_resumed / issue_resume_wake_failed
+    // against the SAME issue id every time they occur, and issue_resume_wake_failed's
+    // label is a CONSTANT — so any content-based guard erases the second and every later
+    // occurrence. A repeated wake failure is exactly what an operator needs to see twice.
+    const svc = commitmentRecordService(db);
+    const record = await baseCreate("repeat-evidence-1");
+    const issueId = randomUUID();
+
+    for (const label of ["resumed by Shirley", "resumed by Dana", "resumed by Dana"]) {
+      await svc.appendEvidence(record.id, {
+        refType: "issue_resumed",
+        refId: issueId,
+        tier: "verified_result",
+        label,
+      });
+    }
+    // Identical label, repeated: still a real second failure, not a replay.
+    for (let i = 0; i < 2; i++) {
+      await svc.appendEvidence(record.id, {
+        refType: "issue_resume_wake_failed",
+        refId: issueId,
+        tier: "blocker",
+        label: "wake failed",
+      });
+    }
+
+    const after = await svc.getById(record.id);
+    expect(
+      (after?.evidence ?? []).filter((e) => e.refType === "issue_resumed").map((e) => e.label),
+    ).toEqual(["resumed by Shirley", "resumed by Dana", "resumed by Dana"]);
+    expect(
+      (after?.evidence ?? []).filter((e) => e.refType === "issue_resume_wake_failed"),
+    ).toHaveLength(2);
+  });
+
   it("refuses illegal completion transitions and appends nothing", async () => {
     const svc = commitmentRecordService(db);
     const record = await baseCreate("illegal-1");
