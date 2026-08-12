@@ -157,7 +157,6 @@ import {
   readAttachedRepositoryDeliverySpec,
 } from "./phantom-run-metadata.js";
 import {
-  AGENT_GIT_EMAIL_DOMAIN_ENV,
   tryDeriveAgentGitIdentity,
 } from "./agent-git-identity.js";
 import {
@@ -10872,7 +10871,6 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               companyId: agent.companyId,
               agentId: agent.id,
               adapterType: agent.adapterType,
-              requiredEnvKeys: [AGENT_GIT_EMAIL_DOMAIN_ENV],
               missingBindings: [],
             },
           },

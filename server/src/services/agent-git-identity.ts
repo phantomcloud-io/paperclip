@@ -29,22 +29,42 @@
  *     rewrites run-log text) — doing so would blank the identity in logs and
  *     corrupt every log line mentioning the address.
  *
- * THE EMAIL DOMAIN IS DELIBERATELY UNSET
- * --------------------------------------
- * There is no agents/noreply domain in this repo's config to derive from, and
- * guessing one is how the original bug happened in miniature. `paperclip.ing`
- * is the upstream product's domain, `phantomagent.io` is the org's real Google
- * Workspace domain (deliverable mailboxes — `dev@phantomagent.io` IS the
- * founder), and `.local` is mDNS-reserved and rejected by some git tooling.
- * So the domain is required operator configuration with NO default, and a run
- * fails loudly rather than inventing an address. See PAPERCLIP_AGENT_GIT_EMAIL_DOMAIN.
+ * THE EMAIL DOMAIN IS AN INTERNAL IMPLEMENTATION DETAIL
+ * -----------------------------------------------------
+ * Founder ruling (2026-08-11): nobody should configure, manage, or need to know
+ * about an agent email domain. Paperclip provisions each agent a synthetic git
+ * identity deterministically, and `agents.proxy.local` is the built-in default.
+ *
+ * The address is never used for mail, mailboxes, or authentication — nothing is
+ * ever sent to it and nothing resolves it, so no DNS or domain management hangs
+ * off this choice. It exists so a commit has a stable, per-agent author that is
+ * unmistakably NOT a human's. That is the whole invariant:
+ *
+ *     an agent commits as its own synthetic identity, and never inherits or
+ *     impersonates the human user's git identity.
+ *
+ * A real domain would be worse here, not better: `phantomagent.io` has
+ * deliverable human mailboxes (`dev@phantomagent.io` IS the founder — the
+ * original bug), and borrowing any live domain risks a real person's address
+ * appearing as the author of machine-written code.
+ *
+ * The env var below stays as an internal escape hatch (tests, odd deployments).
+ * It is deliberately undocumented for users and is NEVER required.
  */
 import { deriveAgentUrlKey } from "@paperclipai/shared";
 
 /**
- * Operator-configured domain for agent commit addresses. No default: an
- * unconfigured deployment must fail loudly, never fall back to a domain we do
- * not control or to whatever the host's git config happens to say.
+ * Built-in domain for agent commit addresses. Non-deliverable and never
+ * resolved; see the header for why a synthetic domain is the correct choice
+ * rather than a fallback we settled for.
+ */
+export const DEFAULT_AGENT_GIT_EMAIL_DOMAIN = "agents.proxy.local";
+
+/**
+ * Internal override for the built-in domain. NOT user-facing configuration and
+ * never required — when unset (the normal case) the default above is used, so
+ * identity can never be "unconfigured" and a deployment can never ship an agent
+ * that falls back to the host's git identity.
  */
 export const AGENT_GIT_EMAIL_DOMAIN_ENV = "PAPERCLIP_AGENT_GIT_EMAIL_DOMAIN";
 
@@ -62,7 +82,6 @@ export type AgentGitIdentitySource = {
 };
 
 export type AgentGitIdentityUnavailableReason =
-  | "domain_unconfigured"
   | "agent_record_incomplete"
   | "agent_name_unusable";
 
@@ -100,13 +119,20 @@ const GIT_CONFIG_HOSTILE_RE = /[\u0000-\u001f\u007f\\"#;<>]/;
 
 const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
+/**
+ * Resolve the commit-address domain. Always returns a usable domain: the
+ * internal override when it is set AND well-formed, otherwise the built-in
+ * default. A malformed override falls back rather than failing the run — the
+ * override is not user-facing configuration, so a typo in it must not be able
+ * to stop agents from committing as themselves.
+ */
 export function readAgentGitEmailDomain(
   env: NodeJS.ProcessEnv = process.env,
-): string | null {
+): string {
   const raw = env[AGENT_GIT_EMAIL_DOMAIN_ENV];
-  if (typeof raw !== "string") return null;
+  if (typeof raw !== "string") return DEFAULT_AGENT_GIT_EMAIL_DOMAIN;
   const domain = raw.trim().toLowerCase().replace(/^@/, "");
-  if (!domain || !DOMAIN_RE.test(domain)) return null;
+  if (!domain || !DOMAIN_RE.test(domain)) return DEFAULT_AGENT_GIT_EMAIL_DOMAIN;
   return domain;
 }
 
@@ -150,19 +176,10 @@ export function deriveAgentGitIdentity(
     );
   }
 
+  // Always resolves — the built-in default means identity can never be
+  // "unconfigured", so there is no deployment state in which an agent falls
+  // back to the host's git identity.
   const domain = readAgentGitEmailDomain(options.env ?? process.env);
-  if (!domain) {
-    // Deliberately does not name the environment variable: this message reaches the run
-    // timeline, which is surfaced to end users. The variable name is on the structured
-    // `requiredEnvKeys` field for operators instead.
-    throw new AgentGitIdentityUnavailableError(
-      "domain_unconfigured",
-      "Cannot derive a git identity: no agent commit-address domain is configured for this " +
-        "deployment. An operator must configure one — a domain this organization controls " +
-        "and does not deliver human mail on. Until then, agent runs fail closed rather than " +
-        "commit under a person's address.",
-    );
-  }
 
   const localPart = `${deriveAgentUrlKey(displayName, agentId)}+${agentId}`;
   return { name: displayName, email: `${localPart}@${domain}` };

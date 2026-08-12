@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   AGENT_GIT_EMAIL_DOMAIN_ENV,
+  DEFAULT_AGENT_GIT_EMAIL_DOMAIN,
   AgentGitIdentityUnavailableError,
   deriveAgentGitIdentity,
   readAgentGitEmailDomain,
@@ -59,19 +60,20 @@ describe("deriveAgentGitIdentity", () => {
     expect(identity.name).toBe("☺☺☺");
   });
 
-  // The whole point of the lane: never guess an address, never adopt a human's.
-  it("fails loudly when the email domain is unconfigured", () => {
-    expect(() => deriveAgentGitIdentity(SHIRLEY, { env: {} as NodeJS.ProcessEnv })).toThrow(
-      AgentGitIdentityUnavailableError,
-    );
-    const { identity, error } = tryDeriveAgentGitIdentity(SHIRLEY, { env: {} as NodeJS.ProcessEnv });
-    expect(identity).toBeNull();
-    expect(error?.reason).toBe("domain_unconfigured");
-    // The message lands in the run timeline, which end users see, so it must stay in
-    // product language. The variable name reaches operators through `requiredEnvKeys` on
-    // the structured failure instead -- pinned in the heartbeat below.
-    expect(error?.message).not.toContain(AGENT_GIT_EMAIL_DOMAIN_ENV);
-    expect(error?.message).toMatch(/no agent commit-address domain is configured/);
+  // The whole point of the lane: never adopt a human's address. The domain is an
+  // internal implementation detail with a built-in default (founder ruling
+  // 2026-08-11), so there is no deployment state in which identity is
+  // "unconfigured" and a run falls back to the host's git identity.
+  it("uses the built-in synthetic domain when nothing is configured", () => {
+    const identity = deriveAgentGitIdentity(SHIRLEY, { env: {} as NodeJS.ProcessEnv });
+    expect(identity.email).toBe(`shirley-nguyen+${SHIRLEY.id}@${DEFAULT_AGENT_GIT_EMAIL_DOMAIN}`);
+    expect(DEFAULT_AGENT_GIT_EMAIL_DOMAIN).toBe("agents.proxy.local");
+    // Never a real, deliverable domain: a human's address must never be able to
+    // appear as the author of machine-written code.
+    expect(identity.email).not.toContain("phantomagent.io");
+    const { identity: viaTry, error } = tryDeriveAgentGitIdentity(SHIRLEY, { env: {} as NodeJS.ProcessEnv });
+    expect(error).toBeNull();
+    expect(viaTry?.email).toBe(identity.email);
   });
 
   it("fails loudly on an incomplete agent record rather than emitting a partial author", () => {
@@ -112,11 +114,13 @@ describe("deriveAgentGitIdentity", () => {
     }
   });
 
-  it("rejects a malformed configured domain instead of building a broken address", () => {
+  it("falls back to the built-in domain when the internal override is malformed", () => {
+    // The override is not user-facing configuration, so a typo in it must never
+    // be able to stop agents from committing as themselves.
     for (const raw of ["", "   ", "not a domain", "localhost", "http://agents.example.invalid", "agents..invalid"]) {
       expect(
         readAgentGitEmailDomain({ [AGENT_GIT_EMAIL_DOMAIN_ENV]: raw } as NodeJS.ProcessEnv),
-      ).toBeNull();
+      ).toBe(DEFAULT_AGENT_GIT_EMAIL_DOMAIN);
     }
     expect(readAgentGitEmailDomain({ [AGENT_GIT_EMAIL_DOMAIN_ENV]: "@Agents.Example.Invalid " } as NodeJS.ProcessEnv))
       .toBe("agents.example.invalid");
@@ -193,8 +197,6 @@ describe("structural pins: identity is separate from authentication", () => {
       /const agentGitIdentity = tryDeriveAgentGitIdentity\(\{ id: agent\.id, name: agent\.name \}\);\s*if \(!agentGitIdentity\.identity\) \{\s*throw new ConfigurationIncompleteFailure\(/,
     );
     expect(heartbeat).toContain("attachAgentGitIdentityRunMetadata(context, agentGitIdentity.identity);");
-    // Operators need the variable name; users must not see it in the run timeline.
-    expect(heartbeat).toContain("requiredEnvKeys: [AGENT_GIT_EMAIL_DOMAIN_ENV]");
     expect(heartbeat.indexOf("attachAgentGitIdentityRunMetadata(context,")).toBeLessThan(
       heartbeat.indexOf("await attachObserveModeRunMetadata(db, context,"),
     );
