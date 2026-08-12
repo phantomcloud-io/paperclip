@@ -114,7 +114,7 @@ describeEmbeddedPostgres("browser session grant-store routes", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("lists, upserts, revokes, and blocks cross-company access", async () => {

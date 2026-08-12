@@ -141,7 +141,7 @@ describeEmbeddedPostgres("companySkillService.installFromCatalog", () => {
   afterAll(async () => {
     if (oldPaperclipHome === undefined) delete process.env.PAPERCLIP_HOME;
     else process.env.PAPERCLIP_HOME = oldPaperclipHome;
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("creates a company skill with catalog provenance and materialized files", async () => {

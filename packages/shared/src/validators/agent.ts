@@ -36,6 +36,38 @@ export const upsertAgentInstructionsFileSchema = z.object({
 
 export type UpsertAgentInstructionsFile = z.infer<typeof upsertAgentInstructionsFileSchema>;
 
+/**
+ * Explicit, per-agent, per-file adoption of the current canonical version.
+ * `path` names a product-owned bundle file; the server rejects anything that is
+ * not one, so this can never name an overlay file or escape the bundle root.
+ */
+export const adoptAgentInstructionsFileSchema = z.object({
+  path: z.string().trim().min(1),
+  /**
+   * Tenant-owned content written to `overlay/<path>` in the same operation, so
+   * a preference worth keeping survives the canonical replacement. Bounded to
+   * the overlay's own compose budget (`INSTRUCTION_OVERLAY_MAX_CHARS`, 8,000,
+   * duplicated because this package cannot import from the server), so content
+   * that would overflow at read time is rejected at write time instead.
+   */
+  overlayContent: z.string().max(8_000).nullable().optional(),
+  /** Report the plan without writing anything. */
+  dryRun: z.boolean().optional().default(false),
+  /**
+   * The instant to derive the backup FILENAME from, and nothing else, normally
+   * the `plan.at` a dry run just returned. Threading it back is what makes the
+   * previewed backup path literally the path the real run writes, which matters
+   * because that path is where the only copy of the replaced bytes will live.
+   * Omitted, the run picks its own instant and the preview's path was
+   * illustrative. It does not set the operation's clock: the provenance record
+   * is stamped at write time by the server, so an old or wrong value here can
+   * misname a backup but can never misdate the audit trail.
+   */
+  at: z.string().datetime().optional(),
+});
+
+export type AdoptAgentInstructionsFile = z.infer<typeof adoptAgentInstructionsFileSchema>;
+
 const adapterConfigSchema = z.record(z.string(), z.unknown()).superRefine((value, ctx) => {
   const envValue = value.env;
   if (envValue === undefined) return;

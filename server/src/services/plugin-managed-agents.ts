@@ -26,6 +26,11 @@ interface PluginManagedAgentServiceOptions {
   pluginKey: string;
   manifest?: PaperclipPluginManifestV1 | null;
   instructionTemplateVariables?: (companyId: string) => Promise<Record<string, string | null | undefined>>;
+  /**
+   * When true, create managed agents without board hire-approval theater.
+   * Used by capability staffing (Enhanced Memory) — enable already authorized the role.
+   */
+  skipBoardApproval?: boolean;
 }
 
 function bindingExternalId(companyId: string, agentKey: string) {
@@ -414,7 +419,8 @@ export function pluginManagedAgentService(
       .then((rows) => rows[0] ?? null);
     if (!company) throw notFound("Company not found");
 
-    const requiresApproval = company.requireBoardApprovalForNewAgents;
+    const requiresApproval =
+      !options.skipBoardApproval && company.requireBoardApprovalForNewAgents;
     const adapterType = await resolveManagedAdapterType(companyId, declaration);
     let created = await agentSvc.create(companyId, {
       ...declarationPatch(declaration, { adapterType }),

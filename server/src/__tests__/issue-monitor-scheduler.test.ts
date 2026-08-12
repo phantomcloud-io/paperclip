@@ -132,7 +132,7 @@ describeEmbeddedPostgres("issue monitor scheduler", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedFixture(input?: {

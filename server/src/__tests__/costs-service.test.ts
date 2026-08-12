@@ -434,7 +434,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("aggregates cost event sums above int32 without raising Postgres integer overflow", async () => {

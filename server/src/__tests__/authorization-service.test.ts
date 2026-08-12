@@ -185,7 +185,7 @@ describeEmbeddedPostgres("authorization service", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("allows active user role grants and explains the grant source", async () => {

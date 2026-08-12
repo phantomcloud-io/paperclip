@@ -63,7 +63,7 @@ describeEmbeddedPostgres("GET /companies/:companyId/invites", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createApp(currentCompanyId: string) {

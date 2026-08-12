@@ -119,7 +119,10 @@ export async function speakViaPhantom(input: PhantomSpeakInput): Promise<Phantom
         402,
       );
     }
-    if (errorCode === "platform_credential_missing") {
+    if (
+      errorCode === "platform_credential_missing" ||
+      errorCode === "PLATFORM_PROVIDER_NOT_CONFIGURED"
+    ) {
       throw new PhantomSpeechError(
         "PLATFORM_CREDENTIAL_MISSING",
         "Included AI speech is not configured.",
@@ -135,7 +138,12 @@ export async function speakViaPhantom(input: PhantomSpeakInput): Promise<Phantom
       );
     }
     if (errorCode === "speak_failed" || errorCode === "tts_failed") {
-      throw new PhantomSpeechError("SPEAK_FAILED", "Speech synthesis failed", 502);
+      // Preserve OpenAI/provider detail so mobile dogfood can see the real fail reason.
+      throw new PhantomSpeechError(
+        "SPEAK_FAILED",
+        detail.trim() || "Speech synthesis failed",
+        502,
+      );
     }
     throw new PhantomSpeechError(
       "SPEAK_FAILED",

@@ -50,7 +50,7 @@ describeEmbeddedPostgres("inbox dismissals", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("upserts a single dismissal record per user and inbox item key", async () => {

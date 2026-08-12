@@ -27,10 +27,78 @@ export type EmbeddedPostgresTestSupport = {
   reason?: string;
 };
 
+/**
+ * A postgres client that can be drained/closed, or anything that exposes one
+ * under `$client` (e.g. a drizzle database created by {@link createDb}). Suites
+ * hand their database to {@link EmbeddedPostgresTestDatabase.cleanup} so the
+ * client is closed BEFORE the embedded server is stopped.
+ */
+export type DrainableTestClient =
+  | { end(options?: { timeout?: number }): Promise<unknown> }
+  | { $client: { end(options?: { timeout?: number }): Promise<unknown> } };
+
 export type EmbeddedPostgresTestDatabase = {
   connectionString: string;
-  cleanup(): Promise<void>;
+  /**
+   * Stop the embedded server and remove its data directory. Pass the suite's
+   * database (or its `$client`) so the postgres client is drained and closed
+   * first — see the ordering note on {@link drainTestClient}.
+   */
+  cleanup(client?: DrainableTestClient | null): Promise<void>;
 };
+
+// Bound on how long cleanup waits for in-flight queries to drain before the
+// client is force-closed and the embedded server is stopped. Matches the value
+// proven out on the finalizer suite (commit 923c6eb18): long enough for real
+// in-flight work to finish, short enough that a wedged query cannot stall CI.
+// Note this is a bound, not a guarantee: after it elapses end() force-closes the
+// socket, so a straggler that stays on the wire longer than this could still
+// hit the crash class. Real test queries finish in milliseconds, so in practice
+// the window is closed; if a suite ever regresses, drain its background work
+// rather than growing this number.
+const EMBEDDED_POSTGRES_CLIENT_DRAIN_TIMEOUT_SECONDS = 5;
+
+type EndableClient = { end(options?: { timeout?: number }): Promise<unknown> };
+
+function isEndableClient(value: unknown): value is EndableClient {
+  return typeof (value as { end?: unknown } | null | undefined)?.end === "function";
+}
+
+function resolveEndableClient(
+  client: DrainableTestClient | null | undefined,
+): EndableClient | null {
+  if (!client) return null;
+  if ("$client" in client && isEndableClient(client.$client)) return client.$client;
+  if (isEndableClient(client)) return client;
+  return null;
+}
+
+/**
+ * Root fix for issue #254: close the postgres client BEFORE the embedded server
+ * is stopped.
+ *
+ * Embedded-Postgres suites leave fire-and-forget background work in flight past
+ * `afterAll` (e.g. `void executeRun(...)` in the heartbeat service, which keeps
+ * querying `environment_leases` / `agents` / `user_model_items`). If the server
+ * is torn down while such a query is on the wire, the postgres driver's socket
+ * is nulled out from under a scheduled write — surfacing as `write
+ * CONNECTION_ENDED 127.0.0.1:<port>` and, at worst, an uncaught TypeError that
+ * fails a random serialized suite. Calling `end({ timeout })` while the server
+ * is still up lets in-flight queries drain and marks the client ended, so any
+ * later straggler rejects as a handled error instead of crashing the driver.
+ */
+async function drainTestClient(
+  client: DrainableTestClient | null | undefined,
+): Promise<void> {
+  const endable = resolveEndableClient(client);
+  if (!endable) return;
+  try {
+    await endable.end({ timeout: EMBEDDED_POSTGRES_CLIENT_DRAIN_TIMEOUT_SECONDS });
+  } catch {
+    // Draining is best-effort. Whether end() resolves cleanly or rejects a
+    // straggler, teardown must still stop the server and reclaim the data dir.
+  }
+}
 
 let embeddedPostgresSupportPromise: Promise<EmbeddedPostgresTestSupport> | null = null;
 
@@ -164,7 +232,11 @@ export async function startEmbeddedPostgresTestDatabase(
 
     return {
       connectionString,
-      cleanup: async () => {
+      cleanup: async (client) => {
+        // Close the client BEFORE stopping the server so in-flight and
+        // fire-and-forget queries drain instead of crashing on a torn-down
+        // socket (issue #254). See drainTestClient for the full rationale.
+        await drainTestClient(client);
         await instance?.stop().catch(() => {});
         if (dataDir) cleanupEmbeddedPostgresTestDirs(dataDir);
       },

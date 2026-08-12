@@ -69,7 +69,7 @@ describeEmbeddedPostgres("activity service", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("limits company activity lists", async () => {

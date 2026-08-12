@@ -17,7 +17,7 @@ import { companies } from "./companies.js";
 import { heartbeatRuns } from "./heartbeat_runs.js";
 import { projectWorkspaces } from "./project_workspaces.js";
 import { executionWorkspaces } from "./execution_workspaces.js";
-import type { SourceTrustMetadata } from "@paperclipai/shared";
+import type { IssueRepoScope, SourceTrustMetadata } from "@paperclipai/shared";
 
 export const issues = pgTable(
   "issues",
@@ -38,6 +38,13 @@ export const issues = pgTable(
     executionCompanyId: uuid("execution_company_id").references(() => companies.id),
     projectId: uuid("project_id").references(() => projects.id),
     projectWorkspaceId: uuid("project_workspace_id").references(() => projectWorkspaces.id, { onDelete: "set null" }),
+    /**
+     * Deliberate, provenance-bearing multi-repo task scope:
+     * `{ source: "explicit", workspaceIds: string[] }`. Distinct from the
+     * auto-filled projectWorkspaceId — presence here proves intentional scope so
+     * the fail-closed repoScope resolver delivers exactly these repos.
+     */
+    repoScope: jsonb("repo_scope").$type<IssueRepoScope | null>(),
     goalId: uuid("goal_id").references(() => goals.id),
     parentId: uuid("parent_id").references((): AnyPgColumn => issues.id),
     title: text("title").notNull(),

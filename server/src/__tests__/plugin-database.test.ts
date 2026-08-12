@@ -235,12 +235,16 @@ describe("buildPluginWorkerEnv", () => {
     });
   });
 
-  it("passes HydrationGrant HMAC to plugins that can resolve issue interactions", () => {
+  it("passes HydrationGrant HMAC + SEC-DEC-712 emit flag to plugins that can resolve issue interactions", () => {
+    // The plugin worker runs in a fork with a scrubbed env — without this
+    // passthrough, the operator's PAPERCLIP_GRANT_TYPE_EMIT_ENABLED flip
+    // would silently do nothing (isGrantTypeEmitEnabled reads worker env).
     const env = buildPluginWorkerEnv({
       manifest: { capabilities: ["issue.interactions.resolve", "issue.interactions.read"] },
       instanceInfo,
       processEnv: {
         PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "hydration-hmac",
+        PAPERCLIP_GRANT_TYPE_EMIT_ENABLED: "true",
         STRIPE_SECRET_KEY: "sk_test_should_not_pass",
         AWS_SECRET_ACCESS_KEY: "aws-secret",
       },
@@ -250,15 +254,17 @@ describe("buildPluginWorkerEnv", () => {
       PAPERCLIP_DEPLOYMENT_MODE: "authenticated",
       PAPERCLIP_DEPLOYMENT_EXPOSURE: "public",
       PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "hydration-hmac",
+      PAPERCLIP_GRANT_TYPE_EMIT_ENABLED: "true",
     });
   });
 
-  it("does not pass HydrationGrant HMAC to plugins without issue.interactions.resolve", () => {
+  it("does not pass HydrationGrant HMAC or the emit flag to plugins without issue.interactions.resolve", () => {
     const env = buildPluginWorkerEnv({
       manifest: { capabilities: ["webhooks.receive", "http.outbound"] },
       instanceInfo,
       processEnv: {
         PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "hydration-hmac",
+        PAPERCLIP_GRANT_TYPE_EMIT_ENABLED: "true",
       },
     });
 
@@ -296,7 +302,7 @@ describeEmbeddedPostgres("plugin database namespaces", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function createPluginPackage(manifest: PaperclipPluginManifestV1, migrationSql: string) {

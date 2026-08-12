@@ -397,7 +397,7 @@ export type {
   IssueWatchdogStatus,
   IssueWatchdogSummary,
 } from "./issue.js";
-export type { HydrationGrant } from "./hydration-grant.js";
+export type { HydrationGrant, HydrationGrantType } from "./hydration-grant.js";
 export type {
   IssueTreeControlPreview,
   IssueTreeHold,

@@ -1,0 +1,232 @@
+{
+  "$comment": [
+    "CANONICAL repository-delivery receipt fixture (wire type 3).",
+    "This file is replicated BYTE-IDENTICALLY into three repositories:",
+    "  phantom/api          src/execute/__fixtures__/repository-delivery-receipt.fixture.json",
+    "  phantom/integrations packages/adapter-core/tests/fixtures/repository-delivery-receipt.fixture.json",
+    "  paperclip            server/src/__tests__/fixtures/repository-delivery-receipt.fixture.json",
+    "Source of truth for the shape: phantom/agent internal/atlas/repository_delivery.go",
+    "(RepositoryDeliveryReceipt / RepoDeliveryEntry / CommitFact / PushedRefFact).",
+    "",
+    "HOW THIS FILE DEFENDS THE CONTRACT: each repo's survival test enumerates EVERY LEAF",
+    "PATH in `scenarios.delivered` by walking this JSON at runtime, then asserts each leaf",
+    "survives that repo's real projection/parse/storage boundary unchanged. Adding a field",
+    "here therefore adds assertions in all three repos automatically -- a hand-copied",
+    "allowlist that has not learned the new field fails immediately, in every repo, instead",
+    "of dropping it silently. Do NOT delete a field to make a test pass: fix the code.",
+    "",
+    "`delivered` deliberately populates every optional field and includes an EMPTY commit",
+    "(filesChanged 0) so `0` is exercised as a measured value, never as absence."
+  ],
+  "scenarios": {
+    "delivered": {
+      "version": 1,
+      "repos": [
+        {
+          "name": "paperclip",
+          "url": "https://github.com/PhantomOrganization/paperclip",
+          "baseCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "headCommit": "1d78e06936656b31ec72e2b5230247f02bef6671",
+          "newCommits": [
+            {
+              "sha": "9f2b41ac0d5e4813bb0a7c6d2e1f3a4b5c6d7e8f",
+              "subject": "chore: checkpoint before the fix",
+              "authorName": "Shirley Nguyen",
+              "authorEmail": "shirley-nguyen+3c7cca87-64c1-4bdf-9c79-5fa369557ea0@agents.proxy.local",
+              "committedAt": "2026-08-11T18:12:44Z",
+              "filesChanged": 0
+            },
+            {
+              "sha": "1d78e06936656b31ec72e2b5230247f02bef6671",
+              "subject": "fix(ui): refresh org after agent creation",
+              "authorName": "Shirley Nguyen",
+              "authorEmail": "shirley-nguyen+3c7cca87-64c1-4bdf-9c79-5fa369557ea0@agents.proxy.local",
+              "committedAt": "2026-08-11T18:19:01Z",
+              "filesChanged": 3
+            }
+          ],
+          "workingTreeDirty": true,
+          "uncommittedFiles": 2,
+          "localBranches": ["fix/org-refresh-after-agent-creation"],
+          "pushedRefs": [
+            {
+              "remote": "https://github.com/PhantomOrganization/paperclip",
+              "ref": "refs/heads/fix/org-refresh-after-agent-creation",
+              "commit": "1d78e06936656b31ec72e2b5230247f02bef6671",
+              "previousCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+              "verifiedBy": "ls-remote"
+            }
+          ],
+          "observationStatus": "observed",
+          "observationFailureReason": null
+        }
+      ]
+    },
+
+    "committedNotPushed": {
+      "version": 1,
+      "repos": [
+        {
+          "name": "paperclip",
+          "url": "https://github.com/PhantomOrganization/paperclip",
+          "baseCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "headCommit": "1d78e06936656b31ec72e2b5230247f02bef6671",
+          "newCommits": [
+            {
+              "sha": "1d78e06936656b31ec72e2b5230247f02bef6671",
+              "subject": "fix(ui): refresh org after agent creation",
+              "authorName": "Shirley Nguyen",
+              "authorEmail": "shirley-nguyen+3c7cca87-64c1-4bdf-9c79-5fa369557ea0@agents.proxy.local",
+              "committedAt": "2026-08-11T18:19:01Z",
+              "filesChanged": 3
+            }
+          ],
+          "workingTreeDirty": false,
+          "localBranches": ["fix/org-refresh-after-agent-creation"],
+          "observationStatus": "observed",
+          "observationFailureReason": null
+        }
+      ]
+    },
+
+    "pushedRefUnrelatedToThisRun": {
+      "version": 1,
+      "repos": [
+        {
+          "name": "paperclip",
+          "url": "https://github.com/PhantomOrganization/paperclip",
+          "baseCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "headCommit": "1d78e06936656b31ec72e2b5230247f02bef6671",
+          "newCommits": [
+            {
+              "sha": "1d78e06936656b31ec72e2b5230247f02bef6671",
+              "subject": "fix(ui): refresh org after agent creation",
+              "authorName": "Shirley Nguyen",
+              "authorEmail": "shirley-nguyen+3c7cca87-64c1-4bdf-9c79-5fa369557ea0@agents.proxy.local",
+              "committedAt": "2026-08-11T18:19:01Z",
+              "filesChanged": 3
+            }
+          ],
+          "workingTreeDirty": false,
+          "pushedRefs": [
+            {
+              "remote": "https://github.com/PhantomOrganization/paperclip",
+              "ref": "refs/heads/main",
+              "commit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+              "previousCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+              "verifiedBy": "ls-remote"
+            }
+          ],
+          "observationStatus": "observed",
+          "observationFailureReason": null
+        }
+      ]
+    },
+
+    "emptyCommitOnly": {
+      "version": 1,
+      "repos": [
+        {
+          "name": "paperclip",
+          "url": "https://github.com/PhantomOrganization/paperclip",
+          "baseCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "headCommit": "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+          "newCommits": [
+            {
+              "sha": "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+              "subject": "chore: allow-empty",
+              "authorName": "Shirley Nguyen",
+              "authorEmail": "shirley-nguyen+3c7cca87-64c1-4bdf-9c79-5fa369557ea0@agents.proxy.local",
+              "committedAt": "2026-08-11T18:31:00Z",
+              "filesChanged": 0
+            }
+          ],
+          "workingTreeDirty": false,
+          "pushedRefs": [
+            {
+              "remote": "https://github.com/PhantomOrganization/paperclip",
+              "ref": "refs/heads/fix/empty",
+              "commit": "aa11bb22cc33dd44ee55ff6677889900aabbccdd",
+              "previousCommit": "",
+              "verifiedBy": "ls-remote"
+            }
+          ],
+          "observationStatus": "observed",
+          "observationFailureReason": null
+        }
+      ]
+    },
+
+    "uncommittedOnly": {
+      "version": 1,
+      "repos": [
+        {
+          "name": "paperclip",
+          "url": "https://github.com/PhantomOrganization/paperclip",
+          "baseCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "headCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "workingTreeDirty": true,
+          "uncommittedFiles": 7,
+          "observationStatus": "observed",
+          "observationFailureReason": null
+        }
+      ]
+    },
+
+    "unobservable": {
+      "version": 1,
+      "repos": [
+        {
+          "name": "paperclip",
+          "url": "https://github.com/PhantomOrganization/paperclip",
+          "baseCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "workingTreeDirty": false,
+          "observationStatus": "unobservable",
+          "observationFailureReason": "git_unavailable"
+        }
+      ]
+    },
+
+    "deliveredRepoBesideUnobservableRepo": {
+      "version": 1,
+      "repos": [
+        {
+          "name": "paperclip",
+          "url": "https://github.com/PhantomOrganization/paperclip",
+          "baseCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+          "headCommit": "1d78e06936656b31ec72e2b5230247f02bef6671",
+          "newCommits": [
+            {
+              "sha": "1d78e06936656b31ec72e2b5230247f02bef6671",
+              "subject": "fix(ui): refresh org after agent creation",
+              "authorName": "Shirley Nguyen",
+              "authorEmail": "shirley-nguyen+3c7cca87-64c1-4bdf-9c79-5fa369557ea0@agents.proxy.local",
+              "committedAt": "2026-08-11T18:19:01Z",
+              "filesChanged": 3
+            }
+          ],
+          "workingTreeDirty": false,
+          "pushedRefs": [
+            {
+              "remote": "https://github.com/PhantomOrganization/paperclip",
+              "ref": "refs/heads/fix/org-refresh-after-agent-creation",
+              "commit": "1d78e06936656b31ec72e2b5230247f02bef6671",
+              "previousCommit": "53ca84fed6960d05df8dc3ad79ff502107db371c",
+              "verifiedBy": "ls-remote"
+            }
+          ],
+          "observationStatus": "observed",
+          "observationFailureReason": null
+        },
+        {
+          "name": "webapp",
+          "url": "https://github.com/PhantomOrganization/webapp",
+          "baseCommit": "77aa88bb99cc00dd11ee22ff33445566778899aa",
+          "workingTreeDirty": false,
+          "observationStatus": "unobservable",
+          "observationFailureReason": "remote_unreachable"
+        }
+      ]
+    }
+  }
+}

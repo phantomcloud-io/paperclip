@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Router } from "express";
 import multer from "multer";
-import { eq, inArray, and, desc } from "drizzle-orm";
+import { eq, inArray, and, desc, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   authUsers,
+  companies,
+  issueComments,
   decisions,
   proposals,
   rooms,
@@ -26,6 +28,8 @@ import {
   recordDecisionSchema,
   submitProposalApprovalSchema,
   sessionOpenSchema,
+  prepareSessionOpenSchema,
+  commitSessionOpenSchema,
   updateProposalSchema,
   updateRoomModeSchema,
   updateRoomSchema,
@@ -47,6 +51,11 @@ import { conferenceRoomService } from "../services/conference-rooms.js";
 import { issueService } from "../services/issues.js";
 import { hasDirectModelCredentials, modelProviderService } from "../services/model-providers.js";
 import {
+  appendDelegationTurnDirective,
+  appendOfferSettlementTurnDirective,
+  detectAssignableWorkOffer,
+  detectOfferAffirmationSettlement,
+  appendUserModelTurnDirective,
   buildFacilitatorLlmMessages,
   buildFacilitatorSystemPrompt,
   detectCompletedIssueSummaryAffirmation,
@@ -65,15 +74,23 @@ import { tryAcquireConferenceRoomStreamSlot } from "../services/conference-room-
 import { tryAcquireConferenceRoomFloor } from "../services/conference-room-floor.js";
 import { registerConferenceRoomStreamAbort } from "../services/conference-room-stream-abort.js";
 import { agentInstructionsService } from "../services/agent-instructions.js";
-import { composeFacilitatorPersona } from "../services/conference-room-facilitator-persona.js";
 import {
-  deriveFacilitatorRoomKind,
-  loadUserModelMarkdownForFacilitatorTurn,
-  resolveFacilitatorActOnBehalfForCompile,
-} from "../services/conference-room-user-model-context.js";
+  assembleWorkingUnderstanding,
+  buildFacilitatorPromptInputsFromBundle,
+} from "../services/working-understanding.js";
+import { buildUnderstandingReceipt } from "../services/working-understanding-bundle.js";
+import {
+  assessUnderstandingSufficiency,
+  detectDelegationIntent,
+  renderUnderstandingPostureMarkdown,
+} from "../services/understanding-sufficiency.js";
 import { parseRoomRecommendation } from "../services/conference-room-recommendations.js";
 import { applyInvestigationQuietCompetenceGate } from "../services/conference-room-investigation-gate.js";
-import { resolveTreatAsInvestigationWithFinalize } from "../services/conference-room-responsibility-policy.js";
+import { detectUnbackedExecutionPromise } from "../services/conference-room-commitment-lint.js";
+import {
+  resolveGateTreatAsInvestigation,
+  resolveTreatAsInvestigationWithFinalize,
+} from "../services/conference-room-responsibility-policy.js";
 import { applyOwnedWorkInvestigationEnqueue } from "../services/owned-work-investigation.js";
 import {
   buildSessionOpenBrief,
@@ -83,17 +100,54 @@ import {
   sessionOpenMessageMetadata,
 } from "../services/conference-room-session-open.js";
 import {
+  computeSessionOpenSnapshotVersion,
+  getLatestPreparedForPrincipal,
+  getPreparedSessionOpen,
+  hashSessionOpenText,
+  invalidatePreparedForRoom,
+  isPrepareRateLimited,
+  markPreparedConsumed,
+  putPreparedSessionOpen,
+} from "../services/session-open-prepared-store.js";
+import {
   applyApprovalExecutionGates,
   detectPriorOwnedInvestigationAck,
   detectPriorTaskOfferWithoutPendingRec,
 } from "../services/conference-room-approval-gate.js";
+import { streamBoardChatLlm, type LlmChatMessage } from "../services/board-chat-llm-stream.js";
+import { materializeDelegationRecommendation } from "../services/delegation-materialization.js";
+import { commitmentRecordService, observeCommitment } from "../services/commitment-records.js";
 import {
-  collectWorkReceiptsFromMessages,
-  formatWorkReceiptsForPrompt,
-} from "../services/conference-room-work-receipts.js";
-import { loadFacilitatorProjectPromptBlocks } from "../services/project-memory.js";
-import { preferProjectMatchedKnowledge } from "../services/investigation-retrieval.js";
-import { streamBoardChatLlm } from "../services/board-chat-llm-stream.js";
+  loadReturnBriefs,
+  markBriefsDelivered,
+  renderCommitmentBriefingMarkdown,
+} from "../services/commitment-briefing.js";
+import {
+  detectContinuationSettlement,
+  resolveExplicitWorkCommand,
+  resolveWorkIdReference,
+  resumeCommitmentWork,
+} from "../services/commitment-resume.js";
+import {
+  detectOperationalClaims,
+  findUnlicensedOperationalClaims,
+  isDurableWorkTurn,
+  mentionsDurableWorkIdentifier,
+  narratesDurableWorkExecution,
+  type FabricationGateReceipt,
+} from "../services/operational-claims.js";
+import {
+  answerBriefingQuestion,
+  detectBriefingQuestion,
+  resolveExplicitStatusQuery,
+} from "../services/commitment-briefing-answer.js";
+import {
+  resolveNaturalWorkReference,
+  resolveWorkReferentMention,
+  type WorkReferentResolution,
+} from "../services/work-referent.js";
+import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
+import { deriveWorkSubject } from "../services/work-subject.js";
 import {
   streamViaPhantom,
   resolvePhantomRouting,
@@ -103,15 +157,9 @@ import {
   PhantomCredentialMissingError,
 } from "../services/stream-via-phantom.js";
 import {
-  buildFacilitatorKnowledgeQuery,
-  assessKnowledgeAdequacy,
   buildKnowledgeReceipt,
-  formatFacilitatorKnowledgeMarkdown,
-  hashKnowledgeQuery,
   knowledgeReceiptDispositionForOutcome,
-  retrieveFacilitatorKnowledge,
 } from "../services/conference-room-knowledge-context.js";
-import { resolveFacilitatorMentionedSkillsMarkdown } from "../services/conference-room-facilitator-skills.js";
 import {
   listAccessibleRoomsForActor,
   processFacilitatorActOnBehalf,
@@ -411,8 +459,22 @@ export function conferenceRoomRoutes(
         .where(eq(roomMessages.roomId, room.id))
         .orderBy(desc(roomMessages.createdAt))
         .limit(1);
+      // Server-authoritative first-use: the intro is delivered exactly once per room.
+      // Derive from persisted state (a prior first_use greeting) instead of trusting the
+      // client flag, so app reconnects, stale/fresh installs, or a client sending false
+      // can never replay the introduction. The client body flag is now only a hint.
+      const [priorFirstUse] = await db
+        .select({ id: roomMessages.id })
+        .from(roomMessages)
+        .where(
+          and(
+            eq(roomMessages.roomId, room.id),
+            sql`${roomMessages.metadata} ->> 'greetingKind' = 'first_use'`,
+          ),
+        )
+        .limit(1);
       const greetingKind = resolveGreetingKind({
-        firstUseIntroDelivered: body.firstUseIntroDelivered === true,
+        firstUseIntroDelivered: Boolean(priorFirstUse),
         unansweredGreeting: isSessionOpenGreetingMessage(latest),
       });
       const signals = await loadSessionOpenSignals(db, {
@@ -426,11 +488,251 @@ export function conferenceRoomRoutes(
         roomId,
         {
           body: brief.body,
-          extraMetadata: sessionOpenMessageMetadata(body.channel, brief.greetingKind),
+          extraMetadata: {
+            ...sessionOpenMessageMetadata(body.channel, brief.greetingKind),
+            ...(brief.referencedWork ? { referencedWork: brief.referencedWork } : {}),
+          },
         },
         actor,
       );
+      if (brief.deliveredBriefs?.length) {
+        await markBriefsDelivered(db, brief.deliveredBriefs, message.id);
+      }
+      // Legacy open changes world + transcript — drop any unused prepare latch.
+      invalidatePreparedForRoom(roomId);
       res.status(201).json(message);
+    },
+  );
+
+  /**
+   * Prepare a session-open greeting without writing the room or delivering briefs.
+   * Mobile prewarms TTS from the returned textHash; commit establishes truth.
+   */
+  router.post(
+    "/companies/:companyId/conference-rooms/:roomId/prepare-session-open",
+    async (req, res) => {
+      if (!(await assertMultiplayerEnabled(db, res))) return;
+      const companyId = req.params.companyId as string;
+      const roomId = req.params.roomId as string;
+      const body = prepareSessionOpenSchema.parse(req.body ?? {});
+      const room = await loadRoom(db, roomId);
+      if (room.companyId !== companyId) {
+        throw notFound("Conference room not found");
+      }
+      const actor = await resolveBoardActorForRoom(req, room, db);
+      const principalId = actor.userId ?? actor.agentId ?? "anonymous";
+
+      if (isPrepareRateLimited(room.id, principalId)) {
+        const existing = getLatestPreparedForPrincipal(room.id, principalId);
+        if (existing && !existing.consumedAt && existing.expiresAt > Date.now()) {
+          res.json({
+            briefingId: existing.briefingId,
+            snapshotVersion: existing.snapshotVersion,
+            text: existing.text,
+            textHash: existing.textHash,
+            greetingKind: existing.greetingKind,
+            expiresAt: new Date(existing.expiresAt).toISOString(),
+          });
+          return;
+        }
+      }
+
+      const [latest] = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, room.id))
+        .orderBy(desc(roomMessages.createdAt))
+        .limit(1);
+      const [priorFirstUse] = await db
+        .select({ id: roomMessages.id })
+        .from(roomMessages)
+        .where(
+          and(
+            eq(roomMessages.roomId, room.id),
+            sql`${roomMessages.metadata} ->> 'greetingKind' = 'first_use'`,
+          ),
+        )
+        .limit(1);
+      const firstUseIntroDelivered = Boolean(priorFirstUse);
+      const unansweredGreeting = isSessionOpenGreetingMessage(latest);
+      const greetingKind = resolveGreetingKind({
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+      const signals = await loadSessionOpenSignals(db, {
+        companyId: room.companyId,
+        roomId: room.id,
+        roomMetadata: room.metadata as Record<string, unknown> | null,
+        userId: actor.userId,
+      });
+      const brief = buildSessionOpenBrief(signals, { greetingKind });
+      const snapshotVersion = computeSessionOpenSnapshotVersion({
+        greetingKind,
+        brief,
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+      const record = putPreparedSessionOpen({
+        companyId: room.companyId,
+        roomId: room.id,
+        principalId,
+        brief,
+        snapshotVersion,
+        channel: body.channel,
+      });
+      res.json({
+        briefingId: record.briefingId,
+        snapshotVersion: record.snapshotVersion,
+        text: record.text,
+        textHash: record.textHash,
+        greetingKind: record.greetingKind,
+        expiresAt: new Date(record.expiresAt).toISOString(),
+      });
+    },
+  );
+
+  /**
+   * Commit a prepared session-open: validate freshness, write one greeting,
+   * mark return briefs delivered (same as legacy session-open).
+   */
+  router.post(
+    "/companies/:companyId/conference-rooms/:roomId/commit-session-open",
+    async (req, res) => {
+      if (!(await assertMultiplayerEnabled(db, res))) return;
+      const companyId = req.params.companyId as string;
+      const roomId = req.params.roomId as string;
+      const body = commitSessionOpenSchema.parse(req.body ?? {});
+      const room = await loadRoom(db, roomId);
+      if (room.companyId !== companyId) {
+        throw notFound("Conference room not found");
+      }
+      const actor = await resolveBoardActorForRoom(req, room, db);
+      const principalId = actor.userId ?? actor.agentId ?? "anonymous";
+      const prepared = getPreparedSessionOpen(body.briefingId);
+      if (
+        !prepared ||
+        prepared.roomId !== room.id ||
+        prepared.companyId !== companyId ||
+        prepared.principalId !== principalId
+      ) {
+        res.status(404).json({ error: "Prepared briefing not found", code: "PREPARE_NOT_FOUND" });
+        return;
+      }
+
+      if (prepared.consumedAt && prepared.committedMessageId) {
+        res.json({
+          outcome: prepared.committedOutcome ?? "prepared",
+          messageId: prepared.committedMessageId,
+          text: prepared.committedText ?? prepared.text,
+          textHash: prepared.committedTextHash ?? prepared.textHash,
+          greetingKind: prepared.committedGreetingKind ?? prepared.greetingKind,
+        });
+        return;
+      }
+
+      if (prepared.expiresAt <= Date.now()) {
+        res.status(409).json({ error: "Prepared briefing expired", code: "PREPARE_EXPIRED" });
+        return;
+      }
+
+      if (prepared.snapshotVersion !== body.snapshotVersion) {
+        res.status(409).json({
+          error: "Prepared briefing snapshot mismatch",
+          code: "PREPARE_SNAPSHOT_MISMATCH",
+        });
+        return;
+      }
+
+      const [latest] = await db
+        .select()
+        .from(roomMessages)
+        .where(eq(roomMessages.roomId, room.id))
+        .orderBy(desc(roomMessages.createdAt))
+        .limit(1);
+      const [priorFirstUse] = await db
+        .select({ id: roomMessages.id })
+        .from(roomMessages)
+        .where(
+          and(
+            eq(roomMessages.roomId, room.id),
+            sql`${roomMessages.metadata} ->> 'greetingKind' = 'first_use'`,
+          ),
+        )
+        .limit(1);
+      const firstUseIntroDelivered = Boolean(priorFirstUse);
+      const unansweredGreeting = isSessionOpenGreetingMessage(latest);
+      const greetingKind = resolveGreetingKind({
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+      const signals = await loadSessionOpenSignals(db, {
+        companyId: room.companyId,
+        roomId: room.id,
+        roomMetadata: room.metadata as Record<string, unknown> | null,
+        userId: actor.userId,
+      });
+      const freshBrief = buildSessionOpenBrief(signals, { greetingKind });
+      const freshVersion = computeSessionOpenSnapshotVersion({
+        greetingKind,
+        brief: freshBrief,
+        firstUseIntroDelivered,
+        unansweredGreeting,
+      });
+
+      const channel = body.channel ?? prepared.channel;
+      let outcome: "prepared" | "regenerated" = "prepared";
+      let briefToPost = {
+        body: prepared.text,
+        greetingKind: prepared.greetingKind,
+        referencedWork: prepared.referencedWork,
+        deliveredBriefs: prepared.deliveredBriefs,
+      };
+
+      if (freshVersion !== prepared.snapshotVersion) {
+        outcome = "regenerated";
+        briefToPost = {
+          body: freshBrief.body,
+          greetingKind: freshBrief.greetingKind,
+          referencedWork: freshBrief.referencedWork,
+          deliveredBriefs: freshBrief.deliveredBriefs,
+        };
+      }
+
+      const message = await service.postSessionOpenBrief(
+        roomId,
+        {
+          body: briefToPost.body,
+          extraMetadata: {
+            ...sessionOpenMessageMetadata(channel, briefToPost.greetingKind),
+            ...(briefToPost.referencedWork
+              ? { referencedWork: briefToPost.referencedWork }
+              : {}),
+          },
+        },
+        actor,
+      );
+      if (briefToPost.deliveredBriefs?.length) {
+        await markBriefsDelivered(db, briefToPost.deliveredBriefs, message.id);
+      }
+
+      const textHash = hashSessionOpenText(briefToPost.body);
+      markPreparedConsumed(prepared.briefingId, {
+        messageId: message.id,
+        text: briefToPost.body,
+        textHash,
+        greetingKind: briefToPost.greetingKind,
+        outcome,
+      });
+      // Committed open is durable world-state; clear sibling unused prepares.
+      invalidatePreparedForRoom(roomId);
+
+      res.status(201).json({
+        outcome,
+        messageId: message.id,
+        text: briefToPost.body,
+        textHash,
+        greetingKind: briefToPost.greetingKind,
+      });
     },
   );
 
@@ -535,6 +837,7 @@ export function conferenceRoomRoutes(
     const room = await loadRoom(db, roomId);
     const actor = await resolveBoardActorForRoom(req, room, db);
     const message = await service.postMessage(roomId, body, actor);
+    invalidatePreparedForRoom(roomId);
     res.status(201).json(message);
   });
 
@@ -717,6 +1020,7 @@ export function conferenceRoomRoutes(
     } else {
       userMessage = await service.postMessage(roomId, { body: streamBody.body!.trim() }, actor);
     }
+    invalidatePreparedForRoom(roomId);
     const messageBody = userMessage.body;
 
     if (endingBrainstorm && activeBrainstormSessionId) {
@@ -839,48 +1143,47 @@ export function conferenceRoomRoutes(
     const presentHumanParticipants = listRoomPresence(roomId);
     const conversationMode = room.conversationMode ?? "discussion";
     const modeObjective = room.modeObjective ?? null;
-    const knowledgeQuery = buildFacilitatorKnowledgeQuery(userMessage.body, room.title);
-    const [companyStateMarkdown, knowledgeResultRaw, mentionedSkillsMarkdown, projectPromptBlocks] =
-      await Promise.all([
-        companyStateService(db).snapshotMarkdown(room.companyId),
-        retrieveFacilitatorKnowledge(db, room.companyId, knowledgeQuery),
-        resolveFacilitatorMentionedSkillsMarkdown(db, room.companyId, messageBody),
-        loadFacilitatorProjectPromptBlocks(db, {
-          companyId: room.companyId,
-          roomMetadata: room.metadata as Record<string, unknown> | null,
-          roomProjectId: room.projectId,
-        }),
-      ]);
-    const knowledgeResult = preferProjectMatchedKnowledge(
-      knowledgeResultRaw,
-      projectPromptBlocks.turnHome?.projectName,
-    );
-    if (knowledgeQuery.trim()) {
-      const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-      logger.info(
-        {
-          companyId: room.companyId,
-          roomId,
-          queryHash: hashKnowledgeQuery(knowledgeQuery),
-          chunkIds: knowledgeResult?.citations.map((item) => item.chunkId) ?? [],
-          indexVersion: knowledgeResult?.indexVersion ?? null,
-          chunkCount: knowledgeResult?.chunks.length ?? 0,
-          adequate: knowledgeAdequacy.adequate,
-          topScore: knowledgeAdequacy.topScore,
-          turnHomeProjectId: projectPromptBlocks.turnHome?.projectId ?? null,
-          turnHomeSource: projectPromptBlocks.turnHome?.source ?? null,
-        },
-        "conference room CEO knowledge retrieval",
-      );
-    }
-    const knowledgeMarkdown = formatFacilitatorKnowledgeMarkdown(
-      knowledgeResult,
-      knowledgeQuery,
-    );
+    // Working Understanding: one assembler call replaces the inline fan-out.
+    // seatedAdvisors / ceoAgentRow / actOnBehalfEnabled hoist above it — all
+    // independent reads — because the assembler needs the persona row and the
+    // act-on-behalf capability flag for the compile boundary.
+    const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
+    const ceoAgentRow = await db
+      .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })
+      .from(agents)
+      .where(eq(agents.id, ceoAgentId))
+      .then((rows) => rows[0] ?? null);
+    const actOnBehalfEnabled =
+      room.projectId == null &&
+      seatedAdvisors.length === 0 &&
+      !endingBrainstorm &&
+      !replyToAgentMessageId;
+    const understandingBundle = await assembleWorkingUnderstanding(db, {
+      surface: "facilitator_stream",
+      companyId: room.companyId,
+      roomId,
+      roomTitle: room.title,
+      roomProjectId: room.projectId,
+      roomMetadata: room.metadata as Record<string, unknown> | null,
+      knowledgeUtterance: userMessage.body,
+      skillsUtterance: messageBody,
+      actorUserId: actor.userId,
+      ceoAgentRow,
+      actOnBehalfEnabled,
+      historyMetadata: history.map((message) => ({
+        metadata: message.metadata as Record<string, unknown> | null,
+      })),
+    });
+    const {
+      companyStateMarkdown,
+      knowledgeMarkdown,
+      promptOptions: understandingPromptOptions,
+    } = buildFacilitatorPromptInputsFromBundle(understandingBundle);
 
     let effectiveSummarizeIssueId = summarizeCompletedIssueId;
     let effectiveCompletionSummaryMessageId = completionSummaryMessageId;
     let recommendationJustAccepted = false;
+    let verbalAcceptFailed = false;
     const historyForAffirmation = history.map((message) => ({
       id: message.id,
       authorType: message.authorType,
@@ -900,6 +1203,10 @@ export function conferenceRoomRoutes(
           await service.acceptRoomRecommendation(roomId, pendingRec.messageId, {}, actor);
           recommendationJustAccepted = true;
         } catch (error) {
+          // Surfaced, never swallowed: the founder said yes and nothing ran.
+          // The prompt gets an explicit failure note so the reply says so
+          // plainly instead of acknowledging work that never started.
+          verbalAcceptFailed = true;
           logger.warn(
             { err: error, roomId, messageId: pendingRec.messageId },
             "conference room verbal recommendation accept failed",
@@ -950,12 +1257,6 @@ export function conferenceRoomRoutes(
           ?? undefined
       : undefined;
 
-    const seatedAdvisors = await service.listSeatedAdvisors(roomId, actor);
-    const ceoAgentRow = await db
-      .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })
-      .from(agents)
-      .where(eq(agents.id, ceoAgentId))
-      .then((rows) => rows[0] ?? null);
     const facilitatingSeatedAdvisors =
       !replyToAgentMessageId &&
       advisorMentionsAfterFacilitatorFirst({
@@ -968,6 +1269,12 @@ export function conferenceRoomRoutes(
         })),
       }).length > 0;
     const respondingToAdvisorHandoff = Boolean(replyToAgentMessageId);
+    // Deterministic delegation recognition, computed once for the whole turn:
+    // the directive seam reads it pre-stream and the finalize path enforces
+    // delegation dominance post-stream. Founder utterances only.
+    const delegationIntent = respondingToAdvisorHandoff
+      ? null
+      : detectDelegationIntent(messageBody);
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -1044,6 +1351,17 @@ export function conferenceRoomRoutes(
       const parsedResponsibility = parseRoomResponsibility(processed.cleanedResponse);
       const { cleanedBody: afterResponsibility } = parsedResponsibility;
       const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
+      // Observable, never silent: the model emitted a recommendation block the
+      // parser could not read (bad JSON, missing title, invalid org change).
+      // Without this line, the card vanishes with no trace anywhere.
+      const recommendationParseFailed =
+        recommendation == null && afterResponsibility.includes("%%RECOMMENDATION%%");
+      if (recommendationParseFailed) {
+        logger.warn(
+          { roomId, triggerMessageId: userMessage.id },
+          "facilitator reply carried a recommendation block that failed to parse",
+        );
+      }
       const investigationResolution = resolveTreatAsInvestigationWithFinalize({
         parsed: parsedResponsibility,
         humanText: messageBody,
@@ -1054,10 +1372,21 @@ export function conferenceRoomRoutes(
         humanText: messageBody,
         assistantText: cleanedBody,
         recommendation,
-        forceInvestigation:
-          investigationResolution.source === "responsibility" ||
-          investigationResolution.source === "synthesized_default" ||
-          investigationResolution.source === "theater_rescue",
+        // Force the investigation gate from the CLASSIFICATION, not its
+        // provenance. Keying on source alone forced investigation on every
+        // turn carrying a valid %%RESPONSIBILITY%% block (mandatory on every
+        // reply), including the treatAsInvestigation:false kinds, and the gate
+        // then dropped recommendations of every kind - which made the only
+        // structural path Proxy has (an organization_change card the human
+        // accepts) unreachable. Equivalent on all other paths: synthesized
+        // defaults and theater rescue only resolve with treatAsInvestigation
+        // true, and the remaining sources reach the gate's own intent check
+        // with the same input.
+        // Structured classification is authority when the model emitted a valid
+        // %%RESPONSIBILITY%% block; the legacy heuristic is only the bridge for
+        // turns without one. `false` from a valid block suppresses the heuristic,
+        // so a structural ask phrased as a question keeps its card.
+        treatAsInvestigation: resolveGateTreatAsInvestigation(investigationResolution),
       });
       const userAffirmedWithoutPendingRec =
         !recommendationJustAccepted &&
@@ -1084,40 +1413,598 @@ export function conferenceRoomRoutes(
         approvalGated.recommendation,
         conversationMode,
       );
-      const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-      const ownedWorkProjectId = projectPromptBlocks.turnHome?.projectId;
-      const ownedWorkGated = await applyOwnedWorkInvestigationEnqueue(db, {
-        companyId: room.companyId,
-        roomId,
-        triggerMessageId: userMessage.id,
-        userId: actor.userId,
-        humanText: messageBody,
-        messages: historyForAffirmation.map((message) => ({
-          authorType: message.authorType,
-          body: message.body,
-        })),
-        knowledgeResult,
-        knowledgeAdequacy,
-        knowledgeQuery,
-        assistantText: approvalGated.assistantText,
-        rawAssistantText: cleanedBody,
-        recommendation: filteredRecommendation,
-        projectId: ownedWorkProjectId,
-        treatAsInvestigation: investigationResolution.treatAsInvestigation,
-        responsibility: investigationResolution.responsibility,
-        blockValid: investigationResolution.blockValid,
-      });
+      // Delegation dominance (founder invariant, replay-7): once delegation is
+      // deterministically recognized, Proxy self-execution is prohibited for
+      // the turn. The governed delegation object must either materialize or
+      // explicitly fail with the unresolved requirement. No third state.
+      let delegationOutcome:
+        | "primary"
+        | "materialized"
+        | "missing_decision"
+        | "error"
+        | null = null;
+      let delegationRecommendation = filteredRecommendation;
+      let delegationAssistantText = approvalGated.assistantText;
+      // Continuation resumption (P2a): the founder said "continue"; the only
+      // legitimate outcomes are advancing the EXISTING work, surfacing its
+      // one genuine blocker, or an honest error. Never a card, never a
+      // duplicate, never prose theater — the model's output is discarded.
+      let resumeOutcomeKind: string | null = null;
+      let resumeIssueId: string | null = null;
+      let explicitNotFound = false;
+      // Ambiguous STT-mangled ID (founder regression 2026-08-10): MUTATE
+      // NOTHING, ask exactly ONE clarification, and persist a durable reference
+      // (referencedWork + clarifyResumeReopen marker, written into this reply's
+      // metadata below) so the founder's "yes" binds and resumes the RIGHT task.
+      // No state/action prose — only the question (fabrication guard).
+      let explicitClarifyReference: {
+        issueId: string;
+        identifier: string | null;
+        title: string;
+      } | null = null;
+      if (explicitClarify && !forceStopped && !errorMessage) {
+        const suggested = explicitClarify.suggested;
+        delegationAssistantText =
+          `I want to run the right one. Did you mean ${suggested.identifier}? ` +
+          `Say yes and I'll pick it back up.`;
+        delegationRecommendation = null;
+        explicitClarifyReference = {
+          issueId: suggested.issueId,
+          identifier: suggested.identifier,
+          title: suggested.title,
+        };
+        logger.info(
+          {
+            roomId,
+            triggerMessageId: userMessage.id,
+            suggested: suggested.identifier,
+            alternatives: explicitClarify.alternatives,
+          },
+          "explicit work command ambiguous; clarifying (no mutation)",
+        );
+      }
+      // AMBIGUOUS natural reference (matrix 18): the founder named work in
+      // English and TWO real durable items are equally good readings of it.
+      // Fail closed exactly as the mangled-identifier path does — ONE question,
+      // ZERO mutations, no dispatch, floor left open. No `referencedWork` is
+      // persisted on purpose: a bare "yes" cannot disambiguate between two
+      // candidates, and binding one of them would be the guess this whole path
+      // exists to refuse. The founder names which one; that names it durably.
+      let naturalReferentClarifyIssueIds: string[] | null = null;
+      if (naturalWorkReference?.kind === "ambiguous" && !forceStopped && !errorMessage) {
+        const [first, second] = naturalWorkReference.candidates;
+        const firstSubject = deriveWorkSubject(first!.title, first!.identifier);
+        const secondSubject = deriveWorkSubject(second!.title, second!.identifier);
+        delegationAssistantText =
+          `I want to look at the right one — do you mean ${firstSubject} or ` +
+          `${secondSubject}?`;
+        delegationRecommendation = null;
+        naturalReferentClarifyIssueIds = naturalWorkReference.candidates.map(
+          (candidate) => candidate.issueId,
+        );
+        logger.info(
+          {
+            roomId,
+            triggerMessageId: userMessage.id,
+            candidateIssueIds: naturalReferentClarifyIssueIds,
+          },
+          "natural work reference ambiguous; clarifying (no mutation)",
+        );
+      }
+      if (explicitWorkCommand?.kind === "not_found" && !forceStopped && !errorMessage) {
+        // Definitive inability, stated with the durable reason — never the
+        // generic lookup machinery (founder ruling, rerun replay).
+        explicitNotFound = true;
+        delegationAssistantText =
+          `I couldn't find a task with the ID ${explicitWorkCommand.identifier}, ` +
+          `so I haven't changed anything.`;
+        delegationRecommendation = null;
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, identifier: explicitWorkCommand.identifier },
+          "explicit work command target not found",
+        );
+      }
+      // Ambiguous clarify never resumes: it is a question, not a command.
+      const resumeTarget = explicitClarify ? null : explicitWorkTarget ?? continuationTarget;
+      if (resumeTarget && !forceStopped && !errorMessage) {
+        const resume = await resumeCommitmentWork(db, {
+          companyId: room.companyId,
+          roomId,
+          target: resumeTarget,
+          explicitCommand: Boolean(explicitWorkTarget),
+          // A confirmed clarify/reopen affirmative reopens terminal work.
+          allowReopen: Boolean(resumeTarget.reopenConfirmed),
+          requestedExecutorPhrase: explicitWorkTarget
+            ? delegationIntent?.actorPhrase ?? null
+            : null,
+          continuationMessageId: userMessage.id,
+          continuationBody: messageBody,
+          actorUserId: actor.userId ?? null,
+          updateIssue: (issueId, data) => issueService(db).update(issueId, data),
+          queueWake: async (issue) =>
+            queueIssueAssignmentWakeup({
+              heartbeat,
+              issue,
+              reason: "issue_assigned",
+              mutation: "commitment_resume",
+              contextSource: "conference_room.continuation.resume",
+              requestedByActorType: "user",
+              requestedByActorId: actor.userId ?? null,
+            }),
+        });
+        resumeOutcomeKind = resume.kind;
+        resumeIssueId = "issueId" in resume ? resume.issueId : null;
+        delegationAssistantText = resume.prose;
+        delegationRecommendation = null;
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, resumeOutcome: resume.kind },
+          "continuation resume outcome",
+        );
+      }
+      // Briefing answer (P2b slice 2): receipts in, chief-of-staff prose out.
+      // The model's output is discarded; if the record holds no substantive
+      // report, ONE durable action is taken (clarification comment) and the
+      // prose says exactly what was done — never "I'll follow up" theater.
+      let briefingAnswerKind: string | null = null;
+      let briefingAnswerIssueId: string | null = null;
+      let briefingAnswerCommentId: string | null = null;
+      if (briefingQuestionTarget && !forceStopped && !errorMessage) {
+        const answer = await answerBriefingQuestion(db, {
+          companyId: room.companyId,
+          target: briefingQuestionTarget,
+          actorUserId: actor.userId ?? null,
+          postComment: async (issueId, body) => {
+            const rows = await db
+              .insert(issueComments)
+              .values({ companyId: room.companyId, issueId, body })
+              .returning();
+            return { id: rows[0]!.id };
+          },
+        });
+        briefingAnswerKind = answer.kind;
+        briefingAnswerIssueId = answer.issueId;
+        briefingAnswerCommentId = "commentId" in answer ? answer.commentId : null;
+        delegationAssistantText = answer.prose;
+        delegationRecommendation = null;
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, briefingAnswerOutcome: answer.kind },
+          "briefing answer outcome",
+        );
+      }
+      if (delegationIntent && !explicitWorkCommand && !forceStopped && !errorMessage) {
+        if (filteredRecommendation) {
+          delegationOutcome = "primary";
+        } else {
+          // Same transport routing as the primary facilitator call. Replay 8
+          // failed twice with a provider 401 because the recovery call went
+          // direct while production routes model traffic through the
+          // platform transport.
+          const judgmentChat = async (
+            judgmentSystemPrompt: string,
+            judgmentMessages: LlmChatMessage[],
+          ): Promise<string> => {
+            if (useFacilitatorPhantom) {
+              let collected = "";
+              await streamViaPhantom({
+                db,
+                companyId: room.companyId,
+                systemPrompt: judgmentSystemPrompt,
+                messages: judgmentMessages,
+                signal: abortController.signal,
+                onChunk: (text) => {
+                  collected += text;
+                },
+                provider: resolvedLlm.provider,
+                model: resolvedLlm.model,
+                platformFundingReason:
+                  phantomRouteFacilitator.route === "phantom_platform"
+                    ? phantomRouteFacilitator.platformFundingReason
+                    : undefined,
+              });
+              return collected;
+            }
+            return streamBoardChatLlm({
+              provider: resolvedLlm.provider,
+              model: resolvedLlm.model,
+              apiKey: resolvedLlm.apiKey,
+              apiBaseUrl: resolvedLlm.apiBaseUrl,
+              bedrock: resolvedLlm.bedrock,
+              systemPrompt: judgmentSystemPrompt,
+              messages: judgmentMessages,
+              signal: abortController.signal,
+              onChunk: () => {},
+            });
+          };
+          const materialization = await materializeDelegationRecommendation(judgmentChat, {
+            actorPhrase: delegationIntent.actorPhrase,
+            userMessageBody: messageBody,
+            roster: (understandingBundle.company.snapshot?.agents ?? []).map((agent) => ({
+              name: agent.name,
+              role: agent.role,
+              status: agent.status,
+            })),
+            // Only the resolved turn-home project is offered; the request
+            // must clearly belong to it or the card carries no project and
+            // the existing accept path owns scope resolution.
+            projectNames: understandingBundle.project.turnHome
+              ? [understandingBundle.project.turnHome.projectName]
+              : undefined,
+          });
+          delegationOutcome = materialization.outcome;
+          delegationAssistantText = materialization.prose;
+          if (materialization.outcome === "materialized") {
+            delegationRecommendation = materialization.recommendation;
+          }
+        }
+        logger.info(
+          { roomId, triggerMessageId: userMessage.id, delegationOutcome },
+          "delegation turn outcome",
+        );
+      }
+      // No-refetch rule: adequacy, query, and result come from the bundle the
+      // prompt was built from — never recomputed against a second retrieval.
+      const knowledgeAdequacy = understandingBundle.knowledge.adequacy;
+      const ownedWorkProjectId = understandingBundle.project.turnHome?.projectId;
+      // Delegation dominance means the owned-work gate has NO jurisdiction on
+      // a delegation turn: it is bypassed entirely, not merely flagged. Its
+      // fail-closed branch reads rawAssistantText (the primary model's
+      // deferral prose) with no delegation awareness and would clobber the
+      // governed outcome with the "couldn't start a background look-up" gap
+      // string on exactly the replay-7 shape (review finding B1, run-proven).
+      const ownedWorkGated: Awaited<ReturnType<typeof applyOwnedWorkInvestigationEnqueue>> =
+        delegationIntent || continuationTarget || briefingQuestionTarget || explicitWorkCommand
+          ? {
+              assistantText: delegationAssistantText,
+              recommendation: delegationRecommendation,
+              ownedWorkJobId: null,
+              knowledgeOutcome: "passthrough",
+            }
+          : await applyOwnedWorkInvestigationEnqueue(db, {
+              companyId: room.companyId,
+              roomId,
+              triggerMessageId: userMessage.id,
+              userId: actor.userId,
+              humanText: messageBody,
+              messages: historyForAffirmation.map((message) => ({
+                authorType: message.authorType,
+                body: message.body,
+              })),
+              knowledgeResult: understandingBundle.knowledge.result,
+              knowledgeAdequacy,
+              knowledgeQuery: understandingBundle.knowledge.query,
+              assistantText: delegationAssistantText,
+              rawAssistantText: cleanedBody,
+              recommendation: delegationRecommendation,
+              projectId: ownedWorkProjectId,
+              treatAsInvestigation: investigationResolution.treatAsInvestigation,
+              responsibility: investigationResolution.responsibility,
+              blockValid: investigationResolution.blockValid,
+              understandingVerdict: understanding?.verdict,
+            });
       const cleanedResponse = ownedWorkGated.assistantText;
       const postRecommendation = ownedWorkGated.recommendation;
+      // Observability only: count turns that promise execution with nothing
+      // backing them. Never blocks and never rewrites the reply.
+      const commitmentLint = detectUnbackedExecutionPromise({
+        assistantText: cleanedResponse,
+        hasRecommendation: postRecommendation != null,
+        hasActionRecord: ownedWorkGated.ownedWorkJobId != null || recommendationJustAccepted,
+      });
+      if (commitmentLint.flagged) {
+        logger.info(
+          {
+            companyId: room.companyId,
+            roomId,
+            userMessageId: userMessage.id,
+            marker: commitmentLint.marker,
+            promiseClass: commitmentLint.promiseClass,
+            surface: "facilitator_stream",
+          },
+          "conference room unbacked execution promise",
+        );
+      }
+      // Offer lint (log-only, sibling of the commitment lint): a prose offer
+      // of assignable work without an attached recommendation card is exactly
+      // the shape that stranded the founder's "Yes" on 2026-08-08. Measured
+      // first, then designed against.
+      if (postRecommendation == null && !recommendationJustAccepted) {
+        const proseOffer = detectAssignableWorkOffer(cleanedResponse ?? "");
+        if (proseOffer) {
+          // Booleans and ids only, like the commitment lint: never content.
+          logger.info(
+            {
+              companyId: room.companyId,
+              roomId,
+              userMessageId: userMessage.id,
+              surface: "facilitator_stream",
+            },
+            "conference room prose work offer without card",
+          );
+        }
+      }
       const knowledgeReceipt = buildKnowledgeReceipt({
         companyId: room.companyId,
-        query: knowledgeQuery,
-        result: knowledgeResult,
+        query: understandingBundle.knowledge.query,
+        result: understandingBundle.knowledge.result,
         adequacy: knowledgeAdequacy,
         disposition: knowledgeReceiptDispositionForOutcome(ownedWorkGated.knowledgeOutcome),
       });
+      const understandingReceipt = understanding
+        ? buildUnderstandingReceipt(understandingBundle, understanding)
+        : undefined;
+      // ── RECEIPTS-OR-SILENCE GATE (founder-approved, 2026-08-11) ──────────
+      // The last check before a reply persists: if the outgoing text asserts
+      // operational facts (assignment, execution, completion, counts,
+      // in-flight work, notification promises — see operational-claims.ts)
+      // that NO durable evidence produced this turn licenses, the reply is
+      // REPLACED deterministically. Production fixture: the committed
+      // fragment "on van 241." reached the model with no deterministic
+      // handler, and the model paraphrased an hour-old resume template into
+      // "Shirley Nguyen is currently assigned to rerun the task VAN-241.
+      // I'll update you once there are findings from her investigation." —
+      // fabricated (and stale-false) assignment + execution + notification
+      // claims with empty metadata: no receipt, no mutation, no wakeup.
+      //
+      // Deterministic-handler turns are licensed by definition — their prose
+      // is authored by the state machine that just produced the receipts
+      // (resume/clarify/not-found/briefing/delegation/owned-work/accept/
+      // summary). The gate judges only unlicensed MODEL text. Replacement is
+      // never silent: a fabricationGateReceipt + INFO log always record what
+      // was blocked. Handoff turns (advisor-authored context) are observed,
+      // not replaced — enforcement wording is founder-utterance-shaped.
+      let finalResponse = cleanedResponse;
+      let finalRecommendation = postRecommendation;
+      let fabricationGateReceipt: FabricationGateReceipt | null = null;
+      const approvalsPendingCount =
+        understandingBundle.company.snapshot?.pendingApprovals?.length ?? null;
+      const deterministicallyLicensedTurn = Boolean(
+        explicitClarifyReference ||
+          // The ambiguous-referent question is deterministic prose that asserts
+          // nothing operational — it asks which of two real items was meant.
+          // Gating it would replace an honest question with the reprompt.
+          naturalReferentClarifyIssueIds ||
+          explicitNotFound ||
+          resumeOutcomeKind ||
+          briefingAnswerKind ||
+          // Delegation: materialized/missing_decision/error prose is authored
+          // by the governed machinery. Outcome "primary" keeps the MODEL's
+          // own prose alongside its card, so it is NOT exempt — the gate
+          // judges it with delegation+card evidence (which licenses
+          // offer/dispatch narration but never completion or counts).
+          // Adversarial review finding 6.
+          (delegationOutcome && delegationOutcome !== "primary") ||
+          ownedWorkGated.ownedWorkJobId ||
+          recommendationJustAccepted ||
+          // Investigation-ack affirmation: the approval-execution gate has
+          // already substituted the deterministic pending ack ("Still looking
+          // — I'll notify you when I have it.") and the voice session closes
+          // on it; gating would replace an honest ack with a reprompt while
+          // the metadata said idle.
+          //
+          // NOTE deliberately NOT exempt: userAffirmedWithoutPendingRec. Its
+          // no-recommendation branch keeps full model prose after
+          // theater-stripping with nothing durable behind it — the documented
+          // 2026-08-08 stranded-yes shape ("Great — I've kicked it off;
+          // Shirley's on it.") must stay gated. The with-card branch is
+          // licensed by recommendationAttached; honest no-card replies
+          // classify clean (re-review must-fix 1).
+          userAffirmedAfterInvestigationAck ||
+          // Verbal-accept failure: the prompt directs the model to state the
+          // failure plainly and the turn carries the durable
+          // verbalAcceptFailed marker; an honest "I'll retry the filing"
+          // must not be replaced with a reprompt (adversarial review
+          // finding 7).
+          verbalAcceptFailed ||
+          effectiveSummarizeIssueId ||
+          endingBrainstorm ||
+          // NOTE deliberately NOT exempt: retryUserMessageId. A retry
+          // replays the original utterance with every deterministic handler
+          // disabled — pure model text. Exempting it replayed the production
+          // fabrication ungated (adversarial review finding 4).
+          errorMessage ||
+          forceStopped,
+      );
+      if (finalResponse && !deterministicallyLicensedTurn) {
+        const unlicensedClaims = findUnlicensedOperationalClaims({
+          spokenText: finalResponse,
+          evidence: {
+            delegationOutcome,
+            recommendationAttached: finalRecommendation != null,
+            knowledgeAnsweredInline: ownedWorkGated.knowledgeDisposition === "answered_inline",
+            approvalsPendingCount,
+          },
+        });
+        if (unlicensedClaims.length > 0) {
+          // ── ENFORCEMENT ENVELOPE (founder rule, 2026-08-11 second ruling) ──
+          // "Operational enforcement should be strict when Proxy is acting on
+          //  durable Paperclip work; normal conversation should not require
+          //  mutation receipts."
+          //
+          // The first cut of this gate enforced on EVERY model turn, and the
+          // classifier's (deliberate, necessary) recall then replaced ordinary
+          // CEO strategy prose — "Three tasks stand out as the highest
+          // leverage", "We're on it as a company priority this quarter",
+          // "Good to go from my side" — with the reprompt line. Real harm, in
+          // production. So the classifier keeps its recall and ENFORCEMENT
+          // narrows: replace only inside the durable-work envelope; outside
+          // it, observe (receipt + INFO log) and ship the reply untouched.
+          //
+          // The incident this gate was built for is INSIDE the envelope: "on
+          // van 241." resolves a durable work ID, so it stays fully
+          // fail-closed. See isDurableWorkTurn in operational-claims.ts.
+          //
+          // The utterance's work-ID resolution is BOTH the first envelope
+          // signal and the clarify target, so it is resolved once, READ-ONLY,
+          // with the explicit-work-command candidate machinery. On the clarify
+          // path referencedWork + clarifyResumeReopen persist below, so the
+          // founder's "yes" binds to the RIGHT task through the existing
+          // continuation settlement (#287).
+          //
+          // Handoff turns (advisor-authored context) were already observe-only
+          // — enforcement wording is founder-utterance-shaped — and stay so.
+          const reference = respondingToAdvisorHandoff
+            ? null
+            : await resolveWorkIdReference(db, {
+                companyId: room.companyId,
+                body: messageBody,
+              });
+          const referenceTarget =
+            reference?.kind === "target"
+              ? reference.target
+              : reference?.kind === "clarify"
+                ? reference.suggested
+                : null;
+          const durableWorkTurn =
+            !respondingToAdvisorHandoff &&
+            isDurableWorkTurn({
+              utteranceResolvesWorkId: referenceTarget != null,
+              // REFERENT-keyed, not identifier-keyed: the founder named durable
+              // work in English and it resolved against real rows. A fabricated
+              // claim about "the organization view refresh" is now as
+              // unlicensed as one about VAN-241.
+              //
+              // In practice this arm is carried by MENTION mode. An anchored
+              // reference ("what happened to that organization view issue?")
+              // resolves a target, gets answered from the record's receipts,
+              // and is deterministically licensed — so it never reaches the
+              // gate at all. What reaches the gate is the founder referencing
+              // durable work while saying something that is not a question,
+              // which is exactly where an unbacked claim used to ship.
+              utteranceResolvesWorkReferent:
+                naturalWorkReference != null ||
+                (await resolveWorkReferentMention(db, {
+                  companyId: room.companyId,
+                  body: messageBody,
+                })) != null,
+              // Handlers that RAN but did not exempt the turn (the exempt ones
+              // never reach here — see deterministicallyLicensedTurn above).
+              // Their presence proves the turn is about durable work even when
+              // the prose beside them is the model's.
+              deterministicHandlerRan: Boolean(
+                delegationIntent ||
+                  delegationOutcome ||
+                  explicitWorkCommand ||
+                  continuationTarget ||
+                  briefingQuestionTarget ||
+                  offerSettlement ||
+                  // The 2026-08-08 stranded-yes shape: the founder affirmed
+                  // Proxy's own prior offer of assignable work and nothing
+                  // durable exists behind it. That is a work turn.
+                  userAffirmedWithoutPendingRec,
+              ),
+              referencesDurableWorkObject: await (async () => {
+                if (resumeIssueId != null) return true;
+                // Two-step, so the prefix read only happens when something
+                // identifier-SHAPED is actually present: confirm the shape
+                // first, then confirm it is THIS company's prefix. Otherwise
+                // ordinary business tokens ("SOC-2", "COVID-19", "ISO-9001")
+                // would pull a purely conversational turn into fail-closed
+                // enforcement.
+                if (
+                  !mentionsDurableWorkIdentifier(messageBody) &&
+                  !mentionsDurableWorkIdentifier(finalResponse)
+                ) {
+                  return false;
+                }
+                const issuePrefix = await db
+                  .select({ issuePrefix: companies.issuePrefix })
+                  .from(companies)
+                  .where(eq(companies.id, room.companyId))
+                  .then((rows) => rows[0]?.issuePrefix ?? null);
+                return (
+                  mentionsDurableWorkIdentifier(messageBody, issuePrefix) ||
+                  mentionsDurableWorkIdentifier(finalResponse, issuePrefix)
+                );
+              })(),
+              recommendationAttached: finalRecommendation != null,
+            });
+          if (!durableWorkTurn) {
+            // OBSERVE-ONLY. Classify, record, ship the reply UNMODIFIED.
+            fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "observed" };
+            logger.info(
+              {
+                roomId,
+                triggerMessageId: userMessage.id,
+                blockedClaims: unlicensedClaims,
+                conversationMode,
+                observedReason: respondingToAdvisorHandoff
+                  ? "advisor_handoff"
+                  : "outside_durable_work_envelope",
+                // MEASUREMENT ONLY — never an enforcement input on this merge.
+                // The claim classes that assert Proxy IS acting on durable
+                // work. Enforcing on them alone destroyed 22 of 25 ordinary
+                // CEO sentences in review ("I'll circle back on that.", "We
+                // moved it to next quarter.", "We filed the S-1."), which is
+                // the founder's rule violated in the other direction. The
+                // follow-up lane conjoins this with a WORK REFERENT live in
+                // the room; this field is how that lane sizes the population
+                // before it enforces on anything.
+                narratesWorkExecution: narratesDurableWorkExecution(unlicensedClaims),
+                surface: respondingToAdvisorHandoff
+                  ? "facilitator_stream_handoff"
+                  : "facilitator_stream",
+              },
+              "receipts-or-silence gate observed unlicensed operational claims (not replaced)",
+            );
+          } else {
+            if (referenceTarget) {
+              explicitClarifyReference = {
+                issueId: referenceTarget.issueId,
+                identifier: referenceTarget.identifier,
+                title: referenceTarget.title,
+              };
+              finalResponse =
+                `I only caught part of that. Did you want me to rerun ` +
+                `${referenceTarget.identifier ?? referenceTarget.title}?`;
+              fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "clarify" };
+            } else {
+              finalResponse = "I didn't catch enough to act on that. Could you say it again?";
+              fabricationGateReceipt = { blockedClaims: unlicensedClaims, action: "reprompt" };
+            }
+            finalRecommendation = null;
+            logger.info(
+              {
+                roomId,
+                triggerMessageId: userMessage.id,
+                blockedClaims: unlicensedClaims,
+                action: fabricationGateReceipt.action,
+                conversationMode,
+                referencedIssueId: explicitClarifyReference?.issueId ?? null,
+                surface: "facilitator_stream",
+              },
+              "receipts-or-silence gate replaced unlicensed operational reply",
+            );
+          }
+        }
+      }
+      // Canonical approvals projection receipt: when a count claim ships on a
+      // model turn, the projection that licensed it is stamped into the reply
+      // metadata so the spoken number stays provable from durable state.
+      const approvalsProjectionReceipt =
+        !deterministicallyLicensedTurn &&
+        // Only ENFORCEMENT suppresses the stamp. An observe-only receipt means
+        // some OTHER class was merely recorded; the count still shipped and
+        // still needs the projection that licenses it, or the persisted row
+        // fails the scenario-contract's own backed-claims invariant.
+        //
+        // CONFIRMED INTENTIONAL, and the one place this change is NOT a strict
+        // subset of prior behavior (adversarial review): advisor-handoff turns
+        // were already observe-only before this lane, so a handoff reply that
+        // spoke a count previously lost its projection stamp and now keeps it.
+        // That is metadata only — it can never alter what the founder reads —
+        // and it cannot launder a fabricated count, because the stamp records
+        // the TRUE projected number and countClaimLicensed still requires the
+        // spoken number to equal it. Keeping provenance on a turn we merely
+        // observed is the same principle that motivated the fix.
+        fabricationGateReceipt?.action !== "clarify" &&
+        fabricationGateReceipt?.action !== "reprompt" &&
+        approvalsPendingCount != null &&
+        finalResponse &&
+        detectOperationalClaims(finalResponse).includes("count")
+          ? { pendingCount: approvalsPendingCount }
+          : null;
       let assistantMessageId: string | null = null;
-      if ((cleanedResponse || postRecommendation) && !forceStopped) {
+      if ((finalResponse || finalRecommendation) && !forceStopped) {
         try {
           const facilitatorExtraMetadata = {
             ...(ownedWorkGated.ownedWorkJobId
@@ -1125,10 +2012,109 @@ export function conferenceRoomRoutes(
                   voiceDisposition: "idle" as const,
                   ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
                 }
-              : userAffirmedAfterInvestigationAck
-                ? { voiceDisposition: "idle" as const }
+              : userAffirmedAfterInvestigationAck ||
+                  resumeOutcomeKind === "resumed" ||
+                  resumeOutcomeKind === "already_running" ||
+                  explicitNotFound ||
+                  (explicitWorkTarget && resumeOutcomeKind === "error") ||
+                  briefingAnswerKind === "answered" ||
+                  briefingAnswerKind === "asked_worker"
+                ? // Async handoff ends the synchronous conversation (founder
+                  // rule, live-resume finding 2): once the work is durably
+                  // resumed and Proxy said it will return with the result,
+                  // the session closes instead of cycling listen/think.
+                  // decision_needed and error keep the floor open: a question
+                  // is pending.
+                  { voiceDisposition: "idle" as const }
                 : {}),
             ...(knowledgeReceipt ? { knowledgeReceipt } : {}),
+            ...(delegationOutcome
+              ? {
+                  delegationReceipt: {
+                    actorPhrase: delegationIntent!.actorPhrase,
+                    outcome: delegationOutcome,
+                  },
+                }
+              : {}),
+            ...(resumeOutcomeKind
+              ? {
+                  resumeReceipt: {
+                    issueId: resumeIssueId,
+                    outcome: resumeOutcomeKind,
+                    ...(explicitWorkTarget ? { command: "explicit_id" as const } : {}),
+                  },
+                }
+              : explicitNotFound
+                ? {
+                    resumeReceipt: {
+                      issueId: null,
+                      outcome: "not_found" as const,
+                      command: "explicit_id" as const,
+                    },
+                  }
+                : {}),
+            // Clarify: persist the durable reference + reopen marker so the
+            // founder's "yes" binds to the RIGHT task and may reopen it. The
+            // floor stays OPEN (no voiceDisposition: "idle") — a question is
+            // pending — and nothing was mutated.
+            ...(explicitClarifyReference
+              ? {
+                  referencedWork: explicitClarifyReference,
+                  clarifyResumeReopen: true as const,
+                  resumeReceipt: {
+                    issueId: explicitClarifyReference.issueId,
+                    outcome: "clarify" as const,
+                    command: "explicit_id" as const,
+                  },
+                }
+              : {}),
+            // Work-referent provenance: WHICH durable rows the founder's
+            // English reference resolved to, and how it was read. Never a
+            // licence on its own — it records that the referent path acted, so
+            // a turn can be audited back to the rows it selected.
+            ...(naturalWorkReference
+              ? {
+                  workReferentReceipt:
+                    naturalWorkReference.kind === "resolved"
+                      ? {
+                          outcome: "resolved" as const,
+                          issueId: naturalWorkReference.candidate.issueId,
+                          matchedVia: naturalWorkReference.candidate.matchedVia,
+                        }
+                      : {
+                          outcome: "ambiguous" as const,
+                          candidateIssueIds: naturalWorkReference.candidates.map(
+                            (candidate) => candidate.issueId,
+                          ),
+                        },
+                }
+              : {}),
+            ...(briefingAnswerKind
+              ? {
+                  briefingAnswerReceipt: {
+                    issueId: briefingAnswerIssueId,
+                    outcome: briefingAnswerKind,
+                    ...(briefingAnswerCommentId ? { commentId: briefingAnswerCommentId } : {}),
+                  },
+                  // The answer keeps naming the work: a follow-up "continue
+                  // that work" or another question resolves against THIS.
+                  ...(briefingQuestionTarget
+                    ? {
+                        referencedWork: {
+                          issueId: briefingQuestionTarget.issueId,
+                          identifier: briefingQuestionTarget.identifier,
+                          title: briefingQuestionTarget.title,
+                        },
+                      }
+                    : {}),
+                }
+              : {}),
+            ...(understandingReceipt ? { understandingReceipt } : {}),
+            // Forensics receipt: was the receipts block in this turn's prompt?
+            // (Slice-1 gap: block presence was only inferable, not provable.)
+            ...(commitmentBriefingMarkdown ? { briefingPromptInjected: true as const } : {}),
+            ...(verbalAcceptFailed ? { verbalAcceptFailed: true } : {}),
+            ...(recommendationParseFailed ? { recommendationParseFailed: true } : {}),
             ...(ownedWorkGated.knowledgeDisposition === "answered_inline"
               ? {
                   knowledgeDisposition: "answered_inline" as const,
@@ -1137,13 +2123,21 @@ export function conferenceRoomRoutes(
                   knowledgeQueryHash: ownedWorkGated.knowledgeQueryHash,
                 }
               : {}),
+            // Receipts-or-silence gate observability: which claim classes were
+            // blocked (or observed, on the handoff surface) and what the gate
+            // did about it. Never a license — it records that the gate acted.
+            ...(fabricationGateReceipt ? { fabricationGateReceipt } : {}),
+            // Canonical approvals projection that licensed a spoken count.
+            ...(approvalsProjectionReceipt
+              ? { approvalsProjection: approvalsProjectionReceipt }
+              : {}),
           };
           const assistantMessage = await service.postFacilitatorReply(
             roomId,
             {
-              body: cleanedResponse || postRecommendation?.title || "",
+              body: finalResponse || finalRecommendation?.title || "",
               inReplyToRoomMessageId: userMessage.id,
-              recommendation: postRecommendation,
+              recommendation: finalRecommendation,
               extraMetadata:
                 Object.keys(facilitatorExtraMetadata).length > 0
                   ? facilitatorExtraMetadata
@@ -1152,9 +2146,68 @@ export function conferenceRoomRoutes(
             actor,
           );
           assistantMessageId = assistantMessage.id;
+          // CommitmentRecord P1 (observe-only): promises become durable
+          // records at the seams where they become visible. Fire-and-forget;
+          // never disturbs the reply path.
+          {
+            const commitments = commitmentRecordService(db);
+            if (delegationIntent && finalRecommendation && assistantMessageId) {
+              await observeCommitment(
+                commitments.create({
+                  companyId: room.companyId,
+                  kind: "delegation",
+                  idempotencyKey: `delegation:${userMessage.id}`,
+                  originRoomId: roomId,
+                  originMessageId: userMessage.id,
+                  requestExcerpt: messageBody,
+                  requestedAt: new Date(userMessage.createdAt),
+                  executorRole: finalRecommendation.assigneeRole ?? null,
+                  recommendationMessageId: assistantMessageId,
+                }),
+              );
+            } else if (offerSettlement && finalRecommendation && assistantMessageId) {
+              await observeCommitment(
+                commitments.create({
+                  companyId: room.companyId,
+                  kind: "offer",
+                  idempotencyKey: `offer:${userMessage.id}`,
+                  originRoomId: roomId,
+                  originMessageId: userMessage.id,
+                  requestExcerpt: offerSettlement.offerSentence,
+                  requestedAt: new Date(userMessage.createdAt),
+                  executorRole: finalRecommendation.assigneeRole ?? null,
+                  recommendationMessageId: assistantMessageId,
+                }),
+              );
+            }
+            if (ownedWorkGated.ownedWorkJobId && !delegationIntent) {
+              const jobId = ownedWorkGated.ownedWorkJobId;
+              await observeCommitment(
+                commitments
+                  .create({
+                    companyId: room.companyId,
+                    kind: "self_investigation",
+                    idempotencyKey: `self_investigation:${jobId}`,
+                    originRoomId: roomId,
+                    originMessageId: userMessage.id,
+                    requestExcerpt: messageBody,
+                    requestedAt: new Date(userMessage.createdAt),
+                    executorAgentId: ceoAgentId,
+                  })
+                  .then((record) =>
+                    commitments.transitionCompletion(record.id, "work_created", {
+                      refType: "owned_work_job",
+                      refId: jobId,
+                      tier: "verified_result",
+                      label: "background investigation enqueued",
+                    }),
+                  ),
+              );
+            }
+          }
           // Founder already said yes to a prose-only offer; if this turn finally
           // emitted a recommendation, Accept immediately — don't ask again.
-          if (userAffirmedWithoutPendingRec && postRecommendation && assistantMessageId) {
+          if (userAffirmedWithoutPendingRec && finalRecommendation && assistantMessageId) {
             try {
               await service.acceptRoomRecommendation(roomId, assistantMessageId, {}, actor);
             } catch (error) {
@@ -1162,6 +2215,29 @@ export function conferenceRoomRoutes(
                 { err: error, roomId, messageId: assistantMessageId },
                 "conference room auto-accept after prose-offer affirmation failed",
               );
+              // The reply already streamed; the founder's yes went nowhere.
+              // Say so in the room rather than leaving a silent dead card.
+              // Reply to the ASSISTANT message, not the trigger: the CEO
+              // already replied to the trigger, and the same-trigger dedup in
+              // persistAgentRoomMessage would swallow the note silently —
+              // the exact failure mode this note exists to eliminate
+              // (independent review, 2026-08-08).
+              try {
+                await service.postFacilitatorReply(
+                  roomId,
+                  {
+                    body: "That filing didn't go through on my side — the card above is still waiting for your Accept.",
+                    inReplyToRoomMessageId: assistantMessageId,
+                    extraMetadata: { verbalAcceptFailed: true },
+                  },
+                  actor,
+                );
+              } catch (noteError) {
+                logger.warn(
+                  { err: noteError, roomId },
+                  "conference room auto-accept failure note could not be posted",
+                );
+              }
             }
           }
         } catch {
@@ -1180,10 +2256,10 @@ export function conferenceRoomRoutes(
         }
       }
       const streamFollowUp =
-        assistantMessageId && cleanedResponse && !endingBrainstorm && !errorMessage && !forceStopped
+        assistantMessageId && finalResponse && !endingBrainstorm && !errorMessage && !forceStopped
           ? resolveAgentReplyFollowUp(
               {
-                body: cleanedResponse,
+                body: finalResponse,
                 authorAgentId: ceoAgentId,
                 assistantMessageId,
                 facilitator: { agentId: ceoAgentId, name: ceoAgentRow?.name ?? "CEO" },
@@ -1215,86 +2291,212 @@ export function conferenceRoomRoutes(
       }
     };
 
-    const instructionExcerpt = await composeFacilitatorPersona(ceoAgentRow);
-
-    const actOnBehalfEnabled =
-      room.projectId == null &&
-      seatedAdvisors.length === 0 &&
-      !endingBrainstorm &&
-      !replyToAgentMessageId;
     const accessibleRooms = actOnBehalfEnabled
       ? await listAccessibleRoomsForActor(service, room.companyId, actor)
       : [];
 
-    // S2 user-model wiring. roomKind derives from the COMPANY audience, not
-    // room membership: owners/admins read projectless rooms with no member
-    // row (assertRoomAccess short-circuits before auto-join) and any eligible
-    // company member auto-joins on first access, so member rows cannot bound
-    // who reads this room. The shared helper classifies a projectless room
-    // private only when this company has exactly one active human member and
-    // it is this actor; project-bound rooms are multi_human outright.
-    // actOnBehalf: this turn can post into other rooms exactly when
-    // actOnBehalfEnabled is true (the same flag that just loaded the
-    // act-on-behalf room catalog above), so the compile boundary follows it.
-    // Subject identity is actor.userId: resolveBoardActorForRoom only ever
-    // returns board users, so the acting human is always attributable here.
-    const userModelRoomKind = await deriveFacilitatorRoomKind(db, {
-      companyId: room.companyId,
-      roomProjectId: room.projectId,
-      actorUserId: actor.userId,
-    });
-    // Compile boundary vs capability: actOnBehalfEnabled means Proxy *may*
-    // post into other rooms this turn. Doctrine omit act_on_behalf is for
-    // turns whose output can leave the private sole-human surface toward
-    // other humans — not for "capability available." When roomKind is
-    // already private (sole active human + actor + no projectId), every
-    // reachable act-on-behalf surface is still single-subject, so compile.
-    const userModelMarkdown = await loadUserModelMarkdownForFacilitatorTurn(db, {
-      companyId: room.companyId,
-      roomId,
-      userId: actor.userId,
-      roomKind: userModelRoomKind,
-      actOnBehalf: resolveFacilitatorActOnBehalfForCompile({
-        roomKind: userModelRoomKind,
-        actOnBehalfEnabled,
+    // Working Understanding verdict for this turn. Computed after the accept
+    // affirmation settles (post-accept turns never steer) and rendered as the
+    // posture block; the same verdict later routes the owned-work enqueue and
+    // persists as the understanding receipt. Verdicts apply to FOUNDER
+    // utterances only: when this turn replies to an advisor message
+    // (replyToAgentMessageId), messageBody is agent-authored, so no verdict
+    // is computed — the same rule the advisor-handoff surface follows.
+    const understanding = respondingToAdvisorHandoff
+      ? undefined
+      : assessUnderstandingSufficiency(understandingBundle, {
+          utterance: messageBody,
+          conversationMode,
+          endingBrainstorm,
+          recommendationJustAccepted,
+        });
+
+    const commitmentBriefingMarkdown = renderCommitmentBriefingMarkdown(
+      await loadReturnBriefs(db, {
+        companyId: room.companyId,
+        deliveryStates: ["delivery_pending", "delivered"],
+        limit: 3,
       }),
-    });
-
-    const recentWorkReceiptsMarkdown = formatWorkReceiptsForPrompt(
-      collectWorkReceiptsFromMessages(
-        history.map((message) => ({
-          metadata: message.metadata as Record<string, unknown> | null,
-        })),
-      ),
     );
-
-    let workingContextMarkdown: string | undefined;
-    let projectMemoryMarkdown: string | undefined;
-    workingContextMarkdown = projectPromptBlocks.workingContextMarkdown;
-    projectMemoryMarkdown = projectPromptBlocks.projectMemoryMarkdown;
-
     const facilitatorSystemPrompt = buildFacilitatorSystemPrompt(
       room.title,
       companyStateMarkdown,
       knowledgeMarkdown,
       {
+        commitmentBriefingMarkdown,
         conversationMode,
         modeObjective,
         endingBrainstorm,
-        mentionedSkillsMarkdown,
         presentHumanParticipants,
         facilitatingSeatedAdvisors,
         respondingToAdvisorHandoff,
         completedIssueContext,
-        recentWorkReceiptsMarkdown: recentWorkReceiptsMarkdown || undefined,
-        workingContextMarkdown,
-        projectMemoryMarkdown,
-        userModelMarkdown,
         recommendationJustAccepted,
-        instructionExcerpt,
+        verbalAcceptFailed,
         actOnBehalfEnabled,
         accessibleRooms,
+        ...understandingPromptOptions,
+        understandingPostureMarkdown: understanding
+          ? renderUnderstandingPostureMarkdown(understanding)
+          : undefined,
       },
+    );
+    // User Model salience: append the approved User Model behavioral guidance as
+    // ONE ephemeral, non-user (system) instruction at the final inference
+    // boundary. This rides only on the in-memory payload for the primary reply,
+    // appended AFTER the conversation history and AFTER the current user message
+    // was persisted (service.postMessage above, then reloaded into `history`).
+    // llmMessages (the history-derived array) is left untouched, so it is never
+    // re-persisted and the act-on-behalf synthesis payload stays clean. Recomputed
+    // each turn from the authorized user-model seam
+    // (understandingPromptOptions.userModelMarkdown, via
+    // loadUserModelMarkdownForFacilitatorTurn) and fires only when an approved
+    // insight was selected. PR #242's in-system-prompt block is intentionally kept
+    // alongside this: on non-OpenAI providers this trailing system directive folds
+    // into the top-level system field after systemPrompt (stream-via-phantom.ts,
+    // splitConversationAndSystem), i.e. not literally post-history, so #242 is a
+    // second in-system copy there rather than dead weight. Harmless on OpenAI,
+    // where this directive stays inline post-history. Removing #242 is deferred
+    // pending a #243-only vs both isolation arm.
+    // Delegation salience rides the same post-history seam, LAST in the
+    // payload: the most immediate turn requirement sits closest to the
+    // inference boundary. Founder utterances only (handoff turns are
+    // agent-authored and compute no delegation).
+    // Continuation settlement (P2a) OUTRANKS offer settlement: a founder "Yes"
+    // after clarify/reopen (or after a metadata-less re-ask that still binds a
+    // prior clarify) must resume existing work — never mint a card or fall
+    // through to the investigation gap string (production 2026-08-12).
+    const continuationTarget =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId ||
+      delegationIntent
+        ? null
+        : detectContinuationSettlement({
+            history: historyForAffirmation,
+            userMessageBody: messageBody,
+            ceoAgentId,
+          });
+    // Offer-affirmation settlement: a founder "Yes" binds to Proxy's own
+    // immediately preceding PROSE offer of assignable work. Never on handoff
+    // turns (agent-authored text), never when another affirmation consumer
+    // already owns the turn (verbal card accept, its failure-honesty path,
+    // completed-issue summary, or continuation resume), and never on
+    // retry/brainstorm event bodies.
+    const offerSettlement =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId ||
+      continuationTarget
+        ? null
+        : detectOfferAffirmationSettlement({
+            history: historyForAffirmation,
+            userMessageBody: messageBody,
+            ceoAgentId,
+          });
+    // Explicit existing-work command (founder acceptance failure 2026-08-10):
+    // the founder named a durable ID themselves ("rerun VAN-241" / STT
+    // "rerun the TAS van 241"). Resolves BY ID against the store and OUTRANKS
+    // delegation, continuation, and every card/lookup path — explicit-ID
+    // work must never mint a duplicate or a recommendation.
+    const explicitWorkCommand =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId ||
+      offerSettlement ||
+      continuationTarget
+        ? null
+        : await resolveExplicitWorkCommand(db, {
+            companyId: room.companyId,
+            body: messageBody,
+          });
+    const explicitWorkTarget =
+      explicitWorkCommand?.kind === "target" ? explicitWorkCommand.target : null;
+    const explicitClarify =
+      explicitWorkCommand?.kind === "clarify" ? explicitWorkCommand : null;
+    // What-happened settlement (P2b slice 2): a founder question about the
+    // briefed work is answered FROM THE RECORD's receipts, deterministically.
+    // Same immediacy contract and exclusion set as continuation; continuation
+    // outranks it (a "continue" is an instruction, not a question).
+    const briefingPathClaimedElsewhere = Boolean(
+      respondingToAdvisorHandoff ||
+        retryUserMessageId ||
+        endingBrainstorm ||
+        recommendationJustAccepted ||
+        verbalAcceptFailed ||
+        effectiveSummarizeIssueId ||
+        offerSettlement ||
+        delegationIntent ||
+        explicitWorkCommand ||
+        continuationTarget,
+    );
+    const identifierBriefingTarget = briefingPathClaimedElsewhere
+      ? null
+      : // First the greeting-referenced case (P2b); then an explicit durable
+        // ID named in the question itself ("What's the status of VAN-241?"),
+        // answered from durable records rather than a background lookup
+        // (founder dogfood 2026-08-10). Both route through answerBriefingQuestion.
+        (detectBriefingQuestion({
+          history: historyForAffirmation,
+          userMessageBody: messageBody,
+          ceoAgentId,
+        }) ??
+          (await resolveExplicitStatusQuery(db, {
+            companyId: room.companyId,
+            body: messageBody,
+          })));
+    // NATURAL work reference (matrix 18): the founder named durable work in
+    // ENGLISH — "that organization view issue", "the thing Shirley was working
+    // on". Resolved against the SALIENT WORK SET read from durable rows, and
+    // only after every identifier-bearing path has declined the turn. The
+    // resolution is probabilistic; what it resolves TO is a durable row, and
+    // the answer that follows comes from that row's receipts. Never the other
+    // way round.
+    const naturalWorkReference: WorkReferentResolution | null =
+      briefingPathClaimedElsewhere || identifierBriefingTarget
+        ? null
+        : await resolveNaturalWorkReference(db, {
+            companyId: room.companyId,
+            body: messageBody,
+          });
+    const briefingQuestionTarget =
+      identifierBriefingTarget ??
+      (naturalWorkReference?.kind === "resolved" ? naturalWorkReference.target : null);
+    const messagesWithUserModel = appendUserModelTurnDirective(
+      llmMessages,
+      understandingPromptOptions.userModelMarkdown,
+    );
+    const messagesWithDelegation = appendDelegationTurnDirective(
+      messagesWithUserModel,
+      delegationIntent?.actorPhrase,
+    );
+    const facilitatorMessages = appendOfferSettlementTurnDirective(
+      messagesWithDelegation,
+      offerSettlement?.offerSentence,
+    );
+    // Observability: role sequence of the final facilitator payload. Roles plus
+    // booleans only, never message content, so no persona or insight text can
+    // leak into logs. Each append returns a NEW array only when a directive was
+    // appended, so identity inequality is an exact presence signal. Info level
+    // on purpose: hosted proofs read these booleans from production logs.
+    logger.info(
+      {
+        facilitatorPayloadRoles: facilitatorMessages.map((message) => message.role),
+        userModelDirectivePresent: messagesWithUserModel !== llmMessages,
+        delegationDirectivePresent: messagesWithDelegation !== messagesWithUserModel,
+        offerSettlementDirectivePresent: facilitatorMessages !== messagesWithDelegation,
+        offerSettlementMessageId: offerSettlement?.offerMessageId ?? null,
+      },
+      "facilitator final payload ordering",
     );
     try {
       if (useFacilitatorPhantom) {
@@ -1302,7 +2504,7 @@ export function conferenceRoomRoutes(
           db,
           companyId: room.companyId,
           systemPrompt: facilitatorSystemPrompt,
-          messages: llmMessages,
+          messages: facilitatorMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
           provider: resolvedLlm.provider,
@@ -1320,7 +2522,7 @@ export function conferenceRoomRoutes(
           apiBaseUrl: resolvedLlm.apiBaseUrl,
           bedrock: resolvedLlm.bedrock,
           systemPrompt: facilitatorSystemPrompt,
-          messages: llmMessages,
+          messages: facilitatorMessages,
           signal: abortController.signal,
           onChunk: writeChunk,
         });
@@ -1529,6 +2731,25 @@ export function conferenceRoomRoutes(
       releaseRoomFloor();
       const forceStopped = options?.forceStopped === true || isConferenceRoomForceStopAbort(abortController.signal);
       const cleanedResponse = stripFacilitatorActionSignals(fullResponse).trim();
+      // Receipts-or-silence observability (advisor surface): advisor replies
+      // are advisory seats with no deterministic handlers and no receipt
+      // machinery, so nothing here can license an operational claim yet. The
+      // same classifier the facilitator gate enforces OBSERVES this surface
+      // (audit 2026-08-11: it previously shipped model text with zero gates,
+      // not even the lint) so fabrication here is measurable before any
+      // enforcement is designed for it.
+      if (cleanedResponse && !forceStopped) {
+        const observedClaims = findUnlicensedOperationalClaims({
+          spokenText: cleanedResponse,
+          evidence: {},
+        });
+        if (observedClaims.length > 0) {
+          logger.info(
+            { roomId, agentId, blockedClaims: observedClaims, surface: "advisor_stream" },
+            "receipts-or-silence gate observed unlicensed operational claims (advisor surface, not replaced)",
+          );
+        }
+      }
       let assistantMessageId: string | null = null;
       if (cleanedResponse && !forceStopped) {
         try {

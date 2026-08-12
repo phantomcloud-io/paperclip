@@ -44,7 +44,7 @@ describeEmbeddedPostgres("companyService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("retries generated issue prefixes when Drizzle wraps the unique constraint error", async () => {

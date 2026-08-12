@@ -20,6 +20,7 @@ import {
   type IssueExecutionMonitorPolicy,
   type IssueExecutionMonitorRecoveryPolicy,
   type ModelProfileKey,
+  type RepositoryDeliverySpec,
   type RoutineRevisionSnapshotV1,
   type RunLivenessState,
   type SourceTrustMetadata,
@@ -62,12 +63,17 @@ import type { ConferenceRoomWakeContext } from "../features/conference-room/wake
 import { recordTerminalHeartbeatRunCogsMetric } from "../metrics/cogs-metrics-hooks.js";
 import { runWakeContextEnrichers } from "./lifecycle-hooks/wake-context-enrichers.js";
 import { logger } from "../middleware/logger.js";
+import { commitmentRecordService, observeCommitment } from "./commitment-records.js";
+import { bridgeBlockedRunOutcome } from "./commitment-blocked-bridge.js";
+import { buildWorkerGitPushEnv, GIT_PUSH_ENV_ADAPTER_ALLOWLIST } from "./worker-git-credentials.js";
+import { isBuiltinAdapterOverridden } from "../adapters/registry.js";
 import {
   buildAgentKnowledgeQuery,
   formatKnowledgeContextForPrompt,
   retrieveAgentKnowledge,
 } from "./agent-knowledge-context.js";
 import { hashKnowledgeQuery } from "./conference-room-knowledge-context.js";
+import { loadUserModelMarkdownForDispatch } from "./user-model-dispatch-context.js";
 import { publishLiveEvent } from "./live-events.js";
 import { normalizeResponsibleUserDenialCode } from "./responsible-user-denial-run-outcomes.js";
 import { getRunLogStore, type RunLogHandle } from "./run-log-store.js";
@@ -101,6 +107,12 @@ import { getTelemetryClient } from "../telemetry.js";
 import { companySkillService } from "./company-skills.js";
 import { budgetService, type BudgetEnforcementScope } from "./budgets.js";
 import { secretService, type MissingRuntimeBinding } from "./secrets.js";
+import { resolveGitHubTokenForCompany } from "./github-external-object-provider.js";
+import {
+  ManagedCheckoutError,
+  isGitHubHttpsUrl,
+  prepareManagedGitCheckout,
+} from "./github-managed-checkout.js";
 import { resolveDefaultAgentWorkspaceDir, resolveManagedProjectWorkspaceDir } from "../home-paths.js";
 import {
   HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS,
@@ -136,11 +148,28 @@ import {
   sanitizeRuntimeServiceBaseEnv,
 } from "./workspace-runtime.js";
 import {
+  attachAgentGitIdentityRunMetadata,
   attachObserveModeRunMetadata,
   isPhantomAgentAdapter,
   resolveAndAttachHydrationGrantRunMetadata,
   recordHydrationGrantSpendFromAdapterResult,
+  resolveAndAttachRepositoryDeliveryRunMetadata,
+  readAttachedRepositoryDeliverySpec,
 } from "./phantom-run-metadata.js";
+import {
+  tryDeriveAgentGitIdentity,
+} from "./agent-git-identity.js";
+import {
+  REPOSITORY_MATERIALIZATION_FAILED_CODE,
+  buildRepositoryDeliverySpec,
+  evaluateRepositoryDeliveryReceipt,
+  evaluateRepositoryMaterializationReceipt,
+  evaluateRepositoryScopeForRun,
+  pickGitCredentialRef,
+  readExplicitRepoScopeWorkspaceIds,
+  type ScopedRepoForDelivery,
+} from "./repository-delivery.js";
+import { companyIntegrationService } from "./company-integrations.js";
 import { issueService } from "./issues.js";
 import {
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
@@ -197,6 +226,19 @@ import {
   readContinuationAttempt,
 } from "./recovery/index.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
+import { isAssignableUser } from "./user-assignability.js";
+import {
+  issueThreadInteractionService,
+  DELEGATED_RUN_REVIEW_CARD_TITLE,
+  delegatedRunReviewCardPrompt,
+} from "./issue-thread-interactions.js";
+import {
+  classifyPhantomFailure,
+  decideDelegatedFailureReport,
+  decideDelegatedSuccessFinalization,
+  DELEGATED_RUN_FINALIZER_REASON,
+  isKnowledgeUpkeepDelegatedWork,
+} from "./recovery/delegated-run-finalizer.js";
 import {
   recoveryAssigneeAdapterOverrides,
   withRecoveryModelProfileHint,
@@ -328,6 +370,11 @@ const WORKSPACE_VALIDATION_FAILURE_CODE = "workspace_validation_failed";
 const WORKSPACE_VALIDATION_RECOVERY_CAUSE = "workspace_validation_failed";
 const CONFIGURATION_INCOMPLETE_FAILURE_CODE = "configuration_incomplete";
 const CONFIGURATION_INCOMPLETE_RECOVERY_CAUSE = "configuration_incomplete";
+// Post-run honest-status gate: the worker receipt did not prove the scoped
+// repositories were delivered at the pinned commit. Reuses the workspace-
+// validation recovery cause so the issue is promoted to blocked via the existing
+// stranded-issue recovery path (no new run status, no new recovery cause).
+const REPOSITORY_DELIVERY_RECOVERY_CAUSE = WORKSPACE_VALIDATION_RECOVERY_CAUSE;
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_RETRY_REASON = "execution_review_participant_recovery";
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_WAKE_REASON = "execution_review_participant_recovery";
 const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_CAUSE = "execution_review_participant_recovery";
@@ -372,6 +419,23 @@ export class WorkspaceValidationFailure extends Error {
   constructor(message: string, resultJson: Record<string, unknown>) {
     super(message);
     this.name = "WorkspaceValidationFailure";
+    this.resultJson = resultJson;
+  }
+}
+
+// Post-run honest-status failure: a RepositoryDeliverySpec was sent to a Phantom
+// worker but its materialization receipt did not prove the scoped repositories
+// were delivered at the pinned commit (receipt absent / repo failed / missing /
+// commit mismatch). The run is forced FAILED with this code so the issue is
+// promoted to BLOCKED instead of dishonestly reporting SUCCEEDED. Gates on the
+// worker receipt, never on "a credential was requested".
+export class RepositoryDeliveryFailure extends Error {
+  code = REPOSITORY_MATERIALIZATION_FAILED_CODE;
+  resultJson: Record<string, unknown>;
+
+  constructor(message: string, resultJson: Record<string, unknown>) {
+    super(message);
+    this.name = "RepositoryDeliveryFailure";
     this.resultJson = resultJson;
   }
 }
@@ -1288,10 +1352,20 @@ function deriveRepoNameFromRepoUrl(repoUrl: string | null): string | null {
   }
 }
 
-async function ensureManagedProjectWorkspace(input: {
+export async function ensureManagedProjectWorkspace(input: {
   companyId: string;
   projectId: string;
   repoUrl: string | null;
+  repoRef?: string | null;
+  /**
+   * Resolves a GitHub token for the company (installation token, then legacy
+   * PAT). Injected so this stays unit-testable without db/network. When omitted,
+   * a github.com HTTPS clone is attempted unauthenticated and fails closed if
+   * the repo is private.
+   */
+  resolveToken?: (companyId: string) => Promise<string | null>;
+  /** Test seam: override the git clone/checkout implementation. */
+  prepareCheckout?: typeof prepareManagedGitCheckout;
 }): Promise<{ cwd: string; warning: string | null }> {
   const cwd = resolveManagedProjectWorkspaceDir({
     companyId: input.companyId,
@@ -1313,6 +1387,8 @@ async function ensureManagedProjectWorkspace(input: {
     .then((entry) => entry.isDirectory())
     .catch(() => false);
   if (gitDirExists) {
+    // Already materialized. Ref refresh / re-fetch on an existing checkout is a
+    // separate concern (see follow-up in the managed-checkout PR).
     return { cwd, warning: null };
   }
 
@@ -1327,15 +1403,60 @@ async function ensureManagedProjectWorkspace(input: {
     await fs.rm(cwd, { recursive: true, force: true });
   }
 
+  // Resolve credentials for private github.com repos. Only github.com HTTPS URLs
+  // can use the installation token; other hosts clone with the ambient env.
+  let token: string | null = null;
+  if (input.resolveToken && isGitHubHttpsUrl(input.repoUrl)) {
+    token = await input.resolveToken(input.companyId).catch(() => null);
+  }
+
   try {
-    await execFile("git", ["clone", input.repoUrl, cwd], {
-      env: sanitizeRuntimeServiceBaseEnv(process.env),
-      timeout: MANAGED_WORKSPACE_GIT_CLONE_TIMEOUT_MS,
+    const prepareCheckout = input.prepareCheckout ?? prepareManagedGitCheckout;
+    await prepareCheckout({
+      repoUrl: input.repoUrl,
+      repoRef: input.repoRef ?? null,
+      cwd,
+      token,
+      baseEnv: sanitizeRuntimeServiceBaseEnv(process.env),
+      timeoutMs: MANAGED_WORKSPACE_GIT_CLONE_TIMEOUT_MS,
     });
     return { cwd, warning: null };
   } catch (error) {
+    // Remove any partial checkout so a subsequent run cannot mistake it for a
+    // valid materialized workspace.
+    await fs.rm(cwd, { recursive: true, force: true }).catch(() => {});
+
+    if (error instanceof ManagedCheckoutError) {
+      const resultJson = {
+        managedCheckout: {
+          reason: error.kind,
+          companyId: input.companyId,
+          projectId: input.projectId,
+          ...error.details,
+        },
+      };
+      // Missing/insufficient credentials is a configuration blocker routed to a
+      // human; other clone/ref failures are workspace-validation blockers. Both
+      // are fail-closed — the run is marked failed, never quietly downgraded to
+      // the empty fallback workspace.
+      if (error.kind === "credentials_required") {
+        throw new ConfigurationIncompleteFailure(error.message, resultJson);
+      }
+      throw new WorkspaceValidationFailure(error.message, resultJson);
+    }
+
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to prepare managed checkout for "${input.repoUrl}" at "${cwd}": ${reason}`);
+    throw new WorkspaceValidationFailure(
+      `Failed to prepare managed checkout for "${input.repoUrl}" at "${cwd}": ${reason}`,
+      {
+        managedCheckout: {
+          reason: "clone_failed",
+          companyId: input.companyId,
+          projectId: input.projectId,
+          repoUrl: input.repoUrl,
+        },
+      },
+    );
   }
 }
 
@@ -1402,6 +1523,35 @@ function isConfigurationIncompleteFailedRun(
   run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode"> | null | undefined,
 ) {
   return run?.errorCode === CONFIGURATION_INCOMPLETE_FAILURE_CODE;
+}
+
+function isRepositoryDeliveryFailedRun(
+  run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode"> | null | undefined,
+) {
+  return run?.errorCode === REPOSITORY_MATERIALIZATION_FAILED_CODE;
+}
+
+/** Human-readable summary of why the worker repository-materialization receipt failed. */
+function describeRepositoryDeliveryReceiptFailure(
+  evaluation: Extract<
+    ReturnType<typeof evaluateRepositoryMaterializationReceipt>,
+    { status: "failed" }
+  >,
+): string {
+  const affected = evaluation.repos
+    .map((repo) => repo.name)
+    .filter((name, index, all) => all.indexOf(name) === index);
+  const reasonText =
+    evaluation.reason === "receipt_missing"
+      ? "the worker returned no repository-materialization receipt, so repo delivery cannot be confirmed"
+      : evaluation.reason === "not_all_materialized"
+        ? "the worker reported that not all scoped repositories materialized"
+        : evaluation.reason === "repo_missing"
+          ? `a scoped repository was absent from the worker receipt (${affected.join(", ")})`
+          : evaluation.reason === "repo_failed"
+            ? `a scoped repository failed to materialize on the worker (${affected.join(", ")})`
+            : `a scoped repository was checked out at the wrong commit (${affected.join(", ")})`;
+  return `Repository delivery failed: ${reasonText}.`;
 }
 
 async function hasGitMetadata(cwd: string | null | undefined) {
@@ -1821,6 +1971,21 @@ const heartbeatRunSafeResultJsonColumn = sql<Record<string, unknown> | null>`
         'result', left(${heartbeatRuns.resultJson} ->> 'result', ${HEARTBEAT_RUN_RESULT_SUMMARY_MAX_CHARS}),
         'message', left(${heartbeatRuns.resultJson} ->> 'message', ${HEARTBEAT_RUN_RESULT_SUMMARY_MAX_CHARS}),
         'error', left(${heartbeatRuns.resultJson} ->> 'error', ${HEARTBEAT_RUN_RESULT_SUMMARY_MAX_CHARS}),
+        -- Receipts are the run's evidence, not model prose: bounded counts plus a
+        -- short shim build id. Carrying them verbatim cannot reintroduce the
+        -- oversize this guard exists for (that is stdout/stderr/summary text), and
+        -- dropping them made an oversized run indistinguishable from a run that did
+        -- nothing. jsonb_strip_nulls keeps an absent block absent rather than
+        -- inventing an empty one.
+        'receipts', ${heartbeatRuns.resultJson} -> 'receipts',
+        'shimVersion', ${heartbeatRuns.resultJson} -> 'shimVersion',
+        -- Same argument, and the stakes are higher: these two are the repo-delivery
+        -- receipts. They are bounded structured facts (shas, ref names, counts), so
+        -- they cannot reintroduce the oversize this guard exists for -- and dropping
+        -- them made an oversized run that genuinely SHIPPED read as a run with no
+        -- delivery evidence, which is the exact failure this lane exists to end.
+        'repositoryMaterialization', ${heartbeatRuns.resultJson} -> 'repositoryMaterialization',
+        'repositoryDeliveryReceipt', ${heartbeatRuns.resultJson} -> 'repositoryDeliveryReceipt',
         'stdout', left(${heartbeatRuns.resultJson} ->> 'stdout', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stderr', left(${heartbeatRuns.resultJson} ->> 'stderr', ${HEARTBEAT_RUN_RESULT_OUTPUT_MAX_CHARS}),
         'stdoutTruncated', case
@@ -2060,6 +2225,13 @@ export type ResolvedWorkspaceForRun = {
     repoRef: string | null;
   }>;
   warnings: string[];
+  /**
+   * Host-pinned repository-delivery descriptor for a Phantom dispatched run whose
+   * task scoped ≥1 connected repo. Present only when the adapter is a Phantom
+   * facade and the repoScope resolved; attached to run-task metadata after this
+   * returns so the worker materializes exactly these repos at the pinned commit.
+   */
+  repositoryDeliverySpec?: RepositoryDeliverySpec | null;
 };
 
 type ProjectWorkspaceCandidate = {
@@ -4603,6 +4775,7 @@ export function buildPaperclipTaskMarkdown(input: {
     };
   } | null;
   knowledgeMarkdown?: string;
+  userModelMarkdown?: string;
 }) {
   const quoteTaskScalar = (value: string) => JSON.stringify(value);
   const fenceTaskText = (value: string) => {
@@ -4699,6 +4872,9 @@ export function buildPaperclipTaskMarkdown(input: {
   }
   if (input.knowledgeMarkdown?.trim()) {
     lines.push("", input.knowledgeMarkdown.trim());
+  }
+  if (input.userModelMarkdown?.trim()) {
+    lines.push("", input.userModelMarkdown.trim());
   }
   lines.push("", "Use this task context as the current assignment.");
   return lines.join("\n");
@@ -6396,6 +6572,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           .select({
             projectId: issues.projectId,
             projectWorkspaceId: issues.projectWorkspaceId,
+            repoScope: issues.repoScope,
           })
           .from(issues)
           .where(and(eq(issues.id, issueId), eq(issues.companyId, agent.companyId)))
@@ -6420,10 +6597,141 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           )
           .orderBy(asc(projectWorkspaces.createdAt), asc(projectWorkspaces.id))
       : [];
-    const projectWorkspaceRows = prioritizeProjectWorkspaceCandidatesForRun(
+    let projectWorkspaceRows = prioritizeProjectWorkspaceCandidatesForRun(
       unorderedProjectWorkspaceRows,
       preferredProjectWorkspaceId,
     );
+
+    // --- Fail-closed repoScope gate + host-side descriptor (Parts 2 & 3) ---
+    // Applied only to Phantom dispatched runs (the remote-worker delivery path
+    // this contract targets). Local adapters run against on-disk checkouts and
+    // keep their exact prior behavior. When the task's project has ≥1 connected
+    // repo OR an explicit scope is set, resolve the scope fail-closed: a blocked
+    // resolution throws a pre-dispatch WorkspaceValidationFailure (routed to a
+    // human), and a resolved scope restricts materialization to exactly those
+    // repos, pins each canonical commit, and builds the RepositoryDeliverySpec.
+    let repositoryDeliverySpec: RepositoryDeliverySpec | null = null;
+    const explicitScopeWorkspaceIds = readExplicitRepoScopeWorkspaceIds(issueProjectRef?.repoScope);
+    // An explicit repo scope cannot be honored in agent_default workspace mode
+    // (no project workspace is materialized). Fail closed rather than silently
+    // dropping the deliberate scope and running against the wrong/empty tree.
+    if (
+      !useProjectWorkspace &&
+      explicitScopeWorkspaceIds &&
+      isPhantomAgentAdapter(agent.adapterType) &&
+      resolvedProjectId &&
+      issueId
+    ) {
+      throw new WorkspaceValidationFailure(
+        "This task has an explicit repository scope but is dispatched in agent-default workspace mode, which cannot deliver project repositories. Reconfigure the run to use the project workspace.",
+        {
+          repositoryScope: {
+            reason: "repository_scope_required",
+            detail: "explicit_scope_requires_project_workspace",
+            issueId,
+            projectId: resolvedProjectId,
+            requestedWorkspaceIds: explicitScopeWorkspaceIds,
+          },
+        },
+      );
+    }
+    if (useProjectWorkspace && isPhantomAgentAdapter(agent.adapterType) && resolvedProjectId && issueId) {
+      const scopeDecision = evaluateRepositoryScopeForRun({
+        workspaces: projectWorkspaceRows.map((workspace) => ({
+          id: workspace.id,
+          name: workspace.name,
+          repoUrl: workspace.repoUrl,
+          repoRef: workspace.repoRef,
+          isPrimary: workspace.isPrimary,
+        })),
+        explicitWorkspaceIds: explicitScopeWorkspaceIds,
+      });
+      if (scopeDecision.kind === "blocked") {
+        // Pre-dispatch BLOCK: reuse WorkspaceValidationFailure so the existing
+        // recovery path promotes the issue to blocked (never a dishonest run).
+        throw new WorkspaceValidationFailure(scopeDecision.message, scopeDecision.resultJson);
+      }
+      if (scopeDecision.kind === "resolved") {
+        // Restrict candidates to exactly the scoped repos, in scope order.
+        const scopedRowById = new Map(projectWorkspaceRows.map((row) => [row.id, row]));
+        const scopedRows = scopeDecision.repos
+          .map((repo) => scopedRowById.get(repo.id))
+          .filter((row): row is (typeof projectWorkspaceRows)[number] => Boolean(row));
+
+        const gitCredentialRef = pickGitCredentialRef(
+          await companyIntegrationService(db)
+            .listCredentialRefsForAgent(agent.companyId, agent.id)
+            .catch(() => []),
+        );
+        if (!gitCredentialRef) {
+          // No git credentialRef means the worker cannot authorize a clone. Fail
+          // closed as a configuration blocker rather than emit an unusable spec.
+          throw new ConfigurationIncompleteFailure(
+            "Cannot deliver the scoped repository: no connected GitHub git credential is available for this agent.",
+            {
+              repositoryDelivery: {
+                reason: "credentials_required",
+                companyId: agent.companyId,
+                projectId: resolvedProjectId,
+                repos: scopedRows.map((row) => row.name),
+              },
+            },
+          );
+        }
+
+        const scopedDeliveryRepos: ScopedRepoForDelivery[] = [];
+        for (const row of scopedRows) {
+          const repoUrl = readNonEmptyString(row.repoUrl);
+          if (!repoUrl) continue;
+          const managed = await ensureManagedProjectWorkspace({
+            companyId: agent.companyId,
+            projectId: resolvedProjectId,
+            repoUrl,
+            repoRef: readNonEmptyString(row.repoRef),
+            resolveToken: (companyId) => resolveGitHubTokenForCompany(db, companyId),
+          });
+          // Pin the canonical commit host-side. A materialized path that is not a
+          // git checkout cannot be pinned → fail closed (never ship an unpinned repo).
+          const commit = await execFile("git", ["rev-parse", "HEAD"], { cwd: managed.cwd })
+            .then((result) => result.stdout.trim())
+            .catch(() => "");
+          if (!/^[0-9a-f]{7,64}$/i.test(commit)) {
+            throw new WorkspaceValidationFailure(
+              `Failed to pin a canonical commit for scoped repository "${row.name}": checkout is not a valid git repository.`,
+              {
+                repositoryDelivery: {
+                  reason: "commit_unresolved",
+                  companyId: agent.companyId,
+                  projectId: resolvedProjectId,
+                  workspaceId: row.id,
+                  repo: row.name,
+                },
+              },
+            );
+          }
+          scopedDeliveryRepos.push({
+            name: readNonEmptyString(row.name) ?? deriveRepoNameFromRepoUrl(repoUrl) ?? row.id,
+            repoUrl,
+            repoRef: readNonEmptyString(row.repoRef),
+            defaultRef: readNonEmptyString(row.defaultRef),
+            commit,
+          });
+        }
+
+        if (scopedDeliveryRepos.length > 0) {
+          repositoryDeliverySpec = buildRepositoryDeliverySpec({
+            companyId: agent.companyId,
+            projectId: resolvedProjectId,
+            issueId,
+            credentialRef: gitCredentialRef,
+            repos: scopedDeliveryRepos,
+          });
+          if (scopedRows.length > 0) {
+            projectWorkspaceRows = scopedRows;
+          }
+        }
+      }
+    }
 
     const workspaceHints = projectWorkspaceRows.map((workspace) => ({
       workspaceId: workspace.id,
@@ -6439,6 +6747,10 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const missingProjectCwds: string[] = [];
       let hasConfiguredProjectCwd = false;
       let preferredWorkspaceWarning: string | null = null;
+      // A connected repo that could not be materialized. Held so we can still try
+      // sibling workspaces, then fail closed after the loop instead of returning
+      // the empty fallback workspace (which would report a dishonest SUCCEEDED).
+      let requiredWorkspaceFailure: Error | null = null;
       if (preferredProjectWorkspaceId && !preferredWorkspace) {
         preferredWorkspaceWarning =
           `Selected project workspace "${preferredProjectWorkspaceId}" is not available on this project.`;
@@ -6452,10 +6764,36 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               companyId: agent.companyId,
               projectId: workspaceProjectId ?? resolvedProjectId ?? workspace.projectId,
               repoUrl: readNonEmptyString(workspace.repoUrl),
+              repoRef: readNonEmptyString(workspace.repoRef),
+              resolveToken: (companyId) => resolveGitHubTokenForCompany(db, companyId),
             });
             projectCwd = managedWorkspace.cwd;
             managedWorkspaceWarning = managedWorkspace.warning;
           } catch (error) {
+            // Fail closed: a connected repo that cannot be materialized (missing
+            // credentials, clone failure, unreachable ref) must block the run so
+            // it is routed to a human — never silently fall back to the empty
+            // workspace, which is what previously produced a dishonest SUCCEEDED.
+            // Record it and keep trying sibling workspaces; if none materialize we
+            // throw this after the loop rather than using the empty fallback.
+            if (!requiredWorkspaceFailure) {
+              requiredWorkspaceFailure =
+                isWorkspaceValidationFailure(error) || isConfigurationIncompleteFailure(error)
+                  ? (error as Error)
+                  : new WorkspaceValidationFailure(
+                      `Failed to prepare managed checkout for workspace "${workspace.id}": ${
+                        error instanceof Error ? error.message : String(error)
+                      }`,
+                      {
+                        managedCheckout: {
+                          reason: "clone_failed",
+                          companyId: agent.companyId,
+                          projectId: workspaceProjectId ?? resolvedProjectId ?? workspace.projectId,
+                          workspaceId: workspace.id,
+                        },
+                      },
+                    );
+            }
             if (preferredWorkspace?.id === workspace.id) {
               preferredWorkspaceWarning = error instanceof Error ? error.message : String(error);
             }
@@ -6479,6 +6817,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             warnings: [preferredWorkspaceWarning, managedWorkspaceWarning].filter(
               (value): value is string => Boolean(value),
             ),
+            repositoryDeliverySpec,
           };
         }
         if (preferredWorkspace?.id === workspace.id) {
@@ -6486,6 +6825,13 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             `Selected project workspace path "${projectCwd}" is not available yet.`;
         }
         missingProjectCwds.push(projectCwd);
+      }
+
+      // No configured workspace materialized. If any of them was a connected repo
+      // that failed to clone/check out, fail closed (blocked run routed to a human)
+      // rather than silently degrading to the empty fallback workspace.
+      if (requiredWorkspaceFailure) {
+        throw requiredWorkspaceFailure;
       }
 
       const fallbackCwd = resolveDefaultAgentWorkspaceDir(agent.id);
@@ -6516,6 +6862,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         repoRef: projectWorkspaceRows[0]?.repoRef ?? null,
         workspaceHints,
         warnings,
+        repositoryDeliverySpec,
       };
     }
 
@@ -7045,6 +7392,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         assigneeUserId: issues.assigneeUserId,
         executionState: issues.executionState,
         projectId: issues.projectId,
+        responsibleUserId: issues.responsibleUserId,
       })
       .from(issues)
       .where(and(eq(issues.id, issueId), eq(issues.companyId, run.companyId)))
@@ -7228,7 +7576,358 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       idempotentWakeExists: Boolean(existingWake),
     });
 
+    // Blocked-outcome return bridge (founder doctrine: "I'll update you when
+    // there's a result" includes blocked). The worker recorded a next step,
+    // so every corrective guard above correctly stands down — but the
+    // commitment still owes the founder its return: record transition +
+    // delivery re-arm + ONE notification. Observe-only: never disturbs the
+    // finalizer flow.
+    if (issue && issue.status === "blocked") {
+      await observeCommitment(
+        bridgeBlockedRunOutcome(db, {
+          issue,
+          run: { id: run.id, createdAt: run.createdAt },
+          agent: { id: agent.id, name: agent.name },
+        }),
+      );
+    }
     if (decision.kind !== "enqueue" || !issue) return;
+
+    // Founder decision 5A. Every guard in decideSuccessfulRunHandoff has passed,
+    // so the system is about to ask THE AGENT to set a disposition. A
+    // phantom-routed agent cannot answer that (S2.5: no runtime env/skills), so
+    // the wake would leave the issue in_progress forever. Substitute a human
+    // handoff for the futile agent wake. This redirects the action only; it
+    // never bypasses a guard, because every guard already ran above.
+    if (isPhantomAgentAdapter(agent.adapterType)) {
+      try {
+        // The responsible user is only a usable reviewer if they are an active
+        // member: issue assignment enforces that, and a non-member would throw.
+        const responsibleUserId = issue.responsibleUserId ?? null;
+        const reviewOwnerUserId =
+          responsibleUserId && (await isAssignableUser(db, issue.companyId, responsibleUserId))
+            ? responsibleUserId
+            : null;
+        const finalization = decideDelegatedSuccessFinalization({
+          isPhantomRouted: true,
+          humanReviewOwnerUserId: reviewOwnerUserId,
+          // Narrowed issue row here lacks originKind/billingCode; agent + title
+          // cover Wiki Maintainer and index/lint routine copy.
+          isKnowledgeUpkeep: isKnowledgeUpkeepDelegatedWork({
+            agentName: agent.name,
+            issueTitle: issue.title,
+          }),
+        });
+        if (finalization.kind === "auto_complete") {
+          // Wiki / plugin-operation upkeep: close the issue with a visible
+          // comment, never mint the "Worker run finished: review outcome" card or a phone push.
+          const notice = await addSuccessfulRunHandoffCommentOnce({
+            issue,
+            run,
+            agent,
+            detectedProgressSummary:
+              detectedProgressSummary ?? "The run reported progress, but did not choose a next step.",
+          });
+          const runComment = notice ?? (await findRunIssueComment(run.id, run.companyId, issue.id));
+          if (!runComment) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id },
+              "delegated run finalizer skipped auto-complete because nothing could be posted on the issue",
+            );
+            return;
+          }
+          await issuesSvc.update(issue.id, {
+            status: finalization.issueStatus,
+            assigneeAgentId: null,
+            assigneeUserId: null,
+            actorAgentId: run.agentId,
+          });
+          await appendRunEvent(run, await nextRunEventSeq(run.id), {
+            eventType: "lifecycle",
+            stream: "system",
+            level: "info",
+            message: "delegated knowledge upkeep auto-completed",
+            payload: {
+              reason: DELEGATED_RUN_FINALIZER_REASON,
+              issueStatus: finalization.issueStatus,
+              autoCompleteReason: finalization.reason,
+            },
+          });
+          await logActivity(db, {
+            companyId: issue.companyId,
+            actorType: "system",
+            actorId: "heartbeat",
+            agentId: run.agentId,
+            runId: run.id,
+            action: "issue.delegated_run_auto_completed",
+            entityType: "issue",
+            entityId: issue.id,
+            details: {
+              label: "Delegated knowledge upkeep auto-completed",
+              sourceRunId: run.id,
+              handoffReason: DELEGATED_RUN_FINALIZER_REASON,
+              autoCompleteReason: finalization.reason,
+              detectedProgressSummary,
+              issue: issueUiLink(issue),
+            },
+          });
+          return;
+        }
+        if (finalization.kind === "handoff_to_human") {
+          // Never silently done, never silently untouched: the run must be visible
+          // on the issue BEFORE the status moves. If nothing can be posted, leave
+          // the transition undone rather than move the issue in silence.
+          const notice = await addSuccessfulRunHandoffCommentOnce({
+            issue,
+            run,
+            agent,
+            detectedProgressSummary:
+              detectedProgressSummary ?? "The run reported progress, but did not choose a next step.",
+          });
+          const runComment = notice ?? (await findRunIssueComment(run.id, run.companyId, issue.id));
+          if (!runComment) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id },
+              "delegated run finalizer skipped the review transition because nothing could be posted on the issue",
+            );
+            return;
+          }
+          // A real reviewer path. in_review with an agent assignee and no user
+          // owner is in_review_without_action_path in issue-graph-liveness, which
+          // would launder the stall into a different queue. The single-assignee
+          // invariant forbids holding both, and the agent is finished and cannot
+          // report, so ownership genuinely moves to the human.
+          await issuesSvc.update(issue.id, {
+            status: finalization.issueStatus,
+            assigneeAgentId: null,
+            assigneeUserId: finalization.ownerUserId,
+            actorAgentId: run.agentId,
+          });
+          // Close the loop back to the human. A comment and a status change
+          // notify nobody: issue_thread_interactions is the primitive that
+          // carries a notificationCategory and reaches the app. Without this the
+          // founder still has to go looking, which is the same silence moved.
+          // Idempotent per source run, and best effort: the disposition above is
+          // already recorded, so a notification failure must not undo it.
+          let reviewNoticeRaised = false;
+          try {
+            const reviewNotice = await issueThreadInteractionService(db).create(
+              { id: issue.id, companyId: issue.companyId },
+              {
+                kind: "request_confirmation",
+                idempotencyKey: `delegated-run-review:${run.id}`,
+                sourceRunId: run.id,
+                // "the run ended" is not "the work shipped": delivery is often
+                // still unverified at this point, so the card must not claim the
+                // work is finished (founder dogfood 2026-08-10). Copy is a single
+                // source of truth in issue-thread-interactions.ts.
+                title: DELEGATED_RUN_REVIEW_CARD_TITLE,
+                summary: detectedProgressSummary ?? undefined,
+                continuationPolicy: "none",
+                payload: {
+                  version: 1,
+                  prompt: delegatedRunReviewCardPrompt(agent.name),
+                  acceptLabel: "Reviewed",
+                  rejectLabel: "Needs more work",
+                  allowDeclineReason: true,
+                },
+              },
+              // Deliberately NO actor agent. `createdByAgentId` alone arms
+              // resolveAcceptedInteractionContinuationAgent: on Accept it would
+              // reassign the issue back to this agent as `todo` and clear the
+              // human owner, silently undoing the disposition recorded above,
+              // and reconcileStrandedAssignedIssues skips a succeeded `todo` run
+              // so nothing would ever pick it up again. `continuationPolicy`
+              // does NOT protect this: it only gates the wake, not the
+              // reassignment. This is a system notice, so it has no author.
+              {},
+            );
+            // Creating the row is NOT delivery. Push is driven by the plugin
+            // event `issue.thread_interaction.created`, which is emitted only
+            // through this activity action (activity-log.ts ACTIVITY_ACTION_TO_
+            // PLUGIN_EVENT); the interaction service never publishes it itself.
+            // planPushMessages also reads the category off the EVENT payload,
+            // not the DB column, so without this the founder is never told and
+            // the notice is silence in a different place.
+            await logActivity(db, {
+              companyId: issue.companyId,
+              actorType: "system",
+              actorId: "heartbeat",
+              agentId: run.agentId,
+              runId: run.id,
+              action: "issue.thread_interaction_created",
+              entityType: "issue",
+              entityId: issue.id,
+              details: {
+                interactionId: reviewNotice.id,
+                interactionKind: reviewNotice.kind,
+                interactionStatus: reviewNotice.status,
+                continuationPolicy: reviewNotice.continuationPolicy,
+                notificationCategory: reviewNotice.notificationCategory,
+                notificationUrgency: reviewNotice.notificationUrgency,
+              },
+            });
+            reviewNoticeRaised = true;
+            // CommitmentRecord P1 (observe-only): the run and its disposition
+            // attach to the commitment. Run OUTPUT is an unverified worker
+            // claim by doctrine; the run row itself is a platform fact.
+            await observeCommitment(
+              commitmentRecordService(db)
+                .findByIssueId(issue.id)
+                .then(async (record) => {
+                  if (!record) return;
+                  const commitments = commitmentRecordService(db);
+                  await commitments.appendRun(record.id, run.id);
+                  // Fill-only backfill: the run's agent IS the executor, and
+                  // briefings need the name after the assignee is parked
+                  // back on the founder.
+                  await commitments.setExecutor(record.id, agent.id);
+                  await commitments.transitionCompletion(record.id, "executing", {
+                    refType: "heartbeat_run",
+                    refId: run.id,
+                    tier: "verified_result",
+                    label: "worker run",
+                  });
+                  // The worker's OWN summary is the claim (P2b slice 2:
+                  // briefings must carry what was actually reported, not a
+                  // placeholder). Still unverified tier by doctrine.
+                  const reportedExcerpt = detectedProgressSummary
+                    ?.replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 220);
+                  await commitments.transitionCompletion(record.id, "work_completed", {
+                    refType: "heartbeat_run_output",
+                    refId: run.id,
+                    tier: "unverified_worker_claim",
+                    label: reportedExcerpt || "run finished without a recorded next step",
+                  });
+                  await commitments.appendInteraction(record.id, reviewNotice.id);
+                  await commitments.transitionDelivery(record.id, "delivery_pending", {
+                    refType: "issue_thread_interaction",
+                    refId: reviewNotice.id,
+                  });
+                  // Delivery facts are PLATFORM-OBSERVED, not claimed: Phantom ran git in
+                  // the workspace and asked the authenticated remote before deleting it. That
+                  // is why these land at verified tier while the worker's own summary above
+                  // stays an unverified claim.
+                  //
+                  // appendEvidence, deliberately NOT transitionDelivery: `deliveryState` in
+                  // this codebase means "the founder has been briefed" (commitment-briefing.ts
+                  // transitions to `delivered` with refType room_message — a chat message).
+                  // Routing code-shipping through that state machine would conflate two
+                  // unrelated meanings of "delivery" and corrupt the briefing lane. This
+                  // leaves deliveryState untouched.
+                  //
+                  // Appending is NOT side-effect-free: hasTrustedDeliveryEvidence keys on
+                  // refType, so which refType the evaluator chose decides whether the
+                  // founder's next "Reviewed" click can close the task. That choice is the
+                  // evaluator's alone -- an unpushed commit comes back as
+                  // `commit_observed_unpushed`, outside the trusted set, so it records the
+                  // fact without opening the gate.
+                  //
+                  // Runs LAST in this block on purpose. It used to precede the disposition
+                  // writes, so a transient DB error on any evidence row skipped
+                  // appendInteraction/transitionDelivery (observeCommitment swallows the
+                  // rejection) and the record never reached delivery_pending -- meaning the
+                  // founder was never briefed at all. Evidence is additive; the disposition
+                  // is not.
+                  const deliveryEval = evaluateRepositoryDeliveryReceipt({
+                    resultJson: parseObject(run.resultJson),
+                  });
+                  for (const ref of deliveryEval.refs) {
+                    await commitments.appendEvidence(
+                      record.id,
+                      {
+                        refType: ref.refType,
+                        refId: ref.refId,
+                        tier: "verified_result",
+                        label: ref.label,
+                      },
+                      // Finalization is re-entrant and the evaluator is deterministic, so a
+                      // replay reproduces these rows byte for byte. Opt in here and nowhere
+                      // else: repeatable events elsewhere must keep repeating.
+                      { dedupe: true },
+                    );
+                  }
+                  // ORDERING INDEPENDENCE (Lane D): the founder may already have
+                  // reviewed this task while delivery was unverified -- the gate
+                  // correctly refused to close it then, and this evidence is exactly
+                  // what it was waiting for. Re-evaluate now, or shipped work sits in
+                  // review forever with no card left to click. Closes nothing whose
+                  // review was never accepted, and is idempotent on replay.
+                  if (deliveryEval.status === "delivered") {
+                    await issueThreadInteractionService(db)
+                      .settleAcceptedReviewOnTrustedDelivery({
+                        id: issue.id,
+                        companyId: issue.companyId,
+                      });
+                  }
+                  if (deliveryEval.authorIdentity.status === "unauthorized") {
+                    // Warn-only, by design. The author-identity invariant is armed by the
+                    // sibling identity lane; until per-agent git identity exists, every
+                    // worker commit carries a scraped human identity and enforcing here
+                    // would fail-closed on every delivery.
+                    logger.warn(
+                      {
+                        runId: run.id,
+                        issueId: issue.id,
+                        unauthorizedAuthors: deliveryEval.authorIdentity.unauthorizedAuthors,
+                        enforced: deliveryEval.authorIdentity.enforced,
+                      },
+                      "delivery claimed under an author identity not authorized for this execution",
+                    );
+                  }
+                }),
+            );
+          } catch (err) {
+            logger.warn(
+              { runId: run.id, agentId: agent.id, issueId: issue.id, err },
+              "delegated run review notification failed, the issue disposition still stands",
+            );
+          }
+          await appendRunEvent(run, await nextRunEventSeq(run.id), {
+            eventType: "lifecycle",
+            stream: "system",
+            level: "info",
+            message: "delegated run handed to a human for review",
+            payload: {
+              reason: DELEGATED_RUN_FINALIZER_REASON,
+              issueStatus: finalization.issueStatus,
+              // The audit trail must not claim the loop closed when the notice
+              // failed: the disposition stands either way, but the human may
+              // not have been told.
+              reviewNoticeRaised,
+            },
+          });
+          await logActivity(db, {
+            companyId: issue.companyId,
+            actorType: "system",
+            actorId: "heartbeat",
+            agentId: run.agentId,
+            runId: run.id,
+            action: "issue.delegated_run_handed_to_human",
+            entityType: "issue",
+            entityId: issue.id,
+            details: {
+              label: "Delegated run finalized for human review",
+              sourceRunId: run.id,
+              handoffReason: DELEGATED_RUN_FINALIZER_REASON,
+              reviewNoticeRaised,
+              detectedProgressSummary,
+              issue: issueUiLink(issue),
+            },
+          });
+          return;
+        }
+      } catch (err) {
+        // A finalizer failure must never break run finalization or strand the
+        // run: fall through to the existing corrective wake below.
+        logger.warn(
+          { runId: run.id, agentId: agent.id, issueId: issue.id, err },
+          "delegated run finalizer failed, falling back to the corrective handoff wake",
+        );
+      }
+    }
 
     const handoffRun = await enqueueWakeup(run.agentId, {
       source: "automation",
@@ -10237,6 +10936,34 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     const runtime = await ensureRuntimeState(agent);
     const context = parseObject(run.contextSnapshot);
     if (isPhantomAgentAdapter(agent.adapterType)) {
+      // Agent git identity (identity lane, founder ruling 2026-08-11). Paperclip
+      // owns agent identity and supplies it here, on its own run-task metadata
+      // key — alongside, never inside, the credential plumbing. The worker writes
+      // it into the workspace git config as [user] so every vendor runtime
+      // commits AS THE AGENT.
+      //
+      // This is the ONLY attach in this block that is not catch-and-warn. Without
+      // an identity a runtime falls back to the host config or `git log` and
+      // lands the work under a human's GitHub account (commit 1d78e069). So a
+      // failure here is a pre-dispatch configuration blocker routed to a human,
+      // exactly like a missing credential binding — not a silently degraded run.
+      const agentGitIdentity = tryDeriveAgentGitIdentity({ id: agent.id, name: agent.name });
+      if (!agentGitIdentity.identity) {
+        throw new ConfigurationIncompleteFailure(
+          `configuration incomplete: ${agentGitIdentity.error.message}`,
+          {
+            configurationIncomplete: {
+              reason: "agent_git_identity_unavailable",
+              detail: agentGitIdentity.error.reason,
+              companyId: agent.companyId,
+              agentId: agent.id,
+              adapterType: agent.adapterType,
+              missingBindings: [],
+            },
+          },
+        );
+      }
+      attachAgentGitIdentityRunMetadata(context, agentGitIdentity.identity);
       try {
         await attachObserveModeRunMetadata(db, context, {
           companyId: agent.companyId,
@@ -10559,6 +11286,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         knowledgeMarkdown = formatKnowledgeContextForPrompt(knowledgeResult);
       }
     }
+    const userModelMarkdown = await loadUserModelMarkdownForDispatch(db, {
+      companyId: agent.companyId,
+      issueId: issueRef?.id ?? issueContext?.id ?? null,
+      projectId: issueContext?.projectId ?? null,
+      runId: run.id,
+      createdByUserId: issueContext?.createdByUserId ?? null,
+      responsibleUserId: issueContext?.responsibleUserId ?? null,
+    });
     const taskMarkdown = buildPaperclipTaskMarkdown({
       issue: issueRef
         ? {
@@ -10580,6 +11315,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         && Object.keys(parseObject(context.acceptedPlanWakeRouting)).length === 0,
       conferenceRoom: paperclipWakePayload?.conferenceRoom ?? null,
       knowledgeMarkdown,
+      userModelMarkdown,
     });
     if (issueRef) {
       context.paperclipIssue = {
@@ -10931,6 +11667,45 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           { useProjectWorkspace: requestedExecutionWorkspaceMode !== "agent_default" },
         ),
     });
+    // Descriptor emission (Part 3): the canonical commit is only known after the
+    // scoped repos materialize host-side, so the RepositoryDeliverySpec is attached
+    // HERE (later than observe-mode/hydration metadata at the top of dispatch),
+    // threaded off the resolved workspace. Only for Phantom facade adapters; the
+    // attach asserts no secret material before writing run-task metadata.
+    if (isPhantomAgentAdapter(agent.adapterType)) {
+      const repositoryDeliverySpec = resolvedWorkspace.repositoryDeliverySpec ?? null;
+      let attachedRepositoryDelivery: ReturnType<typeof resolveAndAttachRepositoryDeliveryRunMetadata> = null;
+      let attachError: unknown = null;
+      try {
+        attachedRepositoryDelivery = resolveAndAttachRepositoryDeliveryRunMetadata(
+          context,
+          repositoryDeliverySpec,
+        );
+      } catch (err) {
+        attachError = err;
+      }
+      // Fail closed: a spec was built for the scoped/materialized repos but could not be
+      // attached to run-task metadata (schema-invalid, or the assert threw). Dispatching
+      // without it would skip the honest-status gate downstream and could report a
+      // dishonest SUCCEEDED — the exact hole this lane exists to close. Block instead.
+      if (repositoryDeliverySpec && !attachedRepositoryDelivery) {
+        logger.error(
+          { runId: run.id, agentId: agent.id, adapterType: agent.adapterType, err: attachError },
+          "repository-delivery descriptor could not be attached; blocking run",
+        );
+        throw new WorkspaceValidationFailure(
+          "Repository delivery descriptor for the task's scoped repositories could not be attached to run-task metadata; refusing to dispatch without it.",
+          {
+            repositoryScope: {
+              reason: "repository_delivery_attach_failed",
+              issueId: readNonEmptyString(context.issueId) ?? readNonEmptyString(context.taskId),
+              projectId: repositoryDeliverySpec.projectId,
+              repos: repositoryDeliverySpec.repos.map((repo) => repo.name),
+            },
+          },
+        );
+      }
+    }
     const hostExecutionWorkspaceConfig = stripHostWorkspaceProvisionForLowTrustSandbox({
       config: mergedConfig,
       trustPreset,
@@ -11629,9 +12404,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         .where(eq(heartbeatRuns.id, runId));
 
       const currentUserRedactionOptions = await getCurrentUserRedactionOptions();
+      // Per-run secret VALUES scrubbed from every log chunk before excerpting
+      // or persistence (review #274: a child echoing its env would otherwise
+      // write injected credentials verbatim into run logs). Values are
+      // registered by the git-push credential injection below; the closure
+      // sees later pushes because chunks only flow once execution starts.
+      const runLogSecretValues: string[] = [];
+      const scrubRunLogSecretValues = (text: string): string => {
+        let out = text;
+        for (const value of runLogSecretValues) {
+          if (value) out = out.split(value).join("***REDACTED***");
+        }
+        return out;
+      };
       const onLog = async (stream: "stdout" | "stderr", chunk: string) => {
         const sanitizedChunk = compactRunLogChunk(
-          redactCurrentUserText(chunk, currentUserRedactionOptions),
+          scrubRunLogSecretValues(redactCurrentUserText(chunk, currentUserRedactionOptions)),
         );
         if (stream === "stdout") stdoutExcerpt = appendExcerpt(stdoutExcerpt, sanitizedChunk);
         if (stream === "stderr") stderrExcerpt = appendExcerpt(stderrExcerpt, sanitizedChunk);
@@ -11817,11 +12605,74 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           "local agent jwt secret missing or invalid; running without injected PAPERCLIP_API_KEY",
         );
       }
-      const adapterRuntimeConfig = await mergeAdapterDefaultsFromPlugin(
-        db,
-        adapter,
-        runtimeConfig,
-      );
+      // Shallow copy on purpose: for builtin adapters the merge returns the
+      // SAME object that fed the session-config fingerprint; the git-push
+      // injection below must never mutate that object (review #274 note —
+      // makes the "inject after the fingerprint" invariant structural).
+      const adapterRuntimeConfig = {
+        ...(await mergeAdapterDefaultsFromPlugin(db, adapter, runtimeConfig)),
+      };
+      // Worker repository push capability (worker-environment lane, founder GO
+      // 2026-08-10): the managed checkout deliberately persists no
+      // credential, so the worker's own git push has always been
+      // unauthenticated. Inject a fresh short-lived installation token,
+      // narrowed to the delivered repos and contents:write, as env-only git
+      // config. Placement matters: AFTER the session-config fingerprint
+      // (rotating tokens must not churn session freshness) and only here at
+      // the final env. Local targets only — remote targets serialize env
+      // into argv/pod-exec text — and never under low_trust_review, whose
+      // secret boundary is binding-allowlisted. Fail-open to today's
+      // read-only behavior: a null here changes nothing.
+      const executionTargetKindForGitPush =
+        readNonEmptyString((executionTarget as { kind?: unknown } | null)?.kind) ?? "local";
+      if (
+        executionTargetKindForGitPush === "local" &&
+        // Adapter-family gate (review #274 BLOCK): only adapters proven to
+        // keep env in-process may receive the credential — cursor_cloud
+        // uploads its env to a third party and acpx_local persists it to a
+        // wrapper file, and both would pass the execution-target check.
+        GIT_PUSH_ENV_ADAPTER_ALLOWLIST.has(agent.adapterType) &&
+        // The allowlist trusts builtin implementations BY NAME; an active
+        // external override changes the implementation behind the name
+        // (review #274 note b) — no credential for overridden adapters.
+        !isBuiltinAdapterOverridden(agent.adapterType) &&
+        trustPreset?.kind !== "low_trust_review"
+      ) {
+        const gitPushEnv = await buildWorkerGitPushEnv(db, {
+          companyId: agent.companyId,
+          repoUrls: [
+            executionWorkspace.repoUrl,
+            resolvedWorkspace.repoUrl,
+            ...(resolvedWorkspace.workspaceHints ?? []).map((hint) => hint?.repoUrl),
+          ],
+          baseEnv: parseObject(adapterRuntimeConfig.env) ?? {},
+        }).catch((error) => {
+          logger.warn(
+            { runId: run.id, agentId: agent.id, err: error },
+            "worker repository push env build failed; run proceeds without push credential",
+          );
+          return null;
+        });
+        if (gitPushEnv) {
+          adapterRuntimeConfig.env = {
+            ...(parseObject(adapterRuntimeConfig.env) ?? {}),
+            ...gitPushEnv.env,
+          };
+          // The credential-bearing values must never reach logged env: the
+          // onAdapterMeta redaction consumes this Set.
+          for (const key of gitPushEnv.secretEnvKeys) secretKeys.add(key);
+          runLogSecretValues.push(...gitPushEnv.scrubValues);
+          logger.info(
+            {
+              runId: run.id,
+              agentId: agent.id,
+              repoCount: gitPushEnv.repositories.length,
+              gitPushCredentialInjected: true,
+            },
+            "worker repository push credential injected",
+          );
+        }
+      }
       // WHY (VAN-114): include grant-critical handoff markdown in Nest goal.
       if (context.paperclipForceGrantWakeHandoff === true) {
         adapterRuntimeConfig.omitSessionHandoff = false;
@@ -12114,6 +12965,31 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         outcome = "failed";
       }
 
+      // Honest-status gate (Part 4): when a RepositoryDeliverySpec was delivered to
+      // the worker, the run may only report a non-failed outcome if the worker's
+      // materialization receipt proves every scoped repo was checked out at the
+      // pinned commit. A worker that exits 0 without delivering the repo (absent /
+      // failed / missing / commit-mismatched receipt) is forced FAILED with
+      // `repository_materialization_failed`. Gates on the RECEIPT — a token request
+      // is not proof of delivery. Cancellation is never overridden.
+      const repositoryDeliverySpecSent = readAttachedRepositoryDeliverySpec(context);
+      let repositoryDeliveryGateFailure:
+        | ReturnType<typeof evaluateRepositoryMaterializationReceipt>
+        | null = null;
+      if (repositoryDeliverySpecSent && outcome !== "cancelled") {
+        const evaluation = evaluateRepositoryMaterializationReceipt({
+          spec: repositoryDeliverySpecSent,
+          resultJson: parseObject(adapterResult.resultJson),
+        });
+        if (evaluation.status === "failed") {
+          repositoryDeliveryGateFailure = evaluation;
+          outcome = "failed";
+        }
+      }
+      const repositoryDeliveryFailureMessage = repositoryDeliveryGateFailure
+        ? describeRepositoryDeliveryReceiptFailure(repositoryDeliveryGateFailure)
+        : null;
+
       const nextSessionState = resolveNextSessionState({
         adapterType: agent.adapterType,
         codec: sessionCodec,
@@ -12136,20 +13012,24 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           ? (latestRun?.error ?? adapterResult.errorMessage ?? "Cancelled")
           : outcome === "succeeded"
             ? null
-            : redactCurrentUserText(
-                adapterResult.errorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
-                currentUserRedactionOptions,
-              );
+            : repositoryDeliveryFailureMessage
+              ? redactCurrentUserText(repositoryDeliveryFailureMessage, currentUserRedactionOptions)
+              : redactCurrentUserText(
+                  adapterResult.errorMessage ?? (outcome === "timed_out" ? "Timed out" : "Adapter failed"),
+                  currentUserRedactionOptions,
+                );
       const recordedResponsibleUserDenialCode =
         normalizeResponsibleUserDenialCode(latestRun?.errorCode);
       const runErrorCode =
-        outcome === "timed_out"
-          ? "timeout"
-          : outcome === "cancelled"
-            ? (latestRun?.errorCode ?? "cancelled")
-            : outcome === "failed"
-              ? (adapterResult.errorCode ?? recordedResponsibleUserDenialCode ?? "adapter_failed")
-              : null;
+        repositoryDeliveryGateFailure
+          ? REPOSITORY_MATERIALIZATION_FAILED_CODE
+          : outcome === "timed_out"
+            ? "timeout"
+            : outcome === "cancelled"
+              ? (latestRun?.errorCode ?? "cancelled")
+              : outcome === "failed"
+                ? (adapterResult.errorCode ?? recordedResponsibleUserDenialCode ?? "adapter_failed")
+                : null;
 
       let logSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
       if (handle) {
@@ -12204,6 +13084,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
               resultJson: {
                 ...parseObject(adapterResult.resultJson),
                 configFreshness: configFreshnessResultMetadata,
+                // Honest-status evidence: carry the gate decision + the (possibly
+                // absent) worker receipt so the blocked-recovery surface and audits
+                // show exactly why the repo delivery was judged incomplete.
+                ...(repositoryDeliveryGateFailure
+                  ? {
+                      repositoryDeliveryFailure: {
+                        reason: repositoryDeliveryGateFailure.reason,
+                        repos: repositoryDeliveryGateFailure.repos,
+                      },
+                      ...(repositoryDeliveryGateFailure.receipt
+                        ? { repositoryMaterialization: repositoryDeliveryGateFailure.receipt }
+                        : {}),
+                    }
+                  : {}),
               },
               errorFamily: adapterResult.errorFamily ?? null,
               retryNotBefore: adapterResult.retryNotBefore ?? null,
@@ -12284,6 +13178,7 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           },
         });
         const livenessRun = finalizedRun;
+        let delegatedTransientRetryQueued = false;
         await refreshContinuationSummaryForRun(livenessRun, agent);
         const skipRunIssueComment = parseObject(livenessRun.contextSnapshot).skipIssueComment === true;
         if (issueId && outcome === "succeeded" && !skipRunIssueComment) {
@@ -12329,7 +13224,69 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             });
           }
         } else if (outcome === "failed" && readTransientRecoveryContractFromRun(livenessRun)) {
-          await scheduleBoundedRetryForRun(livenessRun, agent);
+          const retry = await scheduleBoundedRetryForRun(livenessRun, agent);
+          delegatedTransientRetryQueued = retry?.outcome === "scheduled";
+        } else if (
+          outcome === "failed" &&
+          isPhantomAgentAdapter(agent.adapterType) &&
+          classifyPhantomFailure({
+            errorCode: runErrorCode,
+            errorMessage: runErrorMessage,
+          }) === "transient"
+        ) {
+          // Founder decision 5A: phantom failures carried no error family, so
+          // the transient contract above never matched and they never retried.
+          // Only a retry that was actually scheduled owns the next action; an
+          // exhausted or unschedulable retry must still be reported on the issue.
+          const retry = await scheduleBoundedRetryForRun(livenessRun, agent);
+          delegatedTransientRetryQueued = retry?.outcome === "scheduled";
+        }
+        // Founder decision 5A, failure/cancel half: before this, only successful
+        // runs produced a run-summary comment, so a terminal phantom failure left
+        // no trace on the issue. Never touches issue status: existing recovery
+        // paths own that. The success half lives in handleSuccessfulRunHandoff,
+        // where every disposition guard has already been applied.
+        if (issueId && outcome !== "succeeded") {
+          try {
+            const existingFinalizerComment = await findRunIssueComment(
+              livenessRun.id,
+              livenessRun.companyId,
+              issueId,
+            );
+            const failureReport = decideDelegatedFailureReport({
+              isPhantomRouted: isPhantomAgentAdapter(agent.adapterType),
+              outcome: outcome === "cancelled" ? "cancelled" : outcome === "timed_out" ? "timed_out" : "failed",
+              transientRetryQueued: delegatedTransientRetryQueued,
+              runSummaryCommentExists: existingFinalizerComment != null,
+              issueCommentsSuppressed: skipRunIssueComment,
+            });
+            if (failureReport.kind === "comment") {
+              const finalizerComment = sanitizeRunSummaryForIssueComment(persistedResultJson, {
+                status,
+                runId: livenessRun.id,
+                agentId: agent.id,
+                issueIdentifier: issueRef?.identifier ?? null,
+              });
+              if (finalizerComment) {
+                await issuesSvc.addComment(issueId, finalizerComment, {
+                  agentId: agent.id,
+                  runId: livenessRun.id,
+                });
+                await appendRunEvent(livenessRun, await nextRunEventSeq(livenessRun.id), {
+                  eventType: "lifecycle",
+                  stream: "system",
+                  level: "info",
+                  message: "delegated run failure reported on the issue",
+                  payload: { decision: failureReport.kind, reason: failureReport.reason },
+                });
+              }
+            }
+          } catch (err) {
+            logger.warn(
+              { runId: livenessRun.id, agentId: agent.id, issueId, err },
+              "delegated run failure report failed",
+            );
+          }
         }
         const issueCommentPolicyResult = await finalizeIssueCommentPolicy(livenessRun, agent);
         await releaseIssueExecutionAndPromote(livenessRun);
@@ -12712,6 +13669,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     );
   }
 
+  function buildRepositoryDeliveryRecoveryComment(input: {
+    latestRun: Pick<typeof heartbeatRuns.$inferSelect, "error" | "errorCode"> | null | undefined;
+  }) {
+    const failureSummary = summarizeRunFailureForIssueComment(input.latestRun);
+    return (
+      "Paperclip marked this run failed because the dispatched worker did not deliver the scoped repository at the " +
+      `pinned commit — the materialization receipt was absent, failed, or mismatched.${failureSummary ?? ""} ` +
+      "A completed run is not proof the repo was checked out, so the issue moves to `blocked` with a source-scoped " +
+      "recovery action to repair repository access or scope before resuming."
+    );
+  }
+
   function buildExecutionReviewParticipantRecoveryComment(input: {
     latestRun: Pick<typeof heartbeatRuns.$inferSelect, "error" | "errorCode"> | null | undefined;
   }) {
@@ -12846,23 +13815,33 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // validation, surface the primary issue for the blocked-recovery comment path.
       // Sibling lock cleanup is already done above; only the primary issue carries
       // the recovery surface because the comment is attached to a single issue.
+      // Repository-delivery failures (honest-status gate) join the same path so a
+      // worker that never materialized the scoped repo blocks the issue instead of
+      // reporting a dishonest success.
       if (
-        (isWorkspaceValidationFailedRun(run) || isConfigurationIncompleteFailedRun(run)) &&
+        (isWorkspaceValidationFailedRun(run) ||
+          isConfigurationIncompleteFailedRun(run) ||
+          isRepositoryDeliveryFailedRun(run)) &&
         (issue.status === "todo" || issue.status === "in_progress") &&
         !issue.assigneeUserId &&
         issue.assigneeAgentId === run.agentId
       ) {
         const configurationIncomplete = isConfigurationIncompleteFailedRun(run);
+        const repositoryDeliveryFailed = isRepositoryDeliveryFailedRun(run);
         return {
           kind: "blocked" as const,
           issue,
           previousStatus: issue.status,
           comment: configurationIncomplete
             ? buildConfigurationIncompleteRecoveryComment({ latestRun: run })
-            : buildWorkspaceValidationRecoveryComment({ latestRun: run }),
+            : repositoryDeliveryFailed
+              ? buildRepositoryDeliveryRecoveryComment({ latestRun: run })
+              : buildWorkspaceValidationRecoveryComment({ latestRun: run }),
           recoveryCause: configurationIncomplete
             ? CONFIGURATION_INCOMPLETE_RECOVERY_CAUSE
-            : WORKSPACE_VALIDATION_RECOVERY_CAUSE,
+            : repositoryDeliveryFailed
+              ? REPOSITORY_DELIVERY_RECOVERY_CAUSE
+              : WORKSPACE_VALIDATION_RECOVERY_CAUSE,
         };
       }
 
@@ -13305,18 +14284,22 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         !recoveryAgent ||
         isWorkspaceValidationFailedRun(run) ||
         isConfigurationIncompleteFailedRun(run) ||
+        isRepositoryDeliveryFailedRun(run) ||
         didAutomaticRecoveryFail(run, issue.status === "todo" ? "assignment_recovery" : "issue_continuation_needed");
       if (shouldBlockImmediately) {
         const workspaceValidationFailure = isWorkspaceValidationFailedRun(run);
         const configurationIncompleteFailure = isConfigurationIncompleteFailedRun(run);
+        const repositoryDeliveryFailure = isRepositoryDeliveryFailedRun(run);
         const comment = workspaceValidationFailure
           ? buildWorkspaceValidationRecoveryComment({ latestRun: run })
           : configurationIncompleteFailure
             ? buildConfigurationIncompleteRecoveryComment({ latestRun: run })
-            : buildImmediateExecutionPathRecoveryComment({
-                status: issue.status as "todo" | "in_progress",
-                latestRun: run,
-              });
+            : repositoryDeliveryFailure
+              ? buildRepositoryDeliveryRecoveryComment({ latestRun: run })
+              : buildImmediateExecutionPathRecoveryComment({
+                  status: issue.status as "todo" | "in_progress",
+                  latestRun: run,
+                });
         return {
           kind: "blocked" as const,
           issue,
@@ -13326,7 +14309,9 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
             ? WORKSPACE_VALIDATION_RECOVERY_CAUSE
             : configurationIncompleteFailure
               ? CONFIGURATION_INCOMPLETE_RECOVERY_CAUSE
-              : undefined,
+              : repositoryDeliveryFailure
+                ? REPOSITORY_DELIVERY_RECOVERY_CAUSE
+                : undefined,
         };
       }
 

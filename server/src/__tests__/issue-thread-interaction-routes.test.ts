@@ -900,7 +900,7 @@ describe.sequential("issue thread interaction routes", () => {
   });
 
   it("does not emit a continuation wake when request confirmations are rejected", async () => {
-    mockInteractionService.rejectInteraction.mockResolvedValueOnce({
+    mockInteractionService.rejectInteraction.mockResolvedValueOnce({ interaction: {
       id: "interaction-3",
       companyId: "company-1",
       issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -922,7 +922,7 @@ describe.sequential("issue thread interaction routes", () => {
       createdAt: "2026-04-20T12:00:00.000Z",
       updatedAt: "2026-04-20T12:05:00.000Z",
       resolvedAt: "2026-04-20T12:05:00.000Z",
-    });
+    }, continuationIssue: null });
     const app = await createApp();
 
     const res = await request(app)
@@ -934,7 +934,7 @@ describe.sequential("issue thread interaction routes", () => {
   });
 
   it("does not emit an accept-only continuation wake for rejected suggested tasks", async () => {
-    mockInteractionService.rejectInteraction.mockResolvedValueOnce({
+    mockInteractionService.rejectInteraction.mockResolvedValueOnce({ interaction: {
       id: "interaction-5",
       companyId: "company-1",
       issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -955,7 +955,7 @@ describe.sequential("issue thread interaction routes", () => {
       createdAt: "2026-04-20T12:00:00.000Z",
       updatedAt: "2026-04-20T12:05:00.000Z",
       resolvedAt: "2026-04-20T12:05:00.000Z",
-    });
+    }, continuationIssue: null });
     const app = await createApp();
 
     const res = await request(app)

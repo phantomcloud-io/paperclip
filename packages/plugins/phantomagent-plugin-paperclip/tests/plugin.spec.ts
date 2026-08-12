@@ -6,7 +6,10 @@ import manifest from "../src/manifest.js";
 import plugin from "../src/worker.js";
 import {
   canonicalizeHydrationGrantRequest,
+  computeIssuerMac,
+  PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV,
   PAPERCLIP_HYDRATION_GRANT_HMAC_ENV,
+  type HydrationGrant,
   type HydrationGrantRequest,
 } from "../src/hydration-grant.js";
 
@@ -1381,6 +1384,141 @@ describe("phantomagent.plugin-paperclip", () => {
       });
       expect(response?.status).toBe(503);
     });
+
+    // SEC-DEC-712: endpoint-level coverage of the type/v discriminator —
+    // real device keys, real canonicalizers, real issuance seam (no mocks).
+    it("passes a device-signed type/v pair through to issuance and emits claims type/v when the emit flag is ON (SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      process.env[PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV] = "true";
+      try {
+        // Post-PR-C phone: the pair is inside the device-signed bytes. If the
+        // endpoint dropped the fields, this signature would not verify.
+        const request = grantRequest(interactionId, { type: "hydration", v: 1 });
+        const signature = signGrantRequest(request, privateKey);
+
+        const response = await plugin.definition.onApiRequest?.({
+          routeKey: "respond-with-grant",
+          method: "POST",
+          path: `/approvals/${interactionId}/respond-with-grant`,
+          params: { interactionId },
+          query: {},
+          body: grantBody(companyId, issueId, request, signature),
+          actor: apiActor(BOARD_USER_ID),
+          companyId,
+          headers: {},
+        });
+
+        expect(response?.status ?? 200).toBe(200);
+        const grant = (response?.body as { grant: HydrationGrant }).grant;
+        expect(grant.type).toBe("hydration");
+        expect(grant.v).toBe(1);
+        // The pair is genuinely inside the issuerMac bytes — recompute.
+        const { issuerMac, signature: _s, ...unsigned } = grant;
+        void _s;
+        expect(issuerMac).toBe(computeIssuerMac(unsigned, TEST_HYDRATION_GRANT_HMAC_KEY));
+      } finally {
+        delete process.env[PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV];
+      }
+    });
+
+    it("legacy untyped request with the emit flag OFF issues a grant with no type/v keys (byte-compat, SEC-DEC-712)", async () => {
+      expect(process.env[PAPERCLIP_GRANT_TYPE_EMIT_ENABLED_ENV]).toBeUndefined();
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId);
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+
+      expect(response?.status ?? 200).toBe(200);
+      const grant = (response?.body as { grant: HydrationGrant }).grant;
+      expect("type" in grant).toBe(false);
+      expect("v" in grant).toBe(false);
+    });
+
+    it("rejects a device-signed federated_cred request without resolving the interaction (fail closed, SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      // Genuinely signed for the wrong class — signature verifies, class must not.
+      const request = grantRequest(interactionId, { type: "federated_cred", v: 1 });
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(400);
+
+      // Nothing was issued or resolved — the interaction is still pending.
+      const stillPending = await plugin.definition.onApiRequest?.({
+        routeKey: "list-approvals",
+        method: "GET",
+        path: "/approvals",
+        params: {},
+        query: { companyId },
+        body: null,
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect((stillPending?.body as unknown[]).length).toBe(1);
+    });
+
+    it("rejects request.type outside the enum with 400 (structural parse, SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId);
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: {
+          ...grantBody(companyId, issueId, request, signature),
+          request: { ...request, type: "browser" },
+        },
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(400);
+    });
+
+    it("rejects a broken pair at the endpoint — device-signed type without v (fail closed, SEC-DEC-712)", async () => {
+      const { companyId, issueId, interactionId, privateKey } = await setupGrantScenario();
+      const request = grantRequest(interactionId, { type: "hydration" });
+      const signature = signGrantRequest(request, privateKey);
+
+      const response = await plugin.definition.onApiRequest?.({
+        routeKey: "respond-with-grant",
+        method: "POST",
+        path: `/approvals/${interactionId}/respond-with-grant`,
+        params: { interactionId },
+        query: {},
+        body: grantBody(companyId, issueId, request, signature),
+        actor: apiActor(BOARD_USER_ID),
+        companyId,
+        headers: {},
+      });
+      expect(response?.status).toBe(400);
+    });
   });
 
   it("rejects requests without an authenticated board user", async () => {
@@ -1492,6 +1630,9 @@ describe("phantomagent.plugin-paperclip", () => {
       const data = msg?.data as Record<string, unknown>;
       expect(data).not.toHaveProperty("prompt");
       expect(JSON.stringify(calls[0]?.body)).not.toMatch(/Ship|secret|password|grant/i);
+      // Negative (SEC-DEC-712): a plain confirmation is not a signing
+      // approval — it must not claim to authorize anything.
+      expect(JSON.stringify(calls[0]?.body)).not.toContain("Authorizing:");
     });
 
     it("attaches Approve/View categoryId for security_sensitive pushes", async () => {
@@ -1524,7 +1665,13 @@ describe("phantomagent.plugin-paperclip", () => {
         expect.objectContaining({
           to: "ExponentPushToken[live]",
           title: "Access Requested",
-          body: "We need LegalZoom access to complete this task.",
+          // SEC-DEC-712 / AUTH-PLANE-S1 Stage 6: the server-composed body is
+          // what iOS background (category kept) and Android secure-channel
+          // deliveries show verbatim — it must state the class of authority
+          // being signed. Event carries no class field (Phase 1–2 untyped) →
+          // hydration copy by default. String must stay byte-identical to
+          // proxy-mobile's grantClassAuthorizationLine("hydration").
+          body: "We need LegalZoom access to complete this task.\nAuthorizing: Browser session access",
           sound: "default",
           priority: "high",
           categoryId: "proxySecureAccess",
@@ -1541,8 +1688,131 @@ describe("phantomagent.plugin-paperclip", () => {
           },
         }),
       ]);
-      // Still must not leak prompt / secrets into the Expo payload.
+      // Still must not leak prompt / secrets into the Expo payload. The
+      // class line says "Authorizing: Browser session access" — deliberately
+      // no "grant" substring, so this guard keeps holding.
       expect(JSON.stringify(calls[0]?.body)).not.toMatch(/password|secret|grant/i);
+    });
+
+    it("keeps the grant-class line when a security_sensitive event carries no titles (resolver fallback)", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Secure access", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "phone-1", "ExponentPushToken[live]");
+
+      const calls = mockExpoFetch([{ status: "ok", id: "ticket-sec2" }]);
+      // Generic POST /interactions route shape: no interactionTitle/identifier
+      // in the event details — copy context resolves from the host, and the
+      // class line must survive that path unconditionally.
+      await harness.emit(
+        "issue.thread_interaction.created",
+        {
+          interactionId: randomUUID(),
+          interactionKind: "request_confirmation",
+          notificationCategory: "security_sensitive",
+          notificationUrgency: "time_sensitive",
+        },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+
+      expect(calls).toHaveLength(1);
+      const msg = (calls[0]?.body as Array<Record<string, unknown>>)[0];
+      expect(String(msg?.body)).toMatch(/\nAuthorizing: Browser session access$/);
+    });
+
+    it("adds the grant-class line for browser_takeover action_confirmation pushes via the pending row", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      // Test-fixture capability superset: the plugin itself never creates
+      // interactions, but the harness needs `issue.interactions.create` so the
+      // test can seed a real pending browser_takeover row for the resolver to
+      // find. The code under test runs with its normal read capabilities.
+      const harness = createTestHarness({
+        manifest: { ...manifest, capabilities: [...manifest.capabilities, "issue.interactions.create"] },
+      });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Drive access", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "phone-1", "ExponentPushToken[live]");
+
+      const created = await harness.ctx.issues.createInteraction(
+        issueId,
+        {
+          kind: "request_confirmation",
+          continuationPolicy: "wake_assignee_on_accept",
+          title: "Drive sign-in approval",
+          payload: {
+            version: 1,
+            prompt: "Authorize a delegated browser session for Drive?",
+            actionType: "browser_takeover",
+            // Low/medium risk tier + non-always-sensitive reason: the exact
+            // combination that lands as action_confirmation instead of
+            // security_sensitive, yet still ends in Face ID signing.
+            hydrationReason: "FIRST_SESSION_ACTIVATION",
+            riskTier: "medium",
+            profileId: "profile-1",
+            siteBindingIds: ["site-drive-google-com"],
+          },
+        },
+        companyId,
+      );
+
+      const calls = mockExpoFetch([{ status: "ok", id: "ticket-takeover" }]);
+      // Plugin-host emitter shape: titles embedded, no actionType — before
+      // Stage 6 the resolver was skipped here and the signing approval shipped
+      // without the class line.
+      await harness.emit(
+        "issue.thread_interaction.created",
+        {
+          interactionId: created.id,
+          interactionTitle: "Drive sign-in approval",
+          identifier: "T-1",
+          interactionKind: "request_confirmation",
+          notificationCategory: "action_confirmation",
+          notificationUrgency: "normal",
+        },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+
+      expect(calls).toHaveLength(1);
+      const msg = (calls[0]?.body as Array<Record<string, unknown>>)[0];
+      expect(msg?.title).toBe("Drive sign-in approval");
+      expect(msg?.body).toBe("Open Proxy to review.\nAuthorizing: Browser session access");
+      // Still a plain confirmation shade: no Approve/View secure category.
+      expect(msg).not.toHaveProperty("categoryId");
+    });
+
+    it("adds the grant-class line when the event itself carries actionType (browser-access route shape)", async () => {
+      const companyId = randomUUID();
+      const issueId = randomUUID();
+      const harness = createTestHarness({ manifest });
+      harness.seed({
+        issues: [issue({ id: issueId, companyId, title: "Drive access", assigneeUserId: BOARD_USER_ID })],
+      });
+      await plugin.definition.setup(harness.ctx);
+      await registerPushDevice(companyId, "phone-1", "ExponentPushToken[live]");
+
+      const calls = mockExpoFetch([{ status: "ok", id: "ticket-ba" }]);
+      await harness.emit(
+        "issue.thread_interaction.created",
+        {
+          interactionId: randomUUID(),
+          interactionKind: "request_confirmation",
+          notificationCategory: "action_confirmation",
+          notificationUrgency: "normal",
+          actionType: "browser_takeover",
+        },
+        { companyId, entityId: issueId, entityType: "issue" },
+      );
+
+      expect(calls).toHaveLength(1);
+      const msg = (calls[0]?.body as Array<Record<string, unknown>>)[0];
+      expect(String(msg?.body)).toMatch(/\nAuthorizing: Browser session access$/);
     });
 
     it("sends zero Expo calls when the notification category is disabled", async () => {

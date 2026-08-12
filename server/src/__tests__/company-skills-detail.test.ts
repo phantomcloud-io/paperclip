@@ -53,7 +53,7 @@ describeEmbeddedPostgres("companySkillService.detail", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createTrackedDb(baseDb: ReturnType<typeof createDb>) {

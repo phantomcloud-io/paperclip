@@ -49,7 +49,7 @@ describeEmbeddedPostgres("issueTreeControlService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("previews a subtree without changing issue statuses", async () => {

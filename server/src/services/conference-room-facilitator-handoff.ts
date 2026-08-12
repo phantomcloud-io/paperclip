@@ -22,37 +22,32 @@ import {
 } from "./conference-room-facilitator-stream.js";
 import { streamBoardChatLlm, type StreamBoardChatLlmInput } from "./board-chat-llm-stream.js";
 import {
-  assessKnowledgeAdequacy,
-  buildFacilitatorKnowledgeQuery,
   buildKnowledgeReceipt,
-  formatFacilitatorKnowledgeMarkdown,
-  hashKnowledgeQuery,
   knowledgeReceiptDispositionForOutcome,
-  retrieveFacilitatorKnowledge,
 } from "./conference-room-knowledge-context.js";
-import { companyStateService } from "./company-state.js";
 import { parseRoomRecommendation } from "./conference-room-recommendations.js";
 import {
   applyInvestigationQuietCompetenceGate,
   resolveLatestHumanMessage,
 } from "./conference-room-investigation-gate.js";
-import { resolveTreatAsInvestigationWithFinalize } from "./conference-room-responsibility-policy.js";
+import { detectUnbackedExecutionPromise } from "./conference-room-commitment-lint.js";
+import {
+  findUnlicensedOperationalClaims,
+  type FabricationGateReceipt,
+} from "./operational-claims.js";
+import {
+  resolveGateTreatAsInvestigation,
+  resolveTreatAsInvestigationWithFinalize,
+} from "./conference-room-responsibility-policy.js";
 import { applyApprovalExecutionGates, detectPriorOwnedInvestigationAck } from "./conference-room-approval-gate.js";
 import { isAffirmativeUserReply, isSoftAckUserReply } from "./conference-room-facilitator-stream.js";
 import { applyOwnedWorkInvestigationEnqueue } from "./owned-work-investigation.js";
-import {
-  collectWorkReceiptsFromMessages,
-  formatWorkReceiptsForPrompt,
-} from "./conference-room-work-receipts.js";
 import { tryAcquireConferenceRoomStreamSlot } from "./conference-room-stream-limits.js";
 import { registerConferenceRoomStreamAbort } from "./conference-room-stream-abort.js";
-import { composeFacilitatorPersona } from "./conference-room-facilitator-persona.js";
 import {
-  deriveFacilitatorRoomKind,
-  loadUserModelMarkdownForFacilitatorTurn,
-} from "./conference-room-user-model-context.js";
-import { loadFacilitatorProjectPromptBlocks } from "./project-memory.js";
-import { preferProjectMatchedKnowledge } from "./investigation-retrieval.js";
+  assembleWorkingUnderstanding,
+  buildFacilitatorPromptInputsFromBundle,
+} from "./working-understanding.js";
 import { logger } from "../middleware/logger.js";
 
 type ConferenceRoomService = ReturnType<typeof conferenceRoomService>;
@@ -150,70 +145,40 @@ export async function runFacilitatorHandoffStream(input: {
     userLabels,
     agentLabels,
   );
-  const knowledgeQuery = buildFacilitatorKnowledgeQuery(triggerMessage.body, room.title);
-  const [companyStateMarkdown, knowledgeResultRaw, projectPromptBlocks] = await Promise.all([
-    companyStateService(input.db).snapshotMarkdown(room.companyId),
-    retrieveFacilitatorKnowledge(input.db, room.companyId, knowledgeQuery),
-    loadFacilitatorProjectPromptBlocks(input.db, {
-      companyId: room.companyId,
-      roomMetadata: room.metadata as Record<string, unknown> | null,
-      roomProjectId: room.projectId,
-    }),
-  ]);
-  const knowledgeResult = preferProjectMatchedKnowledge(
-    knowledgeResultRaw,
-    projectPromptBlocks.turnHome?.projectName,
-  );
-  if (knowledgeQuery.trim()) {
-    const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-    logger.info(
-      {
-        companyId: room.companyId,
-        roomId: input.roomId,
-        queryHash: hashKnowledgeQuery(knowledgeQuery),
-        chunkIds: knowledgeResult?.citations.map((item) => item.chunkId) ?? [],
-        indexVersion: knowledgeResult?.indexVersion ?? null,
-        chunkCount: knowledgeResult?.chunks.length ?? 0,
-        adequate: knowledgeAdequacy.adequate,
-        topScore: knowledgeAdequacy.topScore,
-        turnHomeProjectId: projectPromptBlocks.turnHome?.projectId ?? null,
-        turnHomeSource: projectPromptBlocks.turnHome?.source ?? null,
-      },
-      "conference room CEO knowledge retrieval",
-    );
-  }
-  const knowledgeMarkdown = formatFacilitatorKnowledgeMarkdown(
-    knowledgeResult,
-    knowledgeQuery,
-  );
-
   const ceoAgentRow = await input.db
     .select({ id: agents.id, companyId: agents.companyId, name: agents.name, adapterConfig: agents.adapterConfig })
     .from(agents)
     .where(eq(agents.id, input.ceoAgentId))
     .then((rows) => rows[0] ?? null);
-  const instructionExcerpt = await composeFacilitatorPersona(ceoAgentRow);
-
-  // S2 user-model wiring, same shared derivation as the facilitator stream
-  // route: the audience is the room company's active human membership (room
-  // member rows cannot bound who reads a projectless room; see the shared
-  // helper). actOnBehalf is false on this path: a handoff turn replies in
-  // this room only (this function never runs processFacilitatorActOnBehalf,
-  // and the route disables act-on-behalf whenever replyToAgentMessageId is
-  // set), so the turn cannot post into other rooms. Subject identity is the
-  // acting board user who triggered the handoff (input.actor.userId).
-  const userModelRoomKind = await deriveFacilitatorRoomKind(input.db, {
-    companyId: room.companyId,
-    roomProjectId: room.projectId,
-    actorUserId: input.actor.userId,
-  });
-  const userModelMarkdown = await loadUserModelMarkdownForFacilitatorTurn(input.db, {
+  // Working Understanding: the same assembler as the stream route, so the
+  // two facilitator call sites can never drift again. Skills are skipped on
+  // this surface (handoff turns never resolved @-mentions), and
+  // actOnBehalfEnabled is false — a handoff turn replies in this room only
+  // (this function never runs processFacilitatorActOnBehalf, and the route
+  // disables act-on-behalf whenever replyToAgentMessageId is set); the
+  // compile resolver maps that to the same non-compiling boundary the
+  // literal false expressed before. Subject identity is the acting board
+  // user who triggered the handoff (input.actor.userId).
+  const understandingBundle = await assembleWorkingUnderstanding(input.db, {
+    surface: "advisor_handoff",
     companyId: room.companyId,
     roomId: input.roomId,
-    userId: input.actor.userId,
-    roomKind: userModelRoomKind,
-    actOnBehalf: false,
+    roomTitle: room.title,
+    roomProjectId: room.projectId,
+    roomMetadata: room.metadata as Record<string, unknown> | null,
+    knowledgeUtterance: triggerMessage.body,
+    actorUserId: input.actor.userId,
+    ceoAgentRow,
+    actOnBehalfEnabled: false,
+    historyMetadata: history.map((message) => ({
+      metadata: message.metadata as Record<string, unknown> | null,
+    })),
   });
+  const {
+    companyStateMarkdown,
+    knowledgeMarkdown,
+    promptOptions: understandingPromptOptions,
+  } = buildFacilitatorPromptInputsFromBundle(understandingBundle);
 
   const abortController = new AbortController();
   const unregisterStreamAbort = registerConferenceRoomStreamAbort(input.roomId, abortController);
@@ -243,18 +208,7 @@ export async function runFacilitatorHandoffStream(input: {
           conversationMode,
           modeObjective,
           respondingToAdvisorHandoff: true,
-          instructionExcerpt,
-          recentWorkReceiptsMarkdown:
-            formatWorkReceiptsForPrompt(
-              collectWorkReceiptsFromMessages(
-                history.map((message) => ({
-                  metadata: message.metadata as Record<string, unknown> | null,
-                })),
-              ),
-            ) || undefined,
-          workingContextMarkdown: projectPromptBlocks.workingContextMarkdown,
-          projectMemoryMarkdown: projectPromptBlocks.projectMemoryMarkdown,
-          userModelMarkdown,
+          ...understandingPromptOptions,
         },
       ),
       messages: llmMessages,
@@ -289,6 +243,14 @@ export async function runFacilitatorHandoffStream(input: {
   const parsedResponsibility = parseRoomResponsibility(strippedActions);
   const { cleanedBody: afterResponsibility } = parsedResponsibility;
   const { cleanedBody, recommendation } = parseRoomRecommendation(afterResponsibility);
+  if (recommendation == null && afterResponsibility.includes("%%RECOMMENDATION%%")) {
+    // Observable, never silent — same rule as the stream route: an emitted
+    // block the parser could not read must leave a trace.
+    logger.warn(
+      { roomId: input.roomId, triggerMessageId: input.replyToAgentMessageId },
+      "facilitator handoff reply carried a recommendation block that failed to parse",
+    );
+  }
   const latestHumanMessage = resolveLatestHumanMessage(history);
   const investigationResolution = resolveTreatAsInvestigationWithFinalize({
     parsed: parsedResponsibility,
@@ -300,10 +262,14 @@ export async function runFacilitatorHandoffStream(input: {
     humanText: latestHumanMessage?.body ?? "",
     assistantText: cleanedBody,
     recommendation,
-    forceInvestigation:
-      investigationResolution.source === "responsibility" ||
-      investigationResolution.source === "synthesized_default" ||
-      investigationResolution.source === "theater_rescue",
+    // Same fix as routes/conference-rooms.ts: classification, not provenance.
+    // A valid responsibility block must not suppress recommendation cards on
+    // turns the policy already classified as not-an-investigation.
+    // Structured classification is authority when the model emitted a valid
+    // %%RESPONSIBILITY%% block; the legacy heuristic is only the bridge for
+    // turns without one. `false` from a valid block suppresses the heuristic,
+    // so a structural ask phrased as a question keeps its card.
+    treatAsInvestigation: resolveGateTreatAsInvestigation(investigationResolution),
   });
   const historyForAffirmation = history.map((message) => ({
     id: message.id,
@@ -329,8 +295,10 @@ export async function runFacilitatorHandoffStream(input: {
     approvalGated.recommendation,
     conversationMode,
   );
-  const knowledgeAdequacy = assessKnowledgeAdequacy(knowledgeResult);
-  const ownedWorkProjectId = projectPromptBlocks.turnHome?.projectId;
+  // No-refetch rule: adequacy, query, and result come from the bundle the
+  // prompt was built from.
+  const knowledgeAdequacy = understandingBundle.knowledge.adequacy;
+  const ownedWorkProjectId = understandingBundle.project.turnHome?.projectId;
   const ownedWorkGated = latestHumanMessage
     ? await applyOwnedWorkInvestigationEnqueue(input.db, {
         companyId: room.companyId,
@@ -342,9 +310,9 @@ export async function runFacilitatorHandoffStream(input: {
           authorType: message.authorType,
           body: message.body,
         })),
-        knowledgeResult,
+        knowledgeResult: understandingBundle.knowledge.result,
         knowledgeAdequacy,
-        knowledgeQuery,
+        knowledgeQuery: understandingBundle.knowledge.query,
         assistantText: approvalGated.assistantText,
         rawAssistantText: cleanedBody,
         recommendation: filteredRecommendation,
@@ -361,13 +329,59 @@ export async function runFacilitatorHandoffStream(input: {
       };
   const cleanedResponse = ownedWorkGated.assistantText;
   const postRecommendation = ownedWorkGated.recommendation;
+  // Observability only: same contract as the stream route, advisor-handoff surface.
+  // No accept signal here by design: this surface never carries one, so the two
+  // surfaces' counters are not directly comparable.
+  const commitmentLint = detectUnbackedExecutionPromise({
+    assistantText: cleanedResponse,
+    hasRecommendation: postRecommendation != null,
+    hasActionRecord: ownedWorkGated.ownedWorkJobId != null,
+  });
+  if (commitmentLint.flagged) {
+    logger.info(
+      {
+        companyId: room.companyId,
+        roomId: input.roomId,
+        marker: commitmentLint.marker,
+        promiseClass: commitmentLint.promiseClass,
+        surface: "facilitator_handoff",
+      },
+      "conference room unbacked execution promise",
+    );
+  }
   const knowledgeReceipt = buildKnowledgeReceipt({
     companyId: room.companyId,
-    query: knowledgeQuery,
-    result: knowledgeResult,
+    query: understandingBundle.knowledge.query,
+    result: understandingBundle.knowledge.result,
     adequacy: knowledgeAdequacy,
     disposition: knowledgeReceiptDispositionForOutcome(ownedWorkGated.knowledgeOutcome),
   });
+  // Receipts-or-silence observability (handoff surface, consistent with the
+  // live route's replyToAgentMessageId branch): handoff turns relay an
+  // advisor's words, so unlicensed operational claims are OBSERVED — receipt
+  // plus INFO log — never replaced with founder-utterance-shaped wording.
+  let fabricationGateReceipt: FabricationGateReceipt | null = null;
+  if (cleanedResponse && !forceStopped) {
+    const observedClaims = findUnlicensedOperationalClaims({
+      spokenText: cleanedResponse,
+      evidence: {
+        recommendationAttached: postRecommendation != null,
+        ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
+        knowledgeAnsweredInline: ownedWorkGated.knowledgeDisposition === "answered_inline",
+      },
+    });
+    if (observedClaims.length > 0) {
+      fabricationGateReceipt = { blockedClaims: observedClaims, action: "observed" };
+      logger.info(
+        {
+          roomId: input.roomId,
+          blockedClaims: observedClaims,
+          surface: "facilitator_handoff",
+        },
+        "receipts-or-silence gate observed unlicensed operational claims (handoff surface, not replaced)",
+      );
+    }
+  }
 
   let assistantMessageId: string | null = null;
   if ((cleanedResponse || postRecommendation) && !forceStopped) {
@@ -390,6 +404,7 @@ export async function runFacilitatorHandoffStream(input: {
               knowledgeQueryHash: ownedWorkGated.knowledgeQueryHash,
             }
           : {}),
+        ...(fabricationGateReceipt ? { fabricationGateReceipt } : {}),
       };
       const assistantMessage = await input.service.postFacilitatorReply(
         input.roomId,

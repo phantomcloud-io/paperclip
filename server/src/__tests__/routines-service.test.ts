@@ -84,7 +84,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedFixture(opts?: {

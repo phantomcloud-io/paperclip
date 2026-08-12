@@ -110,6 +110,14 @@ export type WorkReadyPushData = {
   ownedWorkJobId?: string;
 };
 
+export type WorkBlockedPushData = {
+  type: "work_blocked";
+  companyId: string;
+  roomId: string;
+  issueId: string;
+  userId: string;
+};
+
 export type WorkNeedsYouPushData = {
   type: "work_needs_you";
   companyId: string;
@@ -123,6 +131,7 @@ export type ExpoPushData =
   | RoomMentionPushData
   | RecommendationPendingPushData
   | WorkReadyPushData
+  | WorkBlockedPushData
   | WorkNeedsYouPushData;
 
 export interface ExpoPushMessage {
@@ -171,6 +180,13 @@ export type ResolvePushCopyContext = (
   interactionTitle: string | null;
   issueIdentifier: string | null;
   issueTitle: string | null;
+  /**
+   * `request_confirmation` payload actionType from the pending row —
+   * `"browser_takeover"` marks a grant-signing approval whose push body
+   * must carry the grant-class line (SEC-DEC-712 / AUTH-PLANE-S1 Stage 6).
+   * Optional so existing test doubles keep compiling; absent means unknown.
+   */
+  actionType?: string | null;
 }>;
 
 export interface PushSendDeps {
@@ -231,12 +247,26 @@ export async function planPushMessages(
 
   const userId = await deps.resolveAssigneeUserId(issueId, companyId);
   if (!userId) {
-    // Agent-only assignment — mobile board-user approvals don't apply.
+    // Agent-only assignment — mobile board-user Approvals + Expo push both skip
+    // (XOR: assigneeAgentId clears assigneeUserId). Same gate as listPending.
+    deps.logWarn("push-send: skipping — issue has no assigneeUserId", {
+      companyId,
+      issueId,
+      interactionId,
+      category,
+    });
     return null;
   }
 
   const preferences = await deps.readPreferences(companyId, userId);
   if (!preferences[category]) {
+    deps.logWarn("push-send: skipping — category disabled in preferences", {
+      companyId,
+      issueId,
+      userId,
+      interactionId,
+      category,
+    });
     return null;
   }
 
@@ -250,12 +280,28 @@ export async function planPushMessages(
         ? record.issueIdentifier
         : null;
   let issueTitle = typeof record.issueTitle === "string" ? record.issueTitle : null;
-  if (!interactionTitle || !issueIdentifier) {
+  // AUTH-PLANE-S1 Stage 6: browser_takeover confirmations at low/medium risk
+  // tier arrive as action_confirmation, and only the browser-access route
+  // embeds actionType in the event details — resolve it from the pending row
+  // otherwise so their push copy carries the grant-class line too.
+  // request_checkbox_confirmation can never be browser_takeover (no
+  // actionType field on its payload), so skip the extra lookup for it.
+  // security_sensitive needs no actionType: its class line is unconditional
+  // in buildNotificationCopy.
+  let actionType = typeof record.actionType === "string" ? record.actionType : null;
+  const interactionKind =
+    typeof record.interactionKind === "string" ? record.interactionKind : null;
+  const couldBeUntaggedTakeover =
+    category === "action_confirmation"
+    && actionType === null
+    && (interactionKind === null || interactionKind === "request_confirmation");
+  if (!interactionTitle || !issueIdentifier || couldBeUntaggedTakeover) {
     try {
       const resolved = await deps.resolvePushCopyContext(companyId, userId, issueId, interactionId);
       interactionTitle = interactionTitle ?? resolved.interactionTitle;
       issueIdentifier = issueIdentifier ?? resolved.issueIdentifier;
       issueTitle = issueTitle ?? resolved.issueTitle;
+      actionType = actionType ?? resolved.actionType ?? null;
     } catch (error) {
       deps.logWarn("push-send: failed to resolve copy context", {
         companyId,
@@ -270,6 +316,7 @@ export async function planPushMessages(
     interactionTitle,
     issueIdentifier,
     issueTitle,
+    actionType,
   });
   const devices = await deps.readDevices(companyId, userId);
   const messages: ExpoPushMessage[] = [];
@@ -644,6 +691,22 @@ export async function planWorkReadyPushMessages(
     return null;
   }
 
+  // Knowledge upkeep (Wiki Maintainer / index routines) must not heads-up.
+  // Prefer not emitting conference_room.work.ready; this is the push-send net.
+  const assigneeAgentName =
+    typeof record.assigneeAgentName === "string" ? record.assigneeAgentName : "";
+  const workTitle = typeof record.title === "string" ? record.title : "";
+  const recommendationTitle =
+    typeof record.recommendationTitle === "string" ? record.recommendationTitle : "";
+  if (
+    /wiki\s*maintainer/i.test(assigneeAgentName) ||
+    /index-refresh|nightly-wiki-lint|cursor-window-processing|refresh\s+llm\s+wiki|llm\s+wiki\s+index|wiki\s+index\s+refresh/i.test(
+      `${workTitle}\n${recommendationTitle}`,
+    )
+  ) {
+    return null;
+  }
+
   // Owned investigation follow-ups always attempt push. Issue-backed results
   // still honor the Results ready preference.
   if (!ownedWorkJobId) {
@@ -796,6 +859,109 @@ export async function handleWorkReadyPush(
   }
 }
 
+/**
+ * Plan Expo messages when delegated work hits a durable blocker.
+ * Doctrine: blocked IS a result, so this honors the same Results-ready
+ * preference as work.ready. Explicitly NOT an approval — the push carries
+ * no interaction and demands no decision; it announces that Proxy has the
+ * story when the founder is ready. Copy speaks the server-derived subject,
+ * never raw titles and never worker-authored text (lock-screen surface).
+ */
+export async function planWorkBlockedPushMessages(
+  event: PluginEvent,
+  deps: Pick<PushSendDeps, "readDevices" | "readPreferences" | "isDeviceRevoked" | "logWarn">,
+): Promise<{ userId: string; messages: ExpoPushMessage[]; deviceIds: string[] } | null> {
+  const companyId = event.companyId;
+  const payload = event.payload;
+  if (typeof payload !== "object" || payload === null) {
+    deps.logWarn("push-send: ignoring malformed work.blocked event", { companyId });
+    return null;
+  }
+  const record = payload as Record<string, unknown>;
+  const roomId = typeof record.roomId === "string" ? record.roomId : null;
+  const issueId = typeof record.issueId === "string" ? record.issueId : null;
+  const userId = typeof record.userId === "string" ? record.userId : null;
+  if (!roomId || !issueId || !userId) {
+    deps.logWarn("push-send: missing work.blocked fields", { companyId });
+    return null;
+  }
+
+  // Knowledge upkeep must not heads-up, same net as work.ready.
+  const assigneeAgentName =
+    typeof record.assigneeAgentName === "string" ? record.assigneeAgentName : "";
+  const workTitle = typeof record.title === "string" ? record.title : "";
+  if (
+    /wiki\s*maintainer/i.test(assigneeAgentName) ||
+    /index-refresh|nightly-wiki-lint|cursor-window-processing|refresh\s+llm\s+wiki|llm\s+wiki\s+index|wiki\s+index\s+refresh/i.test(
+      workTitle,
+    )
+  ) {
+    return null;
+  }
+
+  const preferences = await deps.readPreferences(companyId, userId);
+  if (!preferences.work_ready) {
+    return null;
+  }
+
+  const workSubject =
+    typeof record.workSubject === "string" && record.workSubject.trim()
+      ? record.workSubject.trim()
+      : "delegated work";
+  const who = assigneeAgentName || "A worker";
+  const body = `${who} hit a blocker on ${workSubject}. I have the details when you're ready.`;
+
+  const { messages, deviceIds, deviceCount } = await collectEligibleDeviceMessages(
+    companyId,
+    userId,
+    deps,
+    (expoPushToken) => {
+      const data: WorkBlockedPushData = {
+        type: "work_blocked",
+        companyId,
+        roomId,
+        issueId,
+        userId,
+      };
+      return withFounderAlertDelivery({
+        to: expoPushToken,
+        title: "Proxy has an update",
+        body,
+        data,
+      });
+    },
+  );
+
+  if (messages.length === 0) {
+    deps.logWarn("push-send: no eligible devices for work.blocked", {
+      companyId,
+      roomId,
+      issueId,
+      userId,
+      deviceCount,
+    });
+    return null;
+  }
+  return { userId, messages, deviceIds };
+}
+
+export async function handleWorkBlockedPush(
+  event: PluginEvent,
+  deps: PushSendDeps,
+): Promise<void> {
+  try {
+    if (event.eventType !== "conference_room.work.blocked") return;
+    const planned = await planWorkBlockedPushMessages(event, deps);
+    if (!planned) return;
+    await sendPlannedPush(planned, event.companyId, deps);
+  } catch (error) {
+    deps.logWarn("push-send: unexpected work.blocked handler failure", {
+      companyId: event.companyId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export async function handleWorkNeedsYouPush(
   event: PluginEvent,
   deps: PushSendDeps,
@@ -839,6 +1005,10 @@ export function pushSendDepsFromContext(
         interactionTitle: interaction?.title ?? null,
         issueIdentifier: issue?.identifier ?? interaction?.issueIdentifier ?? null,
         issueTitle: issue?.title ?? interaction?.issueTitle ?? null,
+        actionType:
+          interaction?.kind === "request_confirmation"
+            ? interaction.payload.actionType ?? null
+            : null,
       };
     },
     httpFetch: (url, init) => ctx.http.fetch(url, init),

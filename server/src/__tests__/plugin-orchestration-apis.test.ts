@@ -77,7 +77,7 @@ describeEmbeddedPostgres("plugin orchestration APIs", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompanyAndAgent() {

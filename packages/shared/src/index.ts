@@ -809,6 +809,7 @@ export type {
   IssueThreadInteractionResult,
   PendingIssueThreadInteractionSummary,
   HydrationGrant,
+  HydrationGrantType,
   IssueDocument,
   IssueDocumentSummary,
   DocumentRevision,
@@ -1193,6 +1194,39 @@ export type {
 export type { ServerGitInfo, ServerGitLocalChanges, ServerInfoSnapshot } from "./types/server-info.js";
 
 export {
+  REPOSITORY_DELIVERY_CONTRACT_VERSION,
+} from "./types/repository-delivery.js";
+export type {
+  RepositoryDeliveryItem,
+  RepositoryDeliverySpec,
+  RepositoryMaterializationStatus,
+  RepositoryMaterializationFailureKind,
+  RepositoryMaterializationResult,
+  RepositoryMaterializationReceipt,
+  RepositoryDeliveryObservationStatus,
+  RepositoryDeliveryObservationFailure,
+  RepositoryDeliveryCommitFact,
+  RepositoryDeliveryPushedRef,
+  RepositoryDeliveryRepoObservation,
+  RepositoryDeliveryReceipt,
+  IssueRepoScope,
+} from "./types/repository-delivery.js";
+export {
+  repositoryDeliveryItemSchema,
+  repositoryDeliverySpecSchema,
+  repositoryMaterializationResultSchema,
+  repositoryMaterializationReceiptSchema,
+  parseRepositoryMaterializationReceipt,
+  repositoryDeliveryCommitFactSchema,
+  repositoryDeliveryPushedRefSchema,
+  repositoryDeliveryRepoObservationSchema,
+  repositoryDeliveryReceiptSchema,
+  parseRepositoryDeliveryReceipt,
+  issueRepoScopeSchema,
+  parseIssueRepoScope,
+} from "./validators/repository-delivery.js";
+
+export {
   getClosedIsolatedExecutionWorkspaceMessage,
   isClosedIsolatedExecutionWorkspace,
 } from "./execution-workspace-guards.js";
@@ -1200,6 +1234,8 @@ export {
 export {
   createConferenceRoomSchema,
   sessionOpenSchema,
+  prepareSessionOpenSchema,
+  commitSessionOpenSchema,
   createRoomMessageSchema,
   createAgentRoomMessageSchema,
   inviteRoomMemberSchema,
@@ -1215,6 +1251,8 @@ export {
   facilitatorStreamRequestSchema,
   type CreateConferenceRoom,
   type SessionOpenRequest,
+  type PrepareSessionOpenRequest,
+  type CommitSessionOpenRequest,
   type CreateRoomMessage,
   type CreateAgentRoomMessage,
   type InviteRoomMember,
@@ -1491,6 +1529,7 @@ export {
   agentInstructionsBundleModeSchema,
   updateAgentInstructionsBundleSchema,
   upsertAgentInstructionsFileSchema,
+  adoptAgentInstructionsFileSchema,
   updateAgentInstructionsPathSchema,
   agentApiKeyScopeSchema,
   normalizeAgentApiKeyScope,

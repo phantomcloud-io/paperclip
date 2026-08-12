@@ -227,6 +227,8 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
   const [goalOpen, setGoalOpen] = useState(false);
   const [executionWorkspaceAdvancedOpen, setExecutionWorkspaceAdvancedOpen] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<"local" | "repo" | null>(null);
+  /** Null = adding a new codebase; otherwise edit this workspace id. */
+  const [editingWorkspaceId, setEditingWorkspaceId] = useState<string | null>(null);
   const [workspaceCwd, setWorkspaceCwd] = useState("");
   const [workspaceRepoUrl, setWorkspaceRepoUrl] = useState("");
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
@@ -296,8 +298,16 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
   const availableGoals = (allGoals ?? []).filter((g) => !linkedGoalIds.includes(g.id));
   const workspaces = project.workspaces ?? [];
   const codebase = project.codebase;
-  const primaryCodebaseWorkspace = project.primaryWorkspace ?? null;
-  const hasAdditionalLegacyWorkspaces = workspaces.some((workspace) => workspace.id !== primaryCodebaseWorkspace?.id);
+  const orderedCodebases = [...workspaces].sort((a, b) => {
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    const aTime = new Date(a.createdAt).getTime();
+    const bTime = new Date(b.createdAt).getTime();
+    return aTime - bTime;
+  });
+  const editingWorkspace =
+    editingWorkspaceId == null
+      ? null
+      : workspaces.find((workspace) => workspace.id === editingWorkspaceId) ?? null;
   const executionWorkspacePolicy = project.executionWorkspacePolicy ?? null;
   const executionWorkspacesEnabled = executionWorkspacePolicy?.enabled === true;
   const isolatedWorkspacesEnabled = experimentalSettings?.enableIsolatedWorkspaces === true;
@@ -328,13 +338,18 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
     }
   };
 
+  const resetWorkspaceEditor = () => {
+    setWorkspaceCwd("");
+    setWorkspaceRepoUrl("");
+    setWorkspaceMode(null);
+    setEditingWorkspaceId(null);
+    setWorkspaceError(null);
+  };
+
   const createWorkspace = useMutation({
     mutationFn: (data: Record<string, unknown>) => projectsApi.createWorkspace(project.id, data),
     onSuccess: () => {
-      setWorkspaceCwd("");
-      setWorkspaceRepoUrl("");
-      setWorkspaceMode(null);
-      setWorkspaceError(null);
+      resetWorkspaceEditor();
       invalidateProject();
     },
   });
@@ -342,10 +357,7 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
   const removeWorkspace = useMutation({
     mutationFn: (workspaceId: string) => projectsApi.removeWorkspace(project.id, workspaceId),
     onSuccess: () => {
-      setWorkspaceCwd("");
-      setWorkspaceRepoUrl("");
-      setWorkspaceMode(null);
-      setWorkspaceError(null);
+      resetWorkspaceEditor();
       invalidateProject();
     },
   });
@@ -353,10 +365,7 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
     mutationFn: ({ workspaceId, data }: { workspaceId: string; data: Record<string, unknown> }) =>
       projectsApi.updateWorkspace(project.id, workspaceId, data),
     onSuccess: () => {
-      setWorkspaceCwd("");
-      setWorkspaceRepoUrl("");
-      setWorkspaceMode(null);
-      setWorkspaceError(null);
+      resetWorkspaceEditor();
       invalidateProject();
     },
   });
@@ -428,12 +437,43 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
     return undefined;
   };
 
-  const persistCodebase = (patch: { cwd?: string | null; repoUrl?: string | null }) => {
-    const nextCwd = patch.cwd !== undefined ? patch.cwd : codebase.localFolder;
-    const nextRepoUrl = patch.repoUrl !== undefined ? patch.repoUrl : codebase.repoUrl;
+  const workspaceLocalDisplay = (workspace: (typeof workspaces)[number]) => {
+    if (workspace.cwd) {
+      return { path: workspace.cwd, managed: false };
+    }
+    if (workspace.isPrimary || workspace.id === codebase.workspaceId) {
+      return {
+        path: codebase.effectiveLocalFolder,
+        managed: codebase.origin === "managed_checkout",
+      };
+    }
+    return { path: "Paperclip-managed folder", managed: true };
+  };
+
+  const openWorkspaceEditor = (
+    mode: "local" | "repo",
+    workspaceId: string | null,
+    seed: { cwd?: string; repoUrl?: string } = {},
+  ) => {
+    setEditingWorkspaceId(workspaceId);
+    setWorkspaceMode(mode);
+    setWorkspaceCwd(seed.cwd ?? "");
+    setWorkspaceRepoUrl(seed.repoUrl ?? "");
+    setWorkspaceError(null);
+  };
+
+  const persistWorkspace = (
+    workspaceId: string | null,
+    patch: { cwd?: string | null; repoUrl?: string | null },
+  ) => {
+    const existing =
+      workspaceId == null ? null : workspaces.find((workspace) => workspace.id === workspaceId) ?? null;
+    const nextCwd = patch.cwd !== undefined ? patch.cwd : existing?.cwd ?? null;
+    const nextRepoUrl = patch.repoUrl !== undefined ? patch.repoUrl : existing?.repoUrl ?? null;
+
     if (!nextCwd && !nextRepoUrl) {
-      if (primaryCodebaseWorkspace) {
-        removeWorkspace.mutate(primaryCodebaseWorkspace.id);
+      if (existing) {
+        removeWorkspace.mutate(existing.id);
       }
       return;
     }
@@ -442,22 +482,26 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
       ...(patch.cwd !== undefined ? { cwd: patch.cwd } : {}),
       ...(patch.repoUrl !== undefined ? { repoUrl: patch.repoUrl } : {}),
       ...(deriveSourceType(nextCwd, nextRepoUrl) ? { sourceType: deriveSourceType(nextCwd, nextRepoUrl) } : {}),
-      isPrimary: true,
     };
 
-    if (primaryCodebaseWorkspace) {
-      updateWorkspace.mutate({ workspaceId: primaryCodebaseWorkspace.id, data });
+    if (existing) {
+      updateWorkspace.mutate({ workspaceId: existing.id, data });
       return;
     }
 
-    createWorkspace.mutate(data);
+    createWorkspace.mutate({
+      ...data,
+      name: nextRepoUrl?.split("/").filter(Boolean).pop()?.replace(/\.git$/i, "") || "repo",
+      // First codebase becomes primary; additional adds stay secondary unless marked later.
+      isPrimary: workspaces.length === 0,
+    });
   };
 
   const submitLocalWorkspace = () => {
     const cwd = workspaceCwd.trim();
     if (!cwd) {
       setWorkspaceError(null);
-      persistCodebase({ cwd: null });
+      persistWorkspace(editingWorkspaceId, { cwd: null });
       return;
     }
     if (!isAbsolutePath(cwd)) {
@@ -465,14 +509,14 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
       return;
     }
     setWorkspaceError(null);
-    persistCodebase({ cwd });
+    persistWorkspace(editingWorkspaceId, { cwd });
   };
 
   const submitRepoWorkspace = () => {
     const repoUrl = workspaceRepoUrl.trim();
     if (!repoUrl) {
       setWorkspaceError(null);
-      persistCodebase({ repoUrl: null });
+      persistWorkspace(editingWorkspaceId, { repoUrl: null });
       return;
     }
     if (!looksLikeRepoUrl(repoUrl)) {
@@ -480,35 +524,51 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
       return;
     }
     setWorkspaceError(null);
-    persistCodebase({ repoUrl });
+    persistWorkspace(editingWorkspaceId, { repoUrl });
   };
 
-  const clearLocalWorkspace = () => {
+  const clearLocalOnWorkspace = (workspace: (typeof workspaces)[number]) => {
     const confirmed = window.confirm(
-      codebase.repoUrl
-        ? "Clear local folder from this workspace?"
-        : "Delete this workspace local folder?",
+      workspace.repoUrl
+        ? "Clear local folder from this codebase?"
+        : "Delete this codebase?",
     );
     if (!confirmed) return;
-    persistCodebase({ cwd: null });
+    persistWorkspace(workspace.id, { cwd: null });
   };
 
-  const clearRepoWorkspace = () => {
-    const hasLocalFolder = Boolean(codebase.localFolder);
+  const clearRepoOnWorkspace = (workspace: (typeof workspaces)[number]) => {
+    const hasLocalFolder = Boolean(workspace.cwd);
     const confirmed = window.confirm(
       hasLocalFolder
-        ? "Clear repo from this workspace?"
-        : "Delete this workspace repo?",
+        ? "Clear repo from this codebase?"
+        : "Delete this codebase?",
     );
     if (!confirmed) return;
-    if (primaryCodebaseWorkspace && hasLocalFolder) {
+    if (hasLocalFolder) {
       updateWorkspace.mutate({
-        workspaceId: primaryCodebaseWorkspace.id,
-        data: { repoUrl: null, repoRef: null, defaultRef: null, sourceType: deriveSourceType(codebase.localFolder, null) },
+        workspaceId: workspace.id,
+        data: {
+          repoUrl: null,
+          repoRef: null,
+          defaultRef: null,
+          sourceType: deriveSourceType(workspace.cwd, null),
+        },
       });
       return;
     }
-    persistCodebase({ repoUrl: null });
+    persistWorkspace(workspace.id, { repoUrl: null });
+  };
+
+  const removeCodebase = (workspace: (typeof workspaces)[number]) => {
+    const label = workspace.repoUrl || workspace.cwd || workspace.name;
+    const confirmed = window.confirm(`Remove codebase "${label}" from this project?`);
+    if (!confirmed) return;
+    removeWorkspace.mutate(workspace.id);
+  };
+
+  const makePrimaryCodebase = (workspaceId: string) => {
+    updateWorkspace.mutate({ workspaceId, data: { isPrimary: true } });
   };
 
   return (
@@ -663,179 +723,229 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
 
       <div className="space-y-1 py-4">
         <div className="space-y-2">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span>Codebase</span>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-border text-(length:--text-nano) text-muted-foreground hover:text-foreground"
-                  aria-label="Codebase help"
-                >
-                  ?
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">
-                Repo identifies the source of truth. Local folder is the default place agents write code.
-              </TooltipContent>
-            </Tooltip>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span>Codebases</span>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-border text-(length:--text-nano) text-muted-foreground hover:text-foreground"
+                    aria-label="Codebases help"
+                  >
+                    ?
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  A project can link multiple repos. Agents run against the primary codebase by default; tasks can bind
+                  a specific one.
+                </TooltipContent>
+              </Tooltip>
+            </div>
+            <Button
+              variant="outline"
+              size="xs"
+              className="h-6 px-2"
+              onClick={() => openWorkspaceEditor("repo", null)}
+            >
+              <Plus className="mr-1 h-3 w-3" />
+              Add codebase
+            </Button>
           </div>
-          <div className="space-y-2 rounded-md border border-border/70 p-3">
-            <div className="space-y-1">
-              <div className="text-(length:--text-micro) uppercase tracking-wide text-muted-foreground">Repo</div>
-              {codebase.repoUrl ? (
-                <div className="flex items-center justify-between gap-2">
-                  {isSafeExternalUrl(codebase.repoUrl) ? (
-                    <a
-                      href={codebase.repoUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground hover:underline"
-                    >
-                      <Github className="h-3 w-3 shrink-0" />
-                      <span className="break-all min-w-0">{formatRepoUrl(codebase.repoUrl)}</span>
-                      <ExternalLink className="h-3 w-3 shrink-0" />
-                    </a>
-                  ) : (
-                    <div className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                      <Github className="h-3 w-3 shrink-0" />
-                      <span className="break-all min-w-0">{codebase.repoUrl}</span>
-                    </div>
-                  )}
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      className="h-6 px-2"
-                      onClick={() => {
-                        setWorkspaceMode("repo");
-                        setWorkspaceRepoUrl(codebase.repoUrl ?? "");
-                        setWorkspaceError(null);
-                      }}
-                    >
-                      Change repo
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={clearRepoWorkspace}
-                      aria-label="Clear repo"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs text-muted-foreground">Not set.</div>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="h-6 px-2"
-                    onClick={() => {
-                      setWorkspaceMode("repo");
-                      setWorkspaceRepoUrl(codebase.repoUrl ?? "");
-                      setWorkspaceError(null);
-                    }}
-                  >
-                    Set repo
-                  </Button>
-                </div>
-              )}
+
+          {orderedCodebases.length === 0 ? (
+            <div className="rounded-md border border-border/70 p-3 text-xs text-muted-foreground">
+              No codebases yet. Add a repo so agents have a place to work.
             </div>
-
-            <div className="space-y-1">
-              <div className="text-(length:--text-micro) uppercase tracking-wide text-muted-foreground">Local folder</div>
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0 space-y-1">
-                  <div className="min-w-0 break-all font-mono text-xs text-muted-foreground">
-                    {codebase.effectiveLocalFolder}
-                  </div>
-                  {codebase.origin === "managed_checkout" && (
-                    <div className="text-(length:--text-micro) text-muted-foreground">Paperclip-managed folder.</div>
-                  )}
-                </div>
-                <div className="flex items-center gap-1">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    className="h-6 px-2"
-                    onClick={() => {
-                      setWorkspaceMode("local");
-                      setWorkspaceCwd(codebase.localFolder ?? "");
-                      setWorkspaceError(null);
-                    }}
-                  >
-                    {codebase.localFolder ? "Change local folder" : "Set local folder"}
-                  </Button>
-                  {codebase.localFolder ? (
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={clearLocalWorkspace}
-                      aria-label="Clear local folder"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-
-            {hasAdditionalLegacyWorkspaces && (
-              <div className="text-(length:--text-micro) text-muted-foreground">
-                Additional legacy workspace records exist on this project. Paperclip is using the primary workspace as the codebase view.
-              </div>
-            )}
-
-            {primaryCodebaseWorkspace?.runtimeServices && primaryCodebaseWorkspace.runtimeServices.length > 0 ? (
-              <div className="space-y-1">
-                {primaryCodebaseWorkspace.runtimeServices.map((service) => (
-                  <div
-                    key={service.id}
-                    className="flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-(length:--text-micro) font-medium">{service.serviceName}</span>
-                        <span
-                          className={cn(
-                            "rounded-full px-1.5 py-0.5 text-(length:--text-nano) uppercase tracking-wide",
-                            service.status === "running"
-                              ? "bg-green-500/15 text-green-700 dark:text-green-300"
-                              : service.status === "failed"
-                                ? "bg-red-500/15 text-red-700 dark:text-red-300"
-                                : "bg-muted text-muted-foreground",
-                          )}
-                        >
-                          {service.status}
-                        </span>
-                      </div>
-                      <div className="text-(length:--text-micro) text-muted-foreground">
-                        {service.url ? (
-                          <a
-                            href={service.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="hover:text-foreground hover:underline"
-                          >
-                            {service.url}
-                          </a>
+          ) : (
+            <div className="space-y-2">
+              {orderedCodebases.map((workspace) => {
+                const local = workspaceLocalDisplay(workspace);
+                const runtimeServices = workspace.runtimeServices ?? [];
+                return (
+                  <div key={workspace.id} className="space-y-2 rounded-md border border-border/70 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-xs font-medium">{workspace.name}</span>
+                        {workspace.isPrimary ? (
+                          <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-(length:--text-nano) uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                            Primary
+                          </span>
                         ) : (
-                          service.command ?? "No URL"
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            className="h-6 px-2 text-muted-foreground"
+                            disabled={updateWorkspace.isPending}
+                            onClick={() => makePrimaryCodebase(workspace.id)}
+                          >
+                            Make primary
+                          </Button>
                         )}
                       </div>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        onClick={() => removeCodebase(workspace)}
+                        aria-label={`Remove codebase ${workspace.name}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
                     </div>
-                    <div className="text-(length:--text-nano) text-muted-foreground whitespace-nowrap">
-                      {service.lifecycle}
+
+                    <div className="space-y-1">
+                      <div className="text-(length:--text-micro) uppercase tracking-wide text-muted-foreground">Repo</div>
+                      {workspace.repoUrl ? (
+                        <div className="flex items-center justify-between gap-2">
+                          {isSafeExternalUrl(workspace.repoUrl) ? (
+                            <a
+                              href={workspace.repoUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground hover:underline"
+                            >
+                              <Github className="h-3 w-3 shrink-0" />
+                              <span className="break-all min-w-0">{formatRepoUrl(workspace.repoUrl)}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          ) : (
+                            <div className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                              <Github className="h-3 w-3 shrink-0" />
+                              <span className="break-all min-w-0">{workspace.repoUrl}</span>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-1">
+                            <Button
+                              variant="outline"
+                              size="xs"
+                              className="h-6 px-2"
+                              onClick={() =>
+                                openWorkspaceEditor("repo", workspace.id, { repoUrl: workspace.repoUrl ?? "" })
+                              }
+                            >
+                              Change repo
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() => clearRepoOnWorkspace(workspace)}
+                              aria-label="Clear repo"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs text-muted-foreground">Not set.</div>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="h-6 px-2"
+                            onClick={() => openWorkspaceEditor("repo", workspace.id)}
+                          >
+                            Set repo
+                          </Button>
+                        </div>
+                      )}
                     </div>
+
+                    <div className="space-y-1">
+                      <div className="text-(length:--text-micro) uppercase tracking-wide text-muted-foreground">
+                        Local folder
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div className="min-w-0 break-all font-mono text-xs text-muted-foreground">{local.path}</div>
+                          {local.managed && (
+                            <div className="text-(length:--text-micro) text-muted-foreground">
+                              Paperclip-managed folder.
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            className="h-6 px-2"
+                            onClick={() =>
+                              openWorkspaceEditor("local", workspace.id, { cwd: workspace.cwd ?? "" })
+                            }
+                          >
+                            {workspace.cwd ? "Change local folder" : "Set local folder"}
+                          </Button>
+                          {workspace.cwd ? (
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() => clearLocalOnWorkspace(workspace)}
+                              aria-label="Clear local folder"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    {runtimeServices.length > 0 ? (
+                      <div className="space-y-1">
+                        {runtimeServices.map((service) => (
+                          <div
+                            key={service.id}
+                            className="flex items-center justify-between gap-2 rounded-md border border-border/60 px-2 py-1"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-2">
+                                <span className="text-(length:--text-micro) font-medium">{service.serviceName}</span>
+                                <span
+                                  className={cn(
+                                    "rounded-full px-1.5 py-0.5 text-(length:--text-nano) uppercase tracking-wide",
+                                    service.status === "running"
+                                      ? "bg-green-500/15 text-green-700 dark:text-green-300"
+                                      : service.status === "failed"
+                                        ? "bg-red-500/15 text-red-700 dark:text-red-300"
+                                        : "bg-muted text-muted-foreground",
+                                  )}
+                                >
+                                  {service.status}
+                                </span>
+                              </div>
+                              <div className="text-(length:--text-micro) text-muted-foreground">
+                                {service.url ? (
+                                  <a
+                                    href={service.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="hover:text-foreground hover:underline"
+                                  >
+                                    {service.url}
+                                  </a>
+                                ) : (
+                                  service.command ?? "No URL"
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-(length:--text-nano) text-muted-foreground whitespace-nowrap">
+                              {service.lifecycle}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
-                ))}
-              </div>
-            ) : null}
-          </div>
+                );
+              })}
+            </div>
+          )}
+
           {workspaceMode === "local" && (
             <div className="space-y-1.5 rounded-md border border-border p-2">
+              <div className="text-(length:--text-micro) text-muted-foreground">
+                {editingWorkspace
+                  ? `Local folder for ${editingWorkspace.name}`
+                  : "Local folder for new codebase"}
+              </div>
               <div className="flex items-center gap-2">
                 <input
                   className="w-full rounded border border-border bg-transparent px-2 py-1 text-xs font-mono outline-none"
@@ -850,21 +960,16 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
                   variant="outline"
                   size="xs"
                   className="h-6 px-2"
-                  disabled={(!workspaceCwd.trim() && !primaryCodebaseWorkspace) || createWorkspace.isPending || updateWorkspace.isPending}
+                  disabled={
+                    (!workspaceCwd.trim() && !editingWorkspace) ||
+                    createWorkspace.isPending ||
+                    updateWorkspace.isPending
+                  }
                   onClick={submitLocalWorkspace}
                 >
                   Save
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 px-2"
-                  onClick={() => {
-                    setWorkspaceMode(null);
-                    setWorkspaceCwd("");
-                    setWorkspaceError(null);
-                  }}
-                >
+                <Button variant="ghost" size="xs" className="h-6 px-2" onClick={resetWorkspaceEditor}>
                   Cancel
                 </Button>
               </div>
@@ -872,6 +977,9 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
           )}
           {workspaceMode === "repo" && (
             <div className="space-y-1.5 rounded-md border border-border p-2">
+              <div className="text-(length:--text-micro) text-muted-foreground">
+                {editingWorkspace ? `Repo for ${editingWorkspace.name}` : "Repo for new codebase"}
+              </div>
               <input
                 className="w-full rounded border border-border bg-transparent px-2 py-1 text-xs outline-none"
                 value={workspaceRepoUrl}
@@ -883,29 +991,22 @@ export function ProjectProperties({ project, onUpdate, onFieldUpdate, getFieldSa
                   variant="outline"
                   size="xs"
                   className="h-6 px-2"
-                  disabled={(!workspaceRepoUrl.trim() && !primaryCodebaseWorkspace) || createWorkspace.isPending || updateWorkspace.isPending}
+                  disabled={
+                    (!workspaceRepoUrl.trim() && !editingWorkspace) ||
+                    createWorkspace.isPending ||
+                    updateWorkspace.isPending
+                  }
                   onClick={submitRepoWorkspace}
                 >
                   Save
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="h-6 px-2"
-                  onClick={() => {
-                    setWorkspaceMode(null);
-                    setWorkspaceRepoUrl("");
-                    setWorkspaceError(null);
-                  }}
-                >
+                <Button variant="ghost" size="xs" className="h-6 px-2" onClick={resetWorkspaceEditor}>
                   Cancel
                 </Button>
               </div>
             </div>
           )}
-          {workspaceError && (
-            <p className="text-xs text-destructive">{workspaceError}</p>
-          )}
+          {workspaceError && <p className="text-xs text-destructive">{workspaceError}</p>}
           {createWorkspace.isError && (
             <p className="text-xs text-destructive">Failed to save workspace.</p>
           )}

@@ -39,7 +39,7 @@ describeEmbeddedPostgres("spendRollupService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("merges inference and platform spend by project without costEventId linkage", async () => {

@@ -72,7 +72,7 @@ describeEmbeddedPostgres("issueReferenceService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("tracks outbound and inbound references across issue fields, comments, and documents", async () => {

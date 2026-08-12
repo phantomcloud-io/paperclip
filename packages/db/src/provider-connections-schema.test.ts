@@ -26,8 +26,8 @@ describeEmbeddedPostgres("provider connections schema", () => {
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
   beforeAll(async () => {
-    // Spinning this up applies every migration in the folder, including 0156 —
-    // so a broken 0156 SQL fails here.
+    // Spinning this up applies every migration in the folder, including 0159 —
+    // so a broken 0159 SQL fails here.
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-provider-connections-");
     db = createDb(tempDb.connectionString);
   }, 20_000);

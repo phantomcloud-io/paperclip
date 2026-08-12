@@ -19,6 +19,12 @@ const mockIssueService = vi.hoisted(() => ({
   findMentionedAgents: vi.fn(async () => []),
 }));
 
+// This suite pins the creation CONTRACT, not latency: the request path
+// includes unmocked side-syncs with real timers that ride the edge of the
+// 5s default under load (run-proven: 4.4-5.0s; CI + local both tipped over
+// on 2026-08-10). Same budget the sibling route suites use.
+vi.setConfig({ testTimeout: 30_000 });
+
 vi.mock("../services/index.js", () => ({
   accessService: () => ({
     canUser: vi.fn(async () => true),

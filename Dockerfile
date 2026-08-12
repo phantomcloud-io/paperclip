@@ -55,10 +55,12 @@ ENV NODE_OPTIONS=--max-old-space-size=2048
 COPY --from=deps /app /app
 COPY . .
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-  pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/plugin-llm-wiki --filter @paperclipai/plugin-phantomagent-paperclip --filter @paperclipai/server -r run build \
+  pnpm --filter @paperclipai/ui --filter @paperclipai/plugin-sdk --filter @paperclipai/plugin-llm-wiki --filter @paperclipai/plugin-phantomagent-paperclip --filter @paperclipai/plugin-proxy-coordination --filter @paperclipai/server -r run build \
   && test -f server/dist/index.js || (echo "ERROR: server build output missing" && exit 1) \
   && test -f packages/plugins/plugin-llm-wiki/dist/manifest.js || (echo "ERROR: plugin-llm-wiki build output missing" && exit 1) \
-  && test -f packages/plugins/phantomagent-plugin-paperclip/dist/worker.js || (echo "ERROR: phantomagent plugin build output missing" && exit 1)
+  && test -f packages/plugins/phantomagent-plugin-paperclip/dist/worker.js || (echo "ERROR: phantomagent plugin build output missing" && exit 1) \
+  && test -f packages/plugins/proxy-coordination/dist/manifest.js || (echo "ERROR: proxy-coordination plugin build output missing" && exit 1) \
+  && test -f packages/plugins/proxy-coordination/dist/worker.js || (echo "ERROR: proxy-coordination plugin worker output missing" && exit 1)
 
 # Cached separately from app builds — only rebuilds when CLI package list changes.
 FROM base AS agent-clis
@@ -95,6 +97,20 @@ ENV NODE_ENV=production \
   PAPERCLIP_DEPLOYMENT_EXPOSURE=private \
   OPENCODE_ALLOW_ALL_MODELS=true \
   GEMINI_SANDBOX=false
+
+# Bake the commit that built this image so the running artifact can report its
+# own version. The image has no .git (see .dockerignore), so the runtime `git`
+# command cannot recover the SHA — server-info.ts reads PAPERCLIP_GIT_SHA
+# instead. CI passes these via docker build --build-arg (deploy-production.yml).
+# Empty by default so local `docker build` still works (falls back to git/dev).
+ARG PAPERCLIP_GIT_SHA=""
+ARG PAPERCLIP_GIT_SHA_SHORT=""
+ARG PAPERCLIP_GIT_COMMITTED_AT=""
+ARG PAPERCLIP_GIT_SUBJECT=""
+ENV PAPERCLIP_GIT_SHA=${PAPERCLIP_GIT_SHA} \
+  PAPERCLIP_GIT_SHA_SHORT=${PAPERCLIP_GIT_SHA_SHORT} \
+  PAPERCLIP_GIT_COMMITTED_AT=${PAPERCLIP_GIT_COMMITTED_AT} \
+  PAPERCLIP_GIT_SUBJECT=${PAPERCLIP_GIT_SUBJECT}
 
 EXPOSE 3100
 

@@ -204,7 +204,7 @@ describeEmbeddedPostgres("workspace file resources", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("resolves and reads a project file without exposing absolute paths", async () => {
@@ -1450,7 +1450,7 @@ describeEmbeddedPostgres("file resource route guards", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("enforces bounded rate and concurrency limits", async () => {

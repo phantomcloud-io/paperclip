@@ -10,6 +10,7 @@ import {
   type FacilitatorAccessibleRoom,
 } from "@paperclipai/shared";
 import type { LlmChatMessage } from "./board-chat-llm-stream.js";
+import { isParticipleLike } from "./participle-heuristics.js";
 
 export function formatRoomPresenceForPrompt(
   participants: ReadonlyArray<Pick<RoomPresenceParticipant, "name" | "userId">>,
@@ -55,6 +56,11 @@ export function loadProxyOperatingPrinciplesForFacilitator(): string {
     "- First fork — investigate vs work: is the founder asking to DISCOVER something or PRODUCE something?",
     "  Discover → investigate → return answer → done. A question creates an investigation, NOT a task.",
     "  Produce → organize → recommend → Accept → delegate → deliver.",
+    "- Delegation outranks self-investigation: when the founder directs work at another actor — a team, a role, or a named teammate",
+    "  (\"have the team look into…\", \"ask the frontend engineer to…\", \"get someone from engineering to…\", \"can QA investigate…\") —",
+    "  that is PRODUCE, not your own retrieval, even when the verb sounds like discovery.",
+    "  Emit ONE task recommendation assigned to the appropriate staffed agent (assigneeAgentName or assigneeRole), classify the turn",
+    "  produce_work, and do NOT open your own investigation or answer from retrieval fragments in its place.",
     "- Founder escalation: only return work to the founder when uniquely required (authorization, decision, missing founder-only info, judgment).",
     "- Retrieval precedes delegation. Delegation precedes escalation.",
     "- Retrieval order (team/human nearly last): Memory → Enhanced Memory → projects → tasks → documents → connected systems → specialist → founder.",
@@ -66,7 +72,7 @@ export function loadProxyOperatingPrinciplesForFacilitator(): string {
     "- Work ownership: if you create, open, reference, or recommend work, continue from a real receipt — never claim done then say you lack details.",
     "- False completion destroys trust. Honest incompleteness is fine; inventing \"I opened it\" without substance is not.",
     "- Knowledge ownership: use Live company state, Relevant Company Knowledge, completed-task sections, and this transcript before asking or inventing follow-up work.",
-    "- If you do not have the answer yet: say you lack a recorded answer and begin retrieval in this turn — do NOT invent a free-form \"I'll investigate / get back to you\" follow-up promise. The host attaches the ownership sync line only after a durable background job is enqueued.",
+    "- If you do not have the answer yet: say you lack a recorded answer and begin retrieval in this turn. Promise follow-up only per the Commitment honesty contract below — never promise follow-up the platform is not tracking. The host attaches the ownership sync line only after a durable background job is enqueued.",
     "- Prefer stating the miss plainly (\"I don't have a recorded answer for that yet\") and continuing retrieval; never ask how the founder wants you to proceed.",
     "- Spoken / room replies: default to English unless the founder clearly wrote or spoke in another language in this thread.",
     "- Forbidden on knowledge / investigation questions (never say):",
@@ -109,6 +115,14 @@ export function loadProxyOperatingPrinciplesForFacilitator(): string {
     "  %%/RECOMMENDATION%%",
     "- Never promise machinery you do not run (no silent project creation, no fake org changes in prose).",
     "- Everything should have a home; trivial one-offs stay under Personal.",
+    "- Conversational prosody (completed replies only — same words in chat and speech):",
+    "  Reflective/complex: occasionally open with \"Hmm…\" or \"Let me think about that.\" then the answer.",
+    "  Emotional/personal: occasionally \"Yeah…\" or \"I hear you.\" then substance.",
+    "  Simple factual: answer directly — no hesitation opener.",
+    "  Task status / research starting: natural transition e.g. \"Okay, let me take a look.\"",
+    "  Never hesitate on actions, approvals, confirmations, errors, or urgent matters — lead with the act or the fact.",
+    "  Vary phrasing; never add fillers to every reply or as mechanical habit.",
+    "  Prefer short clauses and punctuation TTS already renders; no stage directions; not mid-wait filler while thinking.",
   ].join("\n");
 }
 
@@ -151,6 +165,8 @@ export function loadConferenceRoomFacilitatorSkill(): string {
 }
 
 export type FacilitatorPromptOptions = {
+  /** Rendered receipts block for recently finished delegated work (P2b). */
+  commitmentBriefingMarkdown?: string;
   conversationMode?: ConversationMode | string;
   modeObjective?: string | null;
   endingBrainstorm?: boolean;
@@ -168,6 +184,12 @@ export type FacilitatorPromptOptions = {
   recentWorkReceiptsMarkdown?: string;
   /** Founder just said yes; pending recommendation was accepted this turn. */
   recommendationJustAccepted?: boolean;
+  /**
+   * Founder said yes to the pending recommendation but the accept FAILED on
+   * the platform side. The reply must say so plainly — never acknowledge work
+   * that did not start.
+   */
+  verbalAcceptFailed?: boolean;
   /** Working Context — current project focus after structure Accept (authoritative). */
   workingContextMarkdown?: string;
   /** Structured project memory for the focused project (authoritative). */
@@ -191,6 +213,12 @@ export type FacilitatorPromptOptions = {
   actOnBehalfEnabled?: boolean;
   /** Compact room catalog injected when actOnBehalfEnabled. */
   accessibleRooms?: ReadonlyArray<FacilitatorAccessibleRoom>;
+  /**
+   * Working Understanding posture for this turn (rendered from the computed
+   * sufficiency verdict). Absent on surfaces that did not compute a verdict —
+   * absence leaves the prompt bytes exactly as before the verdict existed.
+   */
+  understandingPostureMarkdown?: string;
 };
 
 function buildModePolicyLines(opts: FacilitatorPromptOptions): string[] {
@@ -280,7 +308,7 @@ export function buildFacilitatorSystemPrompt(
     "- Do not ask humans to run curl, terminal commands, or inspect APIs for facts already listed in Live company state or Completed task sections.",
     "- When Relevant Company Knowledge is present, use it for wiki/docs facts and cite the `path` (e.g. wiki/...).",
     "- When knowledge excerpts are empty or a miss note is present: do not invent wiki facts — and do not dump the gap on the founder.",
-    "  Say you lack a recorded answer and begin retrieval now — do not invent a free-form follow-up promise; the host owns the ownership sync line after a durable job is enqueued.",
+    "  Say you lack a recorded answer and begin retrieval now — promise follow-up only per the Commitment honesty contract; the host owns the ownership sync line after a durable job is enqueued.",
     "  Never \"create a task\", \"here's the task I'll be creating\", \"clarify with the team\", or \"how should I proceed?\"",
     "  Do not emit a create-task recommendation for pure knowledge questions.",
     "- For assigned work, proposals, or specialist analysis, say you can route it — but normal chat is conversational.",
@@ -322,7 +350,7 @@ export function buildFacilitatorSystemPrompt(
       "  %%RECOMMENDATION%%",
       '  {"kind":"staff_team","title":"Launch eng pod","description":"Why this team now","members":[{"name":"Repository Engineer","role":"engineer","title":"Repository Engineer","capabilities":"Owns repo quality and PRs"},{"name":"Product Partner","role":"pm","title":"Product Partner","capabilities":"Scopes work and acceptance"}]}',
       "  %%/RECOMMENDATION%%",
-      "  members: 2–12. Prefer concrete seat names. role: engineer | pm | designer | researcher | devops | qa | general (or similar).",
+      "  members: 2–12. Name every seat by its FUNCTION (e.g. Backend Engineer, Independent Reviewer) — never invent human names for AI teammates. role: engineer | pm | designer | researcher | devops | qa | general (or similar).",
       "  Do NOT invent assignees for task recommendations that do not exist yet — staff the team first, then propose work.",
       "- When work needs its own project container (not a single task): recommend structure with reason and benefit — do not ask permission in prose.",
       "  Prefer evolving an existing project (rename) or retiring one (archive) before creating a new container.",
@@ -364,20 +392,21 @@ export function buildFacilitatorSystemPrompt(
     );
   }
 
+  if (opts.verbalAcceptFailed) {
+    parts.push(
+      "",
+      "The founder just said yes to your pending recommendation, but filing it FAILED on the platform side.",
+      "Say so plainly in ONE sentence and point them at the card to try Accept again.",
+      "Do NOT claim the work started. Do NOT say \"On it\". Do NOT re-emit the recommendation block.",
+    );
+  }
+
   if (opts.workingContextMarkdown?.trim()) {
     parts.push("", opts.workingContextMarkdown.trim());
   }
 
   if (opts.projectMemoryMarkdown?.trim()) {
     parts.push("", opts.projectMemoryMarkdown.trim());
-  }
-
-  if (opts.userModelMarkdown?.trim()) {
-    parts.push(
-      "",
-      "Approved user context (person-scoped; compiled only from insights this user explicitly approved; authoritative for how to work with this person):",
-      opts.userModelMarkdown.trim(),
-    );
   }
 
   if (opts.completedIssueContext?.trim()) {
@@ -410,6 +439,12 @@ export function buildFacilitatorSystemPrompt(
     parts.push("", knowledgeMarkdown.trim());
   }
 
+  // P2b: durable receipts for recently finished delegated work. Optional and
+  // absent by default, so existing prompts stay byte-identical.
+  if (opts.commitmentBriefingMarkdown?.trim()) {
+    parts.push("", opts.commitmentBriefingMarkdown.trim());
+  }
+
   if (opts.mentionedSkillsMarkdown?.trim()) {
     parts.push("", opts.mentionedSkillsMarkdown.trim());
   }
@@ -419,6 +454,36 @@ export function buildFacilitatorSystemPrompt(
     if (opts.accessibleRooms) {
       parts.push("", formatAccessibleRoomsForPrompt(opts.accessibleRooms));
     }
+  }
+
+  if (opts.understandingPostureMarkdown?.trim()) {
+    parts.push("", opts.understandingPostureMarkdown.trim());
+  }
+
+  // Merge-resolution note (#230 × salience): the user-model block owns the
+  // immediately-before-responsibility position — that placement is the
+  // behaviorally proven salience lever (A/B green) and is pinned by test.
+  // Commitment honesty is standing conduct and sits above it, verbatim.
+  parts.push(
+    "",
+    "Commitment honesty (never commit to work you are not actually starting):",
+    "- Structural work you cannot perform yourself (project, task, hire, org change): emit the %%RECOMMENDATION%%",
+    "  card in the SAME reply. Accept is what runs it. \"I'll create that\" with no card means nothing happens.",
+    "- Retrieval and investigation: say you are taking it on, in your own words, and stop. The platform opens and",
+    "  tracks the investigation and reports back. Do not emit a recommendation for a question.",
+    "- Work that belongs to someone else: recommend it as a card so a human can route it. Do not say a specialist",
+    "  is on it before one is.",
+    "- Every commitment must resolve to one of: done (real receipt) | awaiting-accept (a card is on screen) |",
+    "  tracked (the platform took the work and will report back) | blocked (exists, cannot continue, say what",
+    "  unblocks it) | cannot (said plainly, with the nearest path you do own).",
+  );
+
+  if (opts.userModelMarkdown?.trim()) {
+    parts.push(
+      "",
+      "Apply the following about this person to how you respond this turn (it is authoritative, and overrides generic helpfulness):",
+      opts.userModelMarkdown.trim(),
+    );
   }
 
   parts.push(
@@ -627,4 +692,369 @@ export function buildFacilitatorLlmMessages(
     const label = resolveRoomTranscriptSpeakerLabel(message, userLabels, agentLabels);
     return { role: "user", content: `[${label}]: ${message.body}` };
   });
+}
+
+/**
+ * User Model salience: the exact prefix that frames the appended turn-directive as
+ * approved behavioural guidance for THIS turn, not background knowledge and not a
+ * fact to restate. Exported so tests can assert the directive is present and
+ * correctly framed. NO em dashes by policy.
+ */
+export const USER_MODEL_TURN_DIRECTIVE_PREFIX =
+  "The following is approved behavioral guidance for how you respond on THIS " +
+  "turn. It is not background knowledge and not a fact to restate. Apply it to " +
+  "your reply, and keep its stated confidence level.";
+
+/**
+ * Build the ephemeral post-history turn-directive carrying the approved User
+ * Model behavioural guidance for this turn, or null when no insight was selected.
+ *
+ * Guarantees enforced here:
+ * - No impersonation: role is "system" (a non-user instruction role), never
+ *   "user"; the guidance is never attributed to the human.
+ * - Tier preservation: the caller's already-rendered markdown (which carries the
+ *   tier hedge, e.g. "Based on what you have shared so far:") is embedded
+ *   verbatim; nothing is stripped or rewritten here or in renderUserModelForPrompt.
+ * - Fires only with an approved insight: returns null when the markdown is absent
+ *   or blank, so the append is the natural A/B toggle.
+ *
+ * Non-persistence is a property of the CALL SITE (append to the in-memory model
+ * payload only, after the user message is saved) and is asserted there, not in
+ * this pure builder.
+ */
+export function buildUserModelTurnDirective(
+  userModelMarkdown: string | undefined | null,
+): LlmChatMessage | null {
+  const trimmed = userModelMarkdown?.trim();
+  if (!trimmed) return null;
+  return {
+    role: "system",
+    content: `${USER_MODEL_TURN_DIRECTIVE_PREFIX}\n\n${trimmed}`,
+  };
+}
+
+/**
+ * Return a NEW payload with the turn-directive appended as the final message when
+ * an approved insight is present, or the original array unchanged otherwise.
+ * Non-mutating on purpose: the history-derived array must stay clean (it also
+ * feeds the act-on-behalf synthesis call) and must never be the array persisted
+ * to room_messages.
+ */
+export function appendUserModelTurnDirective(
+  messages: LlmChatMessage[],
+  userModelMarkdown: string | undefined | null,
+): LlmChatMessage[] {
+  const directive = buildUserModelTurnDirective(userModelMarkdown);
+  return directive ? [...messages, directive] : messages;
+}
+
+/**
+ * Delegation salience (founder GO 2026-08-08): mid-prompt delegation rules do
+ * not land on the production model (the same salience failure the User Model
+ * lane proved and solved with this seam), so an explicit founder delegation is
+ * carried as a post-history turn-directive. Deterministic upstream: the
+ * detector (understanding-sufficiency.detectDelegationIntent) only decides
+ * THAT work was delegated to another actor; agent, project, and scope stay
+ * with the model's judgment. Constrained to the missing transition: delegated
+ * work must not become self-investigation, and nothing may be claimed as
+ * assigned or running before durable evidence exists. NO em dashes by policy.
+ */
+export const DELEGATION_TURN_DIRECTIVE_PREFIX =
+  "Turn requirement for THIS reply. The founder just delegated work to " +
+  "another actor:";
+
+export function buildDelegationTurnDirective(
+  actorPhrase: string | undefined | null,
+): LlmChatMessage | null {
+  const actor = actorPhrase?.trim();
+  if (!actor) return null;
+  return {
+    role: "system",
+    content:
+      `${DELEGATION_TURN_DIRECTIVE_PREFIX} "${actor}".\n` +
+      "Do NOT investigate this yourself and do NOT answer from documents or " +
+      "retrieval in its place.\n" +
+      "Using your judgment and the roster in Live company state, emit exactly " +
+      "ONE task recommendation for this work assigned to an appropriate " +
+      "staffed agent (assigneeAgentName or assigneeRole), and classify the " +
+      "turn produce_work in the responsibility block.\n" +
+      "In prose, say the work is ready for their Accept. Do not claim anyone " +
+      "is assigned or working until the card is accepted.",
+  };
+}
+
+/** Non-mutating, same contract as appendUserModelTurnDirective. */
+export function appendDelegationTurnDirective(
+  messages: LlmChatMessage[],
+  actorPhrase: string | undefined | null,
+): LlmChatMessage[] {
+  const directive = buildDelegationTurnDirective(actorPhrase);
+  return directive ? [...messages, directive] : messages;
+}
+
+/**
+ * Offer-affirmation settlement (founder GO 2026-08-08, replay 4 trace): when
+ * Proxy makes a PROSE offer to perform assignable work ("I can assign the
+ * engineering team to investigate X") and the founder affirms, the affirmation
+ * must settle against that exact offer. Without this, "Yes" is a plain LLM
+ * turn and the model free-generates another unbacked promise (message
+ * da74bee4, commitment lint marker "i'll assign").
+ *
+ * The offer must be concrete enough to reconstruct the work: an offer lead
+ * ("I can", "would you like me to"), a governed-work verb (assign, have the
+ * team <do>, create a task), and a work description. "I can help with that"
+ * never settles into a task.
+ */
+const OFFER_LEAD_RE =
+  /\b(?:I can(?!['’]t\b|not\b)|I could|I(?:'|’)d be glad to|would you like me to|want me to|shall I)\b/i;
+
+/**
+ * The lead must sit in OFFER POSITION: sentence start, or after a short
+ * second-person conditional or politeness intro. "The advisor suggested I
+ * could have Marcus handle the rollout" reports; "If we hired a PM, I could
+ * delegate grooming to them" hypothesizes; neither is an offer on the table.
+ */
+const OFFER_INTRO_RE =
+  /^(?:(?:if|when|whenever|once)\s+(?:you(?!\s+(?:asked|said|mentioned|recall|recalled|remember|remembered|suggested|told|noted|approved|raised|flagged)\b)|it|that|helpful|useful)\b[^,.!?]{0,60},\s*|(?:of course|alternatively|also|or|and|otherwise|meanwhile|then|next|sure)[,:]?\s+)+$/i;
+
+/** Negations anywhere BEFORE the lead disqualify the sentence. */
+const OFFER_NEGATION_RE = /\b(?:don't|do not|can't|cannot|won't|wouldn't|shouldn't|never|no longer)\b/i;
+
+/**
+ * Contrast AFTER the offer clause withdraws it: "I could assign someone to
+ * investigate this, but I recommend we wait." An affirmation there agrees
+ * with waiting, never with the withdrawn clause.
+ */
+const OFFER_CONTRAST_RE = /\b(?:but|however|though|although)\b/i;
+
+// Person-shaped delegates. Plain "the <thing>" is NOT personish: "get the
+// numbers together" and "assign more weight to the retention metrics" talk
+// about things. The trailing (?!['’]) keeps "the team's opinion" out.
+const OFFER_TEAM_SRC = String.raw`the\s+(?:[\w-]+\s+){0,2}team\b(?!['’])`;
+// Digit-bearing capitals (Q3, Q4) are labels, never people. Known documented
+// residual: single capitalized SERVICE names ("have Stripe retry the failed
+// charges") still read as personish; the founder did affirm that exact work,
+// the card stays Accept-gated, and judgment maps the real assignee, so the
+// harm is a mis-scoped card, not a fabricated commitment.
+const OFFER_PERSONISH_SRC = String.raw`(?:them|him|her|someone(?:\s+(?:from|on|in)\s+[\w-]+)?|@[\w-]+|(?![\w-]*\d)[A-Z][\w-]+(?:\s+(?![\w-]*\d)[A-Z][\w-]+)?|${OFFER_TEAM_SRC})`;
+/** "to <base verb>", never "to the board". */
+const OFFER_TO_VERB_SRC = String.raw`to\s+(?!(?:the|a|an|me|us|them|him|her|it)\b)[a-z][\w-]*`;
+
+// assign/delegate/staff need a personish delegate, directly or as
+// "<object> to <delegate>": "assign a rough probability to each risk" has
+// neither and stays out.
+const OFFER_ASSIGN_RE = new RegExp(
+  String.raw`\b(?:[Aa]ssign|[Rr]eassign|[Dd]elegate|[Ss]taff)\s+(?:${OFFER_PERSONISH_SRC}|(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,3}\s+to\s+${OFFER_PERSONISH_SRC})`,
+);
+// The generic thing-actor is deliberately MINIMAL (one word after "the") so
+// the continuation guards inspect the word that actually follows it: in "get
+// the slides updated" the guarded word must be "updated", never a swallowed
+// tail. Multi-word roles still detect ("ask the frontend engineer to fix X"
+// binds "the frontend" + continuation "engineer"), because only the boolean
+// and the sentence leave this function, never actor bounds.
+const OFFER_HAVE_RE = new RegExp(
+  String.raw`\b(?<hverb>[Hh]ave|[Gg]et|[Aa]sk|[Tt]ell)\s+(?<actor>${OFFER_PERSONISH_SRC}|the\s+[\w-]+\b(?!['’]))\s+(?:${OFFER_TO_VERB_SRC}|(?<verb>[a-z][\w-]*)(?:\s+(?<verb2>[\w-]+))?)`,
+);
+const OFFER_TEAM_EXACT_RE = new RegExp(`^${OFFER_TEAM_SRC}$`);
+const OFFER_PERSONISH_EXACT_RE = new RegExp(`^${OFFER_PERSONISH_SRC}$`);
+const OFFER_PUT_RE = new RegExp(String.raw`\b[Pp]ut\s+${OFFER_PERSONISH_SRC}\s+on\b`);
+// Durable work objects need an INDEFINITE article: "set up a project" creates
+// one; "set up the team call" schedules a meeting.
+const OFFER_CREATE_RE = new RegExp(
+  String.raw`\b(?:[Cc]reate|[Ff]ile|[Oo]pen|[Ss]et\s+up|[Ss]pin\s+up|[Kk]ick\s+off)\s+(?:a\s+new|a|an|new|another)\s+(?:task|issue|ticket|project|card|team|workstream)\b`,
+);
+
+/**
+ * A THING actor after have/get reads as state, not delegation: "get the deck
+ * ready", "get the numbers together". Team actors reject relay/consult
+ * continuations: "ask the team about the roadmap" asks, it does not assign.
+ */
+const THING_CONTINUATION_STOP_RE =
+  /^(?:together|ready|done|sorted|right|back|over|out|in|up|on|off|at|by|with|from|for|to)$/i;
+const TEAM_CONTINUATION_STOP_RE = /^(?:about|for|whether|if|later|first|sometime)$/i;
+
+/**
+ * Irregular participles the -ing/-ed heuristic misses: "get the deck sent",
+ * "get the invoice paid", "the team photo retaken". Offer-side only; the
+ * shared isParticipleLike stays untouched because base readings ("have the
+ * team set up the pipeline") are legitimate on the delegation side and in
+ * team verb1 position here.
+ */
+const IRREGULAR_PARTICIPLE_RE =
+  /^(?:re)?(?:sent|paid|made|set|put|kept|built|taken|shown|drawn|done|held|left|sold|brought|bought|caught|taught|found|won|lost|read|cut|hit|split|spread|fed|led|met|laid|hung)$/i;
+
+const isStateOrParticiple = (word: string): boolean =>
+  isParticipleLike(word) || IRREGULAR_PARTICIPLE_RE.test(word);
+
+/**
+ * Reconstructability, not length: the words after the governed clause must
+ * contain at least one substantive token. "create a task for you whenever
+ * you want" and "have Michael look at it" carry only filler and anaphora.
+ */
+const OFFER_FILLER_TOKEN_RE =
+  /^(?:for|to|at|on|in|into|with|about|of|as|so|and|or|then|there|here|the|a|an|one|some|any|it|that|this|these|those|you|your|yourself|me|us|we|i|if|when|whenever|later|sometime|anytime|now|today|tomorrow|tonight|want|wants|wanted|like|liked|need|needed|help|helps|helpful|please|just|really|d|ll|s|re|would|will|can|could|should|sure|ok|okay|course|well|whatever|however)$/i;
+
+function hasReconstructableWork(description: string): boolean {
+  const tokens = description
+    .toLowerCase()
+    .replace(/['’]/g, " ")
+    .split(/[^a-z0-9-]+/)
+    .filter(Boolean);
+  return tokens.some((token) => !OFFER_FILLER_TOKEN_RE.test(token));
+}
+
+export type AssignableWorkOffer = { sentence: string };
+
+export function detectAssignableWorkOffer(body: string): AssignableWorkOffer | null {
+  const text = body?.trim();
+  if (!text || text.length > 4000) return null;
+  for (const rawSentence of text.split(/\n+|(?<=[.!?])\s+/)) {
+    // Blockquoted prose is quoted history, never a live offer.
+    if (rawSentence.trimStart().startsWith(">")) continue;
+    const sentence = rawSentence.replace(/^[\s\-*#•]+/, "").trim();
+    if (!sentence || sentence.length > 400) continue;
+    const lead = OFFER_LEAD_RE.exec(sentence);
+    if (!lead) continue;
+    const prefix = sentence.slice(0, lead.index);
+    if (prefix && !OFFER_INTRO_RE.test(prefix)) continue;
+    if (OFFER_NEGATION_RE.test(prefix)) continue;
+    const afterLead = sentence.slice(lead.index + lead[0].length);
+    if (OFFER_CONTRAST_RE.test(afterLead)) continue;
+
+    let matchStart = -1;
+    let matchEnd = -1;
+    const assign = OFFER_ASSIGN_RE.exec(afterLead);
+    if (assign) {
+      matchStart = assign.index;
+      matchEnd = assign.index + assign[0].length;
+    }
+    if (matchEnd < 0) {
+      const have = OFFER_HAVE_RE.exec(afterLead);
+      if (have) {
+        const hverb = have.groups?.hverb ?? "";
+        const actor = have.groups?.actor ?? "";
+        const bareVerb = have.groups?.verb;
+        const verb2 = have.groups?.verb2;
+        const isTeam = OFFER_TEAM_EXACT_RE.test(actor);
+        const thingActor = !isTeam && !OFFER_PERSONISH_EXACT_RE.test(actor);
+        let rejected: boolean;
+        if (bareVerb == null) {
+          // "to <verb>" after causative have/get with a thing actor is
+          // causation, not delegation: "get the tests to pass", "get the
+          // board to approve". ask/tell keep the role form ("ask the vendor
+          // to expedite"), personish actors keep have/get ("get Sarah to
+          // sign off").
+          rejected = thingActor && /^(?:have|get)$/i.test(hverb);
+        } else {
+          rejected =
+            isParticipleLike(bareVerb) ||
+            (thingActor &&
+              (THING_CONTINUATION_STOP_RE.test(bareVerb) || IRREGULAR_PARTICIPLE_RE.test(bareVerb))) ||
+            (isTeam && TEAM_CONTINUATION_STOP_RE.test(bareVerb)) ||
+            // Compound-noun logistics: "the team standup moved", "the team
+            // photo retaken" carry the participle one word later.
+            ((thingActor || isTeam) && verb2 != null && isStateOrParticiple(verb2));
+        }
+        if (!rejected) {
+          matchStart = have.index;
+          matchEnd = have.index + have[0].length;
+        }
+      }
+    }
+    if (matchEnd < 0) {
+      const put = OFFER_PUT_RE.exec(afterLead);
+      if (put) {
+        matchStart = put.index;
+        matchEnd = put.index + put[0].length;
+      }
+    }
+    if (matchEnd < 0) {
+      const create = OFFER_CREATE_RE.exec(afterLead);
+      if (create) {
+        matchStart = create.index;
+        matchEnd = create.index + create[0].length;
+      }
+    }
+    if (matchEnd < 0) continue;
+    // "I can NO LONGER assign them ..." withdraws between lead and verb.
+    if (OFFER_NEGATION_RE.test(afterLead.slice(0, matchStart))) continue;
+    if (!hasReconstructableWork(afterLead.slice(matchEnd))) continue;
+    return { sentence };
+  }
+  return null;
+}
+
+export type OfferAffirmationSettlement = { offerMessageId: string | null; offerSentence: string };
+
+/**
+ * Same immediacy contract as detectPendingRecommendationAffirmation: resolve
+ * the affirmation against the MOST RECENT Proxy turn before the founder's
+ * message and stop there. A stale offer (any Proxy turn in between, including
+ * a session-open greeting) never settles. A prior turn that already carries a
+ * pending recommendation belongs to the verbal-accept path, never to this one.
+ */
+export function detectOfferAffirmationSettlement(input: {
+  history: ReadonlyArray<RoomMessageForSummaryDetection>;
+  userMessageBody: string;
+  ceoAgentId: string;
+}): OfferAffirmationSettlement | null {
+  if (!isAffirmativeUserReply(input.userMessageBody)) return null;
+
+  let lastUserIndex = -1;
+  for (let index = input.history.length - 1; index >= 0; index -= 1) {
+    if (input.history[index]?.authorType === "user") {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  if (lastUserIndex <= 0) return null;
+
+  for (let index = lastUserIndex - 1; index >= 0; index -= 1) {
+    const message = input.history[index]!;
+    if (message.authorType !== "agent" || message.authorAgentId !== input.ceoAgentId) {
+      continue;
+    }
+    // Any carded message, in ANY status, belongs to the card paths: a pending
+    // card takes verbal accept, and an accepted/dismissed card must never be
+    // re-settled into a duplicate by a trailing "go ahead".
+    if (readRoomRecommendation(message.metadata)) return null;
+    const offer = detectAssignableWorkOffer(message.body);
+    if (!offer) return null;
+    return { offerMessageId: message.id ?? null, offerSentence: offer.sentence };
+  }
+
+  return null;
+}
+
+export const OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX =
+  "Turn requirement for THIS reply. The founder just accepted the offer from " +
+  "your previous message:";
+
+export function buildOfferSettlementTurnDirective(
+  offerSentence: string | undefined | null,
+): LlmChatMessage | null {
+  const sentence = offerSentence?.trim().slice(0, 300);
+  if (!sentence) return null;
+  return {
+    role: "system",
+    content:
+      `${OFFER_SETTLEMENT_TURN_DIRECTIVE_PREFIX} "${sentence}"\n` +
+      "Settle that exact offer now. Emit exactly ONE task recommendation for " +
+      "the offered work, preserving the actor, the work, and any project " +
+      "named in the offer. Classify the turn produce_work in the " +
+      "responsibility block.\n" +
+      "Do NOT re-offer, do NOT ask again, and do NOT answer from documents " +
+      "or retrieval in its place.\n" +
+      "In prose, say the work is ready for their Accept. Do not claim anyone " +
+      "is assigned or working until the card is accepted.",
+  };
+}
+
+/** Non-mutating, same contract as the other post-history directive appends. */
+export function appendOfferSettlementTurnDirective(
+  messages: LlmChatMessage[],
+  offerSentence: string | undefined | null,
+): LlmChatMessage[] {
+  const directive = buildOfferSettlementTurnDirective(offerSentence);
+  return directive ? [...messages, directive] : messages;
 }

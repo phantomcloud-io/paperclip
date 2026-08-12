@@ -84,7 +84,7 @@ describeEmbeddedPostgres("heartbeat local environment lifecycle", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("runs work through the default Local environment lease", async () => {

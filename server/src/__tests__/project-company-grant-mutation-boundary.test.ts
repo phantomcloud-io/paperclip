@@ -86,7 +86,7 @@ describeEmbeddedPostgres("project-company grant does not extend to mutation rout
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedGrantedIssue() {

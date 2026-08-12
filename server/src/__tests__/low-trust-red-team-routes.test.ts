@@ -544,7 +544,7 @@ describeEmbeddedPostgres("low-trust red-team HTTP route regression suite", () =>
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("allows bounded same-issue reads and writes while quarantining low-trust output", async () => {

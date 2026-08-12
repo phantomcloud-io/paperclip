@@ -132,6 +132,8 @@ const STRIPE_BILLING_ENV_PASSTHROUGH = [
   /** Metered Linux execution $/min (Basic/Pro band vs Power band). */
   "STRIPE_PRICE_EXEC_LINUX_BASIC_PRO",
   "STRIPE_PRICE_EXEC_LINUX_POWER",
+  /** Optional path to billing-catalog.json override (else embedded default). */
+  "PAPERCLIP_BILLING_CATALOG_PATH",
   /** Operator allowlist for Proxy dogfood unrestricted accounts (emails). */
   "PROXY_BILLING_EXEMPT_EMAILS",
   /** Optional stable subject ids (google:… / apple:…) once known. */
@@ -150,6 +152,15 @@ const STRIPE_BILLING_ENV_PASSTHROUGH = [
  */
 const HYDRATION_GRANT_ENV_PASSTHROUGH = [
   "PAPERCLIP_HYDRATION_GRANT_HMAC_KEY",
+  /**
+   * SEC-DEC-712 Phase-1 emit flag (default OFF). Same fork-boundary trap as
+   * the HMAC key above: the plugin worker gets a scrubbed env, so without
+   * this allowlist entry the host's PAPERCLIP_GRANT_TYPE_EMIT_ENABLED never
+   * reaches isGrantTypeEmitEnabled() in the phantomagent plugin and the
+   * operator flip silently does nothing — the exact "believed ON, actually
+   * OFF" failure the flag's own parse comment warns about.
+   */
+  "PAPERCLIP_GRANT_TYPE_EMIT_ENABLED",
 ];
 
 export function buildPluginWorkerEnv(input: {

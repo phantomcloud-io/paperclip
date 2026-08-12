@@ -316,7 +316,7 @@ describeEmbeddedPostgres("issueService.list participantAgentId", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedAssignableAgentCompany() {
@@ -2300,7 +2300,7 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("inherits the parent issue workspace linkage when child workspace fields are omitted", async () => {
@@ -3161,7 +3161,7 @@ describeEmbeddedPostgres("issueService blockers and dependency wake readiness", 
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedSharedWorkspaceDependency() {
@@ -3944,7 +3944,7 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("inherits the parent issue workspace linkage when child workspace fields are omitted", async () => {
@@ -4437,7 +4437,7 @@ describeEmbeddedPostgres("issueService.findMentionedProjectIds", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("can skip comment-body scans for bounded issue detail reads", async () => {
@@ -4519,7 +4519,7 @@ describeEmbeddedPostgres("issueService.clearExecutionRunIfTerminal", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedIssueWithRun(status: string | null) {
@@ -4994,7 +4994,7 @@ describeEmbeddedPostgres("accepted plan decomposition", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedAcceptedPlanContext() {
@@ -5688,7 +5688,7 @@ describeEmbeddedPostgres("issueService.assertCheckoutOwner stale checkout adopti
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedOwnershipIssue(params: {

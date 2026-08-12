@@ -93,7 +93,7 @@ describeEmbeddedPostgres("cloud upstream persistence", () => {
     } else {
       process.env.PAPERCLIP_SECRETS_MASTER_KEY = previousMasterKey;
     }
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("encrypts stored upstream credentials while keeping connection flows usable", async () => {

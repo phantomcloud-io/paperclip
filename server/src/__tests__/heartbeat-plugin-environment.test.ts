@@ -57,14 +57,13 @@ if (!embeddedPostgresSupport.supported) {
 }
 
 describeEmbeddedPostgres("heartbeat plugin environments", () => {
-  let stopDb: (() => Promise<void>) | null = null;
+  let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
   let db!: ReturnType<typeof createDb>;
   const tempRoots: string[] = [];
 
   beforeAll(async () => {
-    const started = await startEmbeddedPostgresTestDatabase("heartbeat-plugin-environment");
-    stopDb = started.stop;
-    db = createDb(started.connectionString);
+    tempDb = await startEmbeddedPostgresTestDatabase("heartbeat-plugin-environment");
+    db = createDb(tempDb.connectionString);
   }, 20_000);
 
   afterEach(async () => {
@@ -76,8 +75,7 @@ describeEmbeddedPostgres("heartbeat plugin environments", () => {
   });
 
   afterAll(async () => {
-    await db.$client.end();
-    await stopDb?.();
+    await tempDb?.cleanup(db);
   });
 
   it("acquires plugin environment leases through the heartbeat execution path", async () => {

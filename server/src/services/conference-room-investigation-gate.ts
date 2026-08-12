@@ -318,17 +318,27 @@ export function isInvestigationIntent(humanText: string): boolean {
   return false;
 }
 
-/** Remove task-theater sentences from facilitator prose on investigation turns. */
-export function stripTaskTheaterProse(assistantText: string): string {
+/**
+ * Remove task-theater sentences from facilitator prose on investigation turns.
+ *
+ * `allowOwnershipFallback` is false when a recommendation card survives the same
+ * turn: the fallback copy asserts the system could not start a look-up, which
+ * would contradict the card sitting under it.
+ */
+export function stripTaskTheaterProse(
+  assistantText: string,
+  options?: { allowOwnershipFallback?: boolean },
+): string {
+  const allowFallback = options?.allowOwnershipFallback ?? true;
   const text = assistantText.trim();
-  if (!text) return INVESTIGATION_OWNERSHIP_FALLBACK;
+  if (!text) return allowFallback ? INVESTIGATION_OWNERSHIP_FALLBACK : "";
 
   const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
   const kept = sentences.filter((sentence) => !isTheaterSentence(sentence));
   const result = kept.join(" ").trim();
 
   if (isWeakInvestigationReply(result)) {
-    return INVESTIGATION_OWNERSHIP_FALLBACK;
+    return allowFallback ? INVESTIGATION_OWNERSHIP_FALLBACK : result;
   }
 
   return result;
@@ -349,23 +359,67 @@ export function applyInvestigationQuietCompetenceGate(input: {
   humanText: string;
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
-  /** When true, skip legacy isInvestigationIntent — responsibility block already classified the turn. */
-  forceInvestigation?: boolean;
+  /**
+   * Structured %%RESPONSIBILITY%% classification, when the block was valid:
+   * - `true`      the block says this turn is an investigation, gate applies.
+   * - `false`     the block says it is not, and the block is authority: the
+   *               legacy heuristic is NOT consulted.
+   * - `undefined` no valid block, fall back to the legacy heuristic bridge.
+   *
+   * Same tri-state the owned-work enqueue already uses
+   * (owned-work-investigation.ts: `treatAsInvestigation !== false && isInvestigationIntent(...)`).
+   * Without it, a structural ask phrased as a question ("Where should the
+   * Phantom Agent project live?") is classified as discovery by
+   * `hasQuestionSentence` and loses its recommendation card, which forces the
+   * founder to discover an imperative phrasing to make Proxy capable of acting.
+   *
+   * This governs the RECOMMENDATION drop only. Task-theater prose stripping
+   * keeps its original trigger so no protection is traded away.
+   */
+  treatAsInvestigation?: boolean;
 }): {
   assistantText: string;
   recommendation: RoomRecommendationPayload | null;
 } {
-  if (!input.forceInvestigation && !isInvestigationIntent(input.humanText)) {
+  // The gate does two separable things, and only one of them was wrong.
+  //
+  // Prose stripping keeps its ORIGINAL trigger: either signal is enough. It is
+  // pure protection against retrieval-to-task theater, and independent review
+  // measured that keying it on the structured block alone re-admits soft
+  // helpdesk deferrals ("I don't have the specifics. Would you like me to
+  // proceed?") on `general` and `capability_gap` turns, because
+  // reconcileKnowledgeRetrievalResponsibility only ever reconciles
+  // `knowledge_retrieval`, and `general` is the kind a model defaults to.
+  //
+  // Dropping the recommendation is the part that must respect the structured
+  // block: destroying a legitimate card is the failure that made the only
+  // structural path unreachable.
+  const stripProse =
+    input.treatAsInvestigation === true || isInvestigationIntent(input.humanText);
+  const dropRecommendation =
+    input.treatAsInvestigation ?? isInvestigationIntent(input.humanText);
+
+  if (!stripProse && !dropRecommendation) {
     return {
       assistantText: input.assistantText,
       recommendation: input.recommendation,
     };
   }
 
-  const assistantText = stripTaskTheaterProse(input.assistantText);
-  const recommendation = shouldDropRecommendationForInvestigation(input.recommendation)
-    ? null
-    : input.recommendation;
+  const recommendation =
+    dropRecommendation && shouldDropRecommendationForInvestigation(input.recommendation)
+      ? null
+      : input.recommendation;
+
+  // The ownership fallback says the system could not start a background look-up
+  // and asks the founder to retry. That is false when a card survives, and the
+  // pair reads as the system contradicting itself directly above the answer.
+  // Only reachable since the split, because previously either both effects ran
+  // or neither did. Strip the theater, but let the card speak rather than
+  // substitute a denial over it.
+  const assistantText = stripProse
+    ? stripTaskTheaterProse(input.assistantText, { allowOwnershipFallback: recommendation == null })
+    : input.assistantText;
 
   return { assistantText, recommendation };
 }

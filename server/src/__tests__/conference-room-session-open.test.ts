@@ -162,13 +162,15 @@ describe("conference-room-session-open", () => {
       expect(brief.usedSignals.pendingApprovalsCount).toBeNull();
     });
 
-    it("mentions a real pending approvals count only", () => {
+    it("NEVER speaks the approvals count: it contradicts the Approvals page (founder ruling, P2b slice 2)", () => {
+      // The count tallies pending issue-thread interactions, which is not
+      // the projection the Approvals page renders. Until P3 unifies them,
+      // the greeting must not cite a number the page will contradict.
       const brief = buildSessionOpenBrief({
         pendingApprovalsCount: 2,
         now: morning,
       });
-      expect(brief.body).toContain("2 approvals waiting");
-      expect(brief.body).toMatch(/most important today/i);
+      expect(brief.body.toLowerCase()).not.toMatch(/approvals?/);
       expect(brief.usedSignals.pendingApprovalsCount).toBe(2);
     });
 
@@ -235,7 +237,7 @@ describe("conference-room-session-open", () => {
       expect(brief.greetingKind).toBe("first_use");
       expect(brief.hideInTranscript).toBe(true);
       expect(brief.body).toMatch(/I'm Proxy/i);
-      expect(brief.body).toMatch(/build and run your company/i);
+      expect(brief.body).toMatch(/build and run your projects and companies/i);
       expect(brief.body).toMatch(/trying to accomplish/i);
       expect(brief.body.toLowerCase()).not.toMatch(/\bissue\b/);
     });

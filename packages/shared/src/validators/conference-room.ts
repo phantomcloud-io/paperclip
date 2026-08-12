@@ -21,6 +21,18 @@ export const sessionOpenSchema = z
   })
   .strict();
 
+/** POST prepare-session-open — read-only proposed greeting (no room write). */
+export const prepareSessionOpenSchema = sessionOpenSchema;
+
+/** POST commit-session-open — validate prepared brief and write one opening. */
+export const commitSessionOpenSchema = z
+  .object({
+    briefingId: z.string().uuid(),
+    snapshotVersion: z.string().trim().min(1).max(128),
+    channel: z.enum(["voice", "text"]).optional().default("voice"),
+  })
+  .strict();
+
 export const createRoomMessageSchema = z
   .object({
     body: z.string().trim().max(20_000).optional().default(""),
@@ -127,6 +139,8 @@ export const facilitatorStreamRequestSchema = z
 
 export type CreateConferenceRoom = z.infer<typeof createConferenceRoomSchema>;
 export type SessionOpenRequest = z.infer<typeof sessionOpenSchema>;
+export type PrepareSessionOpenRequest = z.infer<typeof prepareSessionOpenSchema>;
+export type CommitSessionOpenRequest = z.infer<typeof commitSessionOpenSchema>;
 export type CreateRoomMessage = z.infer<typeof createRoomMessageSchema>;
 export type CreateAgentRoomMessage = z.infer<typeof createAgentRoomMessageSchema>;
 export type InviteRoomMember = z.infer<typeof inviteRoomMemberSchema>;

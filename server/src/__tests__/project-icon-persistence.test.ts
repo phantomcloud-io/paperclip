@@ -35,7 +35,7 @@ describeEmbeddedPostgres("project icon persistence", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedCompany(): Promise<string> {

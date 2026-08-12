@@ -103,7 +103,7 @@ describeEmbeddedPostgres("heartbeat runtime skill version pins", () => {
     if (paperclipHome) {
       await fs.rm(paperclipHome, { recursive: true, force: true });
     }
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("materializes different pinned skill versions for different agents at runtime", async () => {

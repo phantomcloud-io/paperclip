@@ -70,7 +70,17 @@ async function resolveCompanyName(db: Db, companyId: string): Promise<string | u
  * WHY: Phantom owns live allotment after seed. Pushing cap−spend after every
  * cost event overwrote operator raises in Phantom and dual-gated heartbeats.
  * Call this at company creation (and explicit re-seed), not after each spend.
+ *
+ * Do not call for Creator / billingExempt bootstrap (host budgetMonthlyCents
+ * ≤ 0): those tenants must get aiMonthlyLimitUsd null from the billing
+ * plugin, and a finite seed can race past that uncapped sync.
  */
+export function shouldSeedTrialBudgetToPhantom(
+  budgetMonthlyCents: number | null | undefined,
+): boolean {
+  return (budgetMonthlyCents ?? 0) > 0;
+}
+
 export async function syncTrialBudgetToPhantom(
   db: Db,
   companyId: string,

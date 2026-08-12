@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -10,6 +10,7 @@ import {
   issueThreadInteractions,
   issues,
   projects,
+  type CommitmentEvidenceRef,
 } from "@paperclipai/db";
 import { trackInteractionResolved } from "@paperclipai/shared/telemetry";
 import { recordInteractionGovernanceEvent } from "../metrics/cogs-metrics-hooks.js";
@@ -53,6 +54,8 @@ import {
 import { conflict, notFound, unprocessable } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { issueService, runWorkspaceIsFinalized } from "./issues.js";
+import { commitmentRecordService } from "./commitment-records.js";
+import { propagateIssueCompletion } from "./issue-completion-propagation.js";
 import { sensitiveInteractionInputService } from "./sensitive-interaction-inputs.js";
 import { isAssignableUser } from "./user-assignability.js";
 
@@ -236,6 +239,171 @@ function hydrateInteraction(
   }
 }
 
+/**
+ * A delegated-run review confirmation ("Worker run finished: review outcome",
+ * Reviewed / Needs more work) minted by the heartbeat finalizer. Discriminated
+ * by its idempotency key so this disposition logic never fires on Face ID
+ * grants, browser-takeover, or other request_confirmations.
+ */
+
+/**
+ * User-facing copy for the delegated-run review card. "the run ended" is NOT
+ * "the work shipped": delivery is frequently still unverified at finalization,
+ * so the title must not claim the work is finished (founder dogfood 2026-08-10).
+ * Single source of truth so the heartbeat finalizer and its tests never drift.
+ */
+export const DELEGATED_RUN_REVIEW_CARD_TITLE = "Worker run finished: review outcome";
+export function delegatedRunReviewCardPrompt(agentName: string): string {
+  return `${agentName} finished a run on this work and did not record a next step. Review the run summary and confirm the outcome.`;
+}
+/**
+ * Who a rejected ("Needs more work") delegated-run review should return the
+ * work to: the run's own agent, else the commitment record's executor. Skips
+ * terminated agents (a dead worker can't take the task back). Null -> caller
+ * surfaces a who-should-continue decision instead of reassigning into a void.
+ */
+async function resolveDelegatedRunExecutorAgentId(
+  db: IssueTouchDb,
+  companyId: string,
+  issueId: string,
+  sourceRunId: string | null,
+): Promise<string | null> {
+  const candidates: (string | null)[] = [];
+  if (sourceRunId) {
+    const run = await (db as Db)
+      .select({ agentId: heartbeatRuns.agentId })
+      .from(heartbeatRuns)
+      .where(and(eq(heartbeatRuns.id, sourceRunId), eq(heartbeatRuns.companyId, companyId)))
+      .then((r) => r[0]?.agentId ?? null)
+      .catch(() => null);
+    candidates.push(run);
+  }
+  try {
+    const record = await commitmentRecordService(db as Db).findByIssueId(issueId);
+    candidates.push(record?.executorAgentId ?? null);
+  } catch {
+    // ignore
+  }
+  for (const agentId of candidates) {
+    if (!agentId) continue;
+    // Explicit companyId filter (review #282 defense-in-depth): even though
+    // both candidate sources are company-scoped by provenance, never set a
+    // foreign-tenant assignee.
+    const agent = await (db as Db)
+      .select({ id: agents.id, status: agents.status })
+      .from(agents)
+      .where(and(eq(agents.id, agentId), eq(agents.companyId, companyId)))
+      .then((r) => r[0] ?? null)
+      .catch(() => null);
+    if (agent && agent.status !== "terminated") return agent.id;
+  }
+  return null;
+}
+
+async function postReviewDispositionComment(
+  db: IssueTouchDb,
+  issue: { id: string; companyId: string },
+  body: string,
+): Promise<void> {
+  try {
+    await (db as Db).insert(issueComments).values({
+      companyId: issue.companyId,
+      issueId: issue.id,
+      body,
+    });
+  } catch {
+    // Best-effort receipt; the disposition already committed.
+  }
+}
+
+function isDelegatedRunReviewConfirmation(row: {
+  kind: string;
+  idempotencyKey?: string | null;
+}): boolean {
+  return (
+    row.kind === "request_confirmation" &&
+    (row.idempotencyKey ?? "").startsWith("delegated-run-review:")
+  );
+}
+
+
+/**
+ * Continuation agent for `wake_assignee_on_respond` ask_user_questions
+ * interactions (provider sign-in ceremony). Mirrors the accept resolver's
+ * `createdByAgentId` fast path: the ceremony issue is human-owned for push
+ * visibility, and answering it hands the issue back to the agent that minted
+ * the interaction (already company-scoped by construction). Fails to null when
+ * the issue is not a live human-owned target, so a stray respond can't reassign.
+ */
+function resolveRespondContinuationAgent(args: {
+  issue: IssueResolutionContext;
+  current: IssueThreadInteractionRow;
+  actor: InteractionActor;
+}): string | null {
+  if (args.current.kind !== "ask_user_questions") return null;
+  if (args.current.continuationPolicy !== "wake_assignee_on_respond") return null;
+  if (!args.actor.userId) return null;
+  if (!args.issue.assigneeUserId) return null;
+  if (args.issue.assigneeAgentId) return null;
+  if (isTerminalIssueStatus(args.issue.status)) return null;
+  return args.current.createdByAgentId ?? null;
+}
+
+
+/** refTypes that constitute TRUSTED proof the work was actually delivered
+ * (shipped), at verified tier. Empty of matches today — the delivery lane
+ * will write these — so accept fails closed (never manufactures "done"). */
+const DELIVERY_EVIDENCE_REF_TYPES = new Set([
+  // Evidence-type NAMES the delivery lane will write when a run ships work.
+  // (Named to read clearly AND avoid the no-git-push lint, which matches the
+  // literal "git push" shape; these are receipt kinds, not push calls.)
+  "repository_pushed",
+  "commit_created",
+  "pull_request",
+  "delivery_verified",
+]);
+
+/**
+ * Founder acceptance authorizes a transition but must NOT manufacture
+ * "work completed" when the evidence says otherwise (founder ruling B,
+ * 2026-08-10). Trusted delivery evidence = a verified-tier delivery artifact
+ * on the issue's commitment record. Absent -> fail closed -> the task stays
+ * non-terminal. Uses richer telemetry when it lands; never a prerequisite
+ * for honest behavior.
+ */
+async function hasTrustedDeliveryEvidence(
+  db: IssueTouchDb,
+  issueId: string,
+): Promise<boolean> {
+  try {
+    const record = await commitmentRecordService(db as Db).findByIssueId(issueId);
+    if (!record) return false;
+    const evidence = (record.evidence ?? []) as CommitmentEvidenceRef[];
+    return evidence.some(
+      (ref) =>
+        ref.tier === "verified_result" &&
+        typeof ref.refType === "string" &&
+        DELIVERY_EVIDENCE_REF_TYPES.has(ref.refType),
+    );
+  } catch {
+    // Fail closed: an unreadable record can never authorize "done".
+    return false;
+  }
+}
+
+/** The parent this task hangs from, for the upward rollup after completion. */
+async function readIssueParentId(
+  db: Pick<Db, "select">,
+  issueId: string,
+): Promise<string | null> {
+  const row = await db
+    .select({ parentId: issues.parentId })
+    .from(issues)
+    .where(eq(issues.id, issueId))
+    .then((rows: Array<{ parentId: string | null }>) => rows[0] ?? null);
+  return row?.parentId ?? null;
+}
+
 async function touchIssue(db: IssueTouchDb, issueId: string) {
   await db
     .update(issues)
@@ -295,28 +463,6 @@ async function resolveAcceptedInteractionContinuationAgent(
     payload.data.continuationAgentId,
     args.issue.companyId,
   );
-}
-
-/**
- * Continuation agent for `wake_assignee_on_respond` ask_user_questions
- * interactions (provider sign-in ceremony). Mirrors the accept resolver's
- * `createdByAgentId` fast path: the ceremony issue is human-owned for push
- * visibility, and answering it hands the issue back to the agent that minted
- * the interaction (already company-scoped by construction). Fails to null when
- * the issue is not a live human-owned target, so a stray respond can't reassign.
- */
-function resolveRespondContinuationAgent(args: {
-  issue: IssueResolutionContext;
-  current: IssueThreadInteractionRow;
-  actor: InteractionActor;
-}): string | null {
-  if (args.current.kind !== "ask_user_questions") return null;
-  if (args.current.continuationPolicy !== "wake_assignee_on_respond") return null;
-  if (!args.actor.userId) return null;
-  if (!args.issue.assigneeUserId) return null;
-  if (args.issue.assigneeAgentId) return null;
-  if (isTerminalIssueStatus(args.issue.status)) return null;
-  return args.current.createdByAgentId ?? null;
 }
 
 function shouldSupersedeInteractionOnUserComment(interaction: UserCommentSupersedableInteraction) {
@@ -920,6 +1066,7 @@ export function issueThreadInteractionService(db: Db) {
   }): Promise<{
     interaction: IssueThreadInteraction;
     continuationIssue: IssueWakeTarget | null;
+    reviewDisposition?: "completed" | "review_recorded_delivery_unverified" | null;
   }> {
     const expired = await expireStaleRequestConfirmationTarget(db, {
       row: args.current,
@@ -998,6 +1145,8 @@ export function issueThreadInteractionService(db: Db) {
       }
 
       let continuationIssue: IssueWakeTarget | null = null;
+      let reviewDisposition: "completed" | "review_recorded_delivery_unverified" | null = null;
+      let completedIssueParentId: string | null = null;
       const continuationAgentId = await resolveAcceptedInteractionContinuationAgent(tx, {
         issue: issueContext,
         current: args.current,
@@ -1089,14 +1238,86 @@ export function issueThreadInteractionService(db: Db) {
             },
           );
         }
-        await touchIssue(tx, args.issue.id);
+        if (
+          isDelegatedRunReviewConfirmation(args.current) &&
+          !isTerminalIssueStatus(issueContext.status)
+        ) {
+          // Founder acceptance ("Reviewed") of a delegated-run review is
+          // authorization for a transition, not the transition itself. It may
+          // move the work to done ONLY when trusted delivery evidence exists;
+          // otherwise the review is recorded but the task stays non-terminal
+          // and the founder is told delivery is unverified (ruling B) —
+          // instead of manufacturing completion (the theater this fixes).
+          const delivered = await hasTrustedDeliveryEvidence(tx, args.issue.id);
+          if (delivered) {
+            // Read INSIDE the tx: the upward rollup dispatched after commit
+            // needs the parent this child hung from.
+            completedIssueParentId = await readIssueParentId(tx, args.issue.id);
+            await issueService(db).update(
+              args.issue.id,
+              {
+                status: "done",
+                assigneeUserId: null,
+                actorUserId: args.actor.userId ?? null,
+                actorAgentId: args.actor.agentId ?? null,
+              },
+              tx,
+            );
+            reviewDisposition = "completed";
+          } else {
+            await touchIssue(tx, args.issue.id);
+            reviewDisposition = "review_recorded_delivery_unverified";
+          }
+        } else {
+          await touchIssue(tx, args.issue.id);
+        }
       }
 
       return {
         interaction: hydrateInteraction(updated),
         continuationIssue,
+        reviewDisposition,
+        completedIssueParentId,
       };
     });
+    // Durable receipt of what acceptance actually did to the work object, so
+    // "Confirmation accepted" is never the whole story (ruling B). Best-effort,
+    // outside the CAS tx: the disposition above already committed.
+    if (result.reviewDisposition === "completed") {
+      await postReviewDispositionComment(
+        db,
+        args.issue,
+        "Reviewed, and delivery is verified, so this task is marked done.",
+      );
+      // Upward propagation, AFTER the transaction above committed. Work
+      // upstream of this task -- a parent whose last child just landed, a
+      // dependent whose last blocker just cleared -- only becomes runnable now,
+      // and a wake dispatched from inside the transaction would race its own
+      // commit and reach an agent that still sees the task open. Awaited (not
+      // fire-and-forget) so a committed completion cannot silently lose its
+      // wake; the helper never throws.
+      await propagateIssueCompletion(db, {
+        issue: {
+          id: args.issue.id,
+          companyId: args.issue.companyId,
+          parentId: result.completedIssueParentId,
+        },
+        becameDone: true,
+        becameTerminal: true,
+        actor: {
+          actorType: args.actor.agentId ? "agent" : "user",
+          actorId: args.actor.agentId ?? args.actor.userId ?? null,
+        },
+      });
+    } else if (result.reviewDisposition === "review_recorded_delivery_unverified") {
+      await postReviewDispositionComment(
+        db,
+        args.issue,
+        "Your review is recorded. Delivery is still unverified: no shipped work product " +
+          "is on the record yet, so this task stays open rather than being marked done. " +
+          "Rerun it once the delivery path can produce a commit or push, or say what you want next.",
+      );
+    }
     await emitInteractionResolvedTelemetry(db, result.interaction);
     return result;
   }
@@ -1106,13 +1327,13 @@ export function issueThreadInteractionService(db: Db) {
     current: IssueThreadInteractionRow;
     input: RejectIssueThreadInteraction;
     actor: InteractionActor;
-  }): Promise<IssueThreadInteraction> {
+  }): Promise<{ interaction: IssueThreadInteraction; continuationIssue: IssueWakeTarget | null }> {
     const expired = await expireStaleRequestConfirmationTarget(db, {
       row: args.current,
       actor: args.actor,
     });
     if (expired) {
-      return expired;
+      return { interaction: expired, continuationIssue: null };
     }
 
     const interaction = hydrateInteraction(args.current) as RequestConfirmationLikeInteraction;
@@ -1121,37 +1342,228 @@ export function issueThreadInteractionService(db: Db) {
       throw unprocessable("A decline reason is required for this confirmation");
     }
 
-    const now = new Date();
-    const [updated] = await db
-      .update(issueThreadInteractions)
-      .set({
-        status: "rejected",
-        result: {
-          version: 1,
-          outcome: "rejected",
-          reason: reason || null,
-        },
-        resolvedByAgentId: args.actor.agentId ?? null,
-        resolvedByUserId: args.actor.userId ?? null,
-        resolvedAt: now,
-        updatedAt: now,
-      })
-      .where(and(
-        eq(issueThreadInteractions.id, args.current.id),
-        eq(issueThreadInteractions.status, "pending"),
-      ))
-      .returning();
+    // Resolve the executor BEFORE the tx so the reassign inside it is a pure
+    // write. Company-scoped by provenance and by explicit filter (review #282).
+    const executorAgentId = isDelegatedRunReviewConfirmation(args.current)
+      ? await resolveDelegatedRunExecutorAgentId(
+          db,
+          args.issue.companyId,
+          args.issue.id,
+          args.current.sourceRunId ?? null,
+        )
+      : null;
 
-    if (!updated) {
-      throw conflict("Interaction has already been resolved");
-    }
-    await touchIssue(db, args.issue.id);
-    const rejected = hydrateInteraction(updated);
+    const now = new Date();
+    // Atomic (review #282): the reject CAS, the reassign, and the receipt must
+    // commit together, so a partial failure can never leave a rejected-but-not-
+    // returned task.
+    const txResult = await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(issueThreadInteractions)
+        .set({
+          status: "rejected",
+          result: { version: 1, outcome: "rejected", reason: reason || null },
+          resolvedByAgentId: args.actor.agentId ?? null,
+          resolvedByUserId: args.actor.userId ?? null,
+          resolvedAt: now,
+          updatedAt: now,
+        })
+        .where(and(
+          eq(issueThreadInteractions.id, args.current.id),
+          eq(issueThreadInteractions.status, "pending"),
+        ))
+        .returning();
+      if (!updated) {
+        throw conflict("Interaction has already been resolved");
+      }
+
+      let continuationIssue: IssueWakeTarget | null = null;
+      // "Needs more work" on a delegated-run review must RE-DISPATCH the
+      // existing task to its executor, not sit inert (the theater #280 named).
+      // reconcileStrandedAssignedIssues deliberately skips a todo issue whose
+      // last run succeeded (heartbeat.ts:7711), so the reconciler will NOT wake
+      // this — the wake target is returned for the caller to dispatch
+      // explicitly, exactly like the accept-continuation path (review #282).
+      if (isDelegatedRunReviewConfirmation(args.current)) {
+        const issueRow = await tx
+          .select({ status: issues.status })
+          .from(issues)
+          .where(eq(issues.id, args.issue.id))
+          .then((r) => r[0] ?? null);
+        if (issueRow && !isTerminalIssueStatus(issueRow.status)) {
+          if (executorAgentId) {
+            const returned = await issueService(db).update(
+              args.issue.id,
+              {
+                status: "todo",
+                assigneeAgentId: executorAgentId,
+                assigneeUserId: null,
+                actorUserId: args.actor.userId ?? null,
+                actorAgentId: args.actor.agentId ?? null,
+              },
+              tx,
+            );
+            if (!returned || returned.assigneeAgentId !== executorAgentId) {
+              throw unprocessable(
+                "Failed to return issue to executor after 'Needs more work'",
+                { code: "reject_reassign_failed", issueId: args.issue.id, executorAgentId },
+              );
+            }
+            continuationIssue = {
+              id: returned.id,
+              assigneeAgentId: returned.assigneeAgentId ?? null,
+              assigneeUserId: returned.assigneeUserId ?? null,
+              status: returned.status,
+            };
+            await postReviewDispositionComment(
+              tx,
+              args.issue,
+              "Sent back for another cycle: reassigned to the worker to continue. " +
+                "I'll update you when there's a new result.",
+            );
+          } else {
+            await touchIssue(tx, args.issue.id);
+            await postReviewDispositionComment(
+              tx,
+              args.issue,
+              "You asked for more work, but I couldn't determine which worker should " +
+                "continue this. One decision is needed: who should pick it back up?",
+            );
+          }
+        } else {
+          await touchIssue(tx, args.issue.id);
+        }
+      } else {
+        await touchIssue(tx, args.issue.id);
+      }
+      return { updated, continuationIssue };
+    });
+
+    const rejected = hydrateInteraction(txResult.updated);
     await emitInteractionResolvedTelemetry(db, rejected);
-    return rejected;
+    return { interaction: rejected, continuationIssue: txResult.continuationIssue };
+  }
+
+  /**
+   * Re-evaluate the delivery gate for a task whose review was ALREADY accepted.
+   *
+   * The gate is correct to hold when delivery is unverified, but it left the
+   * work stranded when the order was reversed: the founder reviews first, the
+   * push is confirmed a minute later, and nothing re-opens the decision — the
+   * review card is resolved so it cannot be clicked again, the per-run
+   * idempotency key stops a second card being raised, and issue-graph-liveness
+   * deliberately skips review issues that a USER owns. Shipped work, and the
+   * task never closes.
+   *
+   * The contract does not depend on order: trusted delivery + approval => done,
+   * whichever lands second. So this is the same gate (`hasTrustedDeliveryEvidence`)
+   * and the same transition as the accept path, re-run when the OTHER half
+   * arrives — not a second completion policy.
+   *
+   * Safety properties, in the order they are checked:
+   *  - it never closes a task whose review was not accepted (approval is a
+   *    precondition, never inferred from evidence);
+   *  - it never closes on untrusted evidence (same predicate, same refTypes);
+   *  - it is idempotent under concurrency: the settlement stamp is a CAS on the
+   *    accepted interaction row, so exactly one caller performs the closure and
+   *    a replay is a no-op.
+   */
+  async function settleAcceptedReviewOnTrustedDelivery(issue: {
+    id: string;
+    companyId: string;
+  }): Promise<
+    | "closed"
+    | "already_terminal"
+    | "no_accepted_review"
+    | "delivery_unverified"
+    | "already_settled"
+    | "missing_issue"
+  > {
+    const current = await db
+      .select({
+        id: issues.id,
+        companyId: issues.companyId,
+        status: issues.status,
+        parentId: issues.parentId,
+      })
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0] ?? null);
+    if (!current || current.companyId !== issue.companyId) return "missing_issue";
+    // Idempotent fast path: a task that already closed needs nothing.
+    if (isTerminalIssueStatus(current.status)) return "already_terminal";
+
+    // APPROVAL IS A PRECONDITION. Evidence alone must never close a task: the
+    // founder's review is the authorization, and this path only supplies the
+    // half that was missing when they gave it.
+    const acceptedReview = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(
+        and(
+          eq(issueThreadInteractions.issueId, issue.id),
+          eq(issueThreadInteractions.companyId, issue.companyId),
+          eq(issueThreadInteractions.status, "accepted"),
+        ),
+      )
+      .orderBy(asc(issueThreadInteractions.resolvedAt))
+      .then((rows) => rows.filter((row) => isDelegatedRunReviewConfirmation(row)).pop() ?? null);
+    if (!acceptedReview) return "no_accepted_review";
+
+    if (!(await hasTrustedDeliveryEvidence(db, issue.id))) return "delivery_unverified";
+
+    const settled = await db.transaction(async (tx) => {
+      // CAS on a durable row, so two evidence writers racing each other close
+      // the task once and post one receipt. Zero rows updated = someone else won.
+      const [claimed] = await tx
+        .update(issueThreadInteractions)
+        .set({
+          result: sql`coalesce(${issueThreadInteractions.result}, '{}'::jsonb) || ${JSON.stringify({
+            deliverySettledAt: new Date().toISOString(),
+          })}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(issueThreadInteractions.id, acceptedReview.id),
+            sql`not (coalesce(${issueThreadInteractions.result}, '{}'::jsonb) ? 'deliverySettledAt')`,
+          ),
+        )
+        .returning();
+      if (!claimed) return false;
+      // Same transition the accept path performs, through the same service:
+      // done, and ownership released (finished work belongs to nobody).
+      await issueService(db).update(
+        issue.id,
+        {
+          status: "done",
+          assigneeUserId: null,
+          actorUserId: acceptedReview.resolvedByUserId ?? null,
+          actorAgentId: acceptedReview.resolvedByAgentId ?? null,
+        },
+        tx,
+      );
+      return true;
+    });
+    if (!settled) return "already_settled";
+
+    // Receipts and upward propagation, both AFTER the commit above.
+    await postReviewDispositionComment(
+      db,
+      { id: issue.id, companyId: issue.companyId },
+      "Delivery is now verified for work you already reviewed, so this task is marked done.",
+    );
+    await propagateIssueCompletion(db, {
+      issue: { id: issue.id, companyId: issue.companyId, parentId: current.parentId },
+      becameDone: true,
+      becameTerminal: true,
+      actor: { actorType: "system", actorId: "delivery_settlement" },
+    });
+    return "closed";
   }
 
   return {
+    settleAcceptedReviewOnTrustedDelivery,
     listForIssue: async (issueId: string) => {
       const rows = await db
         .select()
@@ -1605,8 +2017,10 @@ export function issueThreadInteractionService(db: Db) {
       const data = rejectIssueThreadInteractionSchema.parse(input);
       const current = await getPendingInteractionForResolution({ issue, interactionId });
       switch (current.kind) {
-        case "suggest_tasks":
-          return issueThreadInteractionService(db).rejectSuggestedTasks(issue, interactionId, data, actor, current);
+        case "suggest_tasks": {
+          const interaction = await issueThreadInteractionService(db).rejectSuggestedTasks(issue, interactionId, data, actor, current);
+          return { interaction, continuationIssue: null };
+        }
         case "request_confirmation":
         case "request_checkbox_confirmation":
           return rejectRequestConfirmation({

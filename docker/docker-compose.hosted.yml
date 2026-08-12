@@ -35,6 +35,13 @@ services:
       # /opt/paperclip/paperclip.env (or ansible vault) — never commit the key.
       # Unset → plugin fail-closed on grant emit. Optional empty so hosts without Lane A boot.
       PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "${PAPERCLIP_HYDRATION_GRANT_HMAC_KEY:-}"
+      # AUTH-PLANE-S1 Phase-1 emit flag (SEC-DEC-712; paperclip#235). Value ('true' to
+      # enable) lives in /opt/paperclip/paperclip.env — flip only per the rollout runbook
+      # (after the Nest verify-side is deployed). Unset/empty → emit OFF (Phase 1-2 compat).
+      # Without this declaration the host env never reaches the server process, and the
+      # server's plugin-loader allowlist (server/src/services/plugin-loader.ts) can never
+      # pass it to the forked plugin worker — the flag would silently no-op.
+      PAPERCLIP_GRANT_TYPE_EMIT_ENABLED: "${PAPERCLIP_GRANT_TYPE_EMIT_ENABLED:-}"
       # Proxy billing (Stripe TEST). Values live in /opt/paperclip/paperclip.env.
       # Plugin worker receives these via server STRIPE_* allowlist (incl. STRIPE_PRICE_PRO + metered).
       STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
@@ -44,6 +51,8 @@ services:
       STRIPE_PRICE_POWER: "${STRIPE_PRICE_POWER:-}"
       STRIPE_PRICE_EXEC_LINUX_BASIC_PRO: "${STRIPE_PRICE_EXEC_LINUX_BASIC_PRO:-}"
       STRIPE_PRICE_EXEC_LINUX_POWER: "${STRIPE_PRICE_EXEC_LINUX_POWER:-}"
+      # Optional Subscription catalog override (mounted under /paperclip by default).
+      PAPERCLIP_BILLING_CATALOG_PATH: "${PAPERCLIP_BILLING_CATALOG_PATH:-/paperclip/billing-catalog.json}"
       PROXY_BILLING_EXEMPT_EMAILS: "${PROXY_BILLING_EXEMPT_EMAILS:-}"
     volumes:
       - "${PAPERCLIP_DATA_DIR:-../data/docker-paperclip}:/paperclip"

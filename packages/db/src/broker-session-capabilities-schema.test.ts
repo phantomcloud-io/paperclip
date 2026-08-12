@@ -20,12 +20,12 @@ if (!embeddedPostgresSupport.supported) {
   );
 }
 
-describeEmbeddedPostgres("broker_session_capabilities schema (0163)", () => {
+describeEmbeddedPostgres("broker_session_capabilities schema (0166)", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
 
-  // Spinning this up applies EVERY migration in the folder, including 0163 — so a
-  // broken 0163 SQL fails right here (this is the "migration applies cleanly" gate).
+  // Spinning this up applies EVERY migration in the folder, including 0166 — so a
+  // broken 0166 SQL fails right here (this is the "migration applies cleanly" gate).
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-broker-session-capabilities-");
     db = createDb(tempDb.connectionString);

@@ -417,4 +417,20 @@ export function resolveTreatAsInvestigationWithFinalize(input: {
 
 }
 
-
+/**
+ * Gate input for `applyInvestigationQuietCompetenceGate`, derived from a
+ * resolution. One helper because the expression was duplicated verbatim at the
+ * stream route and the advisor-handoff surface, and the handoff copy has no
+ * test file of its own.
+ *
+ * `true` / `false` mean the structured %%RESPONSIBILITY%% block decided the turn
+ * and is authority. `undefined` means no valid block, so the gate falls back to
+ * its own legacy heuristic.
+ */
+export function resolveGateTreatAsInvestigation(resolution: {
+  treatAsInvestigation: boolean;
+  blockValid: boolean;
+}): boolean | undefined {
+  if (resolution.treatAsInvestigation) return true;
+  return resolution.blockValid ? false : undefined;
+}

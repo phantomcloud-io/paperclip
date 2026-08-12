@@ -73,7 +73,7 @@ describeEmbeddedPostgres("multilingual issue routes", () => {
   }, 20_000);
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   function createStorage(): StorageService {

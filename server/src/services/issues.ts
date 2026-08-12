@@ -2483,6 +2483,7 @@ const issueListSelect = {
   executionCompanyId: sql<string>`coalesce(${issues.executionCompanyId}, ${issues.companyId})`,
   projectId: issues.projectId,
   projectWorkspaceId: issues.projectWorkspaceId,
+  repoScope: issues.repoScope,
   goalId: issues.goalId,
   parentId: issues.parentId,
   title: issues.title,

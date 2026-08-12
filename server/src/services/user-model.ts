@@ -605,9 +605,47 @@ export async function reassessInsightTier(
 
 export type UserModelSurface = "facilitator" | "dispatch";
 
+/**
+ * Dispatch audience states, derived from company_memberships by
+ * deriveCompanyHumanAudience (services/user-model-audience.ts) against the
+ * dispatch subject (issue creator, falling back to the responsible user).
+ *
+ * v1 rule (founder decision, 2026-08-06): dispatched agents receive person
+ * context ONLY when the company has exactly one active human member and that
+ * member is the subject. Dispatch output persists verbatim on
+ * company-member-readable surfaces (heartbeat_runs.contextSnapshot,
+ * heartbeat_run_events payloads, the company live-events WebSocket), so the
+ * only audience bound dispatch can promise is the company's active human
+ * membership. Anything unproven fails closed.
+ *
+ * Company membership is not the only reach. A project can be shared out of the
+ * company by an active grant ("cross_company_grant"), or belong to a different
+ * company outright ("cross_company_project"), whose members read every issue on
+ * it by ownership with no grant predicate at all. Both put readers outside the
+ * membership audience, so both states exist alongside the membership ones
+ * (services/user-model-audience.ts).
+ *
+ * Every member here is producible by a real dispatch. A previous
+ * "identity_missing" member was not, and was removed: the loader returns before
+ * this seam when no subject resolves, logging "subject_unresolved" and writing
+ * no receipt, so an audit rule by that name could only ever have zero rows. Any
+ * unmodelled value still defaults down to a refusal in boundaryOmissionRule.
+ */
+export type UserModelDispatchAudience =
+  | "sole_human_subject"
+  | "multi_human_company"
+  | "subject_mismatch"
+  | "membership_unresolved"
+  | "cross_company_grant"
+  | "cross_company_project"
+  | "unknown_project"
+  | "project_reach_unresolved";
+
 export type UserModelSelectionContext = {
   roomKind?: "private" | "multi_human";
   actOnBehalf?: boolean;
+  /** Dispatch surface only: the derived company-audience state for the subject. */
+  dispatchAudience?: UserModelDispatchAudience;
   taskHint?: string;
 };
 
@@ -656,18 +694,80 @@ function categoryPriority(category: string): number {
  * unknown room kind on the facilitator surface also compiles to nothing
  * (presence fails closed; absence-fails-open belongs at the caller).
  *
- * The dispatch surface fails closed entirely for now (plan decision 12: S5's
- * dispatch output-surface visibility analysis is a hard precondition of wiring
- * dispatch). Until that analysis lands there is no rule that can say where a
- * dispatch turn's output will surface, so no roomKind can open it. Default
- * down: every active insight is omitted under "dispatch_not_wired", and the
- * selection receipt still records the refusal like every other boundary path.
+ * Dispatch (S5, v1): a dispatched task's output persists on company-readable
+ * surfaces (see UserModelDispatchAudience), so the dispatch surface compiles
+ * ONLY when the derived audience proves the company's one active human member
+ * is the subject ("sole_human_subject"). Every other state is a named refusal:
+ * a second active human ("multi_human_company"), a lone active human who is
+ * not the subject ("subject_mismatch"), an active grant sharing the issue's
+ * project out of the company ("cross_company_grant"), an issue sitting on a
+ * project another company owns and therefore reads by ownership
+ * ("cross_company_project"), an issue pointing at a project row that does not
+ * exist so ownership cannot be established ("unknown_project"), or a reach
+ * lookup that failed ("project_reach_unresolved"); everything else,
+ * including a missing or failed membership derivation, defaults down to
+ * "membership_unresolved". No roomKind ever opens dispatch, and the selection
+ * receipt records every refusal that REACHES this seam, like every other
+ * boundary path (see the reachability note below: not every dispatch refusal
+ * reaches it).
+ *
+ * Act-on-behalf is NOT a blanket narrowing, and the doctrine shorthand
+ * "act-on-behalf turns compile nothing" is wrong as stated. On the facilitator
+ * surface the caller maps capability onto this flag FIRST: when the audience
+ * is already single-subject (roomKind "private"), the capability does not
+ * block the compile, because every surface that turn can reach is still
+ * single-subject (resolveFacilitatorActOnBehalfForCompile,
+ * services/user-model-actbehalf-compile.ts, shipped on main). What this seam
+ * refuses is a turn the caller explicitly MARKED act-on-behalf.
+ *
+ * Dispatch is deliberately stricter than that facilitator behaviour, and the
+ * asymmetry is a decision, not an oversight: no dispatch caller maps any
+ * capability onto this flag, so a turn arriving marked act-on-behalf under a
+ * proven "sole_human_subject" audience is an unmodelled state (a run acting
+ * for someone other than the subject whose model is being compiled), and the
+ * audience derivation says nothing about who that someone is. Refuse rather
+ * than guess. Concretely this branch is defense in depth at the seam,
+ * unreachable from any production caller (user-model-dispatch-context.ts never
+ * sets actOnBehalf), and proven only by a hand-constructed unit test. If a
+ * dispatch caller ever gains an act-on-behalf capability it needs its own
+ * capability-to-flag resolver, decided deliberately, not a silent widening
+ * here.
+ *
+ * Structural audience refusals outrank act_on_behalf and keep their own rule
+ * names, mirroring how room_boundary outranks act_on_behalf on the facilitator
+ * surface.
+ *
+ * Rule-name reachability, so receipt readers are not misled: every dispatch
+ * rule name above is producible by real traffic. The one refusal that is NOT
+ * receipted at all is a missing subject: the loader resolves the subject BEFORE
+ * this seam and returns early when there is none, with a log-only refusal
+ * (reason "subject_unresolved"), because with no subject there is no
+ * Person-Private scope to write a receipt into. That refusal is also the MOST
+ * frequent dispatch outcome (every issue-less wake), so an auditor counting
+ * receipts is counting only the refusals that had a subject. See
+ * services/user-model-dispatch-context.ts.
  */
 function boundaryOmissionRule(
   surface: UserModelSurface,
   context: UserModelSelectionContext,
 ): string | null {
-  if (surface === "dispatch") return "dispatch_not_wired";
+  if (surface === "dispatch") {
+    const audience = context.dispatchAudience;
+    if (audience === "sole_human_subject") {
+      return context.actOnBehalf === true ? "act_on_behalf" : null;
+    }
+    if (
+      audience === "multi_human_company"
+      || audience === "subject_mismatch"
+      || audience === "cross_company_grant"
+      || audience === "cross_company_project"
+      || audience === "unknown_project"
+      || audience === "project_reach_unresolved"
+    ) {
+      return audience;
+    }
+    return "membership_unresolved";
+  }
   if (surface === "facilitator" && context.roomKind === "multi_human") return "room_boundary";
   if (context.actOnBehalf === true) return "act_on_behalf";
   if (surface === "facilitator" && context.roomKind !== "private") return "room_kind_unknown";
@@ -682,10 +782,11 @@ function boundaryOmissionRule(
  * predicate, not post-hoc). Exclusion is upstream and structural: consumers
  * receive the selection, never the whole model.
  *
- * The dispatch surface fails closed: every dispatch selection compiles to
- * nothing (omission rule "dispatch_not_wired") until S5 lands its output-surface
- * visibility analysis. taskHint is accepted and recorded in the receipt so the
- * seam is stable for S5.
+ * The dispatch surface compiles only under a proven "sole_human_subject"
+ * audience (see boundaryOmissionRule); callers derive that audience with
+ * deriveCompanyHumanAudience and pass it as context.dispatchAudience. taskHint
+ * is recorded in the receipt (audit linkage to the dispatched task), never
+ * used for ranking.
  */
 export async function selectRelevantInsights(
   db: Db,
@@ -762,6 +863,20 @@ export async function selectRelevantInsights(
   // Selection receipt: Person-Private, same table, same scoping. Auditable per
   // compiled context before any receipts UI exists. If this write fails the
   // selection fails with it: a compiled context without a receipt is not allowed.
+  //
+  // Written unconditionally today, including for selections that consulted no
+  // active rows and withheld nothing. That is tracked write amplification on
+  // the hottest path, not doctrine: the doctrine is that every REFUSAL that
+  // reaches this seam is receipted, and a no-op selection has no refusal to be
+  // honest about.
+  //
+  // If that optimization is ever shipped, the ONLY safe condition is
+  // `boundaryRule === null && activeRows.length === 0`. Do not gate on the
+  // selection's own emptiness: omissions are only ever emitted for rows that
+  // exist, so a subject with zero approved insights whose dispatch was refused
+  // (say cross_company_project) produces empty `included` AND empty
+  // `omissions` while still being a refusal that reached this seam. Gating on
+  // those would delete exactly the receipts the doctrine above promises.
   await db
     .insert(userModelItems)
     .values({
@@ -777,6 +892,9 @@ export async function selectRelevantInsights(
           ...(input.context.roomKind ? { roomKind: input.context.roomKind } : {}),
           ...(input.context.actOnBehalf !== undefined
             ? { actOnBehalf: input.context.actOnBehalf }
+            : {}),
+          ...(input.context.dispatchAudience
+            ? { dispatchAudience: input.context.dispatchAudience }
             : {}),
           ...(input.context.taskHint ? { taskHint: input.context.taskHint } : {}),
         },

@@ -24,7 +24,7 @@ describeEmbeddedPostgres("claimFirstInstanceAdmin", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("inserts exactly one first admin and reports later claims as conflicts", async () => {

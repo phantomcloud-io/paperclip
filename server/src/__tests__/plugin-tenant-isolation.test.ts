@@ -63,7 +63,7 @@ describeEmbeddedPostgres("plugin tenant isolation (company_id FK)", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedPlugin() {

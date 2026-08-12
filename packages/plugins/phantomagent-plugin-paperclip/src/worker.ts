@@ -3,6 +3,7 @@ import {
   getPaperclipHydrationGrantHmacKey,
   hostToSiteBindingSlug,
   HYDRATION_GRANT_ALLOWED_OPERATION_HYDRATE_PROFILE,
+  isHydrationGrantTypeValue,
   normalizeHydrationGrantHost,
   PAPERCLIP_HYDRATION_GRANT_HMAC_ENV,
   verifyAndBuildHydrationGrant,
@@ -13,6 +14,7 @@ import {
   handleInteractionCreatedPush,
   handleRecommendationReminderPush,
   handleRoomMentionCreatedPush,
+  handleWorkBlockedPush,
   handleWorkNeedsYouPush,
   handleWorkReadyPush,
   NOTIFICATION_CATEGORY_KEYS,
@@ -29,6 +31,7 @@ type PhantomPluginConfig = {
 import {
   EXEMPT_BUDGETS,
   EXEMPT_GATE_TIER,
+  handleBillingCatalog,
   handleBillingChangePlan,
   handleBillingCheckout,
   handleBillingPortal,
@@ -405,6 +408,9 @@ const plugin = definePlugin({
     ctx.events.on("conference_room.work.ready", async (event) => {
       await handleWorkReadyPush(event, pushDeps);
     });
+    ctx.events.on("conference_room.work.blocked", async (event) => {
+      await handleWorkBlockedPush(event, pushDeps);
+    });
     ctx.events.on("conference_room.work.needs_you", async (event) => {
       await handleWorkNeedsYouPush(event, pushDeps);
     });
@@ -621,6 +627,21 @@ const plugin = definePlugin({
         if (!requestProfileId || !requestSiteBindingIds || requestSiteBindingIds.length === 0 || !requestNonce || !requestSignedAt) {
           return { status: 400, body: { error: "request.profileId, siteBindingIds, nonce, and signedAt are required" } };
         }
+        // SEC-DEC-712: pass through the optional grant-class pair when the
+        // device sent one (post-PR-C phones sign `type`/`v` inside the request
+        // bytes) — dropping the fields here would break the device signature,
+        // which covers them. Structural enum/integer validation only (mirrors
+        // Nest's parse discipline, fail closed on unknown values); the
+        // hydration/v1 class assertion and all-or-nothing pairing live at the
+        // issuance seam (buildHydrationGrant), after signature verification.
+        const requestType = requestBody.type;
+        if (requestType !== undefined && !isHydrationGrantTypeValue(requestType)) {
+          return { status: 400, body: { error: "request.type must be one of hydration | federated_cred | cli_cred when present" } };
+        }
+        const requestV = requestBody.v;
+        if (requestV !== undefined && !(typeof requestV === "number" && Number.isInteger(requestV))) {
+          return { status: 400, body: { error: "request.v must be an integer when present" } };
+        }
 
         // Revocation first: never touch key material or the interaction for a reported-lost device.
         if (await isDeviceRevoked(ctx, input.companyId, deviceId)) {
@@ -689,6 +710,8 @@ const plugin = definePlugin({
               : presentedCapabilities,
           nonce: requestNonce,
           signedAt: requestSignedAt,
+          ...(requestType !== undefined ? { type: requestType } : {}),
+          ...(requestV !== undefined ? { v: requestV } : {}),
         };
 
         // SEC-DEC-707 freeze claims for Nest Phase 2 consume: applicationClientId
@@ -916,6 +939,31 @@ const plugin = definePlugin({
               .map((agent) => ({ id: agent.id, name: agent.name, role: agent.role, status: agent.status })),
           };
         }));
+        // Issue-derived rosters omit capability-staffed specialists (e.g. Wiki Maintainer)
+        // until a routine creates an assigned issue. Merge the full company agent list.
+        const listedIds = new Set(
+          groups.flatMap((group) => group.agents.map((agent) => agent.id)),
+        );
+        const allAgents = await ctx.agents.list({ companyId: input.companyId, limit: 200 });
+        const unlisted = allAgents
+          .filter((agent) =>
+            !listedIds.has(agent.id)
+            && agent.status !== "terminated"
+            && agent.status !== "pending_approval"
+          )
+          .map((agent) => ({
+            id: agent.id,
+            name: agent.name,
+            role: agent.role,
+            status: agent.status,
+          }));
+        if (unlisted.length > 0) {
+          groups.push({
+            projectId: "__company_roster__",
+            projectName: "Company",
+            agents: unlisted,
+          });
+        }
         return { body: groups };
       }
 
@@ -1114,6 +1162,11 @@ const plugin = definePlugin({
       case "billing-status": {
         requireBoardUser(input);
         return handleBillingStatus(ctx, input, updateIdentityMapTier);
+      }
+
+      case "billing-catalog": {
+        requireBoardUser(input);
+        return handleBillingCatalog(ctx, input);
       }
 
       case "billing-checkout": {

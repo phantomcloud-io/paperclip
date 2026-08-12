@@ -58,6 +58,6 @@ describe("conference-room-advisor-stream", () => {
   it("truncates long instruction excerpts", () => {
     const excerpt = truncateInstructionExcerpt("x".repeat(5_000), 100);
     expect(excerpt.length).toBeLessThan(200);
-    expect(excerpt).toContain("[truncated for advisor stream token budget]");
+    expect(excerpt).toContain("[truncated for instruction excerpt token budget]");
   });
 });

@@ -94,7 +94,7 @@ describeEmbeddedPostgres("GET /projects/:id -- project-company grant reachabilit
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   it("returns 200 for a collaborator with an active grant and no company membership at all", async () => {

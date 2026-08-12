@@ -861,6 +861,9 @@ importers:
         specifier: ^3.24.2
         version: 3.25.76
     devDependencies:
+      '@phantomagent/adapter-core':
+        specifier: 0.2.9
+        version: 0.2.9
       '@types/express':
         specifier: ^5.0.0
         version: 5.0.6
@@ -3315,8 +3318,20 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@paperclipai/adapter-utils@2026.722.0':
+    resolution: {integrity: sha512-ovgcau6R1zR+qLDPX5pc19R0YMPDl5fsvOCuwvQvKFy804R4iSKEcJcVMZL7DUEm8kEB9q427mVr4uBosCx0iw==}
+    bundledDependencies:
+      - acpx
+
   '@paralleldrive/cuid2@2.3.1':
     resolution: {integrity: sha512-XO7cAxhnTZl0Yggq6jOgjiOHhbgcO4NqFqwSmQpjK3b6TEE6Uj/jfSk6wzYyemh3+I0sHirKSetjQwn5cZktFw==}
+
+  '@phantomagent/adapter-core@0.2.9':
+    resolution: {integrity: sha512-K/Bt3y9UpcPGnOFn5MG8AkOrG+kO15UrUNXqHyXvnjjKAIWKnIP2vF8apMecG86xUKOUTZaplZUN9y+fkUS4/w==}
+
+  '@phantomagent/application-client@0.1.9':
+    resolution: {integrity: sha512-rKCSZN/rfS8maa0ocDAaJ1EaISv50AVBbqvK7Bgat7Y9vlQCtRCK7mL/Da+Kl2+AuYhpWdhBOw64BjWrI9v3Aw==}
+    engines: {node: '>=18'}
 
   '@pierre/diffs@1.2.11':
     resolution: {integrity: sha512-lSkl5C7eb8Zq7Ote0+J5ZdVOlI72r2EU3vW4+06wULSQqkIMP8mkxG70lVj593b1XYlsM2hCvuyt0cKTA96plQ==}
@@ -10929,9 +10944,20 @@ snapshots:
   '@oxc-resolver/binding-win32-x64-msvc@11.23.0':
     optional: true
 
+  '@paperclipai/adapter-utils@2026.722.0':
+    dependencies:
+      picocolors: 1.1.1
+
   '@paralleldrive/cuid2@2.3.1':
     dependencies:
       '@noble/hashes': 1.8.0
+
+  '@phantomagent/adapter-core@0.2.9':
+    dependencies:
+      '@paperclipai/adapter-utils': 2026.722.0
+      '@phantomagent/application-client': 0.1.9
+
+  '@phantomagent/application-client@0.1.9': {}
 
   '@pierre/diffs@1.2.11(@shikijs/themes@4.3.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:

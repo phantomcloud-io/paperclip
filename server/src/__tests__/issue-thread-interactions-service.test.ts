@@ -20,6 +20,9 @@ import {
   issues,
   projectWorkspaces,
   projects,
+  rooms,
+  roomMessages,
+  commitmentRecords,
   sensitiveInteractionInputs,
   workspaceOperations,
 } from "@paperclipai/db";
@@ -29,8 +32,32 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { issueService } from "../services/issues.js";
-import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
+import {
+  issueThreadInteractionService,
+  DELEGATED_RUN_REVIEW_CARD_TITLE,
+  delegatedRunReviewCardPrompt,
+} from "../services/issue-thread-interactions.js";
+import { commitmentRecordService } from "../services/commitment-records.js";
 import { sensitiveInteractionInputService } from "../services/sensitive-interaction-inputs.js";
+
+describe("delegated-run review card copy (founder dogfood 2026-08-10)", () => {
+  it("title distinguishes 'run ended' from 'work shipped' — never overclaims delivery", () => {
+    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).toBe("Worker run finished: review outcome");
+    // Must not claim the WORK is finished/done/shipped/delivered (delivery is
+    // frequently still unverified when this card is minted).
+    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).not.toMatch(/work (finished|done|shipped|delivered|complete)/i);
+    // Em-dash policy (#266/#281): founder-facing copy uses a colon, not — or –.
+    expect(DELEGATED_RUN_REVIEW_CARD_TITLE).not.toMatch(/[—–]/);
+  });
+
+  it("prompt says a RUN finished, not the work, and never names the backend", () => {
+    const prompt = delegatedRunReviewCardPrompt("Shirley Nguyen");
+    expect(prompt).toContain("Shirley Nguyen finished a run on this work");
+    expect(prompt).toContain("Review the run summary and confirm the outcome.");
+    expect(prompt).not.toMatch(/finished this work/i);
+    expect(prompt).not.toMatch(/paperclip/i);
+  });
+});
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -66,6 +93,9 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     await db.delete(sensitiveInteractionInputs);
     await db.delete(issueThreadInteractions);
     await db.delete(issueComments);
+    await db.delete(commitmentRecords);
+    await db.delete(roomMessages);
+    await db.delete(rooms);
     await db.delete(issueDocuments);
     await db.delete(documentRevisions);
     await db.delete(documents);
@@ -86,7 +116,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   async function seedConfirmationIssue(title = "Comment supersede") {
@@ -119,6 +149,198 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
 
     return { companyId, goalId, issueId };
   }
+
+  async function seedDelegatedReview(opts: { withDelivery: boolean; ordinary?: boolean; withExecutor?: boolean; executorTerminated?: boolean }) {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const founderId = randomUUID();
+    const executorAgentId = randomUUID();
+    const sourceRunId = randomUUID();
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await seedActiveCompanyMember(db, companyId, founderId);
+    await db.insert(goals).values({ id: goalId, companyId, title: "g", level: "task", status: "active" });
+    if (opts.withExecutor) {
+      await db.insert(agents).values({
+        id: executorAgentId,
+        companyId,
+        name: "ShirleyNguyen",
+        role: "engineer",
+        status: opts.executorTerminated ? "terminated" : "idle",
+        adapterType: "codex_phantom_agent",
+        adapterConfig: {},
+        runtimeConfig: {},
+        permissions: {},
+      });
+      await db.insert(heartbeatRuns).values({
+        id: sourceRunId,
+        companyId,
+        agentId: executorAgentId,
+        invocationSource: "assignment",
+        triggerDetail: "system",
+        status: "succeeded",
+        contextSnapshot: {},
+      });
+    }
+    // Finalizer state: in_review, owned by the founder-reviewer, no agent.
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Look into why the organization view doesn’t refresh",
+      status: "in_review",
+      priority: "medium",
+      assigneeUserId: founderId,
+      responsibleUserId: founderId,
+    });
+    if (opts.withDelivery) {
+      const roomId = randomUUID();
+      const msgId = randomUUID();
+      await db.insert(rooms).values({ id: roomId, companyId, title: "Proxy", kind: "conference", status: "active", createdByUserId: founderId });
+      await db.insert(roomMessages).values({ id: msgId, roomId, companyId, authorType: "user", authorUserId: founderId, body: "x" });
+      const svc = commitmentRecordService(db);
+      const rec = await svc.create({
+        companyId,
+        kind: "delegation",
+        idempotencyKey: `adopt:${issueId}`,
+        originRoomId: roomId,
+        originMessageId: msgId,
+        requestExcerpt: "x",
+        requestedAt: new Date(),
+      });
+      await svc.linkIssue(rec.id, issueId, null);
+      await svc.transitionCompletion(rec.id, "work_created", {
+        refType: "issue", refId: issueId, tier: "verified_result", label: "VAN",
+      });
+      await svc.appendEvidence(rec.id, {
+        refType: "repository_pushed", refId: randomUUID(), tier: "verified_result", label: "pushed abc123",
+      });
+    }
+    const created = await interactionsSvc.create(
+      { id: issueId, companyId },
+      {
+        kind: "request_confirmation",
+        idempotencyKey: opts.ordinary ? `board-approve:${randomUUID()}` : `delegated-run-review:${randomUUID()}`,
+        continuationPolicy: "none",
+        title: "Worker run finished: review outcome",
+        ...(opts.withExecutor ? { sourceRunId } : {}),
+        payload: {
+          version: 1,
+          prompt: "Review the run summary and confirm the outcome.",
+          acceptLabel: "Reviewed",
+          rejectLabel: "Needs more work",
+          allowDeclineReason: true,
+        },
+      },
+      {},
+    );
+    return { companyId, issueId, founderId, executorAgentId, interactionId: created.id };
+  }
+
+  it("delegated-run review REJECT ('Needs more work') returns the task to its executor (todo + reassign)", async () => {
+    const { companyId, issueId, founderId, executorAgentId, interactionId } = await seedDelegatedReview({ withDelivery: false, withExecutor: true });
+    const result = await interactionsSvc.rejectInteraction(
+      { id: issueId, companyId },
+      interactionId,
+      { kind: "request_confirmation", reason: "not done" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("todo");
+    expect(issue.assigneeAgentId).toBe(executorAgentId);
+    expect(issue.assigneeUserId).toBeNull();
+    // The wake TARGET is returned so the caller re-dispatches the worker — the
+    // reconciler skips a todo issue whose last run succeeded, so reassignment
+    // alone is not dispatch (review #282). This is the missing proof.
+    expect(result.continuationIssue).not.toBeNull();
+    expect(result.continuationIssue?.assigneeAgentId).toBe(executorAgentId);
+    expect(result.continuationIssue?.status).toBe("todo");
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /Sent back for another cycle/i.test(c.body ?? ""))).toBe(true);
+  });
+
+  it("delegated-run review REJECT with a TERMINATED executor surfaces a who-should-continue decision, does not strand", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false, withExecutor: true, executorTerminated: true });
+    const result = await interactionsSvc.rejectInteraction(
+      { id: issueId, companyId },
+      interactionId,
+      { kind: "request_confirmation", reason: "more" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    // Not reassigned to a dead worker; no wake target; stays founder-owned.
+    expect(issue.assigneeAgentId).toBeNull();
+    expect(result.continuationIssue).toBeNull();
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /who should pick it back up/i.test(c.body ?? ""))).toBe(true);
+  });
+
+  it("ORDINARY request_confirmation reject is unchanged (soft, no reassignment) — regression guard", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false, ordinary: true, withExecutor: true });
+    await interactionsSvc.rejectInteraction(
+      { id: issueId, companyId },
+      interactionId,
+      { kind: "request_confirmation", reason: "no" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("in_review");
+    expect(issue.assigneeUserId).toBe(founderId);
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.length).toBe(0);
+  }); 
+
+  it("delegated-run review accept WITHOUT delivery evidence: review recorded, task stays non-terminal, founder told (ruling B fail-closed)", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false });
+    await interactionsSvc.acceptInteraction(
+      { id: issueId, companyId, projectId: null, goalId: null },
+      interactionId,
+      { kind: "request_confirmation" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    // NOT done, and still non-terminal — acceptance did not manufacture completion.
+    expect(issue.status).toBe("in_review");
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /Delivery is still unverified/i.test(c.body ?? ""))).toBe(true);
+    expect(comments.some((c) => /delivery is verified/i.test(c.body ?? ""))).toBe(false);
+  });
+
+  it("delegated-run review accept WITH verified delivery evidence: task moves to done, founder ownership clears", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: true });
+    await interactionsSvc.acceptInteraction(
+      { id: issueId, companyId, projectId: null, goalId: null },
+      interactionId,
+      { kind: "request_confirmation" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("done");
+    expect(issue.assigneeUserId).toBeNull();
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.some((c) => /delivery is verified.*marked done/i.test(c.body ?? ""))).toBe(true);
+  });
+
+  it("an ORDINARY request_confirmation is unchanged (soft accept, no disposition comment) — regression guard", async () => {
+    const { companyId, issueId, founderId, interactionId } = await seedDelegatedReview({ withDelivery: false, ordinary: true });
+    await interactionsSvc.acceptInteraction(
+      { id: issueId, companyId, projectId: null, goalId: null },
+      interactionId,
+      { kind: "request_confirmation" },
+      { userId: founderId },
+    );
+    const issue = await db.select().from(issues).where(eq(issues.id, issueId)).then((r) => r[0]!);
+    expect(issue.status).toBe("in_review");
+    expect(issue.assigneeUserId).toBe(founderId);
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(comments.length).toBe(0);
+  });
 
   it("accepts suggested tasks by creating a rooted issue tree under the current issue", async () => {
     const companyId = randomUUID();
@@ -1494,6 +1716,11 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       browserRuntimeId: "runtime-1",
       executionId: null,
       allowedOperation: "hydrate_profile",
+      // SEC-DEC-712 pair: must survive the acceptInteraction persist parse
+      // (hydrationGrantSchema, zod strip mode) — stripping MAC-bound fields
+      // here would break Nest MAC verification for every flag-ON grant.
+      type: "hydration" as const,
+      v: 1,
       issuerMac: "test-issuer-mac",
     };
 
@@ -1515,6 +1742,8 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
           grantId: grant.grantId,
           issuer: "paperclip",
           profileId: "profile-drive-demo",
+          type: "hydration",
+          v: 1,
           issuerMac: "test-issuer-mac",
         },
       },
@@ -1857,6 +2086,32 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     });
   });
 
+  function sampleHydrationGrant(companyId: string) {
+    return {
+      grantId: randomUUID(),
+      issuer: "paperclip" as const,
+      deviceId: "device-1",
+      profileId: "profile-drive-demo",
+      siteBindingIds: ["binding-drive"],
+      companyId,
+      projectId: null,
+      allowedRuntimeRegion: null,
+      allowedCapabilities: ["navigate"] as string[],
+      issuedAt: "2026-07-23T00:00:00.000Z",
+      notBefore: "2026-07-23T00:00:00.000Z",
+      expiresAt: "2026-07-30T00:00:00.000Z",
+      maxActivations: null,
+      policyVersion: 1,
+      nonce: "nonce-lane-e",
+      signature: "c2lnbmF0dXJl",
+      applicationClientId: "app-client",
+      browserRuntimeId: "runtime-1",
+      executionId: null,
+      allowedOperation: "hydrate_profile",
+      issuerMac: "test-issuer-mac",
+    };
+  }
+
   it("returns ask_user_questions to the creating agent when a board user responds under wake_assignee_on_respond", async () => {
     const companyId = randomUUID();
     const goalId = randomUUID();
@@ -2194,32 +2449,6 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     const sink = sensitiveInteractionInputService(db);
     expect(await sink.consumeOnce({ companyId, interactionId: created.id })).toBeNull();
   });
-
-  function sampleHydrationGrant(companyId: string) {
-    return {
-      grantId: randomUUID(),
-      issuer: "paperclip" as const,
-      deviceId: "device-1",
-      profileId: "profile-drive-demo",
-      siteBindingIds: ["binding-drive"],
-      companyId,
-      projectId: null,
-      allowedRuntimeRegion: null,
-      allowedCapabilities: ["navigate"] as string[],
-      issuedAt: "2026-07-23T00:00:00.000Z",
-      notBefore: "2026-07-23T00:00:00.000Z",
-      expiresAt: "2026-07-30T00:00:00.000Z",
-      maxActivations: null,
-      policyVersion: 1,
-      nonce: "nonce-lane-e",
-      signature: "c2lnbmF0dXJl",
-      applicationClientId: "app-client",
-      browserRuntimeId: "runtime-1",
-      executionId: null,
-      allowedOperation: "hydrate_profile",
-      issuerMac: "test-issuer-mac",
-    };
-  }
 
   async function seedBrowserTakeoverIssue(args?: {
     assigneeUserId?: string;

@@ -33,6 +33,20 @@ export const hydrationGrantSchema = z.object({
    * absent — keep optional so pre-host grants still parse.
    */
   host: z.string().trim().min(1).max(255).nullable().optional(),
+  /**
+   * SEC-DEC-712 grant type/version discriminator — optional passthrough.
+   * z.object() STRIPS unknown keys, and this schema gates the persist
+   * (issue-thread-interactions accept) and wake-forward (phantom-run-metadata)
+   * path of an issued grant: without these fields declared, an emitted
+   * `type`/`v` would be silently stripped from the forwarded payload while
+   * remaining inside the issuerMac bytes — failing Nest MAC verification for
+   * every flag-ON grant. Structural check only (enum membership / integer),
+   * mirroring Nest's parse discipline; class acceptance (hydration/v1,
+   * all-or-nothing pairing) is enforced at issuance (buildHydrationGrant) and
+   * the Nest verify seam.
+   */
+  type: z.enum(["hydration", "federated_cred", "cli_cred"]).optional(),
+  v: z.number().int().optional(),
   issuerMac: z.string().trim().min(1).max(4000),
 }).superRefine((value, ctx) => {
   const hasRuntimeSubject =

@@ -108,6 +108,8 @@ describe("readTrustedRunReceiptCounts", () => {
     expect(readTrustedRunReceiptCounts({ receipts: { llmCalls: 1, mcpCalls: 0 } })).toEqual({
       llmCallCount: 1,
       mcpCallCount: 0,
+      toolActivityCount: null,
+      toolBreakdown: null,
     });
   });
 
@@ -116,12 +118,77 @@ describe("readTrustedRunReceiptCounts", () => {
       readTrustedRunReceiptCounts({
         phantom_receipt_summary: { llmCallCount: 2, mcpCallCount: 3 },
       }),
-    ).toEqual({ llmCallCount: 2, mcpCallCount: 3 });
+    ).toEqual({ llmCallCount: 2, mcpCallCount: 3, toolActivityCount: null, toolBreakdown: null });
   });
 
   it("returns null when no receipt fields are present", () => {
     expect(readTrustedRunReceiptCounts({ summary: "done" })).toBeNull();
     expect(readTrustedRunReceiptCounts(null)).toBeNull();
+  });
+
+  // Receipt-fidelity fixture (VAN-241 run 5e2deef6, 2026-08-10): the legacy
+  // summary's broker-only mcpCallCount is 0, but the runtime-native receipts
+  // block records 18 real tool events. The honest tool-activity total and the
+  // typed breakdown must be read from the native block, not lost.
+  it("reads tool activity + typed breakdown from the native receipts block even when a legacy summary supplies llm/mcp", () => {
+    expect(
+      readTrustedRunReceiptCounts({
+        phantom_receipt_summary: { llmCallCount: 1, mcpCallCount: 0 },
+        receipts: {
+          llmCalls: 1,
+          mcpCalls: 0,
+          toolEvents: 18,
+          toolBreakdown: { commandExecutions: 16, fileChanges: 2, mcpToolCalls: 0, webSearches: 0 },
+        },
+      }),
+    ).toEqual({
+      llmCallCount: 1,
+      mcpCallCount: 0,
+      toolActivityCount: 18,
+      toolBreakdown: { commandExecutions: 16, fileChanges: 2, mcpToolCalls: 0, webSearches: 0 },
+    });
+  });
+});
+
+describe("founder receipt line (via sanitizeRunSummaryForIssueComment)", () => {
+  const ctx = { runId: "r1", agentId: "a1", issueIdentifier: "VAN-241" };
+
+  it("surfaces real tool activity instead of the broker's 0, and names file changes", () => {
+    const body = sanitizeRunSummaryForIssueComment(
+      {
+        status: "succeeded",
+        summary: "Fixed the cache invalidation.",
+        phantom_receipt_summary: { llmCallCount: 1, mcpCallCount: 0 },
+        receipts: {
+          llmCalls: 1,
+          mcpCalls: 0,
+          toolEvents: 18,
+          toolBreakdown: { commandExecutions: 16, fileChanges: 2, mcpToolCalls: 0, webSearches: 0 },
+        },
+      },
+      ctx,
+    );
+    expect(body).toContain("1 model call and 18 tool calls");
+    expect(body).not.toContain("0 tool calls");
+    expect(body).toContain("2 file changes");
+  });
+
+  it("an explore-only run reads as tool activity with zero file changes (the edit-vs-explore fork, now legible)", () => {
+    const body = sanitizeRunSummaryForIssueComment(
+      {
+        status: "succeeded",
+        summary: "I investigated and found the bug.",
+        receipts: {
+          llmCalls: 1,
+          mcpCalls: 0,
+          toolEvents: 3,
+          toolBreakdown: { commandExecutions: 3, fileChanges: 0, mcpToolCalls: 0, webSearches: 0 },
+        },
+      },
+      ctx,
+    );
+    expect(body).toContain("3 tool calls");
+    expect(body).toContain("No file changes.");
   });
 });
 

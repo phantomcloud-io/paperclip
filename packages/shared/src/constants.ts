@@ -1606,6 +1606,7 @@ export const PLUGIN_EVENT_TYPES = [
   "room.mention.created",
   "conference_room.recommendation.reminder",
   "conference_room.work.ready",
+  "conference_room.work.blocked",
   "conference_room.work.needs_you",
   "budget.incident.opened",
   "budget.incident.resolved",

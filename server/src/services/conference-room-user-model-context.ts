@@ -23,10 +23,9 @@
  * row per compiled selection); logs here carry opaque ids and rule counts
  * only, never statements.
  */
-import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { companyMemberships } from "@paperclipai/db";
 import { renderUserModelForPrompt, selectRelevantInsights } from "./user-model.js";
+import { deriveCompanyHumanAudience } from "./user-model-audience.js";
 import { logger } from "../middleware/logger.js";
 
 export type FacilitatorRoomKind = "private" | "multi_human";
@@ -47,17 +46,19 @@ export { resolveFacilitatorActOnBehalfForCompile } from "./user-model-actbehalf-
  *   projectless room on first access, so a one-member room becomes a
  *   two-member room with no state change the subject ever approved.
  *
- * The audience bound is therefore the COMPANY's active human membership
- * (company_memberships, principalType "user", status "active"; the same
- * predicate the membership-role and assignability paths use):
+ * The audience bound is therefore the COMPANY's active human membership,
+ * derived by the shared deriveCompanyHumanAudience helper (ONE implementation
+ * for facilitator and dispatch, services/user-model-audience.ts) and mapped
+ * onto the room-kind vocabulary here:
  *
  * - Project-bound rooms (roomProjectId set) classify multi_human outright:
  *   they are the with-people surface, and cross-company grant holders can
  *   read them without any membership in the room's company at all.
  * - A projectless room is private ONLY when the room's company has exactly
- *   one active human member and it is the acting user. Any other usable
- *   result (a second active human anywhere in the company, or a lone active
- *   human that is not the actor) is multi_human, member rows notwithstanding.
+ *   one active human member and it is the acting user ("sole_human_subject").
+ *   Any other usable result (a second active human anywhere in the company,
+ *   or a lone active human that is not the actor) is multi_human, member rows
+ *   notwithstanding.
  * - Missing actor identity, a failed membership lookup, or a lookup that
  *   contradicts the acting human's presence (zero active humans) yields
  *   undefined, so the selection seam fails closed (room_kind_unknown).
@@ -73,40 +74,12 @@ export async function deriveFacilitatorRoomKind(
   if (input.roomProjectId != null) return "multi_human";
   if (!input.actorUserId) return undefined;
 
-  let activeHumanMembers: Array<{ principalId: string }>;
-  try {
-    activeHumanMembers = await db
-      .select({ principalId: companyMemberships.principalId })
-      .from(companyMemberships)
-      .where(
-        and(
-          eq(companyMemberships.companyId, input.companyId),
-          eq(companyMemberships.principalType, "user"),
-          eq(companyMemberships.status, "active"),
-        ),
-      );
-  } catch (error) {
-    // Presence fails closed: an unknown audience compiles to nothing. Logged
-    // here because the seam's own log line only reports room_kind_unknown,
-    // not why the audience was unknowable.
-    logger.warn(
-      { companyId: input.companyId, err: error },
-      "user-model: audience lookup failed",
-    );
-    return undefined;
-  }
-
-  if (activeHumanMembers.length === 0) {
-    // A human is acting, so zero active human memberships is contradictory
-    // data, not a solo company. Underivable, so the seam fails closed.
-    return undefined;
-  }
-  if (
-    activeHumanMembers.length === 1
-    && activeHumanMembers[0]?.principalId === input.actorUserId
-  ) {
-    return "private";
-  }
+  const audience = await deriveCompanyHumanAudience(db, {
+    companyId: input.companyId,
+    subjectUserId: input.actorUserId,
+  });
+  if (audience === "sole_human_subject") return "private";
+  if (audience === "membership_unresolved") return undefined;
   return "multi_human";
 }
 

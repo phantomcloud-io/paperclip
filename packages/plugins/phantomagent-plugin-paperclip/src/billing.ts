@@ -13,14 +13,20 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { PluginApiRequestInput, PluginApiResponse, PluginContext, PluginWebhookInput } from "@paperclipai/plugin-sdk";
+import {
+  catalogPlan,
+  resolveBillingCatalog,
+  type CatalogPlanId,
+} from "./billing-catalog.js";
 
 export type SubscriptionTier = "trial" | "basic" | "pro" | "power";
 
 export const TRIAL_PERIOD_DAYS = 7;
 
+/** Governance caps — keep aligned with billing-catalog embedded defaults. */
 export const TIER_BUDGETS: Record<SubscriptionTier, { companyBudgetMonthlyCents: number; aiMonthlyLimitUsd: number }> = {
   trial: { companyBudgetMonthlyCents: 500, aiMonthlyLimitUsd: 5 },
-  basic: { companyBudgetMonthlyCents: 1000, aiMonthlyLimitUsd: 10 },
+  basic: { companyBudgetMonthlyCents: 1500, aiMonthlyLimitUsd: 15 },
   pro: { companyBudgetMonthlyCents: 2500, aiMonthlyLimitUsd: 25 },
   power: { companyBudgetMonthlyCents: 5000, aiMonthlyLimitUsd: 50 },
 };
@@ -60,30 +66,29 @@ export type CompanyBillingState = {
   trialConsumedAt: string | null;
   /**
    * Operator dogfood unrestricted from *charging* (env allowlist). Not a
-   * catalog SKU — gates report `power`. Exempt no longer implies uncapped
-   * budgets: the company's actually-configured budget (company/agent
-   * `budget_policies`) is left alone by billing refreshes so an exempt
-   * account can still set and enforce a real budget while staying
-   * unbilled. See `EXEMPT_BUDGETS` for the fresh-company-only default.
+   * catalog SKU — gates report `power`. Host compute budget
+   * (`company.budgetMonthlyCents` / `budget_policies`) is left alone by
+   * billing refreshes so an exempt account can keep a real host budget while
+   * staying unbilled. Phantom OU AI allotment is separate: Creator always
+   * syncs `aiMonthlyLimitUsd: null` (uncapped / no trial pot). See
+   * `EXEMPT_BUDGETS` for the fresh-company-only host default.
    */
   billingExempt: boolean;
   updatedAt: string;
 };
 
 /**
- * Fresh-company-only default for a newly-bootstrapped exempt company that
- * has never configured a budget (see `worker.ts`'s bootstrap-identity path).
- * Host treats budgetMonthlyCents ≤ 0 as no hard cap; Phantom null = hard
- * budget gate off — both mean "unset", consistent with how
- * `budgetService.upsertPolicy` already treats amount ≤ 0 as an inactive
- * policy everywhere else in this system (there is no existing way to
- * express "explicitly capped at $0" as distinct from "unset").
+ * Creator / billingExempt defaults.
  *
- * Must NOT be reapplied to an already-existing company on every billing
- * refresh — `applyTier`/`ensureBillingExemptIfAllowed` read back the
- * company's real current budget instead, so a previously-configured budget
- * (trial default, a paid-tier budget, or a value the user set directly)
- * survives becoming/staying exempt.
+ * - `companyBudgetMonthlyCents: 0` — fresh-company-only host default
+ *   (see `worker.ts` bootstrap). Host treats ≤ 0 as no hard cap. Must NOT
+ *   overwrite an already-configured host budget on every billing refresh —
+ *   `applyTier`/`ensureBillingExemptIfAllowed` read back the company's real
+ *   compute budget instead.
+ * - `aiMonthlyLimitUsd: null` — Phantom OU AI allotment is always uncapped
+ *   for Creator. Do not map host `budgetMonthlyCents/100` into this field
+ *   (compute ≠ AI). Refresh paths must re-push null so a racey finite trial
+ *   seed cannot stick.
  */
 export const EXEMPT_BUDGETS = {
   companyBudgetMonthlyCents: 0,
@@ -95,6 +100,10 @@ export const EXEMPT_GATE_TIER: SubscriptionTier = "power";
 
 /** Stable code for Proxy clients when create-share is denied. */
 export const COLLABORATION_REQUIRED_CODE = "collaboration_required";
+
+/** Stable code for Proxy clients — surface Upgrade CTA; never name the host product. */
+export const COLLABORATION_REQUIRED_MESSAGE =
+  "Sharing projects requires Builder or Operator. Upgrade to invite others.";
 
 const CANCELED_STRIPE_STATUSES = new Set(["canceled", "unpaid", "incomplete_expired"]);
 
@@ -276,16 +285,20 @@ function readStripeEnv(): StripeEnv | { error: string } {
 }
 
 function priceIdForTier(env: StripeEnv, tier: "basic" | "pro" | "power"): string | { error: string } {
+  const fromCatalog = catalogPlan(resolveBillingCatalog(), tier)?.stripePriceId?.trim();
+  if (fromCatalog) return fromCatalog;
   if (tier === "basic") return env.priceBasic;
   if (tier === "pro") {
-    if (!env.pricePro) return { error: "STRIPE_PRICE_PRO is required for the Pro plan" };
+    if (!env.pricePro) return { error: "STRIPE_PRICE_PRO is required for the Builder plan" };
     return env.pricePro;
   }
   return env.pricePower;
 }
 
-/** Metered Linux price for Checkout line_items[1] — Basic/Pro share one band. */
+/** Metered Linux price for Checkout line_items[1] — Personal/Builder share one band. */
 function meteredPriceIdForTier(env: StripeEnv, tier: "basic" | "pro" | "power"): string | { error: string } {
+  const fromCatalog = catalogPlan(resolveBillingCatalog(), tier)?.stripeMeteredPriceId?.trim();
+  if (fromCatalog) return fromCatalog;
   if (tier === "power") {
     if (!env.priceExecLinuxPower) {
       return { error: "STRIPE_PRICE_EXEC_LINUX_POWER is required for Checkout" };
@@ -464,36 +477,48 @@ export async function initializeExemptBillingState(
 }
 
 /**
- * Read back the company's real, currently-configured budget instead of
- * assuming EXEMPT_BUDGETS. `company.budgetMonthlyCents` mirrors the active
- * company-scope `budget_policies` row (see `budgetService.upsertPolicy` and
- * `ctx.companies.update`), so this reflects whatever the user actually set —
- * a never-configured company reads back as the schema default (0), which
- * this system already treats as "unset / no cap" everywhere else.
- * Best-effort: falls back to "no configured budget" rather than throwing, so
- * a transient read failure can never block a billing-status/webhook response.
+ * Read back the company's real host compute budget (`budgetMonthlyCents`).
+ * Do not treat this as Phantom AI monthly limit — those axes are independent.
+ * Best-effort: falls back to 0 rather than throwing, so a transient read
+ * failure can never block a billing-status/webhook response.
  */
-async function readCurrentBudget(
-  ctx: PluginContext,
-  companyId: string,
-): Promise<{ companyBudgetMonthlyCents: number; aiMonthlyLimitUsd: number | null }> {
-  let cents = 0;
+async function readCurrentCompanyBudgetCents(ctx: PluginContext, companyId: string): Promise<number> {
   try {
     const company = await ctx.companies.get(companyId);
     if (company && Number.isFinite(company.budgetMonthlyCents)) {
-      cents = Math.max(0, Math.floor(company.budgetMonthlyCents));
+      return Math.max(0, Math.floor(company.budgetMonthlyCents));
     }
   } catch {
     // best-effort read only
   }
-  return { companyBudgetMonthlyCents: cents, aiMonthlyLimitUsd: cents > 0 ? cents / 100 : null };
+  return 0;
+}
+
+/**
+ * Keep identity map + Phantom OU AI allotment consistent for Creator.
+ * Host compute cents stay as configured; Phantom AI is always uncapped.
+ */
+async function refreshExemptAiBudgetUncapped(
+  ctx: PluginContext,
+  companyId: string,
+  updateIdentityMap: IdentityMapUpdater,
+): Promise<void> {
+  const companyBudgetMonthlyCents = await readCurrentCompanyBudgetCents(ctx, companyId);
+  await updateIdentityMap(ctx, companyId, {
+    subscriptionTier: EXEMPT_GATE_TIER,
+    companyBudgetMonthlyCents,
+    aiMonthlyLimitUsd: EXEMPT_BUDGETS.aiMonthlyLimitUsd,
+  });
+  // Do not write companyBudgetMonthlyCents back to the host: the value is
+  // unchanged. Always re-push null so a racey finite trial seed cannot stick.
+  void syncOuBudgetBestEffort(ctx, companyId, EXEMPT_BUDGETS.aiMonthlyLimitUsd);
 }
 
 /**
  * If actor matches host allowlist, stamp billingExempt (bypass Stripe/
- * charging). Does NOT touch the company's configured budget — exempt only
- * means "do not charge", not "reset the budget". Idempotent; returns the
- * (possibly updated) state.
+ * charging). Does NOT touch the company's configured host compute budget —
+ * exempt means "do not charge" + uncapped Phantom AI, not "reset host
+ * budget_policies". Idempotent; returns the (possibly updated) state.
  */
 export async function ensureBillingExemptIfAllowed(
   ctx: PluginContext,
@@ -509,22 +534,11 @@ export async function ensureBillingExemptIfAllowed(
     return state;
   }
 
-  if (state?.billingExempt && state.subscriptionTier === EXEMPT_GATE_TIER) {
-    return state;
+  if (!(state?.billingExempt && state.subscriptionTier === EXEMPT_GATE_TIER)) {
+    state = await initializeExemptBillingState(ctx, companyId);
   }
 
-  state = await initializeExemptBillingState(ctx, companyId);
-  const currentBudget = await readCurrentBudget(ctx, companyId);
-  await updateIdentityMap(ctx, companyId, {
-    subscriptionTier: EXEMPT_GATE_TIER,
-    companyBudgetMonthlyCents: currentBudget.companyBudgetMonthlyCents,
-    aiMonthlyLimitUsd: currentBudget.aiMonthlyLimitUsd,
-  });
-  // Do not write companyBudgetMonthlyCents here: the value is unchanged
-  // (read straight off the company row above), so writing it back would
-  // just be a redundant budget_policies upsert. Mirror the real value to
-  // Phantom's OU policy instead of forcing it to null.
-  void syncOuBudgetBestEffort(ctx, companyId, currentBudget.aiMonthlyLimitUsd);
+  await refreshExemptAiBudgetUncapped(ctx, companyId, updateIdentityMap);
   return state;
 }
 
@@ -663,7 +677,11 @@ export async function applyTier(
   stripe: ApplyTierStripe,
   updateIdentityMap: IdentityMapUpdater,
 ): Promise<CompanyBillingState> {
-  const budget = TIER_BUDGETS[tier];
+  const paidPlan =
+    tier === "basic" || tier === "pro" || tier === "power"
+      ? catalogPlan(resolveBillingCatalog(), tier as CatalogPlanId)
+      : null;
+  const budget = paidPlan?.budgets ?? TIER_BUDGETS[tier];
   const prev = await readBillingState(ctx, companyId);
   const nowIso = new Date().toISOString();
   const stripeStatus = stripe.status !== undefined ? (stripe.status ?? null) : (prev?.stripeStatus ?? null);
@@ -689,11 +707,9 @@ export async function applyTier(
     || (tier !== "trial" && Boolean(stripe.subscriptionId));
 
   // Env-exempt companies stay unbilled even if a stale Stripe event arrives.
-  // Exempt only bypasses charging/Stripe -- it must never overwrite the
-  // company's actually-configured budget (budget_policies) back to
-  // 0/null on a refresh, or a real budget the user set would keep getting
-  // silently reset. Read back whatever is currently configured instead of
-  // reapplying EXEMPT_BUDGETS.
+  // Exempt must never overwrite the company's host compute budget
+  // (budget_policies) on a refresh — but Phantom AI must stay uncapped
+  // (null), never mapped from host cents/100.
   if (prev?.billingExempt) {
     const kept: CompanyBillingState = {
       ...prev,
@@ -704,16 +720,7 @@ export async function applyTier(
       trialEndsAt: null,
     };
     await writeBillingState(ctx, kept);
-    const currentBudget = await readCurrentBudget(ctx, companyId);
-    await updateIdentityMap(ctx, companyId, {
-      subscriptionTier: EXEMPT_GATE_TIER,
-      companyBudgetMonthlyCents: currentBudget.companyBudgetMonthlyCents,
-      aiMonthlyLimitUsd: currentBudget.aiMonthlyLimitUsd,
-    });
-    // No syncCompanyBudgetMonthlyCents call: the budget is unchanged, so
-    // there is nothing to write back to budget_policies. Mirror the real
-    // value to Phantom's OU policy instead of forcing it to null.
-    void syncOuBudgetBestEffort(ctx, companyId, currentBudget.aiMonthlyLimitUsd);
+    await refreshExemptAiBudgetUncapped(ctx, companyId, updateIdentityMap);
     return kept;
   }
 
@@ -782,17 +789,19 @@ async function billingStatusBody(
 ) {
   const exempt = state?.billingExempt === true;
   const tier = exempt ? EXEMPT_GATE_TIER : (state?.subscriptionTier ?? "trial");
-  // Exempt reports whatever budget is actually configured for the company
-  // (see readCurrentBudget) rather than a hardcoded uncapped value -- exempt
-  // means "do not charge", not "ignore the configured budget".
-  const budget = exempt
-    ? await readCurrentBudget(ctx, companyId)
-    : TIER_BUDGETS[tier];
+  // Exempt: host compute budget stays whatever is configured; Phantom AI is
+  // always reported uncapped (null). Paid/trial tiers use catalog TIER_BUDGETS.
+  const companyBudgetMonthlyCents = exempt
+    ? await readCurrentCompanyBudgetCents(ctx, companyId)
+    : TIER_BUDGETS[tier].companyBudgetMonthlyCents;
+  const aiMonthlyLimitUsd = exempt
+    ? EXEMPT_BUDGETS.aiMonthlyLimitUsd
+    : TIER_BUDGETS[tier].aiMonthlyLimitUsd;
   return {
     companyId,
     subscriptionTier: tier,
-    companyBudgetMonthlyCents: budget.companyBudgetMonthlyCents,
-    aiMonthlyLimitUsd: budget.aiMonthlyLimitUsd,
+    companyBudgetMonthlyCents,
+    aiMonthlyLimitUsd,
     billingExempt: exempt,
     stripeCustomerId: state?.stripeCustomerId ?? null,
     stripeSubscriptionId: state?.stripeSubscriptionId ?? null,
@@ -843,6 +852,14 @@ export async function handleBillingStatus(
     updateIdentityMap,
   );
   return { body: await billingStatusBody(ctx, input.companyId, state) };
+}
+
+/** Company-agnostic Subscription catalog (labels, prices, bullets, Stripe price ids). */
+export async function handleBillingCatalog(
+  _ctx: PluginContext,
+  _input: PluginApiRequestInput,
+): Promise<PluginApiResponse> {
+  return { body: resolveBillingCatalog() };
 }
 
 function exemptLocalPlanResponse(tier: SubscriptionTier = EXEMPT_GATE_TIER): PluginApiResponse {

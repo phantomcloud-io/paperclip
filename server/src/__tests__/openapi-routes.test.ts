@@ -73,6 +73,11 @@ const explicitOpenApiCoverageExclusions = new Set([
   // Operational Prometheus scrape endpoint mounted at /metrics (outside /api);
   // not part of the public API document.
   "metrics.ts",
+  // Operational running-version endpoint mounted at /api/version (public,
+  // unauthenticated). The deploy pipeline reads its git.fullSha to verify the
+  // live server matches the shipped SHA; it is an operational surface, not part
+  // of the public API document (same treatment as /metrics).
+  "version.ts",
 ]);
 
 function createApp() {

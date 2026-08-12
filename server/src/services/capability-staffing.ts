@@ -22,6 +22,7 @@ import type { PaperclipPluginManifestV1 } from "@paperclipai/shared";
 import { notFound } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { agentService } from "./agents.js";
+import { approvalService } from "./approvals.js";
 import { pluginManagedAgentService } from "./plugin-managed-agents.js";
 import { pluginManagedRoutineService } from "./plugin-managed-routines.js";
 import { pluginRegistryService } from "./plugin-registry.js";
@@ -54,13 +55,26 @@ export interface StaffEnhancedMemoryRoutineState {
   enabledTriggerCount: number;
 }
 
+export type StaffEnhancedMemorySkippedReason =
+  | "storage_not_usable"
+  | "plugin_not_installed"
+  | "agent_not_active";
+
 export interface StaffEnhancedMemoryResult {
   applied: boolean;
-  skippedReason?: "storage_not_usable" | "plugin_not_installed";
+  skippedReason?: StaffEnhancedMemorySkippedReason;
   agentId: string | null;
   agentStatus: string | null;
   budgetMonthlyCents: number | null;
   routines: StaffEnhancedMemoryRoutineState[];
+}
+
+export interface EnhancedMemoryStaffingSnapshot {
+  upkeep: "active" | "paused";
+  applied: boolean;
+  skippedReason?: StaffEnhancedMemorySkippedReason;
+  agentId: string | null;
+  agentStatus: string | null;
 }
 
 export interface CapabilityStaffingOptions {
@@ -105,12 +119,14 @@ export function capabilityStaffingService(db: Db, options: CapabilityStaffingOpt
 
   async function resolveLlmWikiContext() {
     const plugin = await registry.getByKey(LLM_WIKI_PLUGIN_KEY);
-    if (!plugin?.manifestJson) return null;
+    if (!plugin?.manifestJson || plugin.status !== "ready") return null;
     const manifest = plugin.manifestJson as PaperclipPluginManifestV1;
     const managedAgents = pluginManagedAgentService(db, {
       pluginId: plugin.id,
       pluginKey: plugin.pluginKey,
       manifest,
+      // Capability enable already authorized upkeep — do not open hire_agent approvals.
+      skipBoardApproval: true,
     });
     const managedRoutines = pluginManagedRoutineService(db, {
       pluginId: plugin.id,
@@ -119,6 +135,28 @@ export function capabilityStaffingService(db: Db, options: CapabilityStaffingOpt
       pluginWorkerManager: options.pluginWorkerManager,
     });
     return { plugin, manifest, managedAgents, managedRoutines };
+  }
+
+  async function activateWikiMaintainerAgent(companyId: string, agentId: string) {
+    const company = await db
+      .select({ defaultResponsibleUserId: companies.defaultResponsibleUserId })
+      .from(companies)
+      .where(eq(companies.id, companyId))
+      .then((rows) => rows[0] ?? null);
+    const decidedByUserId = company?.defaultResponsibleUserId?.trim() || "capability-staffing";
+
+    const openApproval = await approvalService(db).findOpenHireApprovalForAgent(companyId, agentId);
+    if (openApproval) {
+      await approvalService(db).approve(
+        openApproval.id,
+        decidedByUserId,
+        "Auto-approved: Enhanced Memory knowledge upkeep",
+      );
+      return agentsSvc.getById(agentId);
+    }
+
+    const activated = await agentsSvc.activatePendingApproval(agentId);
+    return activated?.agent ?? agentsSvc.getById(agentId);
   }
 
   async function staffWikiMaintainerEnabled(
@@ -137,6 +175,15 @@ export function capabilityStaffingService(db: Db, options: CapabilityStaffingOpt
     let agentId = agent?.id ?? null;
     let agentStatus = agent?.status ?? null;
     let budgetMonthlyCents = agent?.budgetMonthlyCents ?? null;
+
+    // Legacy: agents created before skipBoardApproval stayed pending_approval and never
+    // appeared as active org members. Activate (approve hire) then ensure idle.
+    if (agent && agent.status === "pending_approval") {
+      const activated = await activateWikiMaintainerAgent(companyId, agent.id);
+      agent = (activated as typeof agent | null) ?? agent;
+      agentId = agent?.id ?? agentId;
+      agentStatus = agent?.status ?? agentStatus;
+    }
 
     if (agent && agent.status === "paused") {
       const resumed = await agentsSvc.resume(agent.id);
@@ -192,6 +239,17 @@ export function capabilityStaffingService(db: Db, options: CapabilityStaffingOpt
       });
     }
 
+    const agentActive =
+      Boolean(agentId)
+      && agentStatus !== null
+      && agentStatus !== "paused"
+      && agentStatus !== "terminated"
+      && agentStatus !== "pending_approval";
+    const routinesActive = routineStates.every(
+      (routine) => routine.status === "active" && routine.enabledTriggerCount > 0,
+    );
+    const applied = agentActive && routinesActive;
+
     await logActivity(db, {
       companyId,
       actorType: "system",
@@ -202,12 +260,14 @@ export function capabilityStaffingService(db: Db, options: CapabilityStaffingOpt
       details: {
         agentStatus,
         budgetMonthlyCents,
+        applied,
         routineKeys: routineStates.map((routine) => routine.routineKey),
       },
     });
 
     return {
-      applied: true,
+      applied,
+      skippedReason: applied ? undefined : "agent_not_active",
       agentId,
       agentStatus,
       budgetMonthlyCents,
@@ -323,32 +383,83 @@ export function capabilityStaffingService(db: Db, options: CapabilityStaffingOpt
     return staffWikiMaintainerDisabled(companyId, ctx);
   }
 
-  async function deriveEnhancedMemoryUpkeep(
+  async function inspectEnhancedMemoryStaffing(
     companyId: string,
     enabled: boolean,
-  ): Promise<"active" | "paused"> {
-    if (!enabled) return "paused";
+  ): Promise<EnhancedMemoryStaffingSnapshot> {
+    if (!enabled) {
+      return {
+        upkeep: "paused",
+        applied: false,
+        agentId: null,
+        agentStatus: null,
+      };
+    }
 
     const ctx = await resolveLlmWikiContext();
-    if (!ctx) return "paused";
+    if (!ctx) {
+      return {
+        upkeep: "paused",
+        applied: false,
+        skippedReason: "plugin_not_installed",
+        agentId: null,
+        agentStatus: null,
+      };
+    }
 
     const maintainer = await ctx.managedAgents.get(WIKI_MAINTAINER_AGENT_KEY, companyId);
     const agent = maintainer.agent;
-    if (!agent || agent.status === "paused" || agent.status === "terminated") {
-      return "paused";
+    const agentId = agent?.id ?? null;
+    const agentStatus = agent?.status ?? null;
+    if (
+      !agent
+      || agent.status === "paused"
+      || agent.status === "terminated"
+      || agent.status === "pending_approval"
+    ) {
+      return {
+        upkeep: "paused",
+        applied: false,
+        skippedReason: "agent_not_active",
+        agentId,
+        agentStatus,
+      };
     }
 
     for (const routineKey of WIKI_MAINTENANCE_ROUTINE_KEYS) {
       const routine = await ctx.managedRoutines.get(routineKey, companyId);
       if (routine.routine?.status !== "active") {
-        return "paused";
+        return {
+          upkeep: "paused",
+          applied: false,
+          skippedReason: "agent_not_active",
+          agentId,
+          agentStatus,
+        };
       }
     }
 
-    return "active";
+    return {
+      upkeep: "active",
+      applied: true,
+      agentId,
+      agentStatus,
+    };
   }
 
-  return { staffEnhancedMemoryCapability, deriveEnhancedMemoryUpkeep };
+  async function deriveEnhancedMemoryUpkeep(
+    companyId: string,
+    enabled: boolean,
+  ): Promise<"active" | "paused"> {
+    const snapshot = await inspectEnhancedMemoryStaffing(companyId, enabled);
+    return snapshot.upkeep;
+  }
+
+  return {
+    staffEnhancedMemoryCapability,
+    deriveEnhancedMemoryUpkeep,
+    inspectEnhancedMemoryStaffing,
+  };
 }
 
 export async function staffEnhancedMemoryCapability(
@@ -367,4 +478,13 @@ export async function deriveEnhancedMemoryUpkeep(
   options?: CapabilityStaffingOptions,
 ): Promise<"active" | "paused"> {
   return capabilityStaffingService(db, options).deriveEnhancedMemoryUpkeep(companyId, enabled);
+}
+
+export async function inspectEnhancedMemoryStaffing(
+  db: Db,
+  companyId: string,
+  enabled: boolean,
+  options?: CapabilityStaffingOptions,
+): Promise<EnhancedMemoryStaffingSnapshot> {
+  return capabilityStaffingService(db, options).inspectEnhancedMemoryStaffing(companyId, enabled);
 }

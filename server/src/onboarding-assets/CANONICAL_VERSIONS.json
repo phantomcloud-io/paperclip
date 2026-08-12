@@ -1,0 +1,740 @@
+{
+  "ceo/AGENTS.md": [
+    {
+      "version": "ceo-agents@v1",
+      "sha256": "cd67c537ecee6f6cc22f38cdaa0145673346b4d7495fc1ec29cac086a3a7e2df",
+      "bytes": 1221,
+      "shipped": "2026-03-20",
+      "commit": "0f45999df",
+      "ref": "origin/master",
+      "note": "Bundle default CEO onboarding instructions"
+    },
+    {
+      "version": "ceo-agents@v2",
+      "sha256": "003f326a54341bd2e8b69723d4ee69b82265b5fca32d25d6c11ac83dd26e9c84",
+      "bytes": 3253,
+      "shipped": "2026-03-26",
+      "commit": "c6364149b",
+      "ref": "origin/master",
+      "note": "Add delegation instructions to default CEO agent prompt (#1796)"
+    },
+    {
+      "version": "ceo-agents@v3",
+      "sha256": "f14e53d277962083f1b60f48a1c47bca1e409d15ad871335b99f9e036bb9dc7c",
+      "bytes": 3223,
+      "shipped": "2026-04-02",
+      "commit": "2fca400dd",
+      "ref": "origin/master",
+      "note": "fix(onboarding): use relative paths instead of $AGENT_HOME in CEO instructions"
+    },
+    {
+      "version": "ceo-agents@v4",
+      "sha256": "775379ab5ecfa6354cf4364a442a367425921bc1728b230905faf492f8c4c0c5",
+      "bytes": 3198,
+      "shipped": "2026-04-03",
+      "commit": "77faf8c66",
+      "ref": "origin/master",
+      "note": "fix(onboarding): remove residual $AGENT_HOME reference in CEO AGENTS.md"
+    },
+    {
+      "version": "ceo-agents@v5",
+      "sha256": "3fcc3544dffe8a923bd6bc4c1fc217838957049371e8351eec9f0589612f1c91",
+      "bytes": 3474,
+      "shipped": "2026-04-18",
+      "commit": "d29c75f34",
+      "ref": "origin/PAP-1574-why-does-openclaw-try-so-hard-what-s-part-of-its-secret-sauce-to-code-for-a-long-time-and-be-long-running",
+      "note": "feat: add run liveness continuations"
+    },
+    {
+      "version": "ceo-agents@v6",
+      "sha256": "5d2a1c701f0bdf49062ccd8058e1473a2d2e35ec3523ff13a4f42263dc826edc",
+      "bytes": 3684,
+      "shipped": "2026-04-21",
+      "commit": "59f367ef3",
+      "ref": "origin/PAP-1709-plan-suggested-tasks",
+      "note": "Clarify agent task suggestion instructions"
+    },
+    {
+      "version": "ceo-agents@v7",
+      "sha256": "b16f0cff2e51bfdc612b1ad6ee9af49bd681392f609ab5591a244e3adbb953f7",
+      "bytes": 4217,
+      "shipped": "2026-04-21",
+      "commit": "27b895836",
+      "ref": "origin/PAP-1709-plan-suggested-tasks",
+      "note": "Add request confirmation agent surfaces"
+    },
+    {
+      "version": "ceo-agents@v8",
+      "sha256": "ef45854d94929b83c74a9e6ccd53c63129abc19e3d4ba89c4afb50e30d5d7ba9",
+      "bytes": 5533,
+      "shipped": "2026-06-14",
+      "commit": "4ec4f78e3",
+      "ref": "origin/feat/stale-runtime-process-cleanup",
+      "note": "Fix selected-agent chat prompt contract"
+    },
+    {
+      "version": "ceo-agents@v9",
+      "sha256": "1aa2b02c7a76c115a0b07d86ca67d0796fb3211ef20150c1bd0781c25835071e",
+      "bytes": 6502,
+      "shipped": "2026-06-17",
+      "commit": "a3e73d533",
+      "ref": "upstream/PAP-11173-conference-room-work",
+      "note": "Clean up Conference Room selected-agent runtime"
+    },
+    {
+      "version": "ceo-agents@v10",
+      "sha256": "2a1f06e66b6a3e90587bb940debb0a87194771e13de4f9ccb6fb804031a40b61",
+      "bytes": 4254,
+      "shipped": "2026-07-12",
+      "commit": "86a894333",
+      "ref": "origin/main",
+      "note": "fix(ui): resolve 18 pre-existing TypeScript errors blocking all CI"
+    },
+    {
+      "version": "ceo-agents@v11",
+      "sha256": "4019424a69a03fe3b259b1e279228806d7135c004b87b0746e682330e855e325",
+      "bytes": 5648,
+      "shipped": "2026-07-14",
+      "commit": "bc550f150",
+      "ref": "origin/main",
+      "note": "feat(ceo): add Phantom runtime guardrail to platform-default CEO instructions",
+      "current": true
+    }
+  ],
+  "ceo/HEARTBEAT.md": [
+    {
+      "version": "ceo-heartbeat@v1",
+      "sha256": "18ac47ee37e67163a6aaaabaccaba292ad4aad173ef9d2293ea05b0c5a38f6bf",
+      "bytes": 2870,
+      "shipped": "2026-03-20",
+      "commit": "0f45999df",
+      "ref": "origin/master",
+      "note": "Bundle default CEO onboarding instructions"
+    },
+    {
+      "version": "ceo-heartbeat@v2",
+      "sha256": "8e07feac7eb63a723a1990c023a5e563b49b46db370017eee95f1701cd8d87b5",
+      "bytes": 3005,
+      "shipped": "2026-03-30",
+      "commit": "ec1210caa",
+      "ref": "origin/master",
+      "note": "Preserve workspaces for follow-up issues"
+    },
+    {
+      "version": "ceo-heartbeat@v3",
+      "sha256": "b8ed3cce16be9e9619a3c9e57b72ac512b5ef73f4af9dc6e0c0184dcbf780517",
+      "bytes": 2975,
+      "shipped": "2026-04-02",
+      "commit": "2fca400dd",
+      "ref": "origin/master",
+      "note": "fix(onboarding): use relative paths instead of $AGENT_HOME in CEO instructions"
+    },
+    {
+      "version": "ceo-heartbeat@v4",
+      "sha256": "0746aae2989dc8ce5696e14ae7b1feeb6918e67edbbeac88ec0d1d5cde4683ef",
+      "bytes": 3072,
+      "shipped": "2026-04-04",
+      "commit": "cd2be692e",
+      "ref": "origin/master",
+      "note": "Fix in-review task recheckout guidance"
+    },
+    {
+      "version": "ceo-heartbeat@v5",
+      "sha256": "b188def3e15ec753f412fe0f0cfd9704faf8a2f4e4224d3b25b2a003dd6e1bcb",
+      "bytes": 3042,
+      "shipped": "2026-04-06",
+      "commit": "08fea10ce",
+      "ref": "origin/master",
+      "note": "Merge pull request #2772 from paperclipai/PAPA-46-why-did-this-issue-succeed-without-following-my-instructions"
+    },
+    {
+      "version": "ceo-heartbeat@v6",
+      "sha256": "f4c955705f365bbccc823f86c0142c2c762b80343337402ddeffdb23d7d2be0a",
+      "bytes": 3245,
+      "shipped": "2026-04-11",
+      "commit": "c1bb93851",
+      "ref": "origin/master",
+      "note": "Auto-checkout scoped issue wakes in the harness"
+    },
+    {
+      "version": "ceo-heartbeat@v7",
+      "sha256": "e8e736cd5f8238786ee97d2959dfe0a0d055af8c59ff77b9617581965ab2d0fd",
+      "bytes": 3734,
+      "shipped": "2026-04-13",
+      "commit": "d6308bd3e",
+      "ref": "origin/pap-1469-exec-reliability",
+      "note": "Clarify Paperclip status guidance"
+    },
+    {
+      "version": "ceo-heartbeat@v8",
+      "sha256": "65c18bf26b23f9bf29e61ec4442a918cfed494552760ada6869595f96020dd50",
+      "bytes": 4130,
+      "shipped": "2026-04-21",
+      "commit": "59f367ef3",
+      "ref": "origin/PAP-1709-plan-suggested-tasks",
+      "note": "Clarify agent task suggestion instructions"
+    },
+    {
+      "version": "ceo-heartbeat@v9",
+      "sha256": "43ade10aaa895205e8fb3b0f549b7d32f607772f34d40b51a89e295ae116ff16",
+      "bytes": 4724,
+      "shipped": "2026-04-21",
+      "commit": "27b895836",
+      "ref": "origin/PAP-1709-plan-suggested-tasks",
+      "note": "Add request confirmation agent surfaces"
+    },
+    {
+      "version": "ceo-heartbeat@v10",
+      "sha256": "ad8e860fbbe8576dee1987ea78ca7a9e49ca301ce9c4a018f0856b1792f4177d",
+      "bytes": 4754,
+      "shipped": "2026-04-26",
+      "commit": "d47ffa87f",
+      "ref": "origin/master",
+      "note": "Fix CEO AGENT_HOME paths and centralize workspace env propagation (#4551)"
+    },
+    {
+      "version": "ceo-heartbeat@v11",
+      "sha256": "7ea02636a0ef90d82856d4b1d3f034e44860e8b2c3d420f9fbba884a8baa1eb5",
+      "bytes": 4877,
+      "shipped": "2026-04-29",
+      "commit": "2ba694d10",
+      "ref": "origin/codex/pap-2946-control-plane-rollup",
+      "note": "Clarify explicit waiting posture for plans"
+    },
+    {
+      "version": "ceo-heartbeat@v12",
+      "sha256": "7546fe2e37d12beff1b9f5a51cf57003d81628fc683a493cce05e9f14ca36288",
+      "bytes": 5000,
+      "shipped": "2026-07-12",
+      "commit": "86a894333",
+      "ref": "origin/main",
+      "note": "fix(ui): resolve 18 pre-existing TypeScript errors blocking all CI",
+      "current": true
+    }
+  ],
+  "ceo/SOUL.md": [
+    {
+      "version": "ceo-soul@v1",
+      "sha256": "11d2175612842142cb54bca1430798dea69ee8854219fa7e0405216121f8508e",
+      "bytes": 2590,
+      "shipped": "2026-07-12",
+      "commit": "86a894333",
+      "ref": "origin/main",
+      "note": "fix(ui): resolve 18 pre-existing TypeScript errors blocking all CI",
+      "current": true
+    }
+  ],
+  "ceo/TOOLS.md": [
+    {
+      "version": "ceo-tools@v1",
+      "sha256": "07f159beb98ccd64d39ceefd2674239b3120e021e6522ae61f0dd1de1971f62e",
+      "bytes": 86,
+      "shipped": "2026-07-12",
+      "commit": "86a894333",
+      "ref": "origin/main",
+      "note": "fix(ui): resolve 18 pre-existing TypeScript errors blocking all CI",
+      "current": true
+    }
+  ],
+  "default/AGENTS.md": [
+    {
+      "version": "default-agents@v1",
+      "sha256": "757e754b33eff2126f3306275067e4b68ead951c4ea4564c8ea1ac999cc08ec2",
+      "bytes": 339,
+      "shipped": "2026-03-20",
+      "commit": "d6bb71f32",
+      "ref": "origin/master",
+      "note": "Add default agent instructions bundle"
+    },
+    {
+      "version": "default-agents@v2",
+      "sha256": "281543682e45477ec80807f5c8c1f08af23a42d1cc5bc4d9098f423c96b58fad",
+      "bytes": 797,
+      "shipped": "2026-04-18",
+      "commit": "d29c75f34",
+      "ref": "origin/PAP-1574-why-does-openclaw-try-so-hard-what-s-part-of-its-secret-sauce-to-code-for-a-long-time-and-be-long-running",
+      "note": "feat: add run liveness continuations"
+    },
+    {
+      "version": "default-agents@v3",
+      "sha256": "2401436dcaf096d7c5624982e2138b0b651b0c9e29741ee4c972b0f17bd826e7",
+      "bytes": 1119,
+      "shipped": "2026-04-21",
+      "commit": "59f367ef3",
+      "ref": "origin/PAP-1709-plan-suggested-tasks",
+      "note": "Clarify agent task suggestion instructions"
+    },
+    {
+      "version": "default-agents@v4",
+      "sha256": "eb2c4d91dbde924717c4a8f096d64823a427227b4949782213b95ed92daebc05",
+      "bytes": 1739,
+      "shipped": "2026-04-21",
+      "commit": "27b895836",
+      "ref": "origin/PAP-1709-plan-suggested-tasks",
+      "note": "Add request confirmation agent surfaces"
+    },
+    {
+      "version": "default-agents@v5",
+      "sha256": "65caa657831787d4cfbb22c5b0c3dbae788e24b92a18745999c29a308df9291a",
+      "bytes": 2269,
+      "shipped": "2026-05-05",
+      "commit": "25e9b74d9",
+      "ref": "origin/pap-3598/control-plane-safety-identifiers",
+      "note": "Harden control-plane safety and issue identifiers"
+    },
+    {
+      "version": "default-agents@v6",
+      "sha256": "a13109d10504d1f093da9d1c01222eadf8ddf6f93723ae42d44eff7c98c54220",
+      "bytes": 2630,
+      "shipped": "2026-05-30",
+      "commit": "0bd13c23a",
+      "ref": "origin/master",
+      "note": "Add agent artifact upload workflow"
+    },
+    {
+      "version": "default-agents@v7",
+      "sha256": "59cd1411edc3f0315af9937ce0eacad762811016e589afb311001ccb54772035",
+      "bytes": 2685,
+      "shipped": "2026-05-31",
+      "commit": "e7cdd0f8c",
+      "ref": "origin/master",
+      "note": "Move artifact upload guidance into Paperclip skill"
+    },
+    {
+      "version": "default-agents@v8",
+      "sha256": "e7474c23734ad60a21194b72d431cc931b5a0e5df7449bae007ca46b770d5b07",
+      "bytes": 2702,
+      "shipped": "2026-05-31",
+      "commit": "c4bb68c14",
+      "ref": "origin/master",
+      "note": "Bundle artifact upload helper with Paperclip skill"
+    },
+    {
+      "version": "default-agents@v9",
+      "sha256": "a9a53554267458eb077951ca47b3666e4bffb74da21a3a9f123efc666420325e",
+      "bytes": 3045,
+      "shipped": "2026-06-06",
+      "commit": "fdb252c97",
+      "ref": "origin/PAP-1953-plan-a-file-viewer-that-lets-us-view-files-relative-to-a-project",
+      "note": "PAP-10512 document browsable file completion guidance"
+    },
+    {
+      "version": "default-agents@v10",
+      "sha256": "86dbcfe4e19828a2764a123a66eb2a40b18455384b1e3c779221a00b819f47a5",
+      "bytes": 4262,
+      "shipped": "2026-06-14",
+      "commit": "4ec4f78e3",
+      "ref": "origin/feat/stale-runtime-process-cleanup",
+      "note": "Fix selected-agent chat prompt contract"
+    },
+    {
+      "version": "default-agents@v11",
+      "sha256": "4f1caab75c6a7810f9c78e968dbf77a38c3cb54718bd9b0725935de302cee6c0",
+      "bytes": 5369,
+      "shipped": "2026-06-17",
+      "commit": "a3e73d533",
+      "ref": "upstream/PAP-11173-conference-room-work",
+      "note": "Clean up Conference Room selected-agent runtime"
+    },
+    {
+      "version": "default-agents@v12",
+      "sha256": "3dbab2298e6bd88732f1e66d50a1e27fa44166ceed4613b20007cb0b4a705478",
+      "bytes": 3179,
+      "shipped": "2026-07-01",
+      "commit": "ac9a883f8",
+      "ref": "origin/master",
+      "note": "Expire ask-user questions superseded by comments (#8799)"
+    },
+    {
+      "version": "default-agents@v13",
+      "sha256": "cd202e9e5935676e2f0fa86df3803a2663e43962584de6f6f6d58e4936258079",
+      "bytes": 5503,
+      "shipped": "2026-07-01",
+      "commit": "2675a82da",
+      "ref": "upstream/PAP-11173-conference-room-work",
+      "note": "Merge remote-tracking branch 'origin/master' into PAP-11173-conference-room-work"
+    },
+    {
+      "version": "default-agents@v14",
+      "sha256": "8cfaf05c91ba08788a81c313858b6e3e2dca4daec76c0540b46496d43792e1c8",
+      "bytes": 3436,
+      "shipped": "2026-07-02",
+      "commit": "b48db0f7b",
+      "ref": "upstream/codex/extract-local-mainline-work",
+      "note": "Preserve local mainline work before sync"
+    },
+    {
+      "version": "default-agents@v15",
+      "sha256": "2f835671fafa5f085486beadd94254c6964e65397f2cac339071ccad57907180",
+      "bytes": 5894,
+      "shipped": "2026-07-09",
+      "commit": "1c2d4f5ca",
+      "ref": "upstream/PAP-11173-conference-room-work",
+      "note": "Merge origin/master into PAP-11173-conference-room-work"
+    },
+    {
+      "version": "default-agents@v16",
+      "sha256": "e8f669c57c81d49faee5f457c63f198b6bdc9eb307ba4adecb2342e2c4430ed8",
+      "bytes": 3570,
+      "shipped": "2026-07-12",
+      "commit": "86a894333",
+      "ref": "origin/main",
+      "note": "fix(ui): resolve 18 pre-existing TypeScript errors blocking all CI",
+      "current": true
+    }
+  ],
+  "proxy/AGENTS.md": [
+    {
+      "version": "proxy-agents@v1",
+      "sha256": "382a45a0d3f62e8452b7a66cb2dd4daccd64c6d9270c826d39d9cfb12361e222",
+      "bytes": 5665,
+      "shipped": "2026-07-28",
+      "commit": "06581ffc2",
+      "ref": "origin/main",
+      "note": "feat: shared-project grant writes, browser sessions, rooms grant bridge"
+    },
+    {
+      "version": "proxy-agents@v2",
+      "sha256": "300fe1983a7b2f3536089cb4238ec281bcc9c9ac97a61dde143742e00335b295",
+      "bytes": 6915,
+      "shipped": "2026-07-30",
+      "commit": "b372180f9",
+      "ref": "origin/main",
+      "note": "feat(proxy): bridge delegation philosophy to assign_work/list_my_reports_status tools (#124)"
+    },
+    {
+      "version": "proxy-agents@v3",
+      "sha256": "914eb5305b26fa9bc2a4ba4e0972c221bcf77b0de5a22d2d8fa0c8d6f7c6f448",
+      "bytes": 6960,
+      "shipped": "2026-07-30",
+      "commit": "1720da719",
+      "ref": "origin/main",
+      "note": "fix(proxy): debrand onboarding prose around protocol skill/header ids (#127)"
+    },
+    {
+      "version": "proxy-agents@v4",
+      "sha256": "6f32b8e0c0e030cd87b8b81337790f956228950f7246b691d719892343c67500",
+      "bytes": 9890,
+      "shipped": "2026-07-30",
+      "commit": "35e5912a7",
+      "ref": "origin/main",
+      "note": "docs(proxy): worksystem delegation (produce / check / own) (#130)"
+    },
+    {
+      "version": "proxy-agents@v5",
+      "sha256": "ed90b16c6ddc79ce119ca48bd2fa4953106df80a8a7332b8e25fc46402eb3264",
+      "bytes": 11912,
+      "shipped": "2026-07-30",
+      "commit": "2353bc35c",
+      "ref": "origin/feat/proxy-assertive-hire-resilience",
+      "note": "feat(proxy): assertive hiring + resilient failure playbook"
+    },
+    {
+      "version": "proxy-agents@v6",
+      "sha256": "63f849828e61e992c3c6bc7e2197f32306b5b65db75260581662bf3b90b8cabd",
+      "bytes": 10952,
+      "shipped": "2026-08-01",
+      "commit": "def470207",
+      "ref": "origin/main",
+      "note": "feat(proxy): work ownership contracts + recommendation Accept receipts (#162)"
+    },
+    {
+      "version": "proxy-agents@v7",
+      "sha256": "47097fe1d7b81d15b3be9a93ec396206a1323ceb0ed8d624938888d6075400ad",
+      "bytes": 11034,
+      "shipped": "2026-08-01",
+      "commit": "b7c34a0dd",
+      "ref": "origin/main",
+      "note": "fix(proxy): ban retrieval-to-task theater phrasing (#164)"
+    },
+    {
+      "version": "proxy-agents@v8",
+      "sha256": "6779a4f1695110b94c81d3411af4f840e808f912f40fddf628f176cbb3184b49",
+      "bytes": 11595,
+      "shipped": "2026-08-02",
+      "commit": "4e1156950",
+      "ref": "origin/main",
+      "note": "fix(proxy): questions create investigations, not tasks (#173)",
+      "current": true
+    },
+    {
+      "version": "proxy-agents@v9",
+      "sha256": "eeb5e66e965586bff06614915a1d15f5696e366249c6ee0f3b5bdc634f72bf28",
+      "bytes": 11909,
+      "shipped": "2026-08-06",
+      "commit": "5e5aacb45",
+      "ref": "origin/feat/user-model-reflection",
+      "note": "feat(user-model): gate HEARTBEAT section 7 + AGENTS.md person-fact writes"
+    }
+  ],
+  "proxy/HEARTBEAT.md": [
+    {
+      "version": "proxy-heartbeat@v1",
+      "sha256": "bc7c56032112b63cedd0099c2ea398739f9111b42bb5be2b2da048c9e4a3969c",
+      "bytes": 5017,
+      "shipped": "2026-07-28",
+      "commit": "06581ffc2",
+      "ref": "origin/main",
+      "note": "feat: shared-project grant writes, browser sessions, rooms grant bridge"
+    },
+    {
+      "version": "proxy-heartbeat@v2",
+      "sha256": "36fc3b195df9da14367ea72aa765d1e08d6738ac48318e75ba14932c97df6690",
+      "bytes": 5196,
+      "shipped": "2026-07-30",
+      "commit": "1720da719",
+      "ref": "origin/main",
+      "note": "fix(proxy): debrand onboarding prose around protocol skill/header ids (#127)"
+    },
+    {
+      "version": "proxy-heartbeat@v3",
+      "sha256": "a0b991ca8ebc3fa286c5e338f9d2995176ba962bcc556c84008a52f62824b927",
+      "bytes": 6246,
+      "shipped": "2026-07-30",
+      "commit": "35e5912a7",
+      "ref": "origin/main",
+      "note": "docs(proxy): worksystem delegation (produce / check / own) (#130)",
+      "current": true
+    },
+    {
+      "version": "proxy-heartbeat@v4",
+      "sha256": "2608546808fe9c12326220bfbd5894ba5f40d70b675993ef368d5abbe6deea67",
+      "bytes": 6633,
+      "shipped": "2026-08-06",
+      "commit": "5e5aacb45",
+      "ref": "origin/feat/user-model-reflection",
+      "note": "feat(user-model): gate HEARTBEAT section 7 + AGENTS.md person-fact writes"
+    }
+  ],
+  "proxy/SOUL.md": [
+    {
+      "version": "proxy-soul@v1",
+      "sha256": "7323c47ea41b0677e061f2ef9e0feb9510b7218f305f03ff18f532a08190e31e",
+      "bytes": 1953,
+      "shipped": "2026-07-28",
+      "commit": "06581ffc2",
+      "ref": "origin/main",
+      "note": "feat: shared-project grant writes, browser sessions, rooms grant bridge"
+    },
+    {
+      "version": "proxy-soul@v2",
+      "sha256": "0d712c6ecfeccbb9e64f23e297e261ca4da179f50749f4203c9d63605c1dd691",
+      "bytes": 2267,
+      "shipped": "2026-07-30",
+      "commit": "35e5912a7",
+      "ref": "origin/main",
+      "note": "docs(proxy): worksystem delegation (produce / check / own) (#130)"
+    },
+    {
+      "version": "proxy-soul@v3",
+      "sha256": "f03d74c39e6b6a436b922d91dd5706af241cdcedace2a7d9fe0e04f34186fd04",
+      "bytes": 3100,
+      "shipped": "2026-07-30",
+      "commit": "2353bc35c",
+      "ref": "origin/feat/proxy-assertive-hire-resilience",
+      "note": "feat(proxy): assertive hiring + resilient failure playbook"
+    },
+    {
+      "version": "proxy-soul@v4",
+      "sha256": "c1eee8872092179ac652c357c20d38387363177c8ebdf4a4592afcb3066e592c",
+      "bytes": 3779,
+      "shipped": "2026-08-01",
+      "commit": "3e93ec8f3",
+      "ref": "origin/main",
+      "note": "feat(proxy): align day-0 SOUL.md with Proxy Soul constitution (#146)"
+    },
+    {
+      "version": "proxy-soul@v5",
+      "sha256": "05e0367c6076b1804e5b56eee1080b4fb5df7cd378399bf7c424a4f53292c6e0",
+      "bytes": 4858,
+      "shipped": "2026-08-01",
+      "commit": "8621fbf9f",
+      "ref": "origin/main",
+      "note": "feat(proxy): tighten day-0 SOUL with identity, priorities, and prime directive (#148)"
+    },
+    {
+      "version": "proxy-soul@v6",
+      "sha256": "54f4438ec81330564916618c037893370ace4ada4f1d70474c22fc96b53eb3af",
+      "bytes": 5408,
+      "shipped": "2026-08-01",
+      "commit": "b6a8b3706",
+      "ref": "origin/main",
+      "note": "feat(rooms): act-on-behalf + room @mention push (#158)"
+    },
+    {
+      "version": "proxy-soul@v7",
+      "sha256": "b1f060e4b63ecd654ce25102932524c62bcbb3b789b647218ac0f4079b85e0f9",
+      "bytes": 7930,
+      "shipped": "2026-08-01",
+      "commit": "def470207",
+      "ref": "origin/main",
+      "note": "feat(proxy): work ownership contracts + recommendation Accept receipts (#162)"
+    },
+    {
+      "version": "proxy-soul@v8",
+      "sha256": "29e75e6726c082026d103a124c7d17c0b43becc815874d147ba4887c419f1d71",
+      "bytes": 8232,
+      "shipped": "2026-08-01",
+      "commit": "b7c34a0dd",
+      "ref": "origin/main",
+      "note": "fix(proxy): ban retrieval-to-task theater phrasing (#164)"
+    },
+    {
+      "version": "proxy-soul@v9",
+      "sha256": "e787bb59bdb6fd4ffdc64a7687e44b57ad03ed2d9fb942bf0d28b8aa142afd6c",
+      "bytes": 8785,
+      "shipped": "2026-08-01",
+      "commit": "58d8ff4f0",
+      "ref": "origin/main",
+      "note": "fix(proxy): question ownership - ban helpdesk closers on knowledge misses (#168)"
+    },
+    {
+      "version": "proxy-soul@v10",
+      "sha256": "12c5ba323299193db219be02a5725fe4651f83fa83ae9c088406e0d4c935c80e",
+      "bytes": 10546,
+      "shipped": "2026-08-02",
+      "commit": "4e1156950",
+      "ref": "origin/main",
+      "note": "fix(proxy): questions create investigations, not tasks (#173)"
+    },
+    {
+      "version": "proxy-soul@v11",
+      "sha256": "009b12614a84c5d6c0e3cc9f90aa7fad2365fa6a5f609c5af9e10c6af0fcd5bc",
+      "bytes": 10593,
+      "shipped": "2026-08-02",
+      "commit": "f50bc3324",
+      "ref": "origin/main",
+      "note": "fix(proxy): approval ends execution - hard-gate fake task theater (#174)"
+    },
+    {
+      "version": "proxy-soul@v12",
+      "sha256": "adba45767cfa49c2b8941eef59634d195cf6238322c3a5847fb9d21da00de172",
+      "bytes": 10917,
+      "shipped": "2026-08-02",
+      "commit": "64cbb3321",
+      "ref": "origin/main",
+      "note": "feat(proxy): organization_change - recommend project → Accept → Working Context (#175)"
+    },
+    {
+      "version": "proxy-soul@v13",
+      "sha256": "c26d2c6086753cafdc1d357f05315289976899698eab4465b781bbf744d05685",
+      "bytes": 12612,
+      "shipped": "2026-08-05",
+      "commit": "64371b79d",
+      "ref": "origin/main",
+      "note": "feat(facilitator): mid-meeting follow-up + Pass C refuse tone (#218)"
+    },
+    {
+      "version": "proxy-soul@v14",
+      "sha256": "db1e9fa470a086c02119c3e13e2dfd495d67f4369b0112f2970557254fadcfbb",
+      "bytes": 12690,
+      "shipped": "2026-08-05",
+      "commit": "d4c878608",
+      "ref": "origin/main",
+      "note": "feat(server): wire user-model selection into live facilitator prompts (S2)"
+    },
+    {
+      "version": "proxy-soul@v15",
+      "sha256": "d5526cf1d713cc7f2148437060f6454c80c7c21428de84a6585f18e9828e7312",
+      "bytes": 13902,
+      "shipped": "2026-08-06",
+      "commit": "f4180bb20",
+      "ref": "origin/fix/execution-integrity",
+      "note": "feat(conference-rooms): honest-commitment contract plus log-only promise lint"
+    },
+    {
+      "version": "proxy-soul@v16",
+      "sha256": "e680e97fcd070961ee5c2139c13e97df6ac7f28d5c59e038800d393f9cde3865",
+      "bytes": 14687,
+      "shipped": "2026-08-08",
+      "commit": "16e3268c8",
+      "ref": "origin/main",
+      "note": "Commitment honesty section merged onto the v14 lineage (#230); ships to main with that PR"
+    },
+    {
+      "version": "proxy-soul@v17",
+      "sha256": "b20904408667605f20b640b26bf2b87d9aa4210578441951f01875748b5a1d7f",
+      "bytes": 15131,
+      "shipped": "2026-08-09",
+      "commit": "cbed02862",
+      "ref": "origin/main",
+      "note": "Add session-open prepare/commit and conversational prosody guidance. (#268)",
+      "current": true
+    }
+  ],
+  "proxy/TOOLS.md": [
+    {
+      "version": "proxy-tools@v1",
+      "sha256": "07f159beb98ccd64d39ceefd2674239b3120e021e6522ae61f0dd1de1971f62e",
+      "bytes": 86,
+      "shipped": "2026-07-28",
+      "commit": "06581ffc2",
+      "ref": "origin/main",
+      "note": "feat: shared-project grant writes, browser sessions, rooms grant bridge"
+    },
+    {
+      "version": "proxy-tools@v2",
+      "sha256": "e1f2ff5c221f5ff565b65396786fe3622af6f00abebc6fde40a508104128305b",
+      "bytes": 2630,
+      "shipped": "2026-07-30",
+      "commit": "b372180f9",
+      "ref": "origin/main",
+      "note": "feat(proxy): bridge delegation philosophy to assign_work/list_my_reports_status tools (#124)"
+    },
+    {
+      "version": "proxy-tools@v3",
+      "sha256": "0675b678b1b633e155e17832f3d76974bc1b41ce7852f95b261b6e90ab054959",
+      "bytes": 2664,
+      "shipped": "2026-07-30",
+      "commit": "1720da719",
+      "ref": "origin/main",
+      "note": "fix(proxy): debrand onboarding prose around protocol skill/header ids (#127)"
+    },
+    {
+      "version": "proxy-tools@v4",
+      "sha256": "01c25c7e0f990eca9771ead0ff3540df9ee5e25fc8cc3f203c71a4d45d26bd3f",
+      "bytes": 3539,
+      "shipped": "2026-07-30",
+      "commit": "35e5912a7",
+      "ref": "origin/main",
+      "note": "docs(proxy): worksystem delegation (produce / check / own) (#130)"
+    },
+    {
+      "version": "proxy-tools@v5",
+      "sha256": "ea2ea5692ce821e06e838e88c27521aa39aba366784b431fceac76ad1498d191",
+      "bytes": 4594,
+      "shipped": "2026-08-04",
+      "commit": "3913ea7af",
+      "ref": "origin/main",
+      "note": "fix(browser): post-grant wake → Nest browser_navigate_read_title (#211)"
+    },
+    {
+      "version": "proxy-tools@v6",
+      "sha256": "b563d10445bb4a28a42c8dbea98647f664f7fed288edc0d238205cb6229819be",
+      "bytes": 4848,
+      "shipped": "2026-08-04",
+      "commit": "937aad6e4",
+      "ref": "origin/main",
+      "note": "fix(browser): forbid Nest log hydration_grant_run_task_spent as a tool (#212)"
+    },
+    {
+      "version": "proxy-tools@v7",
+      "sha256": "cdc8a518912a38a04e755b3ab067fee0645ca28318ca13b484e1502b595be58f",
+      "bytes": 5159,
+      "shipped": "2026-08-05",
+      "commit": "0ed68ed36",
+      "ref": "origin/main",
+      "note": "fix(browser): mandate Nest navigate on grant wake heartbeat (#220)"
+    },
+    {
+      "version": "proxy-tools@v8",
+      "sha256": "30b1d7beed83d6668a2fcdecfda16516f0edae79e39cb2ab482d32beaaf3b2fc",
+      "bytes": 5252,
+      "shipped": "2026-08-05",
+      "commit": "cbee0a78a",
+      "ref": "origin/main",
+      "note": "fix(browser): inject grant-wake Nest MCP critical path into Phantom goal (#221)",
+      "current": true
+    }
+  ]
+}

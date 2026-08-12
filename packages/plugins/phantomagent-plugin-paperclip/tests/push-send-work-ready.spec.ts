@@ -90,6 +90,33 @@ describe("planWorkReadyPushMessages", () => {
     expect(planned?.messages[0]?.body).toBe("Open Proxy for the answer.");
   });
 
+  it("skips Wiki Maintainer / index-refresh work.ready pushes", async () => {
+    const wikiPlanned = await planWorkReadyPushMessages(
+      workReadyEvent({
+        roomId,
+        messageId,
+        userId,
+        issueId,
+        assigneeAgentName: "Wiki Maintainer",
+        title: "Capture decision: pricing",
+      }),
+      mockDeps(),
+    );
+    expect(wikiPlanned).toBeNull();
+
+    const indexPlanned = await planWorkReadyPushMessages(
+      workReadyEvent({
+        roomId,
+        messageId,
+        userId,
+        issueId,
+        title: "index-refresh completed",
+      }),
+      mockDeps(),
+    );
+    expect(indexPlanned).toBeNull();
+  });
+
   it("rejects events missing both issueId and ownedWorkJobId", async () => {
     const deps = mockDeps();
     const planned = await planWorkReadyPushMessages(

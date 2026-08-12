@@ -26,7 +26,7 @@ import { badRequest, notFound } from "../errors.js";
 import { companyIntegrationService } from "./company-integrations.js";
 import { ghFetch, gitHubApiBase } from "./github-fetch.js";
 import {
-  deriveEnhancedMemoryUpkeep,
+  inspectEnhancedMemoryStaffing,
   staffEnhancedMemoryCapability,
 } from "./capability-staffing.js";
 import { assertCanUseEnhancedMemory } from "./proxy-collaboration-gate.js";
@@ -760,7 +760,7 @@ export function knowledgeContextService(db: Db, options: KnowledgeContextService
         storageConfig,
         syncChunkCount: sync?.chunk_count ?? 0,
       });
-      const upkeep = await deriveEnhancedMemoryUpkeep(
+      const staffing = await inspectEnhancedMemoryStaffing(
         db,
         companyId,
         Boolean(instance.enabled),
@@ -792,7 +792,13 @@ export function knowledgeContextService(db: Db, options: KnowledgeContextService
           utilizationPercent: quotaUtilization(sync?.chunk_count ?? 0),
         },
         readiness,
-        staffing: { upkeep },
+        staffing: {
+          upkeep: staffing.upkeep,
+          applied: staffing.applied,
+          skippedReason: staffing.skippedReason,
+          agentId: staffing.agentId,
+          agentStatus: staffing.agentStatus,
+        },
       };
     },
 
@@ -873,10 +879,38 @@ export function knowledgeContextService(db: Db, options: KnowledgeContextService
       // Capability staffing: staff Wiki Maintainer + upkeep routines when Enhanced Memory
       // is connected with usable storage; pause (do not delete) on disconnect.
       if (nextEnabled) {
-        await staffEnhancedMemoryCapability(db, companyId, {
-          enabled: true,
-          storageUsable: true,
-        }, staffingOptions);
+        let staffing;
+        try {
+          staffing = await staffEnhancedMemoryCapability(db, companyId, {
+            enabled: true,
+            storageUsable: true,
+          }, staffingOptions);
+        } catch (err) {
+          await pluginDb.execute(
+            pluginId,
+            `UPDATE ${ns}.wiki_instances
+                SET enabled = false, updated_at = now()
+              WHERE company_id = $1 AND wiki_id = $2`,
+            [companyId, DEFAULT_WIKI_ID],
+          );
+          throw err;
+        }
+        if (!staffing.applied) {
+          await pluginDb.execute(
+            pluginId,
+            `UPDATE ${ns}.wiki_instances
+                SET enabled = false, updated_at = now()
+              WHERE company_id = $1 AND wiki_id = $2`,
+            [companyId, DEFAULT_WIKI_ID],
+          );
+          const reason =
+            staffing.skippedReason === "plugin_not_installed"
+              ? "Enhanced Memory upkeep is unavailable because the knowledge plugin is not ready."
+              : staffing.skippedReason === "storage_not_usable"
+                ? "Enhanced Memory upkeep requires usable wiki storage."
+                : "Enhanced Memory connected, but knowledge upkeep could not be started. Try again.";
+          throw badRequest(reason);
+        }
       } else {
         await staffEnhancedMemoryCapability(db, companyId, { enabled: false }, staffingOptions);
       }

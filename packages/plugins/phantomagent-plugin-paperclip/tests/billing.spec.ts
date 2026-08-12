@@ -162,15 +162,16 @@ describe("billing-change-plan local trial", () => {
 });
 
 describe("billingExempt dogfood", () => {
-  it("stamps exempt status but keeps a previously-configured budget across a billing-status refresh", async () => {
+  it("stamps exempt status, keeps host compute budget, and reports Phantom AI uncapped", async () => {
     process.env.PROXY_BILLING_EXEMPT_EMAILS = "bvanhou@gmail.com";
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
 
-    // Company already has a real, user-configured $5 budget (e.g. set via
-    // PATCH /companies/:companyId/budgets before -- or while -- the account
-    // is exempt). billingExempt must bypass charging without silently
-    // resetting this back to 0/null on every billing-status refresh.
+    // Company already has a real, user-configured $5 host compute budget
+    // (e.g. set via PATCH /companies/:companyId/budgets before -- or while --
+    // the account is exempt). billingExempt must bypass charging without
+    // silently resetting host budget_policies — but Phantom AI must stay
+    // uncapped (null), never mapped from host cents/100.
     const { company } = await harness.ctx.companies.bootstrap({
       name: "Exempt Co",
       budgetMonthlyCents: 500,
@@ -204,20 +205,20 @@ describe("billingExempt dogfood", () => {
       billingExempt: true,
       subscriptionTier: "power",
       companyBudgetMonthlyCents: 500,
-      aiMonthlyLimitUsd: 5,
+      aiMonthlyLimitUsd: null,
       trialEndsAt: null,
       stripeStatus: null,
     });
     const updated = await harness.ctx.companies.get(company.id);
     expect(updated?.budgetMonthlyCents).toBe(500);
 
-    // A second refresh (simulating a repeated GET /billing/status, the same
-    // shape of call that previously reset the budget five times in one day)
-    // must not erode the configured budget either.
+    // A second refresh (simulating a repeated GET /billing/status) must not
+    // erode the configured host budget, and must keep reporting AI uncapped
+    // so a racey finite trial seed cannot stick via status replies.
     const res2 = await requestBillingStatus();
     expect(res2?.body).toMatchObject({
       companyBudgetMonthlyCents: 500,
-      aiMonthlyLimitUsd: 5,
+      aiMonthlyLimitUsd: null,
     });
     const updatedAgain = await harness.ctx.companies.get(company.id);
     expect(updatedAgain?.budgetMonthlyCents).toBe(500);
@@ -353,7 +354,7 @@ describe("billingExempt dogfood", () => {
 describe("applyTier", () => {
   const noopIdentityMap: IdentityMapUpdater = async () => {};
 
-  it("keeps an exempt company's configured budget across repeated refreshes (e.g. stray Stripe webhooks)", async () => {
+  it("keeps an exempt company's configured host budget and pushes uncapped Phantom AI across refreshes", async () => {
     process.env.PROXY_BILLING_EXEMPT_EMAILS = "bvanhou@gmail.com";
     const harness = createTestHarness({ manifest });
     await plugin.definition.setup(harness.ctx);
@@ -384,7 +385,20 @@ describe("applyTier", () => {
       companyId: company.id,
       headers: {},
     });
-    expect(initial?.body).toMatchObject({ billingExempt: true, companyBudgetMonthlyCents: 500 });
+    expect(initial?.body).toMatchObject({
+      billingExempt: true,
+      companyBudgetMonthlyCents: 500,
+      aiMonthlyLimitUsd: null,
+    });
+
+    const patches: Array<{
+      subscriptionTier: string;
+      companyBudgetMonthlyCents: number;
+      aiMonthlyLimitUsd: number | null;
+    }> = [];
+    const recordingIdentityMap: IdentityMapUpdater = async (_ctx, _companyId, patch) => {
+      patches.push(patch);
+    };
 
     // Simulate the harness re-running applyTier's already-exempt branch
     // directly, the same path a stray/replayed Stripe webhook would hit.
@@ -394,12 +408,20 @@ describe("applyTier", () => {
         company.id,
         "trial",
         { status: "canceled" },
-        noopIdentityMap,
+        recordingIdentityMap,
       );
       expect(kept.billingExempt).toBe(true);
       expect(kept.subscriptionTier).toBe(EXEMPT_GATE_TIER);
       const current = await harness.ctx.companies.get(company.id);
       expect(current?.budgetMonthlyCents).toBe(500);
+    }
+    expect(patches.length).toBe(3);
+    for (const patch of patches) {
+      expect(patch).toEqual({
+        subscriptionTier: EXEMPT_GATE_TIER,
+        companyBudgetMonthlyCents: 500,
+        aiMonthlyLimitUsd: null,
+      });
     }
   });
 
@@ -482,7 +504,7 @@ describe("billing-status trial window", () => {
     expect(body.billingExempt).toBe(false);
     expect(body.aiMonthlyLimitUsd).toBe(5);
     expect(body.companyBudgetMonthlyCents).toBe(500);
-    expect(body.capabilities).toEqual({ createSharedProject: true });
+    expect(body.capabilities).toEqual({ createSharedProject: true, enhancedMemory: true });
     expect(typeof body.trialStartedAt).toBe("string");
     expect(typeof body.trialEndsAt).toBe("string");
     const started = new Date(body.trialStartedAt as string).getTime();

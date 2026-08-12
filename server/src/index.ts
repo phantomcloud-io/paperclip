@@ -46,6 +46,7 @@ import {
   instanceSettingsService,
   reconcileCloudUpstreamRunsOnStartup,
   reconcileCodexLocalManagedHomesOnStartup,
+  reconcileInstructionBundlesOnStartup,
   reconcileParaMemorySkillContainmentOnStartup,
   reconcilePersistedRuntimeServicesOnStartup,
   resolveHeartbeatSchedulingSuppression,
@@ -851,6 +852,52 @@ export async function startServer(): Promise<StartedServer> {
     })
     .catch((err) => {
       logger.error({ err }, "startup reconciliation of para-memory-files skill copies failed");
+    });
+
+  // Refresh materialized instruction bundles toward the canonical version this
+  // build ships. A bundle is written once at agent creation and was never
+  // refreshed, so a persona froze for the life of the agent. OFF by default:
+  // this changes the identity of every facilitator agent in every tenant, so it
+  // is opted into per environment (PAPERCLIP_INSTRUCTION_RECONCILE_MODE=observe
+  // for a census, then =enforce) after the census has been read. Only files
+  // whose exact bytes are an earlier version the product shipped are ever
+  // rewritten; customized, unknown and newer-or-branch-only files are preserved.
+  void reconcileInstructionBundlesOnStartup(db)
+    .then((result) => {
+      if (result.mode === "off") return;
+      logger.info(
+        {
+          mode: result.mode,
+          scanned: result.scanned,
+          upToDate: result.upToDate,
+          upgraded: result.upgraded,
+          wouldUpgrade: result.wouldUpgrade,
+        },
+        "reconciled materialized instruction bundles against the canonical version manifest",
+      );
+      if (
+        result.preservedCustomized > 0
+        || result.preservedUnknown > 0
+        || result.preservedDivergent > 0
+        || result.raced > 0
+        || result.failed > 0
+      ) {
+        logger.warn(
+          {
+            mode: result.mode,
+            preservedCustomized: result.preservedCustomized,
+            preservedUnknown: result.preservedUnknown,
+            preservedDivergent: result.preservedDivergent,
+            raced: result.raced,
+            failed: result.failed,
+            needsAttentionAgentIds: result.needsAttentionAgentIds,
+          },
+          "instruction bundles left unreconciled because they are not files the product may overwrite; review manually",
+        );
+      }
+    })
+    .catch((err) => {
+      logger.error({ err }, "startup reconciliation of materialized instruction bundles failed");
     });
 
   // Force the instance onto the Kubernetes sandbox provider when configured via

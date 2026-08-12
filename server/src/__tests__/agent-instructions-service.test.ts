@@ -358,4 +358,63 @@ describe("agent instructions service", () => {
     ]);
     expect(exported.files).toEqual({ "AGENTS.md": "# Managed Agent\n" });
   });
+
+  // `replaceExisting: false` only skips the rm -rf of the managed root; it still
+  // rewrites every file in the set. A repair caller that only wants the missing
+  // file back needs this option, or it destroys tenant edits to its neighbours.
+  it("writes only the missing files under preserveExistingFiles", async () => {
+    const paperclipHome = await makeTempDir("paperclip-agent-instructions-home-");
+    cleanupDirs.add(paperclipHome);
+    process.env.PAPERCLIP_HOME = paperclipHome;
+    process.env.PAPERCLIP_INSTANCE_ID = "test-instance";
+
+    const svc = agentInstructionsService();
+    const agent = makeAgent({});
+    const first = await svc.materializeManagedBundle(agent, {
+      "AGENTS.md": "# canonical entry\n",
+      "SOUL.md": "# canonical soul\n",
+    }, { entryFile: "AGENTS.md" });
+    expect(first.writtenFiles.sort()).toEqual(["AGENTS.md", "SOUL.md"]);
+
+    const root = first.bundle.managedRootPath;
+    await fs.writeFile(path.join(root, "AGENTS.md"), "# TENANT EDIT\n", "utf8");
+    await fs.rm(path.join(root, "SOUL.md"), { force: true });
+
+    const second = await svc.materializeManagedBundle(
+      { ...agent, adapterConfig: first.adapterConfig },
+      { "AGENTS.md": "# canonical entry\n", "SOUL.md": "# canonical soul\n" },
+      { entryFile: "AGENTS.md", replaceExisting: false, preserveExistingFiles: true },
+    );
+
+    expect(second.writtenFiles).toEqual(["SOUL.md"]);
+    expect(await fs.readFile(path.join(root, "AGENTS.md"), "utf8")).toBe("# TENANT EDIT\n");
+    expect(await fs.readFile(path.join(root, "SOUL.md"), "utf8")).toBe("# canonical soul\n");
+  });
+
+  it("never blanks an existing entry file that the set does not carry", async () => {
+    const paperclipHome = await makeTempDir("paperclip-agent-instructions-home-");
+    cleanupDirs.add(paperclipHome);
+    process.env.PAPERCLIP_HOME = paperclipHome;
+    process.env.PAPERCLIP_INSTANCE_ID = "test-instance";
+
+    const svc = agentInstructionsService();
+    const agent = makeAgent({});
+    const first = await svc.materializeManagedBundle(agent, { "AGENTS.md": "# entry\n" }, {
+      entryFile: "AGENTS.md",
+    });
+    const root = first.bundle.managedRootPath;
+    await fs.writeFile(path.join(root, "AGENTS.md"), "# TENANT EDIT\n", "utf8");
+
+    // The set omits the entry file, which normally triggers the empty-file
+    // placeholder write. Under preserveExistingFiles that placeholder must not
+    // truncate a file that is already there.
+    const second = await svc.materializeManagedBundle(
+      { ...agent, adapterConfig: first.adapterConfig },
+      { "SOUL.md": "# canonical soul\n" },
+      { entryFile: "AGENTS.md", replaceExisting: false, preserveExistingFiles: true },
+    );
+
+    expect(second.writtenFiles).toEqual(["SOUL.md"]);
+    expect(await fs.readFile(path.join(root, "AGENTS.md"), "utf8")).toBe("# TENANT EDIT\n");
+  });
 });

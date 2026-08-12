@@ -17,8 +17,158 @@ env:
   APP_NAME: paperclip
 
 jobs:
+  # --- Stability gate (#271): red required CI cannot silently reach production ---
+  # deploy-production is push-to-main triggered, so on its own it would ship
+  # whatever landed on main — including code whose required checks failed (admin
+  # "merge without waiting" / bypass) or code pushed straight to main. The gate
+  # jobs below run on the EXACT deploy SHA and block the whole pipeline before
+  # anything is built or shipped.
+  #
+  # The load-bearing guarantee is re-execution on the deploy SHA (deploy-tests +
+  # scenario-contract + verify-build): a red test/contract/build cannot ship no
+  # matter how the code reached main, because the SHA that deploys is the SHA the
+  # gates run against. require-ci-gate is defense-in-depth ON TOP of that — it
+  # queries recorded check status, which is only present on the deploy SHA for
+  # merge strategies that preserve it (merge commit / merge queue); squash/rebase
+  # /direct-push produce a fresh SHA with no PR checks, so require-ci-gate is a
+  # no-op there and the re-execution jobs carry the guarantee.
+
+  require-ci-gate:
+    name: Require green CI on deploy SHA
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Require required checks green for this SHA
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Defense-in-depth only (see job graph note above). "verify" is the
+          # aggregate required PR check and ALWAYS runs (never GitHub-"skipped"),
+          # so it cannot be laundered green by a path-skip — see the skipped/
+          # neutral note in scripts/require-green-ci.mjs. Only pass always-on
+          # aggregate contexts to --require; a path-filtered leaf check that
+          # GitHub records as "skipped" would count as success. On squash/rebase
+          # /direct-push the deploy SHA carries no checks (verify=missing,
+          # tolerated) — the deploy-tests + scenario-contract jobs below re-run on
+          # this exact SHA and are the real guarantee. Flip --strict-missing on
+          # once a merge queue guarantees checks on the merged SHA.
+          node scripts/require-green-ci.mjs \
+            --repo "${{ github.repository }}" \
+            --sha "${{ github.sha }}" \
+            --require "verify"
+
+  deploy-tests:
+    name: Test shard (deploy SHA - ${{ matrix.label }})
+    # THE #271 guarantee for test regressions. The PR "verify" check only exists
+    # on the PR-head SHA; the deploy runs on a different (merge/squash/rebase)
+    # SHA, and verify-build only re-runs build+tsc. Without this a PR that breaks
+    # a vitest test but still compiles could reach main via bypass/direct push
+    # and SHIP RED. This re-runs the FULL vitest suite on the exact deploy SHA
+    # (checkout defaults to github.sha on push), so a red test blocks the deploy
+    # regardless of merge path.
+    #
+    # SHARDED to match the PR CI's proven-reliable structure: the same
+    # run-vitest-stable commands PR CI uses (general_tests + verify_serialized_
+    # server), same shard indices/counts. An UNSHARDED full-serialized run
+    # reliably trips the #254 embedded-Postgres teardown-under-load flake
+    # (CONNECTION_ENDED) that the sharded PR lanes do not; each shard is also
+    # wrapped in run-flaky-suite.mjs to rerun ONCE on that infra signature so a
+    # residual blip can't wedge a legit deploy (real regressions still fail).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: general-server 1/3
+            cmd: "pnpm test:run:general -- --group general-server --shard-index 0 --shard-count 3"
+          - label: general-server 2/3
+            cmd: "pnpm test:run:general -- --group general-server --shard-index 1 --shard-count 3"
+          - label: general-server 3/3
+            cmd: "pnpm test:run:general -- --group general-server --shard-index 2 --shard-count 3"
+          - label: general-workspaces-a
+            cmd: "pnpm test:run:general -- --group general-workspaces-a"
+          - label: general-workspaces-b
+            cmd: "pnpm test:run:general -- --group general-workspaces-b"
+          - label: serialized 1/4
+            cmd: "pnpm test:run:serialized -- --shard-index 0 --shard-count 4"
+          - label: serialized 2/4
+            cmd: "pnpm test:run:serialized -- --shard-index 1 --shard-count 4"
+          - label: serialized 3/4
+            cmd: "pnpm test:run:serialized -- --shard-index 2 --shard-count 4"
+          - label: serialized 4/4
+            cmd: "pnpm test:run:serialized -- --shard-index 3 --shard-count 4"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run test shard on deploy SHA (rerun once on #254 infra flake)
+        run: node scripts/run-flaky-suite.mjs ${{ matrix.cmd }}
+
+  scenario-contract:
+    name: Scenario Contract Suite
+    # Self-contained gate: runs the REQUIRED suite on the exact SHA being
+    # deployed, so red Proxy/Judgment/Execution contracts cannot ship no matter
+    # how the code reached main (founder invariant: the suite is a required
+    # shipping gate for those paths).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Scenario Contract Suite (deploy SHA)
+        # Deploy ships everything, so the suite is always in scope here. Set the
+        # repo variable PAPERCLIP_SCENARIO_CONTRACT_REQUIRED=1 once Lane B's suite
+        # lands so a deleted/absent suite becomes a hard failure instead of a
+        # silent skip (coordinate on Lane B's final path).
+        env:
+          PAPERCLIP_SCENARIO_CONTRACT_REQUIRED: ${{ vars.PAPERCLIP_SCENARIO_CONTRACT_REQUIRED || '0' }}
+        run: node scripts/run-scenario-contract-suite.mjs
+
   verify-build:
     name: Verify production build
+    needs: [require-ci-gate, deploy-tests, scenario-contract]
     # Fail fast on TypeScript/build errors before the slower ACR image build (~5–10 min).
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -96,6 +246,19 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Compute build metadata (bake running SHA into image)
+        id: meta
+        run: |
+          set -euo pipefail
+          # The image has no .git (see .dockerignore), so the running server
+          # cannot recover its own commit at runtime. Bake it in here so
+          # /api/version can report the exact code that shipped.
+          echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$(git rev-parse --short=7 "${GITHUB_SHA}")" >> "$GITHUB_OUTPUT"
+          echo "committed_at=$(git show -s --format=%cI "${GITHUB_SHA}")" >> "$GITHUB_OUTPUT"
+          # Subject is single-line (%s); keep it as one build-arg line.
+          echo "subject=$(git show -s --format=%s "${GITHUB_SHA}" | tr -d '\r\n')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push (linux/arm64)
         id: build
         uses: docker/build-push-action@v7
@@ -104,6 +267,11 @@ jobs:
           push: true
           provenance: false
           sbom: false
+          build-args: |
+            PAPERCLIP_GIT_SHA=${{ steps.meta.outputs.sha }}
+            PAPERCLIP_GIT_SHA_SHORT=${{ steps.meta.outputs.short_sha }}
+            PAPERCLIP_GIT_COMMITTED_AT=${{ steps.meta.outputs.committed_at }}
+            PAPERCLIP_GIT_SUBJECT=${{ steps.meta.outputs.subject }}
           cache-from: |
             type=gha
             type=registry,ref=${{ secrets.REGISTRY_LOGIN_SERVER }}/${{ env.APP_NAME }}:buildcache
@@ -358,3 +526,26 @@ jobs:
           done
           echo "Public health check failed"
           exit 1
+
+      - name: Setup Node.js (for SHA self-verify)
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Verify deployed version (running SHA == merged SHA)
+        # "Healthy" is not "running the code we just shipped." Query the public
+        # /version surface and fail the deploy unless the live process reports
+        # exactly ${{ github.sha }}. Formalizes the ad-hoc SSM SHA check into a
+        # hard pipeline gate: a stale image or a container that never restarted
+        # fails here instead of silently serving old code.
+        run: |
+          set -euo pipefail
+          url="${{ vars.PAPERCLIP_PUBLIC_VERSION_URL }}"
+          if [ -z "$url" ]; then
+            url="https://paperclip.phantomagent.io/api/version"
+          fi
+          node scripts/verify-deployed-sha.mjs \
+            --url "$url" \
+            --expected-sha "${GITHUB_SHA}" \
+            --attempts 30 \
+            --interval-ms 4000

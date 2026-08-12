@@ -5,7 +5,7 @@
 
 import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { agents } from "@paperclipai/db";
+import { agents, companies } from "@paperclipai/db";
 import {
   AGENT_ROLES,
   type AgentRole,
@@ -14,12 +14,19 @@ import {
 } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
 import { logActivity } from "./activity-log.js";
+import { notifyHireApproved } from "./hire-hook.js";
+import { accessService } from "./access.js";
+import { budgetService } from "./budgets.js";
 import { agentInstructionsService } from "./agent-instructions.js";
 import { agentService } from "./agents.js";
 import {
   loadDefaultAgentInstructionsBundle,
   resolveDefaultAgentInstructionsBundleRole,
 } from "./default-agent-instructions.js";
+import {
+  applyInstructionProvenanceStamps,
+  buildCanonicalMaterializeStamps,
+} from "./instruction-provenance.js";
 
 const MAX_TEAM_MEMBERS = 12;
 const DEFAULT_ADAPTER_TYPE = "claude_local";
@@ -75,9 +82,8 @@ async function materializeInstructions(
     // seed defaults
   }
   try {
-    const files = await loadDefaultAgentInstructionsBundle(
-      resolveDefaultAgentInstructionsBundleRole(agent.role),
-    );
+    const assetRole = resolveDefaultAgentInstructionsBundleRole(agent.role);
+    const files = await loadDefaultAgentInstructionsBundle(assetRole);
     const materialized = await instructions.materializeManagedBundle(agent, files, {
       entryFile: "AGENTS.md",
       replaceExisting: false,
@@ -87,6 +93,10 @@ async function materializeInstructions(
       .update(agents)
       .set({
         adapterConfig: materialized.adapterConfig,
+        instructionsProvenance: applyInstructionProvenanceStamps(
+          agent.instructionsProvenance,
+          buildCanonicalMaterializeStamps(assetRole, files, "seed"),
+        ),
         updatedAt: new Date(),
       })
       .where(eq(agents.id, agent.id))
@@ -119,6 +129,21 @@ async function findAgentByName(
   );
 }
 
+/**
+ * Same budget policy the Wiki Maintainer staffing applies
+ * (capability-staffing.ts): 5% of the company monthly budget clamped to
+ * [1_000, 10_000] cents, or 5_000 when the company has none. A zero-budget
+ * seat is a stop-after-first-cent agent — a seat, not a worker.
+ */
+const DEFAULT_STAFFED_MEMBER_BUDGET_MONTHLY_CENTS = 5_000;
+export function resolveStaffedMemberBudgetCents(companyBudgetMonthlyCents: number): number {
+  if (companyBudgetMonthlyCents > 0) {
+    const proportional = Math.floor(companyBudgetMonthlyCents * 0.05);
+    return Math.min(Math.max(proportional, 1_000), 10_000);
+  }
+  return DEFAULT_STAFFED_MEMBER_BUDGET_MONTHLY_CENTS;
+}
+
 export async function staffTeamFromRecommendation(
   db: Db,
   input: {
@@ -127,6 +152,8 @@ export async function staffTeamFromRecommendation(
     actorUserId: string | null;
     /** Facilitator (Proxy) — reportsTo + adapter template. */
     facilitator: typeof agents.$inferSelect;
+    /** Accepted recommendation message — provenance for the hire hook. */
+    sourceMessageId?: string | null;
   },
 ): Promise<StaffTeamFromRecommendationResult> {
   const members = input.recommendation.members ?? [];
@@ -136,6 +163,13 @@ export async function staffTeamFromRecommendation(
   if (members.length > MAX_TEAM_MEMBERS) {
     throw unprocessable(`Team proposal is limited to ${MAX_TEAM_MEMBERS} members`);
   }
+
+  const company = await db
+    .select({ budgetMonthlyCents: companies.budgetMonthlyCents })
+    .from(companies)
+    .where(eq(companies.id, input.companyId))
+    .then((rows) => rows[0] ?? null);
+  const memberBudgetCents = resolveStaffedMemberBudgetCents(company?.budgetMonthlyCents ?? 0);
 
   const adapterType = input.facilitator.adapterType?.trim() || DEFAULT_ADAPTER_TYPE;
   const adapterConfig =
@@ -152,6 +186,8 @@ export async function staffTeamFromRecommendation(
   delete adapterConfig.bootstrapPromptTemplate;
 
   const agentsSvc = agentService(db);
+  const access = accessService(db);
+  const budgets = budgetService(db);
   const staffed: StaffedTeamMember[] = [];
 
   for (const seat of members as RoomTeamMemberProposal[]) {
@@ -159,6 +195,27 @@ export async function staffTeamFromRecommendation(
     if (!name) continue;
     const existing = await findAgentByName(db, input.companyId, name);
     if (existing) {
+      // Top-up, same as the Wiki Maintainer policy: a reused seat created by
+      // the pre-Step-2 code carries budget 0 and would stay a non-worker
+      // forever. Fund it and write the enforced policy row; leave any real
+      // budget alone. No hire hook on reuse — already hired.
+      if ((existing.budgetMonthlyCents ?? 0) <= 0) {
+        await agentsSvc.update(
+          existing.id,
+          { budgetMonthlyCents: memberBudgetCents },
+          { recordRevision: { source: "conference-room:staff-team-topup" } },
+        );
+        await budgets.upsertPolicy(
+          input.companyId,
+          {
+            scopeType: "agent",
+            scopeId: existing.id,
+            amount: memberBudgetCents,
+            windowKind: "calendar_month_utc",
+          },
+          input.actorUserId ?? null,
+        );
+      }
       staffed.push({
         id: existing.id,
         name: existing.name,
@@ -183,7 +240,7 @@ export async function staffTeamFromRecommendation(
       runtimeConfig: {},
       permissions: {},
       reportsTo: input.facilitator.id,
-      budgetMonthlyCents: 0,
+      budgetMonthlyCents: memberBudgetCents,
       spentMonthlyCents: 0,
       metadata: {
         hiredVia: "conference_room.staff_team",
@@ -208,6 +265,41 @@ export async function staffTeamFromRecommendation(
         teamTitle: input.recommendation.title,
       },
     });
+
+    // Parity with the route-hired path, so a staffed member is a WORKER:
+    // member access + tasks:assign (they can delegate onward), and the
+    // budget_policies row — which is what getInvocationBlock/evaluateCostEvent
+    // actually enforce; the agents column alone is display.
+    await access.ensureMembership(input.companyId, "agent", materialized.id, "member", "active");
+    await access.setPrincipalPermission(
+      input.companyId,
+      "agent",
+      materialized.id,
+      "tasks:assign",
+      true,
+      input.actorUserId ?? null,
+    );
+    await budgets.upsertPolicy(
+      input.companyId,
+      {
+        scopeType: "agent",
+        scopeId: materialized.id,
+        amount: memberBudgetCents,
+        windowKind: "calendar_month_utc",
+      },
+      input.actorUserId ?? null,
+    );
+
+    // Real hire, real hook: the founder's Accept IS the approval, so the new
+    // seat gets the same onHireApproved nudge an approval-gated hire gets
+    // ("your hire was approved — ask for a task"). Sequenced but never
+    // aborting the Accept — same posture as both existing call sites.
+    await notifyHireApproved(db, {
+      companyId: input.companyId,
+      agentId: materialized.id,
+      source: "approval",
+      sourceId: input.sourceMessageId ?? `staff_team:${input.recommendation.title ?? "team"}`,
+    }).catch(() => {});
 
     staffed.push({
       id: materialized.id,
@@ -255,5 +347,8 @@ export function formatTeamStaffingReceiptBody(input: {
       : reused > 0
         ? `Those seats were already filled (${names}).`
         : `Onboarded **${input.members.length}**: ${names}.`;
-  return `Done — **${input.title}** is set. ${detail} They report to me; I'll put them to work next.`;
+  // Commitment honesty: no code auto-assigns work after staffing yet, so the
+  // receipt must not promise it. The truthful state is "ready for
+  // assignments" — the founder hands them work, or accepts a task card.
+  return `Done — **${input.title}** is set. ${detail} They report to me and are ready for assignments — tell me what to hand them first.`;
 }

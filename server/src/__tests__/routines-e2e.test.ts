@@ -126,7 +126,7 @@ describeEmbeddedPostgres("routine routes end-to-end", () => {
   });
 
   afterAll(async () => {
-    await tempDb?.cleanup();
+    await tempDb?.cleanup(db);
   });
 
   beforeEach(() => {
