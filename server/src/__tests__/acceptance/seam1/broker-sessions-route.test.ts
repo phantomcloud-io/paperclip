@@ -39,6 +39,12 @@ import { ASSERTION_HEADER, INTERNAL_SERVICE_KEY_HEADER, PROVIDER_EXECUTIONS_ROUT
 const ASSERTION_ISSUER = "phantom-api-seam1-test";
 const CAPABILITY_HEADER = "x-broker-session-capability";
 const REDEEM_URL = (base: string) => `${base}/internal/broker-sessions/redeem`;
+
+const DEFAULT_REDEEM_SCOPES = {
+  permittedModels: ["claude-opus-4-8"],
+  permittedOps: ["messages"],
+} as const;
+
 const AUTHORIZE_REQUEST_URL = (base: string) => `${base}/internal/broker-sessions/authorize-request`;
 
 const bootSupport = await paperclipBootSupport();
@@ -101,6 +107,10 @@ describeBoot("broker-sessions route acceptance (real HTTP + real custody + leak-
     presignedToken?: string;
     runtime?: string;
     label?: string;
+    permittedModels?: string[];
+    permittedOps?: string[];
+    omitScopes?: boolean;
+    bodyOverride?: Record<string, unknown>;
   }
 
   async function postRedeem(binding: RequiredAssertionBinding, opts: RedeemOpts = {}) {
@@ -112,10 +122,19 @@ describeBoot("broker-sessions route acceptance (real HTTP + real custody + leak-
       const claims = buildAssertionClaims(binding, opts.claimOverrides ?? {});
       headers[ASSERTION_HEADER] = signAssertion(opts.assertionKeys ?? keys, claims, opts.signOptions ?? {}).token;
     }
+    const redeemBody =
+      opts.bodyOverride ??
+      (opts.omitScopes
+        ? { runtime: opts.runtime ?? "claude" }
+        : {
+            runtime: opts.runtime ?? "claude",
+            permittedModels: opts.permittedModels ?? [...DEFAULT_REDEEM_SCOPES.permittedModels],
+            permittedOps: opts.permittedOps ?? [...DEFAULT_REDEEM_SCOPES.permittedOps],
+          });
     const res = await fetch(REDEEM_URL(booted.baseUrl), {
       method: "POST",
       headers,
-      body: JSON.stringify({ runtime: opts.runtime ?? "claude" }),
+      body: JSON.stringify(redeemBody),
     });
     const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     audit.recordResponseBody(opts.label ?? `redeem:${res.status}`, body);
@@ -130,8 +149,16 @@ describeBoot("broker-sessions route acceptance (real HTTP + real custody + leak-
     if (!opts.omitServiceKey) headers[INTERNAL_SERVICE_KEY_HEADER] = serviceKey;
     if (capability !== undefined) headers[CAPABILITY_HEADER] = capability;
     const payload: Record<string, string> = {};
-    if (opts.model) payload.model = opts.model;
-    if (opts.op) payload.op = opts.op;
+    if (opts.model !== undefined) {
+      if (opts.model) payload.model = opts.model;
+    } else {
+      payload.model = "claude-opus-4-8";
+    }
+    if (opts.op !== undefined) {
+      if (opts.op) payload.op = opts.op;
+    } else {
+      payload.op = "messages";
+    }
     const res = await fetch(AUTHORIZE_REQUEST_URL(booted.baseUrl), {
       method: "POST",
       headers,
@@ -323,4 +350,76 @@ describeBoot("broker-sessions route acceptance (real HTTP + real custody + leak-
       { source: LEAK_SOURCES.responseBody, label: "redeem:200:happy", reason: "sanctioned capability delivery channel" },
     ]);
   });
+
+  it("redeem rejects missing, empty, or whitespace-only permittedModels/permittedOps (400)", async () => {
+    const fixture = await seedResolvable();
+    const binding = bindingOf(fixture);
+
+    const missing = await postRedeem(binding, { omitScopes: true, label: "redeem:400:missing-scopes" });
+    expect(missing.status).toBe(400);
+
+    const emptyModels = await postRedeem(binding, {
+      permittedModels: [],
+      permittedOps: ["messages"],
+      label: "redeem:400:empty-models",
+    });
+    expect(emptyModels.status).toBe(400);
+
+    const emptyOps = await postRedeem(binding, {
+      permittedModels: ["claude-opus-4-8"],
+      permittedOps: [],
+      label: "redeem:400:empty-ops",
+    });
+    expect(emptyOps.status).toBe(400);
+
+    const whitespace = await postRedeem(binding, {
+      permittedModels: ["   "],
+      permittedOps: ["messages"],
+      label: "redeem:400:whitespace-model",
+    });
+    expect(whitespace.status).toBe(400);
+
+    const whitespaceOp = await postRedeem(binding, {
+      permittedModels: ["claude-opus-4-8"],
+      permittedOps: ["  "],
+      label: "redeem:400:whitespace-op",
+    });
+    expect(whitespaceOp.status).toBe(400);
+  });
+
+  it("Claude→messages and Codex→responses: authorize-request enforces exact ops", async () => {
+    const fixture = await seedResolvable();
+    const claude = await postRedeem(bindingOf(fixture), {
+      runtime: "claude",
+      permittedModels: ["claude-opus-4-8"],
+      permittedOps: ["messages"],
+      label: "redeem:200:claude-messages",
+    });
+    expect(claude.status).toBe(200);
+    const cap = claude.body?.capability as string;
+    const ok = await postAuthorizeRequest(cap, { model: "claude-opus-4-8", op: "messages" });
+    expect(ok.status).toBe(200);
+    const badOp = await postAuthorizeRequest(cap, { model: "claude-opus-4-8", op: "responses" });
+    expect(badOp.status).toBe(403);
+    expect(badOp.body?.code).toBe("OP_NOT_PERMITTED");
+
+    // New authorize for Codex-shaped redeem (new attempt)
+    const attempt2 = `codex-route-${randomUUID()}`;
+    // reuse seedResolvable pattern via postAuthorize with new attempt — simpler: second fixture
+    const fixture2 = await seedResolvable();
+    const codex = await postRedeem(bindingOf(fixture2), {
+      runtime: "codex",
+      permittedModels: ["gpt-5"],
+      permittedOps: ["responses"],
+      label: "redeem:200:codex-responses",
+    });
+    expect(codex.status).toBe(200);
+    const cap2 = codex.body?.capability as string;
+    const ok2 = await postAuthorizeRequest(cap2, { model: "gpt-5", op: "responses" });
+    expect(ok2.status).toBe(200);
+    const bad2 = await postAuthorizeRequest(cap2, { model: "gpt-5", op: "messages" });
+    expect(bad2.status).toBe(403);
+    expect(bad2.body?.code).toBe("OP_NOT_PERMITTED");
+  });
+
 });

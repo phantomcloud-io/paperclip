@@ -58,9 +58,12 @@ export type RedeemInput = {
   serviceId?: string | null;
   /** Runtime selector (claude | codex …); Phantom-supplied from frozen execution state. */
   runtime: string;
-  /** Capability scope: models / operations the broker may request under it. */
-  permittedModels?: string[];
-  permittedOps?: string[];
+  /**
+   * Capability scope: models / operations the broker may request under it.
+   * REQUIRED nonempty (after trim). Empty/missing/whitespace-only ⇒ scope_invalid.
+   */
+  permittedModels: string[];
+  permittedOps: string[];
   /** Capability outer-bound lifetime; defaults to DEFAULT_CAPABILITY_TTL_MS. */
   capabilityTtlMs?: number;
   /** Injectable clock for deterministic tests. */
@@ -73,7 +76,27 @@ export type RedeemReason =
   | "not_connected"
   | "projection_integrity"
   | "replay"
-  | "already_redeemed";
+  | "already_redeemed"
+  | "scope_invalid";
+
+/** Normalize + require nonempty model/op scopes (trim; drop blanks). */
+export function normalizeRequiredScopes(
+  permittedModels: string[] | undefined | null,
+  permittedOps: string[] | undefined | null,
+):
+  | { ok: true; permittedModels: string[]; permittedOps: string[] }
+  | { ok: false; reason: "scope_invalid" } {
+  const models = (Array.isArray(permittedModels) ? permittedModels : [])
+    .map((s) => (typeof s === "string" ? s.trim() : ""))
+    .filter((s) => s.length > 0);
+  const ops = (Array.isArray(permittedOps) ? permittedOps : [])
+    .map((s) => (typeof s === "string" ? s.trim() : ""))
+    .filter((s) => s.length > 0);
+  if (models.length === 0 || ops.length === 0) {
+    return { ok: false, reason: "scope_invalid" };
+  }
+  return { ok: true, permittedModels: models, permittedOps: ops };
+}
 
 export type RedeemResult =
   | {
@@ -182,6 +205,8 @@ export function brokerSessionCapabilityService(db: Db) {
       const now = input.now ?? new Date();
       const ttlMs = input.capabilityTtlMs ?? DEFAULT_CAPABILITY_TTL_MS;
       const c = input.claims;
+      const scopes = normalizeRequiredScopes(input.permittedModels, input.permittedOps);
+      if (!scopes.ok) return { ok: false, reason: "scope_invalid" };
 
       return db.transaction(async (tx) => {
         // 1. Lock the authorization row — serializes with terminate on the same row.
@@ -266,8 +291,8 @@ export function brokerSessionCapabilityService(db: Db) {
             serviceId: input.serviceId ?? null,
             provider: projection.provider,
             runtime: input.runtime,
-            permittedModels: input.permittedModels ?? [],
-            permittedOps: input.permittedOps ?? [],
+            permittedModels: scopes.permittedModels,
+            permittedOps: scopes.permittedOps,
             state: "active",
             expiresAt,
             createdAt: now,
@@ -343,16 +368,21 @@ export function brokerSessionCapabilityService(db: Db) {
         return { ok: false, reason: "capability_invalid" };
       }
 
-      // Model / op scope — taken from THIS request, authorized against the frozen scope.
-      if (cap.permittedModels.length > 0) {
-        if (!input.model || !cap.permittedModels.includes(input.model)) {
-          return { ok: false, reason: "model_not_permitted" };
-        }
+      // Model / op scope — mandatory nonempty frozen scope (empty ⇒ deny). Request
+      // model/op must be present and listed; unrestricted-by-empty is not allowed.
+      if (
+        cap.permittedModels.length === 0 ||
+        !input.model ||
+        !cap.permittedModels.includes(input.model)
+      ) {
+        return { ok: false, reason: "model_not_permitted" };
       }
-      if (cap.permittedOps.length > 0) {
-        if (!input.op || !cap.permittedOps.includes(input.op)) {
-          return { ok: false, reason: "op_not_permitted" };
-        }
+      if (
+        cap.permittedOps.length === 0 ||
+        !input.op ||
+        !cap.permittedOps.includes(input.op)
+      ) {
+        return { ok: false, reason: "op_not_permitted" };
       }
 
       // Connected projection + integrity — RE-CHECKED every call (revocation-sensitive).

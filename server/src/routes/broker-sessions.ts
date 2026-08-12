@@ -53,6 +53,11 @@ const ERRORS = {
   CAPABILITY_REVOKED: { status: 403, code: "CAPABILITY_REVOKED", message: "Broker session capability has been revoked." },
   MODEL_NOT_PERMITTED: { status: 403, code: "MODEL_NOT_PERMITTED", message: "Requested model is not permitted for this capability." },
   OP_NOT_PERMITTED: { status: 403, code: "OP_NOT_PERMITTED", message: "Requested operation is not permitted for this capability." },
+  SCOPE_INVALID: {
+    status: 400,
+    code: "SCOPE_INVALID",
+    message: "Redeem requires nonempty permittedModels and permittedOps.",
+  },
   RESOLVE_UNAVAILABLE: { status: 503, code: "RESOLVE_UNAVAILABLE", message: "Credential resolution is temporarily unavailable." },
 } as const;
 
@@ -63,6 +68,7 @@ const REDEEM_ERROR: Record<RedeemReason, (typeof ERRORS)[keyof typeof ERRORS]> =
   projection_integrity: ERRORS.PROJECTION_INTEGRITY,
   replay: ERRORS.ASSERTION_REPLAY,
   already_redeemed: ERRORS.ALREADY_REDEEMED,
+  scope_invalid: ERRORS.SCOPE_INVALID,
 };
 
 const AUTHORIZE_ERROR: Record<AuthorizeRequestReason, (typeof ERRORS)[keyof typeof ERRORS]> = {
@@ -77,11 +83,20 @@ const AUTHORIZE_ERROR: Record<AuthorizeRequestReason, (typeof ERRORS)[keyof type
   resolve_unavailable: ERRORS.RESOLVE_UNAVAILABLE,
 };
 
+/** Nonempty, non-whitespace scope tokens — architecture requires mandatory scopes. */
+const scopeToken = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128);
+
 const redeemSchema = z
   .object({
     runtime: z.string().min(1).max(64),
-    permittedModels: z.array(z.string().min(1).max(128)).max(200).optional(),
-    permittedOps: z.array(z.string().min(1).max(128)).max(64).optional(),
+    // WHY: empty/missing scopes previously meant "unrestricted" at authorize-request —
+    // an authorization-boundary footgun for any caller that omitted them.
+    permittedModels: z.array(scopeToken).min(1).max(200),
+    permittedOps: z.array(scopeToken).min(1).max(64),
     capabilityTtlMs: z.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
   })
   .strict();

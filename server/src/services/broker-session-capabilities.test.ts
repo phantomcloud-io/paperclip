@@ -41,6 +41,17 @@ if (!support.supported) {
 }
 
 describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)", () => {
+
+/** Mandatory redeem scopes — Claude Messages path (default for anthropic fixture). */
+const CLAUDE_SCOPES = {
+  permittedModels: ["claude-opus-4-8"],
+  permittedOps: ["messages"],
+} as const;
+const CODEX_SCOPES = {
+  permittedModels: ["gpt-5"],
+  permittedOps: ["responses"],
+} as const;
+
   let db!: Db;
   let tempDb: EmbeddedPostgresTestDatabase | null = null;
   let secretsDir: string | null = null;
@@ -106,7 +117,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
     const { fixture, service } = await setupLive();
     const claims = claimsFor(fixture);
 
-    const result = await service.redeem({ claims, runtime: "claude" });
+    const result = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -138,21 +149,21 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
   it("rejects a replayed assertion (same jti) as replay", async () => {
     const { fixture, service } = await setupLive();
     const claims = claimsFor(fixture);
-    const first = await service.redeem({ claims, runtime: "claude" });
+    const first = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
     expect(first.ok).toBe(true);
 
-    const replay = await service.redeem({ claims, runtime: "claude" });
+    const replay = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
     expect(replay).toEqual({ ok: false, reason: "replay" });
   });
 
   it("rejects a second redeem of the same authorization (fresh jti) as already_redeemed", async () => {
     const { fixture, service } = await setupLive();
-    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(first.ok).toBe(true);
 
     // A DIFFERENT assertion (new jti) but the SAME authorization ⇒ authorization_id
     // unique index blocks the second capability.
-    const second = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const second = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(second).toEqual({ ok: false, reason: "already_redeemed" });
   });
 
@@ -160,14 +171,14 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
     const { fixture, service, authz } = await setupLive();
     await authz.terminate({ executionId: fixture.executionId, attemptId: fixture.attemptId });
 
-    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(result).toEqual({ ok: false, reason: "not_live" });
   });
 
   it("fails closed on a binding mismatch (assertion names a foreign credentialRefIntegrationId)", async () => {
     const { fixture, service } = await setupLive();
     const claims = claimsFor(fixture, { credentialRefIntegrationId: randomUUID() });
-    const result = await service.redeem({ claims, runtime: "claude" });
+    const result = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
     expect(result).toEqual({ ok: false, reason: "binding_mismatch" });
   });
 
@@ -178,7 +189,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
       .set({ status: "disconnected" })
       .where(eq(companyModelProviders.id, fixture.credentialRefIntegrationId));
 
-    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(result).toEqual({ ok: false, reason: "not_connected" });
   });
 
@@ -186,11 +197,11 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
 
   it("authorize-request returns the request-local provider credential for a valid capability", async () => {
     const { fixture, service } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
-    const decision = await service.authorizeRequest({ capability: redeemed.capability });
+    const decision = await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8", op: "messages" });
     expect(decision.ok).toBe(true);
     if (!decision.ok) return;
     expect(decision.token).toBe(fixture.credentialValue);
@@ -204,12 +215,12 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
 
   it("authorize-request fails closed for any non-active connection status (positive allowlist)", async () => {
     const { fixture, service } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
     // The happy path first — confirms the seeded connection is genuinely `active`.
-    expect((await service.authorizeRequest({ capability: redeemed.capability })).ok).toBe(true);
+    expect((await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8", op: "messages" })).ok).toBe(true);
 
     // Every non-active status (incl. mid-revocation, stale, and an unknown future
     // value) FAILS CLOSED — not just the two old denylist entries.
@@ -218,7 +229,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
         .update(providerConnections)
         .set({ status })
         .where(eq(providerConnections.id, fixture.connectionId));
-      const decision = await service.authorizeRequest({ capability: redeemed.capability });
+      const decision = await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8", op: "messages" });
       expect(decision).toEqual({ ok: false, reason: "not_connected" });
     }
 
@@ -227,12 +238,12 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
       .update(providerConnections)
       .set({ status: "active" })
       .where(eq(providerConnections.id, fixture.connectionId));
-    expect((await service.authorizeRequest({ capability: redeemed.capability })).ok).toBe(true);
+    expect((await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8", op: "messages" })).ok).toBe(true);
   });
 
   it("authorize-request rejects a tampered secret / unknown token / malformed capability", async () => {
     const { fixture, service } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
     const [tokenId] = redeemed.capability.split(".");
@@ -243,7 +254,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
       "no-dot-here",
       "",
     ]) {
-      const d = await service.authorizeRequest({ capability: bad });
+      const d = await service.authorizeRequest({ capability: bad, model: "claude-opus-4-8", op: "messages" });
       expect(d).toEqual({ ok: false, reason: "capability_invalid" });
     }
   });
@@ -251,7 +262,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
   it("authorize-request fails closed for an expired capability (server-time bound)", async () => {
     const { fixture, service } = await setupLive();
     // Mint with a 1ms capability lifetime; the authorization itself stays live.
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", capabilityTtlMs: 1 });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", capabilityTtlMs: 1, ...CLAUDE_SCOPES });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
@@ -267,7 +278,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
     const redeemed = await service.redeem({
       claims: claimsFor(fixture),
       runtime: "claude",
-      permittedModels: ["claude-opus-4-8"],
+      ...CLAUDE_SCOPES,
     });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
@@ -275,7 +286,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
     const denied = await service.authorizeRequest({ capability: redeemed.capability, model: "some-other-model" });
     expect(denied).toEqual({ ok: false, reason: "model_not_permitted" });
 
-    const allowed = await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8" });
+    const allowed = await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8", op: "messages" });
     expect(allowed.ok).toBe(true);
   });
 
@@ -283,12 +294,12 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
 
   it("terminate revokes the capability on the same row: the next authorize-request fails closed", async () => {
     const { fixture, service, authz } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
     // Before terminate: the capability authorizes.
-    const before = await service.authorizeRequest({ capability: redeemed.capability });
+    const before = await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8", op: "messages" });
     expect(before.ok).toBe(true);
 
     // Committed terminate must revoke the capability.
@@ -301,7 +312,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
     expect(row.state).toBe("revoked");
     expect(row.revokedAt).toBeInstanceOf(Date);
 
-    const after = await service.authorizeRequest({ capability: redeemed.capability });
+    const after = await service.authorizeRequest({ capability: redeemed.capability, model: "claude-opus-4-8", op: "messages" });
     expect(after).toEqual({ ok: false, reason: "revoked" });
   });
 
@@ -312,14 +323,14 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
       const claims = claimsFor(fixture);
 
       const [redeemResult] = await Promise.all([
-        service.redeem({ claims, runtime: "claude" }),
+        service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES }),
         authz.terminate({ executionId: fixture.executionId, attemptId: fixture.attemptId }),
       ]);
 
       // Whatever the interleaving, there must be NO usable capability afterwards.
       if (redeemResult.ok) {
         // redeem won the lock first ⇒ terminate then revoked the just-minted capability.
-        const decision = await service.authorizeRequest({ capability: redeemResult.capability });
+        const decision = await service.authorizeRequest({ capability: redeemResult.capability, model: "claude-opus-4-8", op: "messages" });
         expect(decision).toEqual({ ok: false, reason: "revoked" });
         const [row] = await db
           .select()
@@ -341,7 +352,7 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
 
   it("retry (a new attempt) yields a DISTINCT capability, independent of the prior one", async () => {
     const { fixture, service } = await setupLive();
-    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude" });
+    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
     expect(first.ok).toBe(true);
 
     // New attempt for the SAME execution ⇒ new authorization ⇒ new capability.
@@ -360,9 +371,135 @@ describeDb("brokerSessionCapabilityService (redeem / authorize-request / revoke)
     const second = await service.redeem({
       claims: claimsFor(fixture, { attemptId: attempt2 }),
       runtime: "claude",
+      ...CLAUDE_SCOPES,
     });
     expect(second.ok).toBe(true);
     if (!first.ok || !second.ok) return;
     expect(second.capability).not.toBe(first.capability);
   });
+
+  it("authorize-request denies empty frozen permittedModels/permittedOps (legacy/default rows)", async () => {
+    // Mutation proof: redeem no longer mints empty scopes, but the DB default is
+    // still []. Plant an active capability with empty arrays and prove authorize
+    // fails closed (reverting the length===0 deny would otherwise stay green).
+    const { fixture, service } = await setupLive();
+    const live = await service.redeem({
+      claims: claimsFor(fixture),
+      runtime: "claude",
+      ...CLAUDE_SCOPES,
+    });
+    expect(live.ok).toBe(true);
+    if (!live.ok) return;
+    const tokenId = live.capability.split(".")[0];
+
+    await db
+      .update(brokerSessionCapabilities)
+      .set({ permittedModels: [], permittedOps: [] })
+      .where(eq(brokerSessionCapabilities.tokenId, tokenId));
+
+    expect(
+      await service.authorizeRequest({
+        capability: live.capability,
+        model: "claude-opus-4-8",
+        op: "messages",
+      }),
+    ).toEqual({ ok: false, reason: "model_not_permitted" });
+
+    // Empty models with nonempty ops still denies on models first; also prove
+    // empty ops alone denies after restoring models.
+    await db
+      .update(brokerSessionCapabilities)
+      .set({ permittedModels: ["claude-opus-4-8"], permittedOps: [] })
+      .where(eq(brokerSessionCapabilities.tokenId, tokenId));
+    expect(
+      await service.authorizeRequest({
+        capability: live.capability,
+        model: "claude-opus-4-8",
+        op: "messages",
+      }),
+    ).toEqual({ ok: false, reason: "op_not_permitted" });
+  });
+
+  it("redeem rejects absent, empty, or whitespace-only permittedModels/permittedOps", async () => {
+    const { fixture, service } = await setupLive();
+    const claims = claimsFor(fixture);
+    const cases: Array<Partial<typeof CLAUDE_SCOPES> & { runtime?: string }> = [
+      { permittedOps: ["messages"] }, // missing models
+      { permittedModels: ["claude-opus-4-8"] }, // missing ops
+      { permittedModels: [], permittedOps: ["messages"] },
+      { permittedModels: ["claude-opus-4-8"], permittedOps: [] },
+      { permittedModels: ["  "], permittedOps: ["messages"] },
+      { permittedModels: ["claude-opus-4-8"], permittedOps: ["\t"] },
+    ];
+    for (const bad of cases) {
+      const result = await service.redeem({
+        claims,
+        runtime: "claude",
+        permittedModels: (bad as any).permittedModels ?? [],
+        permittedOps: (bad as any).permittedOps ?? [],
+      });
+      expect(result).toEqual({ ok: false, reason: "scope_invalid" });
+    }
+  });
+
+  it("Claude→messages and Codex→responses scopes authorize only the pinned op", async () => {
+    const { fixture, service } = await setupLive();
+    const claude = await service.redeem({
+      claims: claimsFor(fixture),
+      runtime: "claude",
+      ...CLAUDE_SCOPES,
+    });
+    expect(claude.ok).toBe(true);
+    if (!claude.ok) return;
+    expect(
+      await service.authorizeRequest({
+        capability: claude.capability,
+        model: "claude-opus-4-8",
+        op: "messages",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await service.authorizeRequest({
+        capability: claude.capability,
+        model: "claude-opus-4-8",
+        op: "responses",
+      }),
+    ).toEqual({ ok: false, reason: "op_not_permitted" });
+
+    // Fresh authorization for Codex-shaped scope on a new attempt.
+    const attempt2 = `codex-${randomUUID()}`;
+    const authz = providerExecutionAuthorizationService(db);
+    await authz.authorize({
+      executionId: fixture.executionId,
+      attemptId: attempt2,
+      sequence: 1,
+      idempotencyKey: `authorize-${fixture.executionId}-${attempt2}`,
+      companyId: fixture.companyId,
+      providerConnectionId: fixture.connectionId,
+      credentialRefIntegrationId: fixture.credentialRefIntegrationId,
+      secretId: fixture.secretId,
+    });
+    const codex = await service.redeem({
+      claims: claimsFor(fixture, { attemptId: attempt2 }),
+      runtime: "codex",
+      ...CODEX_SCOPES,
+    });
+    expect(codex.ok).toBe(true);
+    if (!codex.ok) return;
+    expect(
+      await service.authorizeRequest({
+        capability: codex.capability,
+        model: "gpt-5",
+        op: "responses",
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await service.authorizeRequest({
+        capability: codex.capability,
+        model: "gpt-5",
+        op: "messages",
+      }),
+    ).toEqual({ ok: false, reason: "op_not_permitted" });
+  });
+
 });
