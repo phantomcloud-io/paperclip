@@ -9,9 +9,9 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { agents, companies, createDb, issues, roomMessages, rooms } from "@paperclipai/db";
 import {
-  getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
+import { resolveEmbeddedPostgresDescribe } from "./helpers/embedded-postgres-gate.js";
 import {
   resolveExplicitWorkCommand,
   resumeCommitmentWork,
@@ -21,14 +21,9 @@ import { eq } from "drizzle-orm";
 
 vi.setConfig({ testTimeout: 30_000 });
 
-const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
-const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
-
-if (!embeddedPostgresSupport.supported) {
-  console.warn(
-    `Skipping explicit-work-command db tests: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
-  );
-}
+const describeEmbeddedPostgres = await resolveEmbeddedPostgresDescribe(
+  "explicit-work-command db tests",
+);
 
 describeEmbeddedPostgres("resolveExplicitWorkCommand (real rows)", () => {
   let db!: ReturnType<typeof createDb>;

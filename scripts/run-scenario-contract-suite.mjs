@@ -96,11 +96,26 @@ function main() {
   }
 
   // state === "ready"
+  // Suite files exist: never allow embedded-Postgres probe failure to
+  // describe.skip the whole gate green. Force fail-closed for the child.
   console.log(`Running Scenario Contract Suite: ${SUITE_REL} (${files.length} file(s))`);
   const result = spawnSync(
     "pnpm",
     ["exec", "vitest", "run", "--project", "@paperclipai/server", SUITE_REL],
-    { cwd: repoRoot, stdio: "inherit" },
+    {
+      cwd: repoRoot,
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        PAPERCLIP_EMBEDDED_POSTGRES_REQUIRED: "1",
+        // Suite has landed — absence soft-skip no longer applies to this path,
+        // but keep REQUIRED sticky so nested helpers share the same posture.
+        PAPERCLIP_SCENARIO_CONTRACT_REQUIRED:
+          process.env.PAPERCLIP_SCENARIO_CONTRACT_REQUIRED === "0"
+            ? "0"
+            : "1",
+      },
+    },
   );
 
   if (result.status !== 0) {

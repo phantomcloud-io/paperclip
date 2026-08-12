@@ -33,9 +33,9 @@ import {
   rooms,
 } from "@paperclipai/db";
 import {
-  getEmbeddedPostgresTestSupport,
   startEmbeddedPostgresTestDatabase,
 } from "../helpers/embedded-postgres.js";
+import { resolveEmbeddedPostgresDescribe } from "../helpers/embedded-postgres-gate.js";
 import {
   assertNoUnbackedOperationalClaims,
   assertReplyClaimsAreBacked,
@@ -52,8 +52,9 @@ import {
 
 vi.setConfig({ testTimeout: 30_000 });
 
-const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
-const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+const describeEmbeddedPostgres = await resolveEmbeddedPostgresDescribe(
+  "scenario-contract founder transcripts",
+);
 
 // Only the model/transport seams are faked. Everything else is the real route,
 // real services, real rows.
@@ -118,12 +119,6 @@ const JUDGMENT_MARKER = "WHO should own";
 const PRODUCTION_FABRICATION_2026_08_11 =
   "Shirley Nguyen is currently assigned to rerun the task VAN-241. " +
   "I'll update you once there are findings from her investigation.";
-
-if (!embeddedPostgresSupport.supported) {
-  console.warn(
-    `Skipping scenario-contract suite on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
-  );
-}
 
 // The reusable invariant is the spine of this suite, so it is itself under test:
 // a guardrail that cannot fail is worthless. These cases need no database.

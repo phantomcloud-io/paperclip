@@ -41,16 +41,15 @@ import {
   issueThreadInteractions,
   roomMessages,
 } from "@paperclipai/db";
-import {
-  getEmbeddedPostgresTestSupport,
-  startEmbeddedPostgresTestDatabase,
-} from "../helpers/embedded-postgres.js";
+import { startEmbeddedPostgresTestDatabase } from "../helpers/embedded-postgres.js";
+import { resolveEmbeddedPostgresDescribe } from "../helpers/embedded-postgres-gate.js";
 import { enableConferenceRooms, getAgentByName, seedScenarioCompany, type Db } from "./harness.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
-const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
-const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+const describeEmbeddedPostgres = await resolveEmbeddedPostgresDescribe(
+  "completion-lifecycle contract suite",
+);
 
 // Only the model/transport seams are faked. Everything else is the real route,
 // real services, real rows.
@@ -135,12 +134,6 @@ function deliveryReceipt(overrides: Record<string, unknown> = {}) {
       },
     ],
   };
-}
-
-if (!embeddedPostgresSupport.supported) {
-  console.warn(
-    `Skipping completion-lifecycle contract suite on this host: ${embeddedPostgresSupport.reason ?? "unsupported environment"}`,
-  );
 }
 
 describeEmbeddedPostgres(
