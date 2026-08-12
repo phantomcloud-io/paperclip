@@ -54,6 +54,23 @@ describe("deriveAgentGitIdentity", () => {
     expect(before.email.endsWith(`+${SHIRLEY.id}@${DOMAIN}`)).toBe(true);
   });
 
+  // The scheme must carry NO assumption of human-style names: the org is moving
+  // to functional-role agents, and renaming through Proxy must change how
+  // authorship reads without changing who authored it.
+  it("derives role-based identities, and a rename keeps authorship resolvable by id", () => {
+    const asPerson = deriveAgentGitIdentity({ id: SHIRLEY.id, name: "Shirley Nguyen" }, { env: {} as NodeJS.ProcessEnv });
+    const asRole = deriveAgentGitIdentity({ id: SHIRLEY.id, name: "Software Engineer" }, { env: {} as NodeJS.ProcessEnv });
+    expect(asRole.name).toBe("Software Engineer");
+    expect(asRole.email).toBe(`software-engineer+${SHIRLEY.id}@${DEFAULT_AGENT_GIT_EMAIL_DOMAIN}`);
+    // The legible half tracks the current display name...
+    expect(asPerson.email).not.toBe(asRole.email);
+    // ...but the identifying half is the immutable agent id, so history written
+    // under either name still resolves to the same agent.
+    for (const identity of [asPerson, asRole]) {
+      expect(identity.email).toContain(`+${SHIRLEY.id}@`);
+    }
+  });
+
   it("falls back to the agent id for a name with no url-safe characters", () => {
     const identity = deriveAgentGitIdentity({ id: SHIRLEY.id, name: "☺☺☺" }, { env: envWithDomain });
     expect(identity.email).toBe(`${SHIRLEY.id}+${SHIRLEY.id}@${DOMAIN}`);

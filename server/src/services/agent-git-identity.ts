@@ -142,15 +142,24 @@ export function readAgentGitEmailDomain(
  * adapters.
  *
  * Local part is `<url-key>+<agent-id>`:
- *   - `<url-key>` (`deriveAgentUrlKey(name)`, e.g. `shirley-nguyen`) makes the
- *     address legible in `git log` and on GitHub;
- *   - `+<agent-id>` makes it UNIQUE. `urlKey` is explicitly non-unique —
- *     `agents.resolveByReference` has an `ambiguous: true` branch for duplicate
- *     names — so a name-only address would let two agents in one company sign
- *     as each other. The uuid is the only guaranteed-unique handle on the row.
+ *   - `<url-key>` (`deriveAgentUrlKey(name)`) is the agent's CURRENT display
+ *     name, whatever that is. Nothing here assumes a human-style name: an agent
+ *     called "Software Engineer" signs as
+ *     `Software Engineer <software-engineer+<agent-id>@agents.proxy.local>`,
+ *     which is the direction the org is moving (functional roles, not invented
+ *     people). It exists purely to make `git log` legible.
+ *   - `+<agent-id>` makes it UNIQUE and is the part that actually identifies the
+ *     agent. `urlKey` is explicitly non-unique — `agents.resolveByReference` has
+ *     an `ambiguous: true` branch for duplicate names — so a name-only address
+ *     would let two agents in one company sign as each other. The uuid is the
+ *     only guaranteed-unique handle on the row.
  *
- * A rename changes the display name but NOT the address, so history stays
- * attributable to the same agent.
+ * RENAMES: renaming an agent DOES change the url-key half of the address (it is
+ * derived from the display name), and deliberately so — human-facing attribution
+ * should track what the agent is currently called, while identity continues to
+ * rest on the immutable `+<agent-id>`. So reorganizing agents by functional role
+ * through Proxy changes how authorship READS without changing WHO authored it:
+ * every commit an agent ever made stays resolvable to that agent by its uuid.
  */
 export function deriveAgentGitIdentity(
   agent: AgentGitIdentitySource,
