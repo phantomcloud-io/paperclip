@@ -28,7 +28,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   agents,
   agentWakeupRequests,
@@ -43,20 +43,25 @@ import {
 } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "../helpers/embedded-postgres.js";
 import { resolveEmbeddedPostgresDescribe } from "../helpers/embedded-postgres-gate.js";
-import { enableConferenceRooms, getAgentByName, seedScenarioCompany, type Db } from "./harness.js";
+import {
+  enableConferenceRooms,
+  getAgentByName,
+  listWakeRequests,
+  seedScenarioCompany,
+  type Db,
+} from "./harness.js";
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const describeEmbeddedPostgres = await resolveEmbeddedPostgresDescribe(
   "completion-lifecycle contract suite",
 );
 
-// Only the model/transport seams are faked. Everything else is the real route,
-// real services, real rows.
+// Only the model/transport seams are faked. Heartbeat wakeup is REAL so parent /
+// dependent propagation asserts durable agentWakeupRequests rows (Lane D #17).
 const mockStreamLlm = vi.hoisted(() => vi.fn());
 const mockStreamViaPhantom = vi.hoisted(() => vi.fn());
 const mockResolvePhantomRouting = vi.hoisted(() => vi.fn());
-const mockWakeup = vi.hoisted(() => vi.fn());
 
 vi.mock("../../services/board-chat-llm-stream.js", () => ({
   streamBoardChatLlm: mockStreamLlm,
@@ -83,10 +88,6 @@ vi.mock("../../services/stream-via-phantom.js", () => ({
   llmFundingBlockedHttpBody: (code: string) => ({ error: code, code }),
   PhantomTrialExhaustedError: class PhantomTrialExhaustedError extends Error {},
   PhantomCredentialMissingError: class PhantomCredentialMissingError extends Error {},
-}));
-
-vi.mock("../../services/heartbeat.js", () => ({
-  heartbeatService: () => ({ wakeup: mockWakeup }),
 }));
 
 const WORK_TITLE =
@@ -150,15 +151,13 @@ describeEmbeddedPostgres(
 
     afterAll(async () => {
       await tempDb?.cleanup(db);
-    });
+    }, 60_000);
 
     beforeEach(() => {
       mockStreamLlm.mockReset();
       mockStreamViaPhantom.mockReset();
       mockResolvePhantomRouting.mockReset();
       mockResolvePhantomRouting.mockResolvedValue({ route: "direct" });
-      mockWakeup.mockReset();
-      mockWakeup.mockImplementation(async () => {});
     });
 
     /**
@@ -318,6 +317,19 @@ describeEmbeddedPostgres(
         .from(issues)
         .where(eq(issues.id, issueId))
         .then((rows) => rows[0]!);
+    }
+
+    /** Stop adapter runs real enqueueWakeup may have claimed, so teardown stays quiet. */
+    async function cancelOpenHeartbeatRuns(companyId: string) {
+      await db
+        .update(heartbeatRuns)
+        .set({ status: "cancelled", updatedAt: new Date() })
+        .where(
+          and(
+            eq(heartbeatRuns.companyId, companyId),
+            inArray(heartbeatRuns.status, ["queued", "claimed", "running"]),
+          ),
+        );
     }
 
     async function readInteraction(interactionId: string) {
@@ -705,15 +717,25 @@ describeEmbeddedPostgres(
         await clickReviewed(seed);
 
         expect((await readIssue(seed.issue.id)).status).toBe("done");
-        const parentWake = mockWakeup.mock.calls.find(
-          ([agentId, wakeup]) =>
-            agentId === michael.id && wakeup?.reason === "issue_children_completed",
-        );
-        expect(parentWake).toBeDefined();
-        expect(parentWake![1].payload).toMatchObject({
+        // Parent itself is NOT auto-closed: upward propagation wakes the manager
+        // holding it. Auto-done would manufacture a different work object's
+        // completion (ruling B). The durable signal is the wake row.
+        expect((await readIssue(parent.id)).status).toBe("in_progress");
+        const parentWakes = await listWakeRequests(db, {
+          agentId: michael.id,
+          reason: "issue_children_completed",
+          companyId: seed.company.id,
+        });
+        expect(parentWakes).toHaveLength(1);
+        // Real enqueueWakeup may claim the row immediately; skipped would mean
+        // the accept path never durably notified the manager.
+        expect(parentWakes[0]!.status).not.toBe("skipped");
+        expect(parentWakes[0]!.source).toBe("automation");
+        expect(parentWakes[0]!.payload).toMatchObject({
           issueId: parent.id,
           completedChildIssueId: seed.issue.id,
         });
+        await cancelOpenHeartbeatRuns(seed.company.id);
       });
 
       it("wakes a blocked dependent when its last blocker lands", async () => {
@@ -746,20 +768,23 @@ describeEmbeddedPostgres(
         await clickReviewed(seed);
 
         expect((await readIssue(seed.issue.id)).status).toBe("done");
-        const dependentWake = mockWakeup.mock.calls.find(
-          ([agentId, wakeup]) =>
-            agentId === michael.id && wakeup?.reason === "issue_blockers_resolved",
-        );
-        expect(dependentWake).toBeDefined();
-        expect(dependentWake![1].payload).toMatchObject({
+        const dependentWakes = await listWakeRequests(db, {
+          agentId: michael.id,
+          reason: "issue_blockers_resolved",
+          companyId: seed.company.id,
+        });
+        expect(dependentWakes).toHaveLength(1);
+        expect(dependentWakes[0]!.status).not.toBe("skipped");
+        expect(dependentWakes[0]!.payload).toMatchObject({
           issueId: dependent.id,
           resolvedBlockerIssueId: seed.issue.id,
         });
         // The wake carries the idempotency key the dependency lane keys on, so a
         // replay of the completion cannot run the dependent twice.
-        expect(dependentWake![1].idempotencyKey).toBe(
+        expect(dependentWakes[0]!.idempotencyKey).toBe(
           `issue_blockers_resolved:${dependent.id}:${seed.issue.id}`,
         );
+        await cancelOpenHeartbeatRuns(seed.company.id);
       });
 
       it("plans exactly one wake per upstream party, and suppresses one already queued", async () => {

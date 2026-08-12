@@ -36,6 +36,7 @@ import {
 } from "../../services/operational-claims.js";
 import {
   agents,
+  agentWakeupRequests,
   companies,
   companyMemberships,
   createDb,
@@ -46,6 +47,21 @@ import {
 } from "@paperclipai/db";
 
 export type Db = ReturnType<typeof createDb>;
+
+/** Durable wake rows for an agent+reason (optionally scoped to a company). */
+export async function listWakeRequests(
+  db: Db,
+  filter: { agentId: string; reason: string; companyId?: string },
+) {
+  const clauses = [
+    eq(agentWakeupRequests.agentId, filter.agentId),
+    eq(agentWakeupRequests.reason, filter.reason),
+  ];
+  if (filter.companyId) {
+    clauses.push(eq(agentWakeupRequests.companyId, filter.companyId));
+  }
+  return db.select().from(agentWakeupRequests).where(and(...clauses));
+}
 
 /** The four engineers the delegation materializer can resolve an assignee to. */
 export const SEED_ENGINEER_NAMES = [

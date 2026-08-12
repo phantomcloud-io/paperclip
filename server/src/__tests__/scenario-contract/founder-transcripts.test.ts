@@ -50,7 +50,7 @@ import {
   type Db,
 } from "./harness.js";
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
 
 const describeEmbeddedPostgres = await resolveEmbeddedPostgresDescribe(
   "scenario-contract founder transcripts",
@@ -305,7 +305,7 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
 
   afterAll(async () => {
     await tempDb?.cleanup(db);
-  });
+  }, 60_000);
 
   beforeEach(() => {
     mockStreamLlm.mockReset();
@@ -1551,14 +1551,124 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
     '[PENDING · Lane A] "rerun van 2 for 1" → "Did you mean VAN-241?" → "Yes" resumes VAN-241, nothing mutated before confirmation',
   );
 
-  // Lane E (review → done → upward propagation): when the LAST child of a parent
-  // issue is reviewed-and-done, the parent must roll up durably (and, if it was
-  // the last, propagate further). Durable outcome to assert once built: after
-  // the final child transitions to done (scenario 6), the parent's status
-  // advances by a durable transition — never spoken as "everything's done"
-  // without the parent row actually changing. Blocked on Lane E owning the
-  // upward-propagation in issue-thread-interactions.ts.
-  it.todo(
-    "[PENDING · Lane E] reviewing the last child to done propagates the parent to done via a durable transition",
-  );
+  // Lane D (#17): when the LAST child of a parent issue is reviewed-and-done,
+  // upward propagation wakes the manager holding the parent. The parent itself
+  // is NOT auto-closed — that would manufacture completion of different work
+  // (ruling B). Durable agentWakeupRequests rows from real enqueueWakeup are
+  // pinned in completion-lifecycle.test.ts; this case owns the founder-facing
+  // claim (child done, parent stays open, wake attempted with the right shape).
+  it("reviewing the last child to done wakes the parent assignee; parent stays open", async () => {
+    const { company, room, userId } = await seedScenarioCompany(db, "parentrollup", {
+      issuePrefix: "PRL",
+    });
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const michael = await getAgentByName(db, company.id, "MichaelDavis");
+    const parent = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "PRL-100",
+        title: "Ship the organization view fix",
+        status: "in_progress",
+        assigneeAgentId: michael.id,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const child = await db
+      .insert(issues)
+      .values({
+        companyId: company.id,
+        identifier: "PRL-241",
+        title: WORK_TITLE,
+        status: "in_review",
+        parentId: parent.id,
+        assigneeAgentId: null,
+        assigneeUserId: userId,
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const origin = await db
+      .insert(roomMessages)
+      .values({
+        roomId: room.id,
+        companyId: company.id,
+        authorType: "user",
+        authorUserId: "seed",
+        body: "have the engineering team look into it",
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+    const { commitmentRecordService } = await import("../../services/commitment-records.js");
+    const svc = commitmentRecordService(db);
+    const record = await svc.create({
+      companyId: company.id,
+      kind: "delegation",
+      idempotencyKey: `scenario-parent-rollup:${child.id}`,
+      originRoomId: room.id,
+      originMessageId: origin.id,
+      requestExcerpt: "have the engineering team look into it",
+      requestedAt: new Date(),
+      executorAgentId: shirley.id,
+    });
+    await svc.linkIssue(record.id, child.id, shirley.id);
+    await svc.appendEvidence(record.id, {
+      refType: "delivery_verified",
+      refId: child.id,
+      tier: "verified_result",
+      label: "shipped work product on the record",
+    });
+    const interaction = await db
+      .insert(issueThreadInteractions)
+      .values({
+        companyId: company.id,
+        issueId: child.id,
+        kind: "request_confirmation",
+        idempotencyKey: `delegated-run-review:${child.id}`,
+        status: "pending",
+        title: "Worker run finished: review outcome",
+        continuationPolicy: "none",
+        notificationCategory: "action_confirmation",
+        notificationUrgency: "normal",
+        payload: { version: 1, prompt: "Review the run summary and confirm the outcome." },
+      })
+      .returning()
+      .then((rows) => rows[0]!);
+
+    const { issueThreadInteractionService } = await import(
+      "../../services/issue-thread-interactions.js"
+    );
+    await issueThreadInteractionService(db).acceptInteraction(
+      { id: child.id, companyId: company.id, projectId: null, goalId: null },
+      interaction.id,
+      {},
+      { userId },
+    );
+
+    const childAfter = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, child.id))
+      .then((rows) => rows[0]!);
+    expect(childAfter.status).toBe("done");
+
+    const parentAfter = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, parent.id))
+      .then((rows) => rows[0]!);
+    // Parent stays open: the manager is woken, not auto-completed.
+    expect(parentAfter.status).toBe("in_progress");
+
+    expect(mockWakeup).toHaveBeenCalledWith(
+      michael.id,
+      expect.objectContaining({
+        reason: "issue_children_completed",
+        source: "automation",
+        payload: expect.objectContaining({
+          issueId: parent.id,
+          completedChildIssueId: child.id,
+        }),
+      }),
+    );
+  });
 });
