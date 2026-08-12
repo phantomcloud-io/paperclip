@@ -145,6 +145,7 @@ asserts a durable outcome:
 | "what happened" | answered from the record's receipts; nothing minted; the session closes |
 | "what's the status of VAN-241" | answered from durable records; **never** a background-lookup fallback |
 | "rerun VAN-241" | explicit-ID resume of the existing issue; no card, no duplicate; the session closes |
+| clarify → "Yes, that's correct" / "Yes, the thing about …" / "Yeah, rerun that." | resume the clarified issue (incl. one metadata-less re-ask); **never** the background-lookup gap string |
 | "reviewed" (with verified delivery) | the task transitions to done; the disposition is durably recorded |
 | "needs more work" | the task is re-dispatched to its executor; the disposition is durably recorded |
 

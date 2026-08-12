@@ -71,6 +71,35 @@ export function isContinuationReply(body: string): boolean {
   return !CONTINUATION_REMAINDER_REJECT_RE.test(remainder);
 }
 
+/**
+ * Affirmation after a clarify/reopen prompt (`clarifyResumeReopen`).
+ *
+ * Production 2026-08-12: after "Did you want me to rerun VAN-241?", the founder
+ * said "Yes, that's correct" and "Yes, the thing about the organization
+ * refresh". Bare `isAffirmativeUserReply` rejected both → continuation never
+ * settled → model theater → `INVESTIGATION_ENQUEUE_GAP_STRING`. Those shapes
+ * MUST bind the clarify when (and only when) the prior turn carried the
+ * reopen marker.
+ */
+const CLARIFY_CONFIRM_IDIOM_RE =
+  /^(yes|yeah|yep|yup|sure|ok|okay)\b[\s,.\u2014-]*(?:that'?s\s+(?:correct|right|it|the\s+one)|correct|right)\b/i;
+const CLARIFY_NATURAL_CONFIRM_RE =
+  /^(yes|yeah|yep|yup)\b[\s,.\u2014-]+(?:the\s+)?(?:thing|one|issue|task|work)\b.{0,80}$/i;
+/** "Yeah, rerun that." / "Yes — resume it" after a clarify/reopen prompt. */
+const CLARIFY_RERUN_CONFIRM_RE =
+  /^(yes|yeah|yep|yup|sure|ok|okay)\b[\s,.\u2014-]*(?:please\s+)?(?:re-?run|resume|retry|continue)\b(?:\s+(?:that|it|this|the\s+(?:one|task|issue|work)))?\b/i;
+
+export function isClarifyAffirmationReply(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  if (isContinuationReply(trimmed)) return true;
+  if (CONTINUATION_REMAINDER_REJECT_RE.test(trimmed)) return false;
+  if (CLARIFY_CONFIRM_IDIOM_RE.test(trimmed)) return true;
+  if (CLARIFY_RERUN_CONFIRM_RE.test(trimmed) && !/\?/.test(trimmed)) return true;
+  if (CLARIFY_NATURAL_CONFIRM_RE.test(trimmed) && !/\?/.test(trimmed)) return true;
+  return false;
+}
+
 export function readReferencedWork(
   metadata: Record<string, unknown> | null | undefined,
 ): { issueId: string; identifier: string | null; title: string } | null {
@@ -95,7 +124,12 @@ export function detectContinuationSettlement(input: {
   userMessageBody: string;
   ceoAgentId: string;
 }): ContinuationTarget | null {
-  if (!isContinuationReply(input.userMessageBody)) return null;
+  const strictContinuation = isContinuationReply(input.userMessageBody);
+  // Broader yes+confirm is only eligible once we see clarifyResumeReopen on a
+  // candidate Proxy turn (checked in the walk below).
+  const maybeClarifyAffirmation =
+    !strictContinuation && isClarifyAffirmationReply(input.userMessageBody);
+  if (!strictContinuation && !maybeClarifyAffirmation) return null;
 
   let lastUserIndex = -1;
   for (let index = input.history.length - 1; index >= 0; index -= 1) {
@@ -106,17 +140,43 @@ export function detectContinuationSettlement(input: {
   }
   if (lastUserIndex <= 0) return null;
 
+  // At most one hop past a metadata-less question (model re-ask after clarify).
+  let skippedQuestionWithoutReference = false;
   for (let index = lastUserIndex - 1; index >= 0; index -= 1) {
     const message = input.history[index]!;
     if (message.authorType !== "agent" || message.authorAgentId !== input.ceoAgentId) {
       continue;
     }
     const referenced = readReferencedWork(message.metadata);
-    if (!referenced) return null;
+    if (!referenced) {
+      // Production 2026-08-12: after clarify, Proxy re-asked in model prose
+      // without referencedWork ("Would you like me to initiate the rerun…?").
+      // A bare "Yes" / "Yeah, rerun that" must still bind the prior clarify.
+      // Ordinary intervening questions ("Anything else on your mind?") must
+      // still break immediacy — only rerun/initiate-shaped re-asks skip.
+      const body = message.body ?? "";
+      const looksLikeRerunReask =
+        /\?/.test(body) &&
+        /\b(?:re-?run|resume|retry|initiate|pick\s+it\s+back\s+up)\b/i.test(body);
+      if (
+        looksLikeRerunReask &&
+        !skippedQuestionWithoutReference &&
+        (strictContinuation || maybeClarifyAffirmation)
+      ) {
+        skippedQuestionWithoutReference = true;
+        continue;
+      }
+      return null;
+    }
     // A clarify/reopen prompt marks its reference so the affirmative may reopen
     // terminal work it named (founder regression 2026-08-10). Only set the flag
     // when present, so ordinary continuations keep their exact prior shape.
     const reopenConfirmed = message.metadata?.clarifyResumeReopen === true;
+    if (maybeClarifyAffirmation && !reopenConfirmed && !strictContinuation) {
+      // Natural "Yes, the thing about…" must not resume ordinary greetings —
+      // only turns that asked for reopen confirmation.
+      return null;
+    }
     return {
       ...referenced,
       greetingMessageId: message.id ?? null,

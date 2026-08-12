@@ -416,6 +416,187 @@ describeEmbeddedPostgres("STT homophone ambiguity + confirmed reopen (reopen reg
     expect(target).toMatchObject({ issueId: van241Id, identifier: "VAN-241", reopenConfirmed: true });
   });
 
+  // Production 2026-08-12: after the clarify, the founder confirmed in natural
+  // English — NOT bare "Yes". Those phrases must bind reopenConfirmed or the
+  // turn falls into INVESTIGATION_ENQUEUE_GAP_STRING.
+  it("AFFIRMATIVE BINDING: 'Yes, that's correct' after clarify binds VAN-241", () => {
+    const history = [
+      { id: "m1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "Rerun VAN-241", metadata: null },
+      {
+        id: "m2", authorType: "agent" as const, authorAgentId: ceoAgentId, authorUserId: null,
+        body: "I only caught part of that. Did you want me to rerun VAN-241?",
+        metadata: {
+          referencedWork: {
+            issueId: van241Id,
+            identifier: "VAN-241",
+            title: "Look into why the organization view doesn't refresh",
+          },
+          clarifyResumeReopen: true,
+        },
+      },
+      {
+        id: "m3",
+        authorType: "user" as const,
+        authorAgentId: null,
+        authorUserId: "u1",
+        body: "Yes, that's correct",
+        metadata: null,
+      },
+    ];
+    const target = detectContinuationSettlement({
+      history,
+      userMessageBody: "Yes, that's correct",
+      ceoAgentId,
+    });
+    expect(target).toMatchObject({
+      issueId: van241Id,
+      identifier: "VAN-241",
+      reopenConfirmed: true,
+    });
+  });
+
+  it("AFFIRMATIVE BINDING: 'Yes, the thing about the organization refresh' after clarify binds VAN-241", () => {
+    const history = [
+      { id: "m1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "Rerun VAN-241", metadata: null },
+      {
+        id: "m2", authorType: "agent" as const, authorAgentId: ceoAgentId, authorUserId: null,
+        body: "I only caught part of that. Did you want me to rerun VAN-241?",
+        metadata: {
+          referencedWork: {
+            issueId: van241Id,
+            identifier: "VAN-241",
+            title: "Look into why the organization view doesn't refresh",
+          },
+          clarifyResumeReopen: true,
+        },
+      },
+      {
+        id: "m3",
+        authorType: "user" as const,
+        authorAgentId: null,
+        authorUserId: "u1",
+        body: "Yes, the thing about the organization refresh",
+        metadata: null,
+      },
+    ];
+    const target = detectContinuationSettlement({
+      history,
+      userMessageBody: "Yes, the thing about the organization refresh",
+      ceoAgentId,
+    });
+    expect(target).toMatchObject({
+      issueId: van241Id,
+      identifier: "VAN-241",
+      reopenConfirmed: true,
+    });
+  });
+
+  it("AFFIRMATIVE BINDING: 'Yes' after a metadata-less re-ask still binds the prior clarify", () => {
+    const history = [
+      { id: "m1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "Rerun VAN-241", metadata: null },
+      {
+        id: "m2", authorType: "agent" as const, authorAgentId: ceoAgentId, authorUserId: null,
+        body: "I only caught part of that. Did you want me to rerun VAN-241?",
+        metadata: {
+          referencedWork: {
+            issueId: van241Id,
+            identifier: "VAN-241",
+            title: "Look into why the organization view doesn't refresh",
+          },
+          clarifyResumeReopen: true,
+        },
+      },
+      {
+        id: "m3",
+        authorType: "user" as const,
+        authorAgentId: null,
+        authorUserId: "u1",
+        body: "Yes, that's correct",
+        metadata: null,
+      },
+      {
+        id: "m4",
+        authorType: "agent" as const,
+        authorAgentId: ceoAgentId,
+        authorUserId: null,
+        body: "VAN-241 pertains to the organization view refresh issue. Would you like me to initiate the rerun for that task again?",
+        metadata: null,
+      },
+      { id: "m5", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "Yes", metadata: null },
+    ];
+    const target = detectContinuationSettlement({
+      history,
+      userMessageBody: "Yes",
+      ceoAgentId,
+    });
+    expect(target).toMatchObject({
+      issueId: van241Id,
+      identifier: "VAN-241",
+      reopenConfirmed: true,
+    });
+  });
+
+  it("natural clarify-affirmation does NOT resume an ordinary greeting (no reopen marker)", () => {
+    const history = [
+      { id: "g1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "hi", metadata: null },
+      {
+        id: "g2", authorType: "agent" as const, authorAgentId: ceoAgentId, authorUserId: null,
+        body: "Shirley reports finishing VAN-241.",
+        metadata: { referencedWork: { issueId: van241Id, identifier: "VAN-241", title: "t" } },
+      },
+      {
+        id: "g3",
+        authorType: "user" as const,
+        authorAgentId: null,
+        authorUserId: "u1",
+        body: "Yes, that's correct",
+        metadata: null,
+      },
+    ];
+    expect(
+      detectContinuationSettlement({
+        history,
+        userMessageBody: "Yes, that's correct",
+        ceoAgentId,
+      }),
+    ).toBeNull();
+  });
+  it("AFFIRMATIVE BINDING: 'Yeah, rerun that.' after clarify binds VAN-241", () => {
+    const history = [
+      { id: "m1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "Rerun VAN-241", metadata: null },
+      {
+        id: "m2", authorType: "agent" as const, authorAgentId: ceoAgentId, authorUserId: null,
+        body: "I only caught part of that. Did you want me to rerun VAN-241?",
+        metadata: {
+          referencedWork: {
+            issueId: van241Id,
+            identifier: "VAN-241",
+            title: "Look into why the organization view doesn't refresh",
+          },
+          clarifyResumeReopen: true,
+        },
+      },
+      {
+        id: "m3",
+        authorType: "user" as const,
+        authorAgentId: null,
+        authorUserId: "u1",
+        body: "Yeah, rerun that.",
+        metadata: null,
+      },
+    ];
+    const target = detectContinuationSettlement({
+      history,
+      userMessageBody: "Yeah, rerun that.",
+      ceoAgentId,
+    });
+    expect(target).toMatchObject({
+      issueId: van241Id,
+      identifier: "VAN-241",
+      reopenConfirmed: true,
+    });
+  });
+
   it("an ordinary greeting reference (no clarify marker) is NOT reopenConfirmed", () => {
     const history = [
       { id: "g1", authorType: "user" as const, authorAgentId: null, authorUserId: "u1", body: "hi", metadata: null },

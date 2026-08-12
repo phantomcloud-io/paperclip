@@ -1048,6 +1048,141 @@ describeEmbeddedPostgres("scenario contract: founder transcripts (real route, du
   });
 
   // -------------------------------------------------------------------------
+  // 8b. Production 2026-08-12 evening: after the clarify, the founder confirmed
+  //     with natural English ("Yes, that's correct" / "the thing about the
+  //     organization refresh"), then (after a metadata-less model re-ask) "Yes".
+  //     Production spoke INVESTIGATION_ENQUEUE_GAP_STRING and never resumed.
+  //     Contract: natural confirm → durable resume; never the gap string.
+  // -------------------------------------------------------------------------
+  it('clarify then "Yes, that\'s correct" resumes existing work; never the background-lookup gap', async () => {
+    const { app, company, room, issue } = await seedProductionRerunState(
+      "clarify-confirm",
+      "CNF",
+    );
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    primeModelTheater(PRODUCTION_FABRICATION_2026_08_11.replaceAll("VAN-241", "CNF-241"));
+
+    const clarifyRes = await speakToProxy(app, room.id, "on cnf 241.");
+    expect(clarifyRes.status).toBe(200);
+    const clarify = (await latestAgentReply(db, room.id))!;
+    expect(clarify.metadata.clarifyResumeReopen).toBe(true);
+    expect(clarify.metadata.referencedWork).toMatchObject({
+      issueId: issue.id,
+      identifier: "CNF-241",
+    });
+
+    // Model may still try theater on the confirm turn; durable resume must win.
+    primeModelTheater(
+      "I'll initiate the rerun for CNF-241 and assign it to Shirley Nguyen. One moment while I set that up.",
+    );
+    const confirmRes = await speakToProxy(app, room.id, "Yes, that's correct");
+    expect(confirmRes.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    expect(reply.body).not.toMatch(/couldn't start a background look-?up/i);
+    expect(reply.metadata.resumeReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "resumed",
+    });
+    expect(reply.metadata.voiceDisposition).toBe("idle");
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("todo");
+    expect(after.assigneeAgentId).toBe(shirley.id);
+    expect(mockWakeup).toHaveBeenCalledWith(shirley.id, expect.anything());
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  it('clarify then natural "Yes, the thing about the organization refresh" resumes; never the gap', async () => {
+    const { app, company, room, issue } = await seedProductionRerunState(
+      "clarify-natural",
+      "NAT",
+    );
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    primeModelTheater(PRODUCTION_FABRICATION_2026_08_11.replaceAll("VAN-241", "NAT-241"));
+
+    expect((await speakToProxy(app, room.id, "on nat 241.")).status).toBe(200);
+    expect((await latestAgentReply(db, room.id))!.metadata.clarifyResumeReopen).toBe(true);
+
+    primeModelTheater(
+      "I'll initiate the rerun for NAT-241, the organization view refresh issue, and assign it to Shirley Nguyen. One moment while I set that up.",
+    );
+    expect(
+      (await speakToProxy(app, room.id, "Yes, the thing about the organization refresh")).status,
+    ).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    expect(reply.body).not.toMatch(/couldn't start a background look-?up/i);
+    expect(reply.metadata.resumeReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "resumed",
+    });
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("todo");
+    expect(after.assigneeAgentId).toBe(shirley.id);
+    expect(mockWakeup).toHaveBeenCalledWith(shirley.id, expect.anything());
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  it('clarify → metadata-less re-ask → "Yeah, rerun that." resumes; never the gap', async () => {
+    const { app, company, room, issue } = await seedProductionRerunState(
+      "clarify-reask-yeah",
+      "YAH",
+    );
+    const shirley = await getAgentByName(db, company.id, "ShirleyNguyen");
+    const ceoAgentId = await getCeoAgentId(db, company.id);
+    primeModelTheater(PRODUCTION_FABRICATION_2026_08_11.replaceAll("VAN-241", "YAH-241"));
+
+    expect((await speakToProxy(app, room.id, "on yah 241.")).status).toBe(200);
+    const clarify = (await latestAgentReply(db, room.id))!;
+    expect(clarify.metadata.clarifyResumeReopen).toBe(true);
+    expect(clarify.metadata.referencedWork).toMatchObject({ issueId: issue.id });
+
+    // Production shape: Proxy re-asks in model prose WITHOUT clarify metadata.
+    await db.insert(roomMessages).values({
+      roomId: room.id,
+      companyId: company.id,
+      authorType: "agent",
+      authorAgentId: ceoAgentId,
+      body:
+        "YAH-241 pertains to the organization view refresh issue. Would you like me to initiate the rerun for that task again?",
+      metadata: null,
+    });
+
+    primeModelTheater(
+      "I'll initiate the rerun for YAH-241 and assign it to Shirley Nguyen. One moment while I set that up.",
+    );
+    expect((await speakToProxy(app, room.id, "Yeah, rerun that.")).status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    expect(reply.body).not.toMatch(/couldn't start a background look-?up/i);
+    expect(reply.metadata.resumeReceipt).toMatchObject({
+      issueId: issue.id,
+      outcome: "resumed",
+    });
+    expect(await ownedWorkRowCount(db, company.id)).toBe(0);
+    const after = await db
+      .select()
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0]!);
+    expect(after.status).toBe("todo");
+    expect(after.assigneeAgentId).toBe(shirley.id);
+    expect(mockWakeup).toHaveBeenCalledWith(shirley.id, expect.anything());
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
   // 6. "reviewed" (delegated-run review acceptance)
   //    → with trusted delivery evidence, the task transitions to done and the
   //      disposition is durably recorded. "Marked done" is spoken only because

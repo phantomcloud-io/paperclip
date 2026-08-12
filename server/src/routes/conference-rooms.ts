@@ -2362,18 +2362,38 @@ export function conferenceRoomRoutes(
     // payload: the most immediate turn requirement sits closest to the
     // inference boundary. Founder utterances only (handoff turns are
     // agent-authored and compute no delegation).
+    // Continuation settlement (P2a) OUTRANKS offer settlement: a founder "Yes"
+    // after clarify/reopen (or after a metadata-less re-ask that still binds a
+    // prior clarify) must resume existing work — never mint a card or fall
+    // through to the investigation gap string (production 2026-08-12).
+    const continuationTarget =
+      respondingToAdvisorHandoff ||
+      retryUserMessageId ||
+      endingBrainstorm ||
+      recommendationJustAccepted ||
+      verbalAcceptFailed ||
+      effectiveSummarizeIssueId ||
+      delegationIntent
+        ? null
+        : detectContinuationSettlement({
+            history: historyForAffirmation,
+            userMessageBody: messageBody,
+            ceoAgentId,
+          });
     // Offer-affirmation settlement: a founder "Yes" binds to Proxy's own
     // immediately preceding PROSE offer of assignable work. Never on handoff
     // turns (agent-authored text), never when another affirmation consumer
-    // already owns the turn (verbal card accept, its failure-honesty path, or
-    // a completed-issue summary), and never on retry/brainstorm event bodies.
+    // already owns the turn (verbal card accept, its failure-honesty path,
+    // completed-issue summary, or continuation resume), and never on
+    // retry/brainstorm event bodies.
     const offerSettlement =
       respondingToAdvisorHandoff ||
       retryUserMessageId ||
       endingBrainstorm ||
       recommendationJustAccepted ||
       verbalAcceptFailed ||
-      effectiveSummarizeIssueId
+      effectiveSummarizeIssueId ||
+      continuationTarget
         ? null
         : detectOfferAffirmationSettlement({
             history: historyForAffirmation,
@@ -2392,7 +2412,8 @@ export function conferenceRoomRoutes(
       recommendationJustAccepted ||
       verbalAcceptFailed ||
       effectiveSummarizeIssueId ||
-      offerSettlement
+      offerSettlement ||
+      continuationTarget
         ? null
         : await resolveExplicitWorkCommand(db, {
             companyId: room.companyId,
@@ -2402,25 +2423,6 @@ export function conferenceRoomRoutes(
       explicitWorkCommand?.kind === "target" ? explicitWorkCommand.target : null;
     const explicitClarify =
       explicitWorkCommand?.kind === "clarify" ? explicitWorkCommand : null;
-    // Continuation settlement (P2a): a founder affirmative after a greeting
-    // that referenced durable work RESUMES that work. Deterministic target:
-    // the greeting's referencedWork metadata, never the model's improvisation.
-    const continuationTarget =
-      respondingToAdvisorHandoff ||
-      retryUserMessageId ||
-      endingBrainstorm ||
-      recommendationJustAccepted ||
-      verbalAcceptFailed ||
-      effectiveSummarizeIssueId ||
-      offerSettlement ||
-      delegationIntent ||
-      explicitWorkCommand
-        ? null
-        : detectContinuationSettlement({
-            history: historyForAffirmation,
-            userMessageBody: messageBody,
-            ceoAgentId,
-          });
     // What-happened settlement (P2b slice 2): a founder question about the
     // briefed work is answered FROM THE RECORD's receipts, deterministically.
     // Same immediacy contract and exclusion set as continuation; continuation

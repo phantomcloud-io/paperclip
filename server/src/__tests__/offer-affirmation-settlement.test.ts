@@ -386,9 +386,19 @@ describe("structural pins: the route wiring cannot be deleted quietly", () => {
   const routeSource = readFileSync(`${here}../routes/conference-rooms.ts`, "utf-8");
 
   it("settlement is computed from the affirmation history and gated on every sibling consumer", () => {
+    // Continuation outranks offer settlement (VAN-241 pre-dispatch gap,
+    // 2026-08-12): a clarify/reopen affirmative must resume, not mint a card.
     expect(routeSource).toMatch(
-      /respondingToAdvisorHandoff \|\|\s*retryUserMessageId \|\|\s*endingBrainstorm \|\|\s*recommendationJustAccepted \|\|\s*verbalAcceptFailed \|\|\s*effectiveSummarizeIssueId\s*\?\s*null\s*:\s*detectOfferAffirmationSettlement\(/,
+      /respondingToAdvisorHandoff \|\|\s*retryUserMessageId \|\|\s*endingBrainstorm \|\|\s*recommendationJustAccepted \|\|\s*verbalAcceptFailed \|\|\s*effectiveSummarizeIssueId \|\|\s*continuationTarget\s*\?\s*null\s*:\s*detectOfferAffirmationSettlement\(/,
     );
+  });
+
+  it("continuation settlement is computed before offer settlement so resume outranks card minting", () => {
+    const continuationAt = routeSource.indexOf("const continuationTarget =");
+    const offerAt = routeSource.indexOf("const offerSettlement =");
+    expect(continuationAt).toBeGreaterThan(-1);
+    expect(offerAt).toBeGreaterThan(-1);
+    expect(continuationAt).toBeLessThan(offerAt);
   });
 
   it("the settlement directive wraps the delegation append, so it lands LAST", () => {
