@@ -145,6 +145,7 @@ import {
   buildIssueBlockersResolvedWakeIdempotencyKey,
   findExistingIssueBlockersResolvedWake,
 } from "../services/issue-dependency-wakeups.js";
+import { collectIssueCompletionPropagationWakeups } from "../services/issue-completion-propagation.js";
 import { assertEnvironmentSelectionForCompany } from "./environment-selection.js";
 import { executionWorkspaceService as executionWorkspaceServiceDirect } from "../services/execution-workspaces.js";
 import { feedbackService } from "../services/feedback.js";
@@ -7999,18 +8000,25 @@ export function issueRoutes(
       }
 
       const becameDone = existing.status !== "done" && issue.status === "done";
+      const becameTerminalStatus =
+        !["done", "cancelled"].includes(existing.status) && ["done", "cancelled"].includes(issue.status);
+      // The upward rollup (blocked dependents + parent) is planned by the shared
+      // completion-propagation service, so every caller that completes a task —
+      // including the review-accept path, which never reaches this route — raises
+      // the same wakes. Merged into this handler's own wake batch so the existing
+      // per-(agent, issue) dedupe and dispatch loop still own delivery.
+      for (const planned of await collectIssueCompletionPropagationWakeups(db, {
+        issue: { id: issue.id, companyId: issue.companyId, parentId: issue.parentId ?? null },
+        becameDone,
+        becameTerminal: becameTerminalStatus,
+        actor: { actorType: actor.actorType, actorId: actor.actorId },
+        dependencySource: "issue.blockers_resolved",
+        dependencyMutation: "blocker_done",
+        issues: svc,
+      })) {
+        addWakeup(planned.agentId, planned.wakeup);
+      }
       if (becameDone) {
-        const dependents = await svc.listWakeableBlockedDependents(issue.id);
-        for (const dependent of dependents) {
-          await addDependencyResolvedWakeup({
-            agentId: dependent.assigneeAgentId,
-            dependentIssueId: dependent.id,
-            resolvedBlockerIssueId: issue.id,
-            blockerIssueIds: dependent.blockerIssueIds,
-            source: "issue.blockers_resolved",
-            mutation: "blocker_done",
-          });
-        }
         // Conference-room work-ready (and other terminal hooks) must run on real done.
         runIssueTerminalHooks({
           db,
@@ -8072,39 +8080,8 @@ export function issueRoutes(
         }
       }
 
-      const becameTerminal =
-        !["done", "cancelled"].includes(existing.status) && ["done", "cancelled"].includes(issue.status);
-      if (becameTerminal) {
+      if (becameTerminalStatus) {
         await destroyReusableSandboxLeasesForTerminalIssue(issue);
-      }
-      if (becameTerminal && issue.parentId) {
-        const parent = await svc.getWakeableParentAfterChildCompletion(issue.parentId);
-        if (parent) {
-          addWakeup(parent.assigneeAgentId, {
-            source: "automation",
-            triggerDetail: "system",
-            reason: "issue_children_completed",
-            payload: {
-              issueId: parent.id,
-              completedChildIssueId: issue.id,
-              childIssueIds: parent.childIssueIds,
-              childIssueSummaries: parent.childIssueSummaries,
-              childIssueSummaryTruncated: parent.childIssueSummaryTruncated,
-            },
-            requestedByActorType: actor.actorType,
-            requestedByActorId: actor.actorId,
-            contextSnapshot: {
-              issueId: parent.id,
-              taskId: parent.id,
-              wakeReason: "issue_children_completed",
-              source: "issue.children_completed",
-              completedChildIssueId: issue.id,
-              childIssueIds: parent.childIssueIds,
-              childIssueSummaries: parent.childIssueSummaries,
-              childIssueSummaryTruncated: parent.childIssueSummaryTruncated,
-            },
-          });
-        }
       }
 
       for (const { agentId, wakeup } of wakeups.values()) {
@@ -9458,54 +9435,8 @@ export function issueRoutes(
         if (wakeups.has(key)) return;
         wakeups.set(key, { agentId, wakeup });
       };
-      const addDependencyResolvedWakeup = async (input: {
-        agentId: string;
-        dependentIssueId: string;
-        resolvedBlockerIssueId: string;
-        blockerIssueIds: string[];
-      }) => {
-        const idempotencyKey = buildIssueBlockersResolvedWakeIdempotencyKey({
-          dependentIssueId: input.dependentIssueId,
-          resolvedBlockerIssueId: input.resolvedBlockerIssueId,
-        });
-        try {
-          const existingWake = await findExistingIssueBlockersResolvedWake(db, {
-            companyId: currentIssue.companyId,
-            idempotencyKey,
-          });
-          if (existingWake) return;
-        } catch (err) {
-          logger.warn(
-            { err, issueId: input.dependentIssueId, idempotencyKey },
-            "failed to check existing dependency wake before issue comment wake",
-          );
-        }
-        addWakeup(input.agentId, {
-          source: "automation",
-          triggerDetail: "system",
-          reason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-          payload: {
-            issueId: input.dependentIssueId,
-            resolvedBlockerIssueId: input.resolvedBlockerIssueId,
-            blockerIssueIds: input.blockerIssueIds,
-            mutation: "comment",
-          },
-          idempotencyKey,
-          requestedByActorType: actor.actorType,
-          requestedByActorId: actor.actorId,
-          contextSnapshot: {
-            issueId: input.dependentIssueId,
-            taskId: input.dependentIssueId,
-            wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-            // See addDependencyResolvedWakeup above: keep the guard exemption
-            // visible on the persisted wake record for auditability.
-            forceExecute: true,
-            source: "issue.blockers_resolved",
-            resolvedBlockerIssueId: input.resolvedBlockerIssueId,
-            blockerIssueIds: input.blockerIssueIds,
-          },
-        });
-      };
+      // Dependency-resolution wakes for a completion are planned by the shared
+      // completion-propagation service below; this handler only dispatches them.
 
       if (commentDecisionStageWakeup) {
         addWakeup(commentDecisionStageWakeup.agentId, commentDecisionStageWakeup.wakeup);
@@ -9602,16 +9533,26 @@ export function issueRoutes(
       }
 
       const becameDone = issueBeforeCommentDecision.status !== "done" && currentIssue.status === "done";
+      const becameTerminalStatus =
+        !["done", "cancelled"].includes(issueBeforeCommentDecision.status) &&
+        ["done", "cancelled"].includes(currentIssue.status);
+      // Same shared plan as the update route: see the comment there.
+      for (const planned of await collectIssueCompletionPropagationWakeups(db, {
+        issue: {
+          id: currentIssue.id,
+          companyId: currentIssue.companyId,
+          parentId: currentIssue.parentId ?? null,
+        },
+        becameDone,
+        becameTerminal: becameTerminalStatus,
+        actor: { actorType: actor.actorType, actorId: actor.actorId },
+        dependencySource: "issue.blockers_resolved",
+        dependencyMutation: "comment",
+        issues: svc,
+      })) {
+        addWakeup(planned.agentId, planned.wakeup);
+      }
       if (becameDone) {
-        const dependents = await svc.listWakeableBlockedDependents(currentIssue.id);
-        for (const dependent of dependents) {
-          await addDependencyResolvedWakeup({
-            agentId: dependent.assigneeAgentId,
-            dependentIssueId: dependent.id,
-            resolvedBlockerIssueId: currentIssue.id,
-            blockerIssueIds: dependent.blockerIssueIds,
-          });
-        }
         runIssueTerminalHooks({
           db,
           issue: {
@@ -9626,40 +9567,8 @@ export function issueRoutes(
         });
       }
 
-      const becameTerminal =
-        !["done", "cancelled"].includes(issueBeforeCommentDecision.status) &&
-        ["done", "cancelled"].includes(currentIssue.status);
-      if (becameTerminal) {
+      if (becameTerminalStatus) {
         await destroyReusableSandboxLeasesForTerminalIssue(currentIssue);
-      }
-      if (becameTerminal && currentIssue.parentId) {
-        const parent = await svc.getWakeableParentAfterChildCompletion(currentIssue.parentId);
-        if (parent) {
-          addWakeup(parent.assigneeAgentId, {
-            source: "automation",
-            triggerDetail: "system",
-            reason: "issue_children_completed",
-            payload: {
-              issueId: parent.id,
-              completedChildIssueId: currentIssue.id,
-              childIssueIds: parent.childIssueIds,
-              childIssueSummaries: parent.childIssueSummaries,
-              childIssueSummaryTruncated: parent.childIssueSummaryTruncated,
-            },
-            requestedByActorType: actor.actorType,
-            requestedByActorId: actor.actorId,
-            contextSnapshot: {
-              issueId: parent.id,
-              taskId: parent.id,
-              wakeReason: "issue_children_completed",
-              source: "issue.children_completed",
-              completedChildIssueId: currentIssue.id,
-              childIssueIds: parent.childIssueIds,
-              childIssueSummaries: parent.childIssueSummaries,
-              childIssueSummaryTruncated: parent.childIssueSummaryTruncated,
-            },
-          });
-        }
       }
 
       for (const { agentId, wakeup } of wakeups.values()) {

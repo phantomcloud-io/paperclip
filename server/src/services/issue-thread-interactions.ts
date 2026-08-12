@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -55,6 +55,7 @@ import { conflict, notFound, unprocessable } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
 import { issueService, runWorkspaceIsFinalized } from "./issues.js";
 import { commitmentRecordService } from "./commitment-records.js";
+import { propagateIssueCompletion } from "./issue-completion-propagation.js";
 import { isAssignableUser } from "./user-assignability.js";
 
 type InteractionActor = {
@@ -360,6 +361,19 @@ async function hasTrustedDeliveryEvidence(
     // Fail closed: an unreadable record can never authorize "done".
     return false;
   }
+}
+
+/** The parent this task hangs from, for the upward rollup after completion. */
+async function readIssueParentId(
+  db: Pick<Db, "select">,
+  issueId: string,
+): Promise<string | null> {
+  const row = await db
+    .select({ parentId: issues.parentId })
+    .from(issues)
+    .where(eq(issues.id, issueId))
+    .then((rows: Array<{ parentId: string | null }>) => rows[0] ?? null);
+  return row?.parentId ?? null;
 }
 
 async function touchIssue(db: IssueTouchDb, issueId: string) {
@@ -1104,6 +1118,7 @@ export function issueThreadInteractionService(db: Db) {
 
       let continuationIssue: IssueWakeTarget | null = null;
       let reviewDisposition: "completed" | "review_recorded_delivery_unverified" | null = null;
+      let completedIssueParentId: string | null = null;
       const continuationAgentId = await resolveAcceptedInteractionContinuationAgent(tx, {
         issue: issueContext,
         current: args.current,
@@ -1207,6 +1222,9 @@ export function issueThreadInteractionService(db: Db) {
           // instead of manufacturing completion (the theater this fixes).
           const delivered = await hasTrustedDeliveryEvidence(tx, args.issue.id);
           if (delivered) {
+            // Read INSIDE the tx: the upward rollup dispatched after commit
+            // needs the parent this child hung from.
+            completedIssueParentId = await readIssueParentId(tx, args.issue.id);
             await issueService(db).update(
               args.issue.id,
               {
@@ -1231,6 +1249,7 @@ export function issueThreadInteractionService(db: Db) {
         interaction: hydrateInteraction(updated),
         continuationIssue,
         reviewDisposition,
+        completedIssueParentId,
       };
     });
     // Durable receipt of what acceptance actually did to the work object, so
@@ -1242,6 +1261,26 @@ export function issueThreadInteractionService(db: Db) {
         args.issue,
         "Reviewed, and delivery is verified, so this task is marked done.",
       );
+      // Upward propagation, AFTER the transaction above committed. Work
+      // upstream of this task -- a parent whose last child just landed, a
+      // dependent whose last blocker just cleared -- only becomes runnable now,
+      // and a wake dispatched from inside the transaction would race its own
+      // commit and reach an agent that still sees the task open. Awaited (not
+      // fire-and-forget) so a committed completion cannot silently lose its
+      // wake; the helper never throws.
+      await propagateIssueCompletion(db, {
+        issue: {
+          id: args.issue.id,
+          companyId: args.issue.companyId,
+          parentId: result.completedIssueParentId,
+        },
+        becameDone: true,
+        becameTerminal: true,
+        actor: {
+          actorType: args.actor.agentId ? "agent" : "user",
+          actorId: args.actor.agentId ?? args.actor.userId ?? null,
+        },
+      });
     } else if (result.reviewDisposition === "review_recorded_delivery_unverified") {
       await postReviewDispositionComment(
         db,
@@ -1377,7 +1416,126 @@ export function issueThreadInteractionService(db: Db) {
     return { interaction: rejected, continuationIssue: txResult.continuationIssue };
   }
 
+  /**
+   * Re-evaluate the delivery gate for a task whose review was ALREADY accepted.
+   *
+   * The gate is correct to hold when delivery is unverified, but it left the
+   * work stranded when the order was reversed: the founder reviews first, the
+   * push is confirmed a minute later, and nothing re-opens the decision — the
+   * review card is resolved so it cannot be clicked again, the per-run
+   * idempotency key stops a second card being raised, and issue-graph-liveness
+   * deliberately skips review issues that a USER owns. Shipped work, and the
+   * task never closes.
+   *
+   * The contract does not depend on order: trusted delivery + approval => done,
+   * whichever lands second. So this is the same gate (`hasTrustedDeliveryEvidence`)
+   * and the same transition as the accept path, re-run when the OTHER half
+   * arrives — not a second completion policy.
+   *
+   * Safety properties, in the order they are checked:
+   *  - it never closes a task whose review was not accepted (approval is a
+   *    precondition, never inferred from evidence);
+   *  - it never closes on untrusted evidence (same predicate, same refTypes);
+   *  - it is idempotent under concurrency: the settlement stamp is a CAS on the
+   *    accepted interaction row, so exactly one caller performs the closure and
+   *    a replay is a no-op.
+   */
+  async function settleAcceptedReviewOnTrustedDelivery(issue: {
+    id: string;
+    companyId: string;
+  }): Promise<
+    | "closed"
+    | "already_terminal"
+    | "no_accepted_review"
+    | "delivery_unverified"
+    | "already_settled"
+    | "missing_issue"
+  > {
+    const current = await db
+      .select({
+        id: issues.id,
+        companyId: issues.companyId,
+        status: issues.status,
+        parentId: issues.parentId,
+      })
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .then((rows) => rows[0] ?? null);
+    if (!current || current.companyId !== issue.companyId) return "missing_issue";
+    // Idempotent fast path: a task that already closed needs nothing.
+    if (isTerminalIssueStatus(current.status)) return "already_terminal";
+
+    // APPROVAL IS A PRECONDITION. Evidence alone must never close a task: the
+    // founder's review is the authorization, and this path only supplies the
+    // half that was missing when they gave it.
+    const acceptedReview = await db
+      .select()
+      .from(issueThreadInteractions)
+      .where(
+        and(
+          eq(issueThreadInteractions.issueId, issue.id),
+          eq(issueThreadInteractions.companyId, issue.companyId),
+          eq(issueThreadInteractions.status, "accepted"),
+        ),
+      )
+      .orderBy(asc(issueThreadInteractions.resolvedAt))
+      .then((rows) => rows.filter((row) => isDelegatedRunReviewConfirmation(row)).pop() ?? null);
+    if (!acceptedReview) return "no_accepted_review";
+
+    if (!(await hasTrustedDeliveryEvidence(db, issue.id))) return "delivery_unverified";
+
+    const settled = await db.transaction(async (tx) => {
+      // CAS on a durable row, so two evidence writers racing each other close
+      // the task once and post one receipt. Zero rows updated = someone else won.
+      const [claimed] = await tx
+        .update(issueThreadInteractions)
+        .set({
+          result: sql`coalesce(${issueThreadInteractions.result}, '{}'::jsonb) || ${JSON.stringify({
+            deliverySettledAt: new Date().toISOString(),
+          })}::jsonb`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(issueThreadInteractions.id, acceptedReview.id),
+            sql`not (coalesce(${issueThreadInteractions.result}, '{}'::jsonb) ? 'deliverySettledAt')`,
+          ),
+        )
+        .returning();
+      if (!claimed) return false;
+      // Same transition the accept path performs, through the same service:
+      // done, and ownership released (finished work belongs to nobody).
+      await issueService(db).update(
+        issue.id,
+        {
+          status: "done",
+          assigneeUserId: null,
+          actorUserId: acceptedReview.resolvedByUserId ?? null,
+          actorAgentId: acceptedReview.resolvedByAgentId ?? null,
+        },
+        tx,
+      );
+      return true;
+    });
+    if (!settled) return "already_settled";
+
+    // Receipts and upward propagation, both AFTER the commit above.
+    await postReviewDispositionComment(
+      db,
+      { id: issue.id, companyId: issue.companyId },
+      "Delivery is now verified for work you already reviewed, so this task is marked done.",
+    );
+    await propagateIssueCompletion(db, {
+      issue: { id: issue.id, companyId: issue.companyId, parentId: current.parentId },
+      becameDone: true,
+      becameTerminal: true,
+      actor: { actorType: "system", actorId: "delivery_settlement" },
+    });
+    return "closed";
+  }
+
   return {
+    settleAcceptedReviewOnTrustedDelivery,
     listForIssue: async (issueId: string) => {
       const rows = await db
         .select()

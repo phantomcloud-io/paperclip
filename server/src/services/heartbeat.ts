@@ -7849,6 +7849,19 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                       { dedupe: true },
                     );
                   }
+                  // ORDERING INDEPENDENCE (Lane D): the founder may already have
+                  // reviewed this task while delivery was unverified -- the gate
+                  // correctly refused to close it then, and this evidence is exactly
+                  // what it was waiting for. Re-evaluate now, or shipped work sits in
+                  // review forever with no card left to click. Closes nothing whose
+                  // review was never accepted, and is idempotent on replay.
+                  if (deliveryEval.status === "delivered") {
+                    await issueThreadInteractionService(db)
+                      .settleAcceptedReviewOnTrustedDelivery({
+                        id: issue.id,
+                        companyId: issue.companyId,
+                      });
+                  }
                   if (deliveryEval.authorIdentity.status === "unauthorized") {
                     // Warn-only, by design. The author-identity invariant is armed by the
                     // sibling identity lane; until per-agent git identity exists, every
