@@ -630,6 +630,30 @@ export interface DurableWorkTurnSignals {
   referencesDurableWorkObject?: boolean;
   /** A recommendation card ships with this reply: a durable, acceptable offer. */
   recommendationAttached?: boolean;
+  /**
+   * The founder's utterance named durable work in ENGLISH and that reference
+   * RESOLVED against the salient work set — a real issue row, or a tie between
+   * real issue rows (route: resolveNaturalWorkReference). This is what makes
+   * the envelope REFERENT-keyed rather than identifier-keyed: "what happened to
+   * that organization view issue?" is as much a durable-work turn as "what
+   * happened to VAN-241?", and a fabricated answer to it is as unlicensed.
+   *
+   * Deliberately keyed on the FOUNDER'S UTTERANCE resolving against durable
+   * rows — never on scanning Proxy's REPLY for bench names or title words. The
+   * held branch `fix/gate-work-referent` did the latter and measured the cost:
+   * "Sophia Garcia raised a good point about pricing" and "I'll follow up with
+   * Michael on the term sheet" were destroyed, because naming a colleague is
+   * the conference room's core use case. A reply cannot arm this signal, so
+   * ordinary conversation cannot be collateral damage; only the founder
+   * actually asking about a durable work item can.
+   *
+   * An unresolvable reference leaves this FALSE on purpose. "What's the status
+   * of the fundraise?" matches no durable row, so the turn stays outside
+   * enforcement and is answered as ordinary conversation. Failing to resolve is
+   * evidence the founder was not asking about the board — not licence to gate
+   * them.
+   */
+  utteranceResolvesWorkReferent?: boolean;
 }
 
 /**
@@ -770,6 +794,7 @@ export function narratesDurableWorkExecution(
 export function isDurableWorkTurn(signals: DurableWorkTurnSignals): boolean {
   return (
     signals.utteranceResolvesWorkId === true ||
+    signals.utteranceResolvesWorkReferent === true ||
     signals.deterministicHandlerRan === true ||
     signals.referencesDurableWorkObject === true ||
     signals.recommendationAttached === true

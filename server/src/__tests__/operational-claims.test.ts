@@ -521,6 +521,7 @@ describe("isDurableWorkTurn — the enforcement envelope", () => {
   it("each durable-work signal on its own pulls the turn back into fail-closed enforcement", () => {
     const outside = {
       utteranceResolvesWorkId: false,
+      utteranceResolvesWorkReferent: false,
       deterministicHandlerRan: false,
       referencesDurableWorkObject: false,
       recommendationAttached: false,
@@ -528,6 +529,8 @@ describe("isDurableWorkTurn — the enforcement envelope", () => {
     expect(isDurableWorkTurn(outside)).toBe(false);
     // THE incident's own signal: "on van 241." resolves a durable work ID.
     expect(isDurableWorkTurn({ ...outside, utteranceResolvesWorkId: true })).toBe(true);
+    // Matrix 18: English reference resolved against the salient work set.
+    expect(isDurableWorkTurn({ ...outside, utteranceResolvesWorkReferent: true })).toBe(true);
     expect(isDurableWorkTurn({ ...outside, deterministicHandlerRan: true })).toBe(true);
     expect(isDurableWorkTurn({ ...outside, referencesDurableWorkObject: true })).toBe(true);
     expect(isDurableWorkTurn({ ...outside, recommendationAttached: true })).toBe(true);
@@ -555,8 +558,8 @@ describe("isDurableWorkTurn — the enforcement envelope", () => {
 describe("narratesDurableWorkExecution — MEASUREMENT ONLY, and why it is not enforced", () => {
   it("it does flag the identifier-less fabrication — which is why it looked like the answer", () => {
     // The verbatim production reply with the identifier token removed. Nothing
-    // lexical catches it; the CLASSES do. This is the known gap the follow-up
-    // referent lane closes.
+    // lexical catches it; the CLASSES do. The work-referent signal is what
+    // arms enforcement for these shapes once the founder named durable work.
     for (const fabrication of [
       "Shirley Nguyen is currently assigned to rerun the task.",
       "Shirley is rerunning the org-refresh investigation now.",

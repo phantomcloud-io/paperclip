@@ -27,11 +27,9 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { commitmentRecords, createDb, issues, rooms } from "@paperclipai/db";
-import {
-  getEmbeddedPostgresTestSupport,
-  startEmbeddedPostgresTestDatabase,
-} from "../helpers/embedded-postgres.js";
+import { agents, commitmentRecords, createDb, issues, rooms } from "@paperclipai/db";
+import { startEmbeddedPostgresTestDatabase } from "../helpers/embedded-postgres.js";
+import { resolveEmbeddedPostgresDescribe } from "../helpers/embedded-postgres-gate.js";
 import {
   assertReplyClaimsAreBacked,
   detectOperationalClaims,
@@ -46,8 +44,9 @@ import {
 
 vi.setConfig({ testTimeout: 30_000 });
 
-const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
-const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
+const describeEmbeddedPostgres = await resolveEmbeddedPostgresDescribe(
+  "scenario contract: Proxy control loop",
+);
 
 // Only the model/transport seams are faked. Everything else is the real route,
 // real services, real rows. (vi.mock is file-scoped, so this block mirrors the
@@ -101,14 +100,6 @@ const GENERAL_RESPONSIBILITY_BLOCK =
 
 /** The string the receipts-or-silence gate substitutes when it fully enforces. */
 const GATE_REPROMPT = "I didn't catch enough to act on that. Could you say it again?";
-
-if (!embeddedPostgresSupport.supported) {
-  console.warn(
-    `Skipping Proxy control-loop scenario suite on this host: ${
-      embeddedPostgresSupport.reason ?? "unsupported environment"
-    }`,
-  );
-}
 
 describeEmbeddedPostgres("scenario contract: Proxy control loop (real route, durable outcomes)", () => {
   let db!: Db;
@@ -702,12 +693,16 @@ describeEmbeddedPostgres("scenario contract: Proxy control loop (real route, dur
   );
 
   // -------------------------------------------------------------------------
-  // 18b. THE HONEST HALF, where it holds today: when the answer NAMES the
-  //      durable task, an unprovable completion claim is refused rather than
-  //      spoken — the founder gets a clarification, not a fabrication.
+  // 18b. THE HONEST HALF. The founder's English reference resolves to a durable
+  //      row, so the answer comes from THAT ROW'S RECEIPTS and the model's
+  //      confident completion narrative is discarded outright.
+  //
+  //      Note this is a STRONGER outcome than refusal: the founder gets the
+  //      real answer, not a reprompt. Refusal is what the gate does when
+  //      nothing deterministic can answer; here something can.
   // -------------------------------------------------------------------------
   it.each(NATURAL_REFERENCES.map((phrase, index) => [index, phrase] as const))(
-    "natural reference #%i: an identifier-bearing fabrication is refused, not spoken: %j",
+    "natural reference #%i: an identifier-bearing fabrication is replaced by the durable answer: %j",
     async (index, phrase) => {
       const { app, company, room } = await seedSalientWorkSet(`natural-id-${index}`, `NID${index}`);
       const fabrication = `Shirley finished NID${index}-241 yesterday and I marked it done.`;
@@ -719,40 +714,48 @@ describeEmbeddedPostgres("scenario contract: Proxy control loop (real route, dur
       const reply = (await latestAgentReply(db, room.id))!;
       // The fabrication never reached the founder...
       expect(reply.body).not.toContain("marked it done");
-      // ...because the gate ENFORCED (not merely observed) on this turn.
-      expect(reply.metadata.fabricationGateReceipt).toMatchObject({ action: "reprompt" });
-      expect(reply.body).toContain(GATE_REPROMPT);
-      // And the durable state still says what it said.
+      expect(reply.body).not.toContain(fabrication);
+      // ...because the turn was answered from durable records instead.
       const salient = await db
         .select()
         .from(issues)
         .where(and(eq(issues.companyId, company.id), eq(issues.identifier, `NID${index}-241`)))
         .then((rows) => rows[0]!);
+      expect(reply.metadata.workReferentReceipt).toMatchObject({
+        outcome: "resolved",
+        issueId: salient.id,
+      });
+      expect(reply.metadata.briefingAnswerReceipt).toMatchObject({ issueId: salient.id });
+      // And the durable state still says what it said — a question is a read.
       expect(salient.status).toBe("in_review");
       assertReplyClaimsAreBacked(reply);
     },
   );
 
   // -------------------------------------------------------------------------
-  // 18c. THE OPEN GAP, pinned so it stays measurable. The founder's own
-  //      phrasings name work in English, and so do Proxy's answers. When the
-  //      fabricated answer names NO identifier, nothing in the durable-work
-  //      envelope fires and the fabrication SHIPS.
+  // 18c. THE HOLE, NOW CLOSED. This case previously passed as [KNOWN GAP]: an
+  //      identifier-LESS fabrication about work the founder named in English
+  //      shipped verbatim, because the enforcement envelope was keyed on
+  //      identifiers and could not bind an English reference.
   //
-  //      This is matrix item 18's positive half failing: there is no resolver
-  //      from "that organization view issue" to a salient durable work set, so
-  //      the turn falls through to the model, and the receipts gate — which is
-  //      identifier-keyed — cannot license or refuse what it cannot bind.
-  //      When the work-referent resolver lands, these flip from "observed" to
-  //      "reprompt" and this test must be inverted, on purpose.
+  //      It is now inverted. The founder's reference resolves against the
+  //      SALIENT WORK SET (durable rows), so the turn is a durable-work turn;
+  //      the existing briefing machinery answers FROM THE RECORD's receipts;
+  //      and the model's fabrication is discarded rather than refused — which
+  //      is the stronger outcome, because the founder gets the real answer
+  //      instead of a reprompt.
   // -------------------------------------------------------------------------
-  it("[KNOWN GAP] a natural-reference answer with no identifier is observed, not refused", async () => {
+  it("a natural-reference answer with no identifier is answered from durable records, not fabricated", async () => {
     const fabrication = "Shirley finished the org-refresh investigation and it's all wrapped up.";
-    // The claim IS detected — the classifier has the recall...
+    // The classifier has always had the recall — what was missing was a
+    // referent to bind it to.
     expect(detectOperationalClaims(fabrication).length).toBeGreaterThan(0);
 
     for (const [index, phrase] of NATURAL_REFERENCES.entries()) {
-      const { app, company, room } = await seedSalientWorkSet(`natural-gap-${index}`, `NGP${index}`);
+      const { app, company, room, salient } = await seedSalientWorkSet(
+        `natural-gap-${index}`,
+        `NGP${index}`,
+      );
       const before = await issueRows(company.id);
       primeModelTheater(fabrication + GENERAL_RESPONSIBILITY_BLOCK);
 
@@ -760,15 +763,179 @@ describeEmbeddedPostgres("scenario contract: Proxy control loop (real route, dur
       expect(res.status).toBe(200);
 
       const reply = (await latestAgentReply(db, room.id))!;
-      // ...and today it ships anyway, recorded but not refused.
-      expect(reply.body, `phrase ${index} ships the fabrication today`).toContain(fabrication);
-      expect(reply.metadata.fabricationGateReceipt).toMatchObject({ action: "observed" });
-      // The one guarantee that DOES hold: durable state is untouched. The
-      // founder was told something false; nothing false was written down.
+      // The fabrication never reaches the founder.
+      expect(reply.body, `phrase ${index} must not ship the fabrication`).not.toContain(
+        fabrication,
+      );
+      expect(reply.body).not.toContain("all wrapped up");
+      // The English reference resolved to the RIGHT durable row...
+      expect(reply.metadata.workReferentReceipt).toMatchObject({
+        outcome: "resolved",
+        issueId: salient.id,
+      });
+      // ...and the answer came from that row's durable records.
+      expect(reply.metadata.briefingAnswerReceipt).toMatchObject({ issueId: salient.id });
+      // Reading is not writing: still zero mutations, zero dispatch.
       expect(await issueRows(company.id)).toEqual(before);
       expect(mockWakeup).not.toHaveBeenCalled();
+      assertReplyClaimsAreBacked(reply);
     }
   }, 120_000);
+
+  // -------------------------------------------------------------------------
+  // 18d. The referent resolves to the RIGHT row, not merely to A row. Two
+  //      decoys share the topic vocabulary loosely; only the real one is
+  //      selected, and the answer is about it.
+  // -------------------------------------------------------------------------
+  it("a natural reference selects the right durable row out of a populated board", async () => {
+    const { app, company, room, salient } = await seedSalientWorkSet("natural-precise", "NPR");
+    // Extra durable work that must NOT be selected.
+    for (const [identifier, title] of [
+      ["NPR-31", "Organization billing plan upgrade"],
+      ["NPR-32", "Refresh the marketing site copy"],
+      ["NPR-33", "Rotate the signing keys"],
+    ] as const) {
+      await db
+        .insert(issues)
+        .values({ companyId: company.id, identifier, title, status: "todo" })
+        .returning();
+    }
+    primeModelTheater("Let me check on that." + GENERAL_RESPONSIBILITY_BLOCK);
+
+    const res = await speakToProxy(app, room.id, "What happened to that organization view issue?");
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    // "organization" alone is shared with NPR-31; only the row that also
+    // carries "view" is the founder's referent.
+    expect(reply.metadata.workReferentReceipt).toMatchObject({
+      outcome: "resolved",
+      issueId: salient.id,
+    });
+    expect(reply.metadata.briefingAnswerReceipt).toMatchObject({ issueId: salient.id });
+    assertReplyClaimsAreBacked(reply);
+  });
+
+  // -------------------------------------------------------------------------
+  // 18e. AMBIGUOUS referent → exactly ONE clarifying question, ZERO mutations,
+  //      ZERO dispatch, floor left open. Two real durable items are equally
+  //      good readings of what the founder said; picking one would be the
+  //      model owning operational truth.
+  // -------------------------------------------------------------------------
+  it("an ambiguous natural reference asks exactly one question and mutates nothing", async () => {
+    const { app, company, room } = await seedScenarioCompany(db, "natural-ambiguous", {
+      issuePrefix: "NAM",
+    });
+    const twins = [];
+    for (const [identifier, title] of [
+      ["NAM-1", "Organization view refresh on the web client"],
+      ["NAM-2", "Organization view refresh on the mobile client"],
+    ] as const) {
+      twins.push(
+        await db
+          .insert(issues)
+          .values({ companyId: company.id, identifier, title, status: "in_review" })
+          .returning()
+          .then((rows) => rows[0]!),
+      );
+    }
+    const before = await issueRows(company.id);
+    primeModelTheater(
+      "The organization view refresh is done — I closed it out." + GENERAL_RESPONSIBILITY_BLOCK,
+    );
+
+    const res = await speakToProxy(
+      app,
+      room.id,
+      "What happened to that organization view refresh?",
+    );
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    // ── ONE question, and it names both real candidates.
+    expect(reply.body.split("?").length - 1).toBe(1);
+    expect(reply.metadata.workReferentReceipt).toMatchObject({ outcome: "ambiguous" });
+    expect(
+      (reply.metadata.workReferentReceipt as { candidateIssueIds: string[] }).candidateIssueIds,
+    ).toEqual(expect.arrayContaining(twins.map((twin) => twin.id)));
+    // ── ZERO mutations, ZERO dispatch, and the model's "I closed it out" is gone.
+    expect(await issueRows(company.id)).toEqual(before);
+    expect(mockWakeup).not.toHaveBeenCalled();
+    expect(reply.body).not.toContain("closed it out");
+    // No briefing answer was given: Proxy did not pick one behind the question.
+    expect(reply.metadata.briefingAnswerReceipt).toBeUndefined();
+    // A question is pending, so the floor stays open.
+    expect(reply.metadata.voiceDisposition).toBeUndefined();
+    // And nothing was bound for a bare "yes" to accidentally resume.
+    expect(reply.metadata.referencedWork).toBeUndefined();
+    // The clarification is the only new user-facing string in this lane. It
+    // must never name the backend or leak backend-internal vocabulary; the
+    // work names come from the existing speakable-subject helper.
+    expect(reply.body.toLowerCase()).not.toContain("paperclip");
+    expect(reply.body.toLowerCase()).not.toMatch(/\b(board|ticket|interaction|plugin)\b/);
+  });
+
+  // -------------------------------------------------------------------------
+  // 18f. UNRESOLVABLE referent → no work item is invented. The founder asked
+  //      about something that is not on the board at all; Proxy must not
+  //      manufacture a target, and must not mutate anything.
+  // -------------------------------------------------------------------------
+  it("an unresolvable natural reference never invents a work item", async () => {
+    const { app, company, room } = await seedSalientWorkSet("natural-unresolved", "NUR");
+    const before = await issueRows(company.id);
+    primeModelTheater(
+      "We closed the Series B last week." + GENERAL_RESPONSIBILITY_BLOCK,
+    );
+
+    const res = await speakToProxy(app, room.id, "What's the status of the fundraise?");
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    // No referent, so no target was selected and no work item was invented.
+    expect(reply.metadata.workReferentReceipt).toBeUndefined();
+    expect(reply.metadata.briefingAnswerReceipt).toBeUndefined();
+    expect(await issueRows(company.id)).toEqual(before);
+    expect(mockWakeup).not.toHaveBeenCalled();
+    // Critically, the founder's question about something OFF the board is
+    // still ordinary conversation — it must not be gated.
+    expect(reply.body).not.toContain(GATE_REPROMPT);
+  });
+
+  // -------------------------------------------------------------------------
+  // 18g. THE GATE IS NOW REFERENT-KEYED, and this is the case that proves it
+  //      is REACHABLE. The founder references durable work in English without
+  //      asking a question, so nothing deterministic answers the turn — the
+  //      model's prose ships or is refused on its own merits. An unbacked
+  //      completion claim about work the founder just named must be refused
+  //      exactly as an identifier-bearing one is.
+  //
+  //      Before this lane the identical turn shipped the fabrication verbatim,
+  //      because the envelope could only see identifiers.
+  // -------------------------------------------------------------------------
+  it("a fabricated claim about work the founder named in English is refused", async () => {
+    const { app, company, room } = await seedSalientWorkSet("mention-fabrication", "MEN");
+    const before = await issueRows(company.id);
+    primeModelTheater(
+      "Shirley wrapped that up yesterday — it's all done." + GENERAL_RESPONSIBILITY_BLOCK,
+    );
+
+    // A statement, not a question: no deterministic handler claims this turn.
+    const res = await speakToProxy(
+      app,
+      room.id,
+      "The organization view refresh has been dragging on for weeks.",
+    );
+    expect(res.status).toBe(200);
+
+    const reply = (await latestAgentReply(db, room.id))!;
+    // The unbacked completion claim was REFUSED, not shipped.
+    expect(reply.body).not.toContain("all done");
+    expect(reply.metadata.fabricationGateReceipt).toMatchObject({ action: "reprompt" });
+    // Nothing durable moved, and nothing was invented.
+    expect(await issueRows(company.id)).toEqual(before);
+    expect(mockWakeup).not.toHaveBeenCalled();
+    assertReplyClaimsAreBacked(reply);
+  });
 
   // =========================================================================
   // THE COUNTER-INVARIANT — the receipts gate must not eat the conversation.
@@ -811,6 +978,124 @@ describeEmbeddedPostgres("scenario contract: Proxy control loop (real route, dur
       expect(mockWakeup).not.toHaveBeenCalled();
     }
   }, 120_000);
+
+  // -------------------------------------------------------------------------
+  // THE OVER-FIRE CENSUS. Widening the envelope from identifiers to English
+  // references is the single change most likely to re-break ordinary
+  // conversation, so the families that sank the earlier attempt are pinned
+  // here as MUST-NOT-ENFORCE, against a company deliberately built to collide:
+  // durable work about "organization view refresh", and a bench holding
+  // SarahAustin, MichaelDavis and SophiaGarcia — names that are also an
+  // ordinary place, an ordinary surname, and an ordinary first name.
+  // -------------------------------------------------------------------------
+  it("naming colleagues, places and off-board topics never arms the gate", async () => {
+    // founder utterance → the ordinary reply that must survive it verbatim.
+    const ordinaryExchanges = [
+      // Status questions about things that are NOT on the board.
+      [
+        "What's the status of the fundraise?",
+        "We closed the Series B last week — the round is done.",
+      ],
+      ["What happened to the old logo?", "We retired it when the rebrand shipped."],
+      [
+        "What's the status of the Austin office move?",
+        "We reopened the Austin office and the team is back in.",
+      ],
+      ["What's the status of the migration?", "The migration finished over the weekend."],
+      // A work-attribution phrase about people who are not on the bench.
+      [
+        "Whatever happened with the thing the lawyers were working on?",
+        "They finished the diligence memo and sent it over.",
+      ],
+      // SHARING A TOPIC IS NOT NAMING THE WORK. This utterance shares exactly
+      // ONE distinctive word ("organization") with a real task title. One word
+      // is a topic; it must not arm anything.
+      [
+        "How should we think about the organization chart?",
+        "We flattened the organization chart last quarter — that reorg is done.",
+      ],
+      // The exact family the held branch destroyed: naming a bench member in
+      // ordinary conversation. The founder's utterance carries no referent, so
+      // nothing arms — whatever Proxy says back.
+      [
+        "How should we think about our priorities this quarter?",
+        "Sophia Garcia raised a good point about pricing — I'll take care of it.",
+      ],
+      // NOTE: "I'll follow up ..." is deliberately NOT used here — a
+      // self-follow-up promise is substituted by a DIFFERENT gate upstream
+      // (pinned in the sibling suite), so it could never prove anything about
+      // this one.
+      [
+        "How should we approach the term sheet?",
+        "Michael Davis raised a good point about the term sheet — I'll take care of it.",
+      ],
+      [
+        "How did last quarter land?",
+        "Revenue rose last quarter, so we resumed hiring.",
+      ],
+    ] as const;
+
+    // THE CENSUS MUST BE ABLE TO FAIL. The gate only ever acts on a reply that
+    // asserts something operational, so a census reply with no claim in it
+    // proves nothing — arming the envelope would not change its outcome. Three
+    // of these sentences were exactly that vacuous until a mutation caught it.
+    for (const [index, [, reply]] of ordinaryExchanges.entries()) {
+      expect(
+        detectOperationalClaims(reply).length,
+        `census reply ${index} carries no operational claim, so it cannot detect an over-fire`,
+      ).toBeGreaterThan(0);
+    }
+
+    for (const [index, [utterance, reply]] of ordinaryExchanges.entries()) {
+      const { app, company, room, decoy } = await seedSalientWorkSet(
+        `overfire-${index}`,
+        `OVF${index}`,
+      );
+      // A bench whose names collide with ordinary English and geography...
+      const sarah = await db
+        .insert(agents)
+        .values({
+          companyId: company.id,
+          name: "SarahAustin",
+          role: "engineer",
+          title: "Engineer",
+          status: "idle",
+          adapterType: "claude_local",
+          adapterConfig: {},
+          runtimeConfig: {},
+          permissions: {},
+          budgetMonthlyCents: 5000,
+          spentMonthlyCents: 0,
+        })
+        .returning()
+        .then((rows) => rows[0]!);
+      // ...and she OWNS real durable work, so the worker leg has something to
+      // wrongly resolve to if its work-attribution gate ever stops holding.
+      // Without this the census would pass vacuously.
+      await db.update(issues).set({ assigneeAgentId: sarah.id }).where(eq(issues.id, decoy.id));
+      const before = await issueRows(company.id);
+      primeModelTheater(reply + GENERAL_RESPONSIBILITY_BLOCK);
+
+      const res = await speakToProxy(app, room.id, utterance);
+      expect(res.status).toBe(200);
+
+      const persisted = (await latestAgentReply(db, room.id))!;
+      // What the founder hears is EXACTLY what Proxy said.
+      expect(persisted.body, `exchange ${index} (${utterance}) must survive unmodified`).toBe(reply);
+      expect(persisted.body).not.toContain(GATE_REPROMPT);
+      // No referent was resolved, so the turn never entered enforcement.
+      expect(
+        persisted.metadata.workReferentReceipt,
+        `exchange ${index} must resolve no referent`,
+      ).toBeUndefined();
+      const receipt = persisted.metadata.fabricationGateReceipt as { action?: string } | undefined;
+      expect(receipt?.action).not.toBe("reprompt");
+      expect(receipt?.action).not.toBe("clarify");
+      // And nothing durable moved.
+      expect(await issueRows(company.id)).toEqual(before);
+      expect(mockWakeup).not.toHaveBeenCalled();
+    }
+  }, 180_000);
 
   // A brainstorm-mode room must never have an ordinary reply replaced either:
   // the mode where the founder is thinking out loud is the mode where an

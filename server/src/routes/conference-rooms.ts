@@ -141,7 +141,13 @@ import {
   detectBriefingQuestion,
   resolveExplicitStatusQuery,
 } from "../services/commitment-briefing-answer.js";
+import {
+  resolveNaturalWorkReference,
+  resolveWorkReferentMention,
+  type WorkReferentResolution,
+} from "../services/work-referent.js";
 import { queueIssueAssignmentWakeup } from "../services/issue-assignment-wakeup.js";
+import { deriveWorkSubject } from "../services/work-subject.js";
 import {
   streamViaPhantom,
   resolvePhantomRouting,
@@ -1457,6 +1463,34 @@ export function conferenceRoomRoutes(
           "explicit work command ambiguous; clarifying (no mutation)",
         );
       }
+      // AMBIGUOUS natural reference (matrix 18): the founder named work in
+      // English and TWO real durable items are equally good readings of it.
+      // Fail closed exactly as the mangled-identifier path does — ONE question,
+      // ZERO mutations, no dispatch, floor left open. No `referencedWork` is
+      // persisted on purpose: a bare "yes" cannot disambiguate between two
+      // candidates, and binding one of them would be the guess this whole path
+      // exists to refuse. The founder names which one; that names it durably.
+      let naturalReferentClarifyIssueIds: string[] | null = null;
+      if (naturalWorkReference?.kind === "ambiguous" && !forceStopped && !errorMessage) {
+        const [first, second] = naturalWorkReference.candidates;
+        const firstSubject = deriveWorkSubject(first!.title, first!.identifier);
+        const secondSubject = deriveWorkSubject(second!.title, second!.identifier);
+        delegationAssistantText =
+          `I want to look at the right one — do you mean ${firstSubject} or ` +
+          `${secondSubject}?`;
+        delegationRecommendation = null;
+        naturalReferentClarifyIssueIds = naturalWorkReference.candidates.map(
+          (candidate) => candidate.issueId,
+        );
+        logger.info(
+          {
+            roomId,
+            triggerMessageId: userMessage.id,
+            candidateIssueIds: naturalReferentClarifyIssueIds,
+          },
+          "natural work reference ambiguous; clarifying (no mutation)",
+        );
+      }
       if (explicitWorkCommand?.kind === "not_found" && !forceStopped && !errorMessage) {
         // Definitive inability, stated with the durable reason — never the
         // generic lookup machinery (founder ruling, rerun replay).
@@ -1725,6 +1759,10 @@ export function conferenceRoomRoutes(
         understandingBundle.company.snapshot?.pendingApprovals?.length ?? null;
       const deterministicallyLicensedTurn = Boolean(
         explicitClarifyReference ||
+          // The ambiguous-referent question is deterministic prose that asserts
+          // nothing operational — it asks which of two real items was meant.
+          // Gating it would replace an honest question with the reprompt.
+          naturalReferentClarifyIssueIds ||
           explicitNotFound ||
           resumeOutcomeKind ||
           briefingAnswerKind ||
@@ -1820,6 +1858,24 @@ export function conferenceRoomRoutes(
             !respondingToAdvisorHandoff &&
             isDurableWorkTurn({
               utteranceResolvesWorkId: referenceTarget != null,
+              // REFERENT-keyed, not identifier-keyed: the founder named durable
+              // work in English and it resolved against real rows. A fabricated
+              // claim about "the organization view refresh" is now as
+              // unlicensed as one about VAN-241.
+              //
+              // In practice this arm is carried by MENTION mode. An anchored
+              // reference ("what happened to that organization view issue?")
+              // resolves a target, gets answered from the record's receipts,
+              // and is deterministically licensed — so it never reaches the
+              // gate at all. What reaches the gate is the founder referencing
+              // durable work while saying something that is not a question,
+              // which is exactly where an unbacked claim used to ship.
+              utteranceResolvesWorkReferent:
+                naturalWorkReference != null ||
+                (await resolveWorkReferentMention(db, {
+                  companyId: room.companyId,
+                  body: messageBody,
+                })) != null,
               // Handlers that RAN but did not exempt the turn (the exempt ones
               // never reach here — see deterministicallyLicensedTurn above).
               // Their presence proves the turn is about durable work even when
@@ -2010,6 +2066,27 @@ export function conferenceRoomRoutes(
                     outcome: "clarify" as const,
                     command: "explicit_id" as const,
                   },
+                }
+              : {}),
+            // Work-referent provenance: WHICH durable rows the founder's
+            // English reference resolved to, and how it was read. Never a
+            // licence on its own — it records that the referent path acted, so
+            // a turn can be audited back to the rows it selected.
+            ...(naturalWorkReference
+              ? {
+                  workReferentReceipt:
+                    naturalWorkReference.kind === "resolved"
+                      ? {
+                          outcome: "resolved" as const,
+                          issueId: naturalWorkReference.candidate.issueId,
+                          matchedVia: naturalWorkReference.candidate.matchedVia,
+                        }
+                      : {
+                          outcome: "ambiguous" as const,
+                          candidateIssueIds: naturalWorkReference.candidates.map(
+                            (candidate) => candidate.issueId,
+                          ),
+                        },
                 }
               : {}),
             ...(briefingAnswerKind
@@ -2348,31 +2425,50 @@ export function conferenceRoomRoutes(
     // briefed work is answered FROM THE RECORD's receipts, deterministically.
     // Same immediacy contract and exclusion set as continuation; continuation
     // outranks it (a "continue" is an instruction, not a question).
-    const briefingQuestionTarget =
+    const briefingPathClaimedElsewhere = Boolean(
       respondingToAdvisorHandoff ||
-      retryUserMessageId ||
-      endingBrainstorm ||
-      recommendationJustAccepted ||
-      verbalAcceptFailed ||
-      effectiveSummarizeIssueId ||
-      offerSettlement ||
-      delegationIntent ||
-      explicitWorkCommand ||
-      continuationTarget
-        ? null
-        : // First the greeting-referenced case (P2b); then an explicit durable
-          // ID named in the question itself ("What's the status of VAN-241?"),
-          // answered from durable records rather than a background lookup
-          // (founder dogfood 2026-08-10). Both route through answerBriefingQuestion.
-          detectBriefingQuestion({
-            history: historyForAffirmation,
-            userMessageBody: messageBody,
-            ceoAgentId,
-          }) ??
+        retryUserMessageId ||
+        endingBrainstorm ||
+        recommendationJustAccepted ||
+        verbalAcceptFailed ||
+        effectiveSummarizeIssueId ||
+        offerSettlement ||
+        delegationIntent ||
+        explicitWorkCommand ||
+        continuationTarget,
+    );
+    const identifierBriefingTarget = briefingPathClaimedElsewhere
+      ? null
+      : // First the greeting-referenced case (P2b); then an explicit durable
+        // ID named in the question itself ("What's the status of VAN-241?"),
+        // answered from durable records rather than a background lookup
+        // (founder dogfood 2026-08-10). Both route through answerBriefingQuestion.
+        (detectBriefingQuestion({
+          history: historyForAffirmation,
+          userMessageBody: messageBody,
+          ceoAgentId,
+        }) ??
           (await resolveExplicitStatusQuery(db, {
             companyId: room.companyId,
             body: messageBody,
-          }));
+          })));
+    // NATURAL work reference (matrix 18): the founder named durable work in
+    // ENGLISH — "that organization view issue", "the thing Shirley was working
+    // on". Resolved against the SALIENT WORK SET read from durable rows, and
+    // only after every identifier-bearing path has declined the turn. The
+    // resolution is probabilistic; what it resolves TO is a durable row, and
+    // the answer that follows comes from that row's receipts. Never the other
+    // way round.
+    const naturalWorkReference: WorkReferentResolution | null =
+      briefingPathClaimedElsewhere || identifierBriefingTarget
+        ? null
+        : await resolveNaturalWorkReference(db, {
+            companyId: room.companyId,
+            body: messageBody,
+          });
+    const briefingQuestionTarget =
+      identifierBriefingTarget ??
+      (naturalWorkReference?.kind === "resolved" ? naturalWorkReference.target : null);
     const messagesWithUserModel = appendUserModelTurnDirective(
       llmMessages,
       understandingPromptOptions.userModelMarkdown,
