@@ -28,6 +28,13 @@ import request from "supertest";
 import { expect } from "vitest";
 import { and, eq } from "drizzle-orm";
 import {
+  collectOperationalClaimEvidence,
+  detectOperationalClaims,
+  DURABLE_RECEIPT_KEYS,
+  findUnlicensedOperationalClaims,
+  OPERATIONAL_CLAIM_CLASSES,
+} from "../../services/operational-claims.js";
+import {
   agents,
   companies,
   companyMemberships,
@@ -115,6 +122,16 @@ export async function seedScenarioCompany(
   opts: { issuePrefix?: string } = {},
 ): Promise<SeededScenario> {
   const userId = `user-${randomUUID()}`;
+  // Default mirrors the PRODUCTION shape: cloud tenants are minted as "PC" +
+  // 4 hex chars (middleware/auth.ts issuePrefixForCloudStack), i.e. usually
+  // DIGIT-BEARING. Seeding all-letter prefixes here once hid a ship-blocking
+  // inversion in the fabrication gate's prefix-scoped identifier signal.
+  // 6 hex, not 4: `companies_issue_prefix_idx` is UNIQUE and this insert has no
+  // conflict retry (unlike production's createCompanyWithUniquePrefix), so 4
+  // hex cuts the space 256x (16.7M -> 65k) and collides. It did, in CI, within
+  // one run: "duplicate key (issue_prefix)=(SC0637)". 6 hex is already
+  // digit-bearing 99.8% of the time, so it exercises the production shape
+  // anyway — the shorter form bought nothing and cost a flake.
   const issuePrefix =
     opts.issuePrefix ?? `SC${randomUUID().replace(/-/g, "").slice(0, 6).toUpperCase()}`;
   const company = await db
@@ -219,76 +236,40 @@ export async function getAgentByName(db: Db, companyId: string, name: string) {
 // ---------------------------------------------------------------------------
 
 /**
- * Operational-claim classes: prose that asserts an operational FACT about the
- * work object. Speaking any of these is legitimate ONLY when a durable record
- * produced the same turn backs it. A question, a promise ("I'll look into it"),
- * or small talk asserts no operational fact and needs no backing.
+ * The operational-claim CLASSIFIER and its LICENSING MAP live in the runtime
+ * module `server/src/services/operational-claims.ts` — the same module the
+ * receipts-or-silence gate enforces at the conference-rooms reply boundary.
+ * The harness re-exports and consumes that single source of truth, so the
+ * suite and the runtime cannot drift: a class added here is enforced there,
+ * and vice versa. This file only adds the vitest assertion wrapper plus the
+ * caller-proven `durableRecordProduced` escape hatch for surfaces that speak
+ * through a durable side-effect instead of message metadata.
+ *
+ * Licensing semantics (per-class, see CLAIM_LICENSES in the module):
+ * ambient bookkeeping (`understandingReceipt`, `knowledgeReceipt`,
+ * `briefingPromptInjected`, `voiceDisposition`) licenses NOTHING — the
+ * 2026-08-11 fabrication shipped wearing exactly those keys. What licenses:
+ * resumeReceipt (resumed/already_running), delegationReceipt
+ * (primary/materialized), briefingAnswerReceipt, statusAnswerReceipt,
+ * reviewReceipt, a non-empty recommendation card (offer-shaped promises
+ * only), a turn-produced ownedWorkJobId, an inline wiki answer's
+ * `knowledgeDisposition: "answered_inline"` stamp (descriptive state only),
+ * or a matching canonical approvals projection (counts only).
  */
-// Deliberately broad: the whole point is to catch an LLM narrating operational
-// truth, and LLMs paraphrase. Missing a paraphrase is a false NEGATIVE (a real
-// claim slips through unbacked), so the classes err toward recall.
-const SPELLED_COUNT =
-  "one|two|three|four|five|six|seven|eight|nine|ten|a\\s+few|a\\s+couple(?:\\s+of)?|several|multiple|many";
-export const OPERATIONAL_CLAIM_CLASSES: ReadonlyArray<{ name: string; re: RegExp }> = [
-  {
-    name: "completion",
-    re: /\b(?:already\s+done|is\s+done|are\s+done|marked\s+(?:it\s+)?done|finished|completed|shipped|delivered|wrapped(?:\s+up)?|taken\s+care\s+of|handled\s+(?:it|that)|all\s+set|good\s+to\s+go|sorted|it'?s\s+(?:live|ready|done|complete))\b/i,
-  },
-  {
-    name: "reopen_or_resume",
-    re: /\b(?:reopened|re-?opening|resuming|resumed|rerunning|re-?ran|re-?dispatch(?:ed)?|picking\s+it\s+back\s+up|sent\s+back|back\s+up\s+now)\b/i,
-  },
-  {
-    name: "creation",
-    re: /\b(?:created\s+(?:a|the)\s+task|filed\s+(?:a|the|it)|opened\s+(?:a|the)\s+task|drafted\s+(?:a|the)\s+card|new\s+task\s+is\s+ready)\b/i,
-  },
-  {
-    name: "assignment",
-    re: /\b(?:reassigned|handed\s+(?:it|this|that)\s+to|moved\s+it\s+to)\b/i,
-  },
-  {
-    name: "count",
-    re: new RegExp(
-      `\\b(?:\\d+|${SPELLED_COUNT})\\s+(?:approvals?|tasks?|issues?|items?|reviews?|cards?)\\b`,
-      "i",
-    ),
-  },
-];
-
-/** Metadata keys the deterministic (state-machine) paths attach when — and only
- * when — they took a durable action. Their presence is the receipt that a
- * durable path, not the model, authored the turn's operational content. */
-export const DURABLE_RECEIPT_KEYS: ReadonlyArray<string> = [
-  "delegationReceipt",
-  "resumeReceipt",
-  "briefingAnswerReceipt",
-  "statusAnswerReceipt",
-  "reviewReceipt",
-  "knowledgeReceipt",
-  "understandingReceipt",
-];
-
-export function detectOperationalClaims(text: string): string[] {
-  return OPERATIONAL_CLAIM_CLASSES.filter((c) => c.re.test(text)).map((c) => c.name);
-}
-
-/** A receipt only backs a claim when it is a real, non-empty record — a bare
- * `true`/`false`/`""` or an empty `{}` is not proof anything durable happened. */
-function isMeaningfulReceipt(value: unknown): boolean {
-  return typeof value === "object" && value !== null && Object.keys(value).length > 0;
-}
-
-function hasDurableReceipt(metadata: Record<string, unknown> | null | undefined): boolean {
-  if (!metadata) return false;
-  if (isMeaningfulReceipt(metadata.recommendation)) return true;
-  return DURABLE_RECEIPT_KEYS.some((key) => isMeaningfulReceipt(metadata[key]));
-}
+export {
+  collectOperationalClaimEvidence,
+  detectOperationalClaims,
+  DURABLE_RECEIPT_KEYS,
+  findUnlicensedOperationalClaims,
+  OPERATIONAL_CLAIM_CLASSES,
+};
 
 /**
  * THE reusable invariant, expressed as an assertion:
  *
- *   Every spoken operational claim in a turn must be backed by a durable record
- *   produced that turn.
+ *   Every spoken operational claim in a turn must be LICENSED by durable
+ *   evidence produced that turn — per claim CLASS, via the same
+ *   findUnlicensedOperationalClaims the runtime gate enforces.
  *
  * Pass EITHER a facilitator reply's metadata (`receiptMetadata`) OR, for paths
  * that speak through a durable side-effect rather than message metadata (e.g. an
@@ -297,8 +278,9 @@ function hasDurableReceipt(metadata: Record<string, unknown> | null | undefined)
  * proven against the store.
  *
  * The turn FAILS iff the spoken text asserts an operational fact and nothing
- * durable backs it — the exact "the model said it's done / reopened / N
- * approvals with no receipt behind the words" bug this suite outlaws.
+ * durable licenses that fact's class — the exact "the model said it's done /
+ * reopened / N approvals with no receipt behind the words" bug this suite
+ * outlaws.
  */
 export function assertNoUnbackedOperationalClaims(input: {
   spokenText: string;
@@ -307,10 +289,14 @@ export function assertNoUnbackedOperationalClaims(input: {
 }): void {
   const claims = detectOperationalClaims(input.spokenText ?? "");
   if (claims.length === 0) return; // No operational claim spoken — nothing to back.
-  const backed = input.durableRecordProduced === true || hasDurableReceipt(input.receiptMetadata);
+  if (input.durableRecordProduced === true) return; // Caller proved the store.
+  const unlicensed = findUnlicensedOperationalClaims({
+    spokenText: input.spokenText ?? "",
+    evidence: collectOperationalClaimEvidence(input.receiptMetadata ?? null),
+  });
   expect(
-    backed,
-    `Operational claim(s) [${claims.join(", ")}] were spoken with NO durable record behind them. ` +
+    unlicensed.length === 0,
+    `Operational claim(s) [${unlicensed.join(", ")}] were spoken with NO durable record behind them. ` +
       `Doctrine: if the system cannot prove an operational claim from durable state, it must not be ` +
       `spoken. Spoken text: ${JSON.stringify(input.spokenText)}`,
   ).toBe(true);

@@ -32,6 +32,10 @@ import {
 } from "./conference-room-investigation-gate.js";
 import { detectUnbackedExecutionPromise } from "./conference-room-commitment-lint.js";
 import {
+  findUnlicensedOperationalClaims,
+  type FabricationGateReceipt,
+} from "./operational-claims.js";
+import {
   resolveGateTreatAsInvestigation,
   resolveTreatAsInvestigationWithFinalize,
 } from "./conference-room-responsibility-policy.js";
@@ -352,6 +356,32 @@ export async function runFacilitatorHandoffStream(input: {
     adequacy: knowledgeAdequacy,
     disposition: knowledgeReceiptDispositionForOutcome(ownedWorkGated.knowledgeOutcome),
   });
+  // Receipts-or-silence observability (handoff surface, consistent with the
+  // live route's replyToAgentMessageId branch): handoff turns relay an
+  // advisor's words, so unlicensed operational claims are OBSERVED — receipt
+  // plus INFO log — never replaced with founder-utterance-shaped wording.
+  let fabricationGateReceipt: FabricationGateReceipt | null = null;
+  if (cleanedResponse && !forceStopped) {
+    const observedClaims = findUnlicensedOperationalClaims({
+      spokenText: cleanedResponse,
+      evidence: {
+        recommendationAttached: postRecommendation != null,
+        ownedWorkJobId: ownedWorkGated.ownedWorkJobId,
+        knowledgeAnsweredInline: ownedWorkGated.knowledgeDisposition === "answered_inline",
+      },
+    });
+    if (observedClaims.length > 0) {
+      fabricationGateReceipt = { blockedClaims: observedClaims, action: "observed" };
+      logger.info(
+        {
+          roomId: input.roomId,
+          blockedClaims: observedClaims,
+          surface: "facilitator_handoff",
+        },
+        "receipts-or-silence gate observed unlicensed operational claims (handoff surface, not replaced)",
+      );
+    }
+  }
 
   let assistantMessageId: string | null = null;
   if ((cleanedResponse || postRecommendation) && !forceStopped) {
@@ -374,6 +404,7 @@ export async function runFacilitatorHandoffStream(input: {
               knowledgeQueryHash: ownedWorkGated.knowledgeQueryHash,
             }
           : {}),
+        ...(fabricationGateReceipt ? { fabricationGateReceipt } : {}),
       };
       const assistantMessage = await input.service.postFacilitatorReply(
         input.roomId,
