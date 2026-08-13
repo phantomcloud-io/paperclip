@@ -35,6 +35,14 @@ services:
       # /opt/paperclip/paperclip.env (or ansible vault) — never commit the key.
       # Unset → plugin fail-closed on grant emit. Optional empty so hosts without Lane A boot.
       PAPERCLIP_HYDRATION_GRANT_HMAC_KEY: "${PAPERCLIP_HYDRATION_GRANT_HMAC_KEY:-}"
+      # Vendor-broker /internal allowlist + assertion verify (provider sign-in).
+      # Values live in /opt/paperclip/paperclip.env — never commit. Unset → /internal
+      # rejects all callers; authorize/redeem fail closed without a public key.
+      PROXY_INTERNAL_SERVICE_KEYS: "${PROXY_INTERNAL_SERVICE_KEYS:-}"
+      PHANTOM_PROVIDER_ASSERTION_PUBLIC_KEY: "${PHANTOM_PROVIDER_ASSERTION_PUBLIC_KEY:-}"
+      PHANTOM_PROVIDER_ASSERTION_ISSUER: "${PHANTOM_PROVIDER_ASSERTION_ISSUER:-}"
+      PHANTOM_PROVIDER_ASSERTION_PUBLIC_KEY_ALG: "${PHANTOM_PROVIDER_ASSERTION_PUBLIC_KEY_ALG:-}"
+      PHANTOM_PROVIDER_ASSERTION_PUBLIC_KEY_KID: "${PHANTOM_PROVIDER_ASSERTION_PUBLIC_KEY_KID:-}"
       # AUTH-PLANE-S1 Phase-1 emit flag (SEC-DEC-712; paperclip#235). Value ('true' to
       # enable) lives in /opt/paperclip/paperclip.env — flip only per the rollout runbook
       # (after the Nest verify-side is deployed). Unset/empty → emit OFF (Phase 1-2 compat).
