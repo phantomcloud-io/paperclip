@@ -31,6 +31,19 @@ vault_apple_private_key: |
 # Generate: openssl rand -hex 32  (do NOT commit the real value)
 vault_paperclip_hydration_grant_hmac_key: ""
 
+# Vendor-broker /internal service allowlist (CSV). Same single key Nest sends as
+# PHANTOM_INTERNAL_SERVICE_KEY. Canonical: SSM /phantom/shared/PHANTOM_INTERNAL_SERVICE_KEY.
+# Generate: openssl rand -hex 32  (do NOT commit the real value)
+vault_proxy_internal_service_keys: ""
+
+# Provider assertion public key (PEM). Nest holds the matching private key in
+# SSM /phantom/shared/PHANTOM_PROVIDER_ASSERTION_PRIVATE_KEY + k8s phantom-provider-broker.
+# Generate RS256: openssl genrsa 2048 / openssl rsa -pubout (do NOT commit real PEMs)
+vault_phantom_provider_assertion_public_key: ""
+vault_phantom_provider_assertion_issuer: "phantom-api"
+vault_phantom_provider_assertion_public_key_alg: "RS256"
+vault_phantom_provider_assertion_public_key_kid: "broker-assert-v1"
+
 # Proxy billing (Stripe TEST). Written into paperclip.env for docker-compose.hosted.yml.
 # Price IDs from scripts/setup-stripe-test-products.sh (proxy-mobile). Leave empty until armed.
 vault_stripe_secret_key: ""
