@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { parseRepositoryDeliveryReceipt } from "@paperclipai/shared";
+import {
+  INITIAL_TRUSTED_COMPLETION_OUTCOME_KINDS,
+  NEVER_TRUSTED_OUTCOME_KINDS,
+  evidenceSatisfiesVerifiedOutcomePolicy,
+} from "@paperclipai/shared";
 import { describe, expect, it } from "vitest";
 import type { CredentialRef, RepositoryDeliverySpec } from "@paperclipai/shared";
 import { repositoryDeliverySpecSchema } from "@paperclipai/shared";
@@ -633,32 +637,26 @@ describe("evaluateRepositoryDeliveryReceipt", () => {
 });
 
 /**
- * Reads the accept-path gate's OWN source rather than duplicating its set: this file and
- * issue-thread-interactions.ts are the two halves of one contract, and
- * issue-thread-interactions.ts is deliberately NOT modified by this lane (it was correct
- * all along — it simply never had a producer).
+ * Accept-path gate half of the VerifiedOutcome contract (issue-thread-interactions.ts
+ * → evidenceSatisfiesVerifiedOutcomePolicy). Trusted kinds come from shared policy,
+ * not a scraped Set in the accept service.
  */
 function acceptGateTrustedRefTypes(): string[] {
-  const gateSource = readFileSync(
-    new URL("../services/issue-thread-interactions.ts", import.meta.url),
-    "utf8",
-  );
-  const block = gateSource.split("DELIVERY_EVIDENCE_REF_TYPES = new Set([")[1]?.split("]);")[0] ?? "";
-  return [...block.matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+  return [...INITIAL_TRUSTED_COMPLETION_OUTCOME_KINDS];
 }
 
 /**
- * The predicate hasTrustedDeliveryEvidence evaluates (issue-thread-interactions.ts), applied
- * to the evidence rows this evaluator would actually write. Asserting the evaluator's ref
- * LIST is not enough — the bug this pins was a correct-looking ref list whose refType
- * happened to sit inside the trusted set, so a run that shipped nothing closed the task as
- * delivered and Proxy announced "delivery is verified" for code that no longer existed.
+ * The predicate hasTrustedDeliveryEvidence evaluates (issue-thread-interactions.ts),
+ * applied to the evidence rows this evaluator would actually write.
  */
-function accceptGateWouldOpen(evaluation: { refs: Array<{ refType: string }> }): boolean {
-  const trusted = new Set(acceptGateTrustedRefTypes());
-  // Every ref this seam writes goes in at tier "verified_result" (heartbeat.ts), so
-  // refType alone decides.
-  return evaluation.refs.some((ref) => trusted.has(ref.refType));
+function accceptGateWouldOpen(evaluation: { refs: Array<{ refType: string; refId?: string }> }): boolean {
+  return evidenceSatisfiesVerifiedOutcomePolicy(
+    evaluation.refs.map((ref) => ({
+      refType: ref.refType,
+      tier: "verified_result",
+      refId: ref.refId ?? ref.refType,
+    })),
+  );
 }
 
 describe("the accept-path gate opens ONLY for remote-confirmed delivery", () => {
@@ -693,20 +691,19 @@ describe("the accept-path gate opens ONLY for remote-confirmed delivery", () => 
 });
 
 describe("delivery evidence refTypes match the gate that reads them", () => {
-  it("emits only refTypes the accept-path gate recognizes", () => {
-    // Read the gate's own source rather than duplicating its set: this file and
-    // issue-thread-interactions.ts are the two halves of one contract, and
-    // issue-thread-interactions.ts is deliberately NOT modified by this lane (it was
-    // correct all along — it simply never had a producer).
-    const gateRefTypes = acceptGateTrustedRefTypes();
-    expect(gateRefTypes).toContain("repository_pushed");
-    expect(gateRefTypes).toContain("commit_created");
+  it("emits only refTypes the accept-path gate recognizes or deliberately never-trusts", () => {
+    const gateRefTypes = new Set(acceptGateTrustedRefTypes());
+    expect(gateRefTypes.has("repository_pushed")).toBe(true);
+    expect(gateRefTypes.has("commit_created")).toBe(true);
 
     const emitted = new Set(evaluate(deliveryReceipt()).refs.map((ref) => ref.refType));
     expect(emitted.size).toBeGreaterThan(0);
     for (const refType of emitted) {
-      expect(gateRefTypes).toContain(refType);
+      expect(
+        gateRefTypes.has(refType) || NEVER_TRUSTED_OUTCOME_KINDS.has(refType),
+      ).toBe(true);
     }
+    expect(emitted.has("repository_pushed")).toBe(true);
   });
 });
 

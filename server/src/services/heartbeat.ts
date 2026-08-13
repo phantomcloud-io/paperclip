@@ -20,6 +20,7 @@ import {
   type IssueExecutionMonitorPolicy,
   type IssueExecutionMonitorRecoveryPolicy,
   type ModelProfileKey,
+  CODING_COMPLETION_POLICY,
   type RepositoryDeliverySpec,
   type RoutineRevisionSnapshotV1,
   type RunLivenessState,
@@ -155,20 +156,30 @@ import {
   recordHydrationGrantSpendFromAdapterResult,
   resolveAndAttachRepositoryDeliveryRunMetadata,
   readAttachedRepositoryDeliverySpec,
+  attachRequiredVerifiedOutcomesPolicy,
+  readAttachedRequiredVerifiedOutcomesPolicy,
 } from "./phantom-run-metadata.js";
+import { applyCodingDeliverySuccessContractToRunContext } from "./coding-delivery-success-contract.js";
 import {
   tryDeriveAgentGitIdentity,
 } from "./agent-git-identity.js";
 import {
   REPOSITORY_MATERIALIZATION_FAILED_CODE,
+  REPOSITORY_UNCOMMITTED_ONLY_CODE,
+  REPOSITORY_DELIVERY_NOT_PUSHED_CODE,
+  REPOSITORY_DELIVERY_INCOMPLETE_CODE,
   buildRepositoryDeliverySpec,
   evaluateRepositoryDeliveryReceipt,
   evaluateRepositoryMaterializationReceipt,
   evaluateRepositoryScopeForRun,
+  applyCodingRepositoryDeliverySuccessGate,
+  describeRepositoryDeliveryRequiredOutcomeUnsatisfied,
+  repositoryDeliveryEvaluationToVerifiedOutcomeEvidence,
   pickGitCredentialRef,
   readExplicitRepoScopeWorkspaceIds,
   type ScopedRepoForDelivery,
 } from "./repository-delivery.js";
+import { applyRequiredVerifiedOutcomeSuccessGate } from "./required-verified-outcome-gate.js";
 import { companyIntegrationService } from "./company-integrations.js";
 import { issueService } from "./issues.js";
 import {
@@ -1528,7 +1539,12 @@ function isConfigurationIncompleteFailedRun(
 function isRepositoryDeliveryFailedRun(
   run: Pick<typeof heartbeatRuns.$inferSelect, "errorCode"> | null | undefined,
 ) {
-  return run?.errorCode === REPOSITORY_MATERIALIZATION_FAILED_CODE;
+  return (
+    run?.errorCode === REPOSITORY_MATERIALIZATION_FAILED_CODE ||
+    run?.errorCode === REPOSITORY_UNCOMMITTED_ONLY_CODE ||
+    run?.errorCode === REPOSITORY_DELIVERY_NOT_PUSHED_CODE ||
+    run?.errorCode === REPOSITORY_DELIVERY_INCOMPLETE_CODE
+  );
 }
 
 /** Human-readable summary of why the worker repository-materialization receipt failed. */
@@ -11705,6 +11721,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           },
         );
       }
+      // Task declares required outcomes in structured form. Coding specialization:
+      // repo materialization implies CODING_COMPLETION_POLICY for this run.
+      // Phantom verifies external state; Paperclip evaluates evidence vs this policy.
+      if (attachedRepositoryDelivery) {
+        attachRequiredVerifiedOutcomesPolicy(context, CODING_COMPLETION_POLICY);
+        applyCodingDeliverySuccessContractToRunContext(context);
+      } else {
+        attachRequiredVerifiedOutcomesPolicy(context, null);
+      }
     }
     const hostExecutionWorkspaceConfig = stripHostWorkspaceProvisionForLowTrustSandbox({
       config: mergedConfig,
@@ -12972,10 +12997,20 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // failed / missing / commit-mismatched receipt) is forced FAILED with
       // `repository_materialization_failed`. Gates on the RECEIPT — a token request
       // is not proof of delivery. Cancellation is never overridden.
+      //
+      // Required verified-outcome terminal gate:
+      //   1) task declared policy on context (paperclipRequiredVerifiedOutcomes)
+      //   2) specialized evaluators produce VerifiedOutcome evidence (repo receipt today)
+      //   3) generic gate demotes SUCCEEDED when policy unmet
+      // Materialization checkout remains a separate pre-condition for repo-bound runs.
       const repositoryDeliverySpecSent = readAttachedRepositoryDeliverySpec(context);
+      const requiredOutcomePolicy = readAttachedRequiredVerifiedOutcomesPolicy(context);
       let repositoryDeliveryGateFailure:
         | ReturnType<typeof evaluateRepositoryMaterializationReceipt>
         | null = null;
+      let codingDeliverySuccessBan: ReturnType<
+        typeof applyRequiredVerifiedOutcomeSuccessGate
+      >["ban"] = { ban: false };
       if (repositoryDeliverySpecSent && outcome !== "cancelled") {
         const evaluation = evaluateRepositoryMaterializationReceipt({
           spec: repositoryDeliverySpecSent,
@@ -12984,11 +13019,37 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (evaluation.status === "failed") {
           repositoryDeliveryGateFailure = evaluation;
           outcome = "failed";
+        } else if (outcome === "succeeded" && requiredOutcomePolicy) {
+          const deliveryEvaluation = evaluateRepositoryDeliveryReceipt({
+            spec: repositoryDeliverySpecSent,
+            resultJson: parseObject(adapterResult.resultJson),
+          });
+          const gated = applyRequiredVerifiedOutcomeSuccessGate({
+            outcome,
+            policy: requiredOutcomePolicy,
+            evidence: repositoryDeliveryEvaluationToVerifiedOutcomeEvidence(deliveryEvaluation),
+            describeUnsatisfied: () =>
+              describeRepositoryDeliveryRequiredOutcomeUnsatisfied(deliveryEvaluation),
+          });
+          outcome = gated.outcome;
+          codingDeliverySuccessBan = gated.ban;
+        } else if (outcome === "succeeded" && repositoryDeliverySpecSent) {
+          // Fail closed if delivery was attached but structured policy was not:
+          // specialization adapter still enforces coding completion.
+          const gated = applyCodingRepositoryDeliverySuccessGate({
+            outcome,
+            spec: repositoryDeliverySpecSent,
+            resultJson: parseObject(adapterResult.resultJson),
+          });
+          outcome = gated.outcome;
+          codingDeliverySuccessBan = gated.ban;
         }
       }
       const repositoryDeliveryFailureMessage = repositoryDeliveryGateFailure
         ? describeRepositoryDeliveryReceiptFailure(repositoryDeliveryGateFailure)
-        : null;
+        : codingDeliverySuccessBan.ban
+          ? codingDeliverySuccessBan.message
+          : null;
 
       const nextSessionState = resolveNextSessionState({
         adapterType: agent.adapterType,
@@ -13023,13 +13084,15 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       const runErrorCode =
         repositoryDeliveryGateFailure
           ? REPOSITORY_MATERIALIZATION_FAILED_CODE
-          : outcome === "timed_out"
-            ? "timeout"
-            : outcome === "cancelled"
-              ? (latestRun?.errorCode ?? "cancelled")
-              : outcome === "failed"
-                ? (adapterResult.errorCode ?? recordedResponsibleUserDenialCode ?? "adapter_failed")
-                : null;
+          : codingDeliverySuccessBan.ban
+            ? codingDeliverySuccessBan.code
+            : outcome === "timed_out"
+              ? "timeout"
+              : outcome === "cancelled"
+                ? (latestRun?.errorCode ?? "cancelled")
+                : outcome === "failed"
+                  ? (adapterResult.errorCode ?? recordedResponsibleUserDenialCode ?? "adapter_failed")
+                  : null;
 
       let logSummary: { bytes: number; sha256?: string; compressed: boolean } | null = null;
       if (handle) {
@@ -13097,7 +13160,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
                         ? { repositoryMaterialization: repositoryDeliveryGateFailure.receipt }
                         : {}),
                     }
-                  : {}),
+                  : codingDeliverySuccessBan.ban
+                    ? {
+                        repositoryDeliveryFailure: {
+                          reason: codingDeliverySuccessBan.reason,
+                          code: codingDeliverySuccessBan.code,
+                        },
+                      }
+                    : {}),
               },
               errorFamily: adapterResult.errorFamily ?? null,
               retryNotBefore: adapterResult.retryNotBefore ?? null,
@@ -13673,6 +13743,30 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
     latestRun: Pick<typeof heartbeatRuns.$inferSelect, "error" | "errorCode"> | null | undefined;
   }) {
     const failureSummary = summarizeRunFailureForIssueComment(input.latestRun);
+    if (input.latestRun?.errorCode === REPOSITORY_UNCOMMITTED_ONLY_CODE) {
+      return (
+        "Paperclip marked this run failed because the worker left a dirty working tree with no new commit — " +
+        `edits were never committed or pushed.${failureSummary ?? ""} ` +
+        "A vendor exit code of 0 is not repository delivery, so the issue moves to `blocked` with a source-scoped " +
+        "recovery action to finish commit+push (or explain the blocker) before resuming."
+      );
+    }
+    if (input.latestRun?.errorCode === REPOSITORY_DELIVERY_NOT_PUSHED_CODE) {
+      return (
+        "Paperclip marked this run failed because the worker created a local commit that never reached the remote — " +
+        `pushedRefs was empty.${failureSummary ?? ""} ` +
+        "A vendor exit code of 0 with an unpushed commit is not repository delivery, so the issue moves to `blocked` " +
+        "with a source-scoped recovery action to push the branch (or explain the blocker) before resuming."
+      );
+    }
+    if (input.latestRun?.errorCode === REPOSITORY_DELIVERY_INCOMPLETE_CODE) {
+      return (
+        "Paperclip marked this run failed because repo-bound coding did not produce verified repository_pushed " +
+        `evidence.${failureSummary ?? ""} ` +
+        "Moving it to `blocked` with a source-scoped recovery action so the worker can finish delivery " +
+        "(or record an intentional non-delivery blocker) before resuming."
+      );
+    }
     return (
       "Paperclip marked this run failed because the dispatched worker did not deliver the scoped repository at the " +
       `pinned commit — the materialization receipt was absent, failed, or mismatched.${failureSummary ?? ""} ` +

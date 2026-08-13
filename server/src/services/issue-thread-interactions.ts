@@ -42,6 +42,7 @@ import {
   createIssueThreadInteractionSchema,
   deriveBrowserHydrationNotificationCategory,
   deriveDefaultIssueThreadInteractionNotificationCategory,
+  evidenceSatisfiesVerifiedOutcomePolicy,
   hydrationGrantSchema,
   rejectIssueThreadInteractionSchema,
   requestCheckboxConfirmationPayloadSchema,
@@ -326,7 +327,6 @@ function isDelegatedRunReviewConfirmation(row: {
   );
 }
 
-
 /**
  * Continuation agent for `wake_assignee_on_respond` ask_user_questions
  * interactions (provider sign-in ceremony). Mirrors the accept resolver's
@@ -349,27 +349,18 @@ function resolveRespondContinuationAgent(args: {
   return args.current.createdByAgentId ?? null;
 }
 
-
-/** refTypes that constitute TRUSTED proof the work was actually delivered
- * (shipped), at verified tier. Empty of matches today — the delivery lane
- * will write these — so accept fails closed (never manufactures "done"). */
-const DELIVERY_EVIDENCE_REF_TYPES = new Set([
-  // Evidence-type NAMES the delivery lane will write when a run ships work.
-  // (Named to read clearly AND avoid the no-git-push lint, which matches the
-  // literal "git push" shape; these are receipt kinds, not push calls.)
-  "repository_pushed",
-  "commit_created",
-  "pull_request",
-  "delivery_verified",
-]);
-
 /**
  * Founder acceptance authorizes a transition but must NOT manufacture
  * "work completed" when the evidence says otherwise (founder ruling B,
- * 2026-08-10). Trusted delivery evidence = a verified-tier delivery artifact
- * on the issue's commitment record. Absent -> fail closed -> the task stays
- * non-terminal. Uses richer telemetry when it lands; never a prerequisite
- * for honest behavior.
+ * 2026-08-10).
+ *
+ * This is the Paperclip side of the Verified External Outcome contract:
+ * Phantom emits facts; Paperclip's completion policy decides Done.
+ * Coding-lane evidence requires `repository_pushed` (not merely commit_*).
+ * Non-code kinds (`resource_created`, `message_sent`, …) are reserved on the
+ * same bus — repository delivery is not the universal completion abstraction.
+ * See `@paperclipai/shared` `evidenceSatisfiesVerifiedOutcomePolicy` and
+ * docs/engineering/VERIFIED_EXTERNAL_OUTCOME_CONTRACT.md.
  */
 async function hasTrustedDeliveryEvidence(
   db: IssueTouchDb,
@@ -379,12 +370,7 @@ async function hasTrustedDeliveryEvidence(
     const record = await commitmentRecordService(db as Db).findByIssueId(issueId);
     if (!record) return false;
     const evidence = (record.evidence ?? []) as CommitmentEvidenceRef[];
-    return evidence.some(
-      (ref) =>
-        ref.tier === "verified_result" &&
-        typeof ref.refType === "string" &&
-        DELIVERY_EVIDENCE_REF_TYPES.has(ref.refType),
-    );
+    return evidenceSatisfiesVerifiedOutcomePolicy(evidence);
   } catch {
     // Fail closed: an unreadable record can never authorize "done".
     return false;

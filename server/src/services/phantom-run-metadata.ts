@@ -11,6 +11,7 @@ import type {
   HydrationGrant,
   HydrationGrantSpendRecord,
   RepositoryDeliverySpec,
+  VerifiedOutcomeCompletionPolicy,
 } from "@paperclipai/shared";
 import { hydrationGrantSchema, repositoryDeliverySpecSchema } from "@paperclipai/shared";
 import { companyIntegrationService } from "./company-integrations.js";
@@ -62,6 +63,20 @@ export const PAPERCLIP_PHANTOM_HYDRATION_GRANT_CONTEXT_KEY = "paperclipPhantomHy
  * commit is known (workspace materialized host-side).
  */
 export const PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY = "paperclipPhantomRepositoryDelivery";
+/**
+ * Structured completion policy the task declares for this run.
+ *
+ * Shape: `{ version: 1, requireAnyOf: string[] }` — Paperclip-owned. Phantom does
+ * not interpret it; it only verifies external state and emits evidence. The
+ * terminal success gate and Done path evaluate evidence against this policy.
+ *
+ * Distinct from {@link PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY}:
+ * delivery spec = how to materialize repos; this key = what verified outcomes
+ * the work requires. Coding today attaches `CODING_COMPLETION_POLICY` here when
+ * a delivery spec is present — that is a specialization wiring, not identity.
+ */
+export const PAPERCLIP_REQUIRED_VERIFIED_OUTCOMES_CONTEXT_KEY =
+  "paperclipRequiredVerifiedOutcomes";
 /**
  * Adapter context key for the run's agent git identity (`{name, email}`, no
  * secrets). The Phantom worker writes it into the workspace git config as
@@ -240,6 +255,45 @@ export function resolveAndAttachRepositoryDeliveryRunMetadata(
   assertNoSecretMaterialInObserveModePayload(parsed.data);
   context[PAPERCLIP_PHANTOM_REPOSITORY_DELIVERY_CONTEXT_KEY] = parsed.data;
   return parsed.data;
+}
+
+/**
+ * Attach the task's structured required-outcome policy onto run context.
+ * Passing null clears the key. Never carries secrets.
+ */
+export function attachRequiredVerifiedOutcomesPolicy(
+  context: Record<string, unknown>,
+  policy: VerifiedOutcomeCompletionPolicy | null | undefined,
+): VerifiedOutcomeCompletionPolicy | null {
+  const kinds = (policy?.requireAnyOf ?? [])
+    .map((kind) => (typeof kind === "string" ? kind.trim() : ""))
+    .filter((kind) => kind.length > 0);
+  if (kinds.length === 0) {
+    delete context[PAPERCLIP_REQUIRED_VERIFIED_OUTCOMES_CONTEXT_KEY];
+    return null;
+  }
+  const attached: VerifiedOutcomeCompletionPolicy & { version: 1 } = {
+    version: 1,
+    requireAnyOf: kinds,
+  };
+  assertNoSecretMaterialInObserveModePayload(attached);
+  context[PAPERCLIP_REQUIRED_VERIFIED_OUTCOMES_CONTEXT_KEY] = attached;
+  return { requireAnyOf: kinds };
+}
+
+/** Read the structured required-outcome policy from a run context bag, if any. */
+export function readAttachedRequiredVerifiedOutcomesPolicy(
+  context: Record<string, unknown> | null | undefined,
+): VerifiedOutcomeCompletionPolicy | null {
+  if (!context) return null;
+  const raw = context[PAPERCLIP_REQUIRED_VERIFIED_OUTCOMES_CONTEXT_KEY];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const requireAnyOf = (raw as { requireAnyOf?: unknown }).requireAnyOf;
+  if (!Array.isArray(requireAnyOf)) return null;
+  const kinds = requireAnyOf
+    .map((kind) => (typeof kind === "string" ? kind.trim() : ""))
+    .filter((kind) => kind.length > 0);
+  return kinds.length > 0 ? { requireAnyOf: kinds } : null;
 }
 
 /**
