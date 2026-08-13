@@ -263,7 +263,7 @@ export async function driveGovernedCapabilityToContinuation(
     { agentId: gcr.subject.agentId, userId: null },
   );
 
-  const payload = (created.payload ?? {}) as Record<string, unknown>;
+  const payload = (created.payload ?? {}) as unknown as Record<string, unknown>;
   return {
     interactionId: created.id,
     companyId: gcr.companyId,

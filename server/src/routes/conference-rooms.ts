@@ -1426,11 +1426,13 @@ export function conferenceRoomRoutes(
       // deterministically recognized, Proxy self-execution is prohibited for
       // the turn. The governed delegation object must either materialize or
       // explicitly fail with the unresolved requirement. No third state.
+      // Includes Track C2/C3 capability_* outcomes alongside delegation outcomes.
       let delegationOutcome:
         | "primary"
         | "materialized"
         | "missing_decision"
         | "error"
+        | `capability_${string}`
         | null = null;
       let delegationRecommendation = filteredRecommendation;
       let delegationAssistantText = approvalGated.assistantText;
