@@ -289,14 +289,18 @@ describe("structural pins: the route enforces the invariant and it cannot be del
   });
 
   it("the owned-work gate is BYPASSED on delegation turns, never merely flagged", () => {
+    // Track C2/C3: governed capability intent also bypasses owned-work enqueue
+    // (same jurisdiction rule as delegation — fail-closed Catalog path owns the turn).
     expect(routeSource).toMatch(
-      /const ownedWorkGated[\s\S]{0,200}=\s*delegationIntent \|\| continuationTarget \|\| briefingQuestionTarget \|\| explicitWorkCommand\s*\?\s*\{\s*assistantText: delegationAssistantText,\s*recommendation: delegationRecommendation,\s*ownedWorkJobId: null,\s*knowledgeOutcome: "passthrough",\s*\}\s*:\s*await applyOwnedWorkInvestigationEnqueue\(/,
+      /const ownedWorkGated[\s\S]{0,400}=\s*delegationIntent\s*\|\|\s*governedCapabilityIntent\s*\|\|\s*continuationTarget\s*\|\|\s*briefingQuestionTarget\s*\|\|\s*explicitWorkCommand\s*\?\s*\{\s*assistantText: delegationAssistantText,\s*recommendation: delegationRecommendation,\s*ownedWorkJobId: null,\s*knowledgeOutcome: "passthrough",\s*\}\s*:\s*await applyOwnedWorkInvestigationEnqueue\(/,
     );
   });
 
   it("materialization runs exactly when delegation fired, the finalize is not errored, and the primary response carried no card", () => {
+    // Capability path is mutually exclusive and runs first; materialization
+    // remains gated on delegationIntent in the else-if branch.
     expect(routeSource).toMatch(
-      /if \(delegationIntent && !explicitWorkCommand && !forceStopped && !errorMessage\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{/,
+      /\} else if \(delegationIntent && !explicitWorkCommand && !forceStopped && !errorMessage\) \{\s*if \(filteredRecommendation\) \{\s*delegationOutcome = "primary";\s*\} else \{/,
     );
     expect(routeSource).toMatch(
       /const materialization = await materializeDelegationRecommendation\(judgmentChat, \{/,
