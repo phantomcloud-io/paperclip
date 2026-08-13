@@ -52,6 +52,16 @@ const CODEX_SCOPES = {
   permittedOps: ["responses"],
 } as const;
 
+/** Mutable copies for RedeemInput (string[]) — keep the const fixtures immutable. */
+const claudeRedeemScopes = () => ({
+  permittedModels: [...CLAUDE_SCOPES.permittedModels],
+  permittedOps: [...CLAUDE_SCOPES.permittedOps],
+});
+const codexRedeemScopes = () => ({
+  permittedModels: [...CODEX_SCOPES.permittedModels],
+  permittedOps: [...CODEX_SCOPES.permittedOps],
+});
+
   let db!: Db;
   let tempDb: EmbeddedPostgresTestDatabase | null = null;
   let secretsDir: string | null = null;
@@ -117,7 +127,7 @@ const CODEX_SCOPES = {
     const { fixture, service } = await setupLive();
     const claims = claimsFor(fixture);
 
-    const result = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
+    const result = await service.redeem({ claims, runtime: "claude", ...claudeRedeemScopes() });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -149,21 +159,21 @@ const CODEX_SCOPES = {
   it("rejects a replayed assertion (same jti) as replay", async () => {
     const { fixture, service } = await setupLive();
     const claims = claimsFor(fixture);
-    const first = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
+    const first = await service.redeem({ claims, runtime: "claude", ...claudeRedeemScopes() });
     expect(first.ok).toBe(true);
 
-    const replay = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
+    const replay = await service.redeem({ claims, runtime: "claude", ...claudeRedeemScopes() });
     expect(replay).toEqual({ ok: false, reason: "replay" });
   });
 
   it("rejects a second redeem of the same authorization (fresh jti) as already_redeemed", async () => {
     const { fixture, service } = await setupLive();
-    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(first.ok).toBe(true);
 
     // A DIFFERENT assertion (new jti) but the SAME authorization ⇒ authorization_id
     // unique index blocks the second capability.
-    const second = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const second = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(second).toEqual({ ok: false, reason: "already_redeemed" });
   });
 
@@ -171,14 +181,14 @@ const CODEX_SCOPES = {
     const { fixture, service, authz } = await setupLive();
     await authz.terminate({ executionId: fixture.executionId, attemptId: fixture.attemptId });
 
-    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(result).toEqual({ ok: false, reason: "not_live" });
   });
 
   it("fails closed on a binding mismatch (assertion names a foreign credentialRefIntegrationId)", async () => {
     const { fixture, service } = await setupLive();
     const claims = claimsFor(fixture, { credentialRefIntegrationId: randomUUID() });
-    const result = await service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES });
+    const result = await service.redeem({ claims, runtime: "claude", ...claudeRedeemScopes() });
     expect(result).toEqual({ ok: false, reason: "binding_mismatch" });
   });
 
@@ -189,7 +199,7 @@ const CODEX_SCOPES = {
       .set({ status: "disconnected" })
       .where(eq(companyModelProviders.id, fixture.credentialRefIntegrationId));
 
-    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const result = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(result).toEqual({ ok: false, reason: "not_connected" });
   });
 
@@ -197,7 +207,7 @@ const CODEX_SCOPES = {
 
   it("authorize-request returns the request-local provider credential for a valid capability", async () => {
     const { fixture, service } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
@@ -215,7 +225,7 @@ const CODEX_SCOPES = {
 
   it("authorize-request fails closed for any non-active connection status (positive allowlist)", async () => {
     const { fixture, service } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
@@ -243,7 +253,7 @@ const CODEX_SCOPES = {
 
   it("authorize-request rejects a tampered secret / unknown token / malformed capability", async () => {
     const { fixture, service } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
     const [tokenId] = redeemed.capability.split(".");
@@ -262,7 +272,7 @@ const CODEX_SCOPES = {
   it("authorize-request fails closed for an expired capability (server-time bound)", async () => {
     const { fixture, service } = await setupLive();
     // Mint with a 1ms capability lifetime; the authorization itself stays live.
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", capabilityTtlMs: 1, ...CLAUDE_SCOPES });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", capabilityTtlMs: 1, ...claudeRedeemScopes() });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
@@ -278,7 +288,7 @@ const CODEX_SCOPES = {
     const redeemed = await service.redeem({
       claims: claimsFor(fixture),
       runtime: "claude",
-      ...CLAUDE_SCOPES,
+      ...claudeRedeemScopes(),
     });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
@@ -294,7 +304,7 @@ const CODEX_SCOPES = {
 
   it("terminate revokes the capability on the same row: the next authorize-request fails closed", async () => {
     const { fixture, service, authz } = await setupLive();
-    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const redeemed = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(redeemed.ok).toBe(true);
     if (!redeemed.ok) return;
 
@@ -323,7 +333,7 @@ const CODEX_SCOPES = {
       const claims = claimsFor(fixture);
 
       const [redeemResult] = await Promise.all([
-        service.redeem({ claims, runtime: "claude", ...CLAUDE_SCOPES }),
+        service.redeem({ claims, runtime: "claude", ...claudeRedeemScopes() }),
         authz.terminate({ executionId: fixture.executionId, attemptId: fixture.attemptId }),
       ]);
 
@@ -352,7 +362,7 @@ const CODEX_SCOPES = {
 
   it("retry (a new attempt) yields a DISTINCT capability, independent of the prior one", async () => {
     const { fixture, service } = await setupLive();
-    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...CLAUDE_SCOPES });
+    const first = await service.redeem({ claims: claimsFor(fixture), runtime: "claude", ...claudeRedeemScopes() });
     expect(first.ok).toBe(true);
 
     // New attempt for the SAME execution ⇒ new authorization ⇒ new capability.
@@ -371,7 +381,7 @@ const CODEX_SCOPES = {
     const second = await service.redeem({
       claims: claimsFor(fixture, { attemptId: attempt2 }),
       runtime: "claude",
-      ...CLAUDE_SCOPES,
+      ...claudeRedeemScopes(),
     });
     expect(second.ok).toBe(true);
     if (!first.ok || !second.ok) return;
@@ -386,7 +396,7 @@ const CODEX_SCOPES = {
     const live = await service.redeem({
       claims: claimsFor(fixture),
       runtime: "claude",
-      ...CLAUDE_SCOPES,
+      ...claudeRedeemScopes(),
     });
     expect(live.ok).toBe(true);
     if (!live.ok) return;
@@ -423,7 +433,11 @@ const CODEX_SCOPES = {
   it("redeem rejects absent, empty, or whitespace-only permittedModels/permittedOps", async () => {
     const { fixture, service } = await setupLive();
     const claims = claimsFor(fixture);
-    const cases: Array<Partial<typeof CLAUDE_SCOPES> & { runtime?: string }> = [
+    const cases: Array<{
+      permittedModels?: string[];
+      permittedOps?: string[];
+      runtime?: string;
+    }> = [
       { permittedOps: ["messages"] }, // missing models
       { permittedModels: ["claude-opus-4-8"] }, // missing ops
       { permittedModels: [], permittedOps: ["messages"] },
@@ -435,8 +449,8 @@ const CODEX_SCOPES = {
       const result = await service.redeem({
         claims,
         runtime: "claude",
-        permittedModels: (bad as any).permittedModels ?? [],
-        permittedOps: (bad as any).permittedOps ?? [],
+        permittedModels: bad.permittedModels ?? [],
+        permittedOps: bad.permittedOps ?? [],
       });
       expect(result).toEqual({ ok: false, reason: "scope_invalid" });
     }
@@ -447,7 +461,7 @@ const CODEX_SCOPES = {
     const claude = await service.redeem({
       claims: claimsFor(fixture),
       runtime: "claude",
-      ...CLAUDE_SCOPES,
+      ...claudeRedeemScopes(),
     });
     expect(claude.ok).toBe(true);
     if (!claude.ok) return;
@@ -482,7 +496,7 @@ const CODEX_SCOPES = {
     const codex = await service.redeem({
       claims: claimsFor(fixture, { attemptId: attempt2 }),
       runtime: "codex",
-      ...CODEX_SCOPES,
+      ...codexRedeemScopes(),
     });
     expect(codex.ok).toBe(true);
     if (!codex.ok) return;
