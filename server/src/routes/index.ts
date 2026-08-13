@@ -1,4 +1,5 @@
 export { healthRoutes } from "./health.js";
+export { providerExecutionRoutes } from "./provider-executions.js";
 export { companyRoutes } from "./companies.js";
 export { companySkillRoutes } from "./company-skills.js";
 export { teamsCatalogRoutes } from "./teams-catalog.js";

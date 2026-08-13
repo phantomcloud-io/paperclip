@@ -23,6 +23,7 @@ import {
   rooms,
   roomMessages,
   commitmentRecords,
+  sensitiveInteractionInputs,
   workspaceOperations,
 } from "@paperclipai/db";
 import {
@@ -37,6 +38,7 @@ import {
   delegatedRunReviewCardPrompt,
 } from "../services/issue-thread-interactions.js";
 import { commitmentRecordService } from "../services/commitment-records.js";
+import { sensitiveInteractionInputService } from "../services/sensitive-interaction-inputs.js";
 
 describe("delegated-run review card copy (founder dogfood 2026-08-10)", () => {
   it("title distinguishes 'run ended' from 'work shipped' — never overclaims delivery", () => {
@@ -88,6 +90,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
   }, 20_000);
 
   afterEach(async () => {
+    await db.delete(sensitiveInteractionInputs);
     await db.delete(issueThreadInteractions);
     await db.delete(issueComments);
     await db.delete(commitmentRecords);
@@ -698,7 +701,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       userId: "local-board",
     });
 
-    const answered = await interactionsSvc.answerQuestions({
+    const { interaction: answered } = await interactionsSvc.answerQuestions({
       id: issueId,
       companyId,
     }, created.id, {
@@ -2108,6 +2111,344 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       issuerMac: "test-issuer-mac",
     };
   }
+
+  it("returns ask_user_questions to the creating agent when a board user responds under wake_assignee_on_respond", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Sign in with a provider",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Provider Sign-in Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    // Ceremony issue is human-owned for push visibility; answering hands it back
+    // to the agent that minted the interaction.
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Finish signing in",
+      status: "in_review",
+      priority: "medium",
+      assigneeUserId: "local-board",
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "ask_user_questions",
+      continuationPolicy: "wake_assignee_on_respond",
+      payload: {
+        version: 1,
+        questions: [
+          {
+            id: "code",
+            prompt: "Paste the code from the provider",
+            selectionMode: "single",
+            options: [{ id: "ack", label: "Pasted" }],
+          },
+        ],
+      },
+    }, {
+      agentId,
+    });
+
+    const { interaction: answered, continuationIssue } = await interactionsSvc.answerQuestions({
+      id: issueId,
+      companyId,
+    }, created.id, {
+      answers: [{ questionId: "code", optionIds: ["ack"] }],
+    }, {
+      userId: "local-board",
+    });
+
+    expect(answered.status).toBe("answered");
+    expect(continuationIssue).toEqual({
+      id: issueId,
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+      status: "todo",
+    });
+
+    const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      id: issueId,
+      status: "todo",
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+    });
+  });
+
+  it("does not reassign the issue on respond when the policy is wake_assignee (not on_respond)", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Ask something",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Asking Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Answer a question",
+      status: "in_review",
+      priority: "medium",
+      assigneeUserId: "local-board",
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "ask_user_questions",
+      continuationPolicy: "wake_assignee",
+      payload: {
+        version: 1,
+        questions: [
+          {
+            id: "q",
+            prompt: "Pick one",
+            selectionMode: "single",
+            options: [{ id: "a", label: "A" }],
+          },
+        ],
+      },
+    }, {
+      agentId,
+    });
+
+    const { continuationIssue } = await interactionsSvc.answerQuestions({
+      id: issueId,
+      companyId,
+    }, created.id, {
+      answers: [{ questionId: "q", optionIds: ["a"] }],
+    }, {
+      userId: "local-board",
+    });
+
+    // wake_assignee wakes the existing assignee on resolution; it must not
+    // reassign the ceremony issue away from the human on respond.
+    expect(continuationIssue).toBeNull();
+
+    const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      id: issueId,
+      assigneeUserId: "local-board",
+      assigneeAgentId: null,
+    });
+  });
+
+  it("diverts a sensitive authorization response to the sink, never persisting it, and still wakes the minting agent", async () => {
+    const companyId = randomUUID();
+    const goalId = randomUUID();
+    const issueId = randomUUID();
+    const agentId = randomUUID();
+
+    await db.insert(companies).values({
+      id: companyId,
+      name: "Paperclip",
+      issuePrefix: `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      requireBoardApprovalForNewAgents: false,
+    });
+    await instanceSettingsService(db).updateExperimental({ enableIsolatedWorkspaces: false });
+    await db.insert(goals).values({
+      id: goalId,
+      companyId,
+      title: "Sign in with a provider",
+      level: "task",
+      status: "active",
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      companyId,
+      name: "Provider Sign-in Agent",
+      role: "engineer",
+      status: "active",
+      adapterType: "codex_local",
+      adapterConfig: {},
+      runtimeConfig: {},
+      permissions: {},
+    });
+    // Ceremony issue is human-owned for push visibility; answering hands it back
+    // to the agent that minted the interaction.
+    await db.insert(issues).values({
+      id: issueId,
+      companyId,
+      goalId,
+      title: "Finish signing in",
+      status: "in_review",
+      priority: "medium",
+      assigneeUserId: "local-board",
+    });
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "ask_user_questions",
+      continuationPolicy: "wake_assignee_on_respond",
+      payload: {
+        version: 1,
+        sensitiveResponse: true,
+        questions: [
+          {
+            id: "oauth_code",
+            prompt: "Paste the one-time code from the provider",
+            selectionMode: "single",
+            options: [{ id: "ack", label: "Pasted" }],
+          },
+        ],
+      },
+    }, {
+      agentId,
+    });
+
+    const { interaction: answered, continuationIssue } = await interactionsSvc.answerQuestions({
+      id: issueId,
+      companyId,
+    }, created.id, {
+      answers: [{ questionId: "oauth_code", optionIds: [], otherText: "SECRET-CODE-123" }],
+      // Even a summary that echoes the code must not be persisted.
+      summaryMarkdown: "The code is SECRET-CODE-123",
+    }, {
+      userId: "local-board",
+    });
+
+    // (a) The persisted result records only that a response arrived — no otherText,
+    // no summary that could carry the code.
+    expect(answered.status).toBe("answered");
+    expect(answered.kind).toBe("ask_user_questions");
+    if (answered.kind !== "ask_user_questions") throw new Error("expected ask_user_questions");
+    expect(answered.result?.authorizationResponseReceived).toBe(true);
+    expect(answered.result?.summaryMarkdown).toBeNull();
+    expect(answered.result?.answers).toEqual([{ questionId: "oauth_code", optionIds: [] }]);
+    for (const answer of answered.result?.answers ?? []) {
+      expect(answer).not.toHaveProperty("otherText");
+    }
+
+    // (b) The raw persisted result JSON does not contain the secret anywhere.
+    const [persistedRow] = await db
+      .select({ result: issueThreadInteractions.result })
+      .from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, created.id));
+    expect(JSON.stringify(persistedRow.result)).not.toContain("SECRET-CODE-123");
+
+    // (c) The value is retrievable exactly once from the sink, then destroyed.
+    const sink = sensitiveInteractionInputService(db);
+    const consumed = await sink.consumeOnce({ companyId, interactionId: created.id });
+    expect(consumed).toBe("SECRET-CODE-123");
+    const secondConsume = await sink.consumeOnce({ companyId, interactionId: created.id });
+    expect(secondConsume).toBeNull();
+
+    // (d) The wake_assignee_on_respond reassignment still handed the issue back.
+    expect(continuationIssue).toEqual({
+      id: issueId,
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+      status: "todo",
+    });
+    const updatedIssue = (await db.select().from(issues)).find((issue) => issue.id === issueId);
+    expect(updatedIssue).toMatchObject({
+      id: issueId,
+      status: "todo",
+      assigneeAgentId: agentId,
+      assigneeUserId: null,
+    });
+  });
+
+  it("still persists otherText for a NON-sensitive ask_user_questions (no regression)", async () => {
+    const { companyId, issueId } = await seedConfirmationIssue("Non-sensitive answers");
+
+    const created = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "ask_user_questions",
+      continuationPolicy: "wake_assignee",
+      payload: {
+        version: 1,
+        questions: [
+          {
+            id: "scope",
+            prompt: "Which scope?",
+            selectionMode: "single",
+            options: [{ id: "custom", label: "Custom" }],
+          },
+        ],
+      },
+    }, {
+      userId: "local-board",
+    });
+
+    const { interaction: answered } = await interactionsSvc.answerQuestions({
+      id: issueId,
+      companyId,
+    }, created.id, {
+      answers: [{ questionId: "scope", optionIds: [], otherText: "Custom Phase 1" }],
+      summaryMarkdown: "Chose custom",
+    }, {
+      userId: "local-board",
+    });
+
+    expect(answered.kind).toBe("ask_user_questions");
+    if (answered.kind !== "ask_user_questions") throw new Error("expected ask_user_questions");
+    expect(answered.result?.answers).toEqual([
+      { questionId: "scope", optionIds: [], otherText: "Custom Phase 1" },
+    ]);
+    expect(answered.result?.authorizationResponseReceived).toBeUndefined();
+    expect(answered.result?.summaryMarkdown).toBe("Chose custom");
+
+    // Nothing was diverted to the sink for a non-sensitive interaction.
+    const sink = sensitiveInteractionInputService(db);
+    expect(await sink.consumeOnce({ companyId, interactionId: created.id })).toBeNull();
+  });
 
   async function seedBrowserTakeoverIssue(args?: {
     assigneeUserId?: string;

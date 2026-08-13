@@ -1093,6 +1093,43 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         },
       },
 
+      providerConnections: {
+        async createConnection(params) {
+          return callHost("providerConnections.createConnection", {
+            companyId: params.companyId,
+            ownerUserId: params.ownerUserId,
+            provider: params.provider,
+          });
+        },
+        async startAuthenticationSession(params) {
+          return callHost("providerConnections.startAuthenticationSession", {
+            companyId: params.companyId,
+            ownerUserId: params.ownerUserId,
+            connectionId: params.connectionId,
+          });
+        },
+        async getSession(params) {
+          return callHost("providerConnections.getSession", {
+            companyId: params.companyId,
+            connectionId: params.connectionId,
+            sessionId: params.sessionId,
+          });
+        },
+        async getActiveSession(params) {
+          return callHost("providerConnections.getActiveSession", {
+            companyId: params.companyId,
+            ownerUserId: params.ownerUserId,
+          });
+        },
+        async cancelSession(params) {
+          return callHost("providerConnections.cancelSession", {
+            companyId: params.companyId,
+            connectionId: params.connectionId,
+            sessionId: params.sessionId,
+          });
+        },
+      },
+
       agents: {
         async list(input) {
           return callHost("agents.list", {

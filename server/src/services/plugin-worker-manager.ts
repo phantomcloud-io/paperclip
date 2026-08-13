@@ -445,6 +445,23 @@ export function createPluginWorkerHandle(
       : JSONRPC_ERROR_CODES.INTERNAL_ERROR;
   }
 
+  /**
+   * Carry an HttpError's HTTP status and machine `details.code` (e.g. 409
+   * PROVIDER_ALREADY_CONNECTED) into the JSON-RPC error `data`, so a worker that
+   * translates host errors into HTTP responses can preserve the (status, code)
+   * the mobile `ApiError` reads. Additive and undefined for plain throwables, so
+   * existing worker→host error responses are unchanged.
+   */
+  function httpErrorResponseData(err: unknown): { status: number; code?: string } | undefined {
+    const record = err && typeof err === "object" ? (err as Record<string, unknown>) : null;
+    if (!record || typeof record.status !== "number") return undefined;
+    const details = record.details && typeof record.details === "object"
+      ? (record.details as Record<string, unknown>)
+      : null;
+    const code = details && typeof details.code === "string" ? details.code : undefined;
+    return code ? { status: record.status, code } : { status: record.status };
+  }
+
   // -----------------------------------------------------------------------
   // Incoming message handling
   // -----------------------------------------------------------------------
@@ -609,6 +626,7 @@ export function createPluginWorkerHandle(
             request.id,
             errorCodeForWorkerHostError(err),
             errorMessage,
+            httpErrorResponseData(err),
           ),
         );
       } catch {

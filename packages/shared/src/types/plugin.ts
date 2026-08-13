@@ -515,7 +515,15 @@ export type PluginApiRouteCompanyResolution =
    * pass a companyId they legitimately belong to alongside a resource id
    * that belongs to someone else's company.
    */
-  | { from: "browserSession"; param: string };
+  | { from: "browserSession"; param: string }
+  /**
+   * Resolves companyId from the authenticated actor's own membership, never a
+   * client-supplied value -- used by routes whose resources are keyed only by
+   * the actor (e.g. provider sign-in sessions) so no companyId ever rides the
+   * request body or query. Falls back to the sole membership for a
+   * single-company board actor.
+   */
+  | { from: "actorCompany" };
 
 export interface PluginApiRouteDeclaration {
   /** Stable plugin-defined route key passed to the worker. */

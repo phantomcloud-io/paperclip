@@ -238,6 +238,29 @@ function asLocalEncryptedMaterial(value: StoredSecretVersionMaterial): LocalEncr
   throw badRequest("Invalid local_encrypted secret material");
 }
 
+/**
+ * Ephemeral secret helpers for the sensitive-interaction sink. They reuse the
+ * exact master key + AES-256-GCM path as managed secret versions, but serialize
+ * the `{scheme,iv,tag,ciphertext}` material to a single compact string so a
+ * caller can stash one encrypted blob in a plain text column and later recover
+ * the plaintext. No new key management, no behavior change to the provider.
+ */
+export function encryptEphemeralSecret(value: string): string {
+  const masterKey = loadOrCreateMasterKey();
+  return JSON.stringify(encryptValue(masterKey, value));
+}
+
+export function decryptEphemeralSecret(blob: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(blob);
+  } catch {
+    throw badRequest("Invalid ephemeral secret blob");
+  }
+  const masterKey = loadOrCreateMasterKey();
+  return decryptValue(masterKey, asLocalEncryptedMaterial(parsed as StoredSecretVersionMaterial));
+}
+
 export const localEncryptedProvider: SecretProviderModule = {
   id: "local_encrypted",
   descriptor() {

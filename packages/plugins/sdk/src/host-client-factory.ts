@@ -250,6 +250,15 @@ export interface HostServices {
     delete(params: WorkerToHostMethods["issues.documents.delete"][0]): Promise<WorkerToHostMethods["issues.documents.delete"][1]>;
   };
 
+  /** Provides `providerConnections.*` — the provider sign-in ceremony lifecycle. */
+  providerConnections: {
+    createConnection(params: WorkerToHostMethods["providerConnections.createConnection"][0]): Promise<WorkerToHostMethods["providerConnections.createConnection"][1]>;
+    startAuthenticationSession(params: WorkerToHostMethods["providerConnections.startAuthenticationSession"][0]): Promise<WorkerToHostMethods["providerConnections.startAuthenticationSession"][1]>;
+    getSession(params: WorkerToHostMethods["providerConnections.getSession"][0]): Promise<WorkerToHostMethods["providerConnections.getSession"][1]>;
+    getActiveSession(params: WorkerToHostMethods["providerConnections.getActiveSession"][0]): Promise<WorkerToHostMethods["providerConnections.getActiveSession"][1]>;
+    cancelSession(params: WorkerToHostMethods["providerConnections.cancelSession"][0]): Promise<WorkerToHostMethods["providerConnections.cancelSession"][1]>;
+  };
+
   /** Provides `agents.list`, `agents.get`, `agents.pause`, `agents.resume`, `agents.invoke`. */
   agents: {
     list(params: WorkerToHostMethods["agents.list"][0]): Promise<WorkerToHostMethods["agents.list"][1]>;
@@ -459,6 +468,13 @@ const METHOD_CAPABILITY_MAP: Record<WorkerToHostMethodName, PluginCapability | n
   "issues.documents.get": "issue.documents.read",
   "issues.documents.upsert": "issue.documents.write",
   "issues.documents.delete": "issue.documents.write",
+
+  // Provider Connections
+  "providerConnections.createConnection": "provider.connections.manage",
+  "providerConnections.startAuthenticationSession": "provider.connections.manage",
+  "providerConnections.getSession": "provider.connections.manage",
+  "providerConnections.getActiveSession": "provider.connections.manage",
+  "providerConnections.cancelSession": "provider.connections.manage",
 
   // Agents
   "agents.list": "agents.read",
@@ -888,6 +904,23 @@ export function createHostClientHandlers(
     }),
     "issues.documents.delete": gated("issues.documents.delete", async (params) => {
       return services.issueDocuments.delete(params);
+    }),
+
+    // Provider Connections
+    "providerConnections.createConnection": gated("providerConnections.createConnection", async (params) => {
+      return services.providerConnections.createConnection(params);
+    }),
+    "providerConnections.startAuthenticationSession": gated("providerConnections.startAuthenticationSession", async (params) => {
+      return services.providerConnections.startAuthenticationSession(params);
+    }),
+    "providerConnections.getSession": gated("providerConnections.getSession", async (params) => {
+      return services.providerConnections.getSession(params);
+    }),
+    "providerConnections.getActiveSession": gated("providerConnections.getActiveSession", async (params) => {
+      return services.providerConnections.getActiveSession(params);
+    }),
+    "providerConnections.cancelSession": gated("providerConnections.cancelSession", async (params) => {
+      return services.providerConnections.cancelSession(params);
     }),
 
     // Agents

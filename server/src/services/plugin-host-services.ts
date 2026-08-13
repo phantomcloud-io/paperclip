@@ -45,6 +45,7 @@ import { agentService } from "./agents.js";
 import { projectService } from "./projects.js";
 import { executionWorkspaceService } from "./execution-workspaces.js";
 import { issueService } from "./issues.js";
+import { providerConnectionsService } from "./provider-connections.js";
 import { queueResolvedInteractionContinuationWakeup } from "../routes/issues.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
 import { queueIssueAssignmentWakeup } from "./issue-assignment-wakeup.js";
@@ -552,6 +553,7 @@ export function buildHostServices(
   const projects = projectService(db);
   const executionWorkspaces = executionWorkspaceService(db);
   const issues = issueService(db);
+  const providerConnectionsSvc = providerConnectionsService(db);
   const documents = documentService(db);
   const goals = goalService(db);
   const access = accessService(db);
@@ -2376,12 +2378,15 @@ export function buildHostServices(
         if (!actor.agentId && !actor.userId) {
           throw new Error("respondInteraction requires actorUserId or actorAgentId");
         }
-        const interaction = await issueThreadInteractionService(db).answerQuestions(
+        const { interaction, continuationIssue } = await issueThreadInteractionService(db).answerQuestions(
           issue,
           params.interactionId,
           params.input as RespondIssueThreadInteraction,
           actor,
         );
+        // wake_assignee_on_respond reassigns the issue to the continuation
+        // agent; wake that agent, not the stale pre-answer (human) snapshot.
+        const continuationWakeIssue = continuationIssue ?? issue;
 
         await logPluginActivity({
           companyId,
@@ -2396,18 +2401,53 @@ export function buildHostServices(
             interactionStatus: interaction.status,
             notificationCategory: interaction.notificationCategory,
             notificationUrgency: interaction.notificationUrgency,
+            continuationAssigneeAgentId: continuationWakeIssue.assigneeAgentId ?? null,
           },
         });
 
         queueResolvedInteractionContinuationWakeup({
           heartbeat,
-          issue,
+          issue: continuationWakeIssue,
           interaction,
           actor: { actorType: actor.userId ? "user" : "agent", actorId: actor.userId ?? actor.agentId ?? "" },
           source: "plugin.issue.interaction.respond",
         });
 
         return interaction as any;
+      },
+    },
+
+    providerConnections: {
+      async createConnection(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        const row = await providerConnectionsSvc.createConnection({ ...params, companyId });
+        return {
+          id: row.id,
+          provider: row.provider,
+          status: row.status,
+          authenticationMethod: row.authenticationMethod,
+        };
+      },
+      async startAuthenticationSession(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return providerConnectionsSvc.startAuthenticationSession({ ...params, companyId });
+      },
+      async getSession(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return providerConnectionsSvc.getSession({ ...params, companyId });
+      },
+      async getActiveSession(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return providerConnectionsSvc.getActiveSession({ ...params, companyId });
+      },
+      async cancelSession(params) {
+        const companyId = ensureCompanyId(params.companyId);
+        await ensurePluginAvailableForCompany(companyId);
+        return providerConnectionsSvc.cancelSession({ ...params, companyId });
       },
     },
 

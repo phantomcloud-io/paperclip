@@ -683,6 +683,9 @@ export const askUserQuestionsPayloadSchema = z.object({
   title: z.string().trim().max(240).nullable().optional(),
   submitLabel: z.string().trim().max(120).nullable().optional(),
   supersedeOnUserComment: z.boolean().optional(),
+  // Free-text answers are a one-time authorization secret and must not be
+  // persisted in the interaction result (see AskUserQuestionsPayload).
+  sensitiveResponse: z.boolean().optional(),
   questions: z.array(askUserQuestionsQuestionSchema).min(1).max(10),
 }).superRefine((value, ctx) => {
   const seenQuestionIds = new Set<string>();
@@ -724,6 +727,9 @@ export const askUserQuestionsResultSchema = z.object({
   expirationReason: z.literal("superseded_by_comment").optional(),
   commentId: z.string().uuid().nullable().optional(),
   summaryMarkdown: z.string().max(20000).nullable().optional(),
+  // Durable "a response arrived" marker for sensitive-ceremony interactions;
+  // never carries the secret value itself.
+  authorizationResponseReceived: z.boolean().optional(),
 });
 
 const requestConfirmationHrefSchema = z.string().trim().min(1).max(2000).refine((value) => {

@@ -604,6 +604,16 @@ export function pluginRoutes(
       return typeof value === "string" ? value : null;
     }
 
+    if (resolution.from === "actorCompany") {
+      // Server-derived from the authenticated actor, never a client body/query.
+      // Fail closed on the exactly-one-company invariant: 0 companies -> deny,
+      // >1 -> deny (return null, which the caller turns into a 400). Never
+      // silently pick the first if the actor's scope unexpectedly widens.
+      const actorCompanyIds = req.actor.companyIds
+        ?? (req.actor.companyId ? [req.actor.companyId] : []);
+      return actorCompanyIds.length === 1 ? actorCompanyIds[0] : null;
+    }
+
     if (resolution.from === "browserSession") {
       const sessionId = params[resolution.param ?? ""];
       if (!sessionId) return null;

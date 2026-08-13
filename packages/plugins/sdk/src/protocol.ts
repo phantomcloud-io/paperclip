@@ -75,6 +75,7 @@ import type {
   PluginAuthorizationDecisionResult,
   PluginAuthorizationPolicyRecord,
   PluginAuthorizationPolicySummary,
+  ProviderSignInSessionDto,
 } from "./types.js";
 import type {
   PluginHealthDiagnostics,
@@ -1490,6 +1491,28 @@ export interface WorkerToHostMethods {
   "issues.documents.delete": [
     params: { issueId: string; key: string; companyId: string },
     result: void,
+  ];
+
+  // Provider Connections (provider sign-in ceremony lifecycle)
+  "providerConnections.createConnection": [
+    params: { companyId: string; ownerUserId: string; provider: string },
+    result: { id: string; provider: string; status: string; authenticationMethod: string },
+  ];
+  "providerConnections.startAuthenticationSession": [
+    params: { companyId: string; ownerUserId: string; connectionId: string },
+    result: { session: ProviderSignInSessionDto; resumed: boolean },
+  ];
+  "providerConnections.getSession": [
+    params: { companyId: string; connectionId: string; sessionId: string },
+    result: ProviderSignInSessionDto | null,
+  ];
+  "providerConnections.getActiveSession": [
+    params: { companyId: string; ownerUserId: string },
+    result: ProviderSignInSessionDto | null,
+  ];
+  "providerConnections.cancelSession": [
+    params: { companyId: string; connectionId: string; sessionId: string },
+    result: ProviderSignInSessionDto | null,
   ];
 
   // Agents (read)

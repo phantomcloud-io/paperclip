@@ -19,6 +19,8 @@ const apiPrefixes: Record<string, string> = {
   "assets.ts": "/api",
   "auth.ts": "/api/auth",
   "board-chat.ts": "/api",
+  // Internal Phantom↔Paperclip broker surfaces (mounted outside /api in app.ts).
+  "broker-sessions.ts": "/internal/broker-sessions",
   "browser-sessions.ts": "/api",
   "cloud-upstreams.ts": "/api",
   "companies.ts": "/api/companies",
@@ -38,6 +40,10 @@ const apiPrefixes: Record<string, string> = {
   "instance-settings.ts": "/api",
   "model-providers.ts": "/api",
   "project-company-grants.ts": "/api",
+  // Internal resolve seam (mounted at /internal/provider-connections in app.ts).
+  "provider-connections-resolve.ts": "/internal/provider-connections",
+  // Internal execution-auth lifecycle (mounted at /internal/provider-executions in app.ts).
+  "provider-executions.ts": "/internal/provider-executions",
   "proxy-plugin-token.ts": "/api/proxy",
   "qa-board-session-bridge.ts": "/api",
   "runtime-providers.ts": "/api",
@@ -223,5 +229,17 @@ describe("openapi routes", () => {
     expect(spec.paths["/api/invites/{token}/accept"].post.responses["202"]).toBeDefined();
     expect(spec.paths["/api/board-api-keys"].post.responses["201"]).toBeDefined();
     expect(spec.paths["/api/companies/import"].post.responses["202"]).toBeDefined();
+    expect(spec.paths["/internal/broker-sessions/redeem"].post.security).toEqual([
+      { InternalServiceAuth: [] },
+    ]);
+    expect(spec.paths["/internal/broker-sessions/redeem"].post["x-paperclip-authorization"]).toEqual({
+      actor: "internal_service",
+    });
+    expect(spec.paths["/internal/provider-connections/resolve"].post.security).toEqual([
+      { InternalServiceAuth: [] },
+    ]);
+    expect(spec.paths["/internal/provider-executions/authorize"].post.security).toEqual([
+      { InternalServiceAuth: [] },
+    ]);
   });
 });

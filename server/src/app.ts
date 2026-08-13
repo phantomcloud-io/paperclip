@@ -14,6 +14,9 @@ import { applyTrustProxy, parseTrustProxyEnv } from "./middleware/trust-proxy.js
 import { healthRoutes } from "./routes/health.js";
 import { versionRoutes } from "./routes/version.js";
 import { metricsRoutes } from "./routes/metrics.js";
+import { providerExecutionRoutes } from "./routes/provider-executions.js";
+import { providerConnectionsResolveRoutes } from "./routes/provider-connections-resolve.js";
+import { brokerSessionRoutes } from "./routes/broker-sessions.js";
 import { companyRoutes } from "./routes/companies.js";
 import { companySkillRoutes } from "./routes/company-skills.js";
 import { teamsCatalogRoutes } from "./routes/teams-catalog.js";
@@ -228,6 +231,24 @@ export async function createApp(
     app.all("/api/auth/{*authPath}", opts.betterAuthHandler);
   }
   app.use(llmRoutes(db));
+
+  // Internal Phantom control-plane lifecycle ingest for the execution-authorization
+  // state machine. Mounted OUTSIDE `/api`: it uses the trusted service-caller gate,
+  // NOT the agent/board actor auth.
+  app.use("/internal/provider-executions", providerExecutionRoutes(db));
+
+  // Internal, execution-bound provider-credential RESOLUTION (seam-1 build 2).
+  // Mounted OUTSIDE `/api`: Layer-1 trusted service caller + Layer-2 execution-bound
+  // assertion, never the agent/board actor auth. Returns the custodied credential
+  // directly to the trusted broker; never cached, never logged.
+  app.use("/internal/provider-connections", providerConnectionsResolveRoutes(db));
+
+  // Internal broker-session endpoints (seam-1, two-stage capability). Mounted OUTSIDE
+  // `/api`: Layer-1 trusted service caller + Layer-2 execution-bound assertion (on
+  // /redeem) or the reusable capability (on /authorize-request). `/redeem` mints the
+  // reusable capability; `/authorize-request` is the per-upstream-call authoritative
+  // decision that returns the request-local credential to the trusted broker.
+  app.use("/internal/broker-sessions", brokerSessionRoutes(db));
 
   const hostServicesDisposers = new Map<string, () => void>();
   const workerManager = opts.pluginWorkerManager ?? createPluginWorkerManager();

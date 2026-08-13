@@ -187,7 +187,7 @@ describe("issueThreadInteractionService", () => {
     const state = createFakeDb({ interactionRow });
     const svc = issueThreadInteractionService(state.db as never);
 
-    const result = await svc.answerQuestions({
+    const { interaction: result } = await svc.answerQuestions({
       id: "11111111-1111-4111-8111-111111111111",
       companyId: "company-1",
     }, "interaction-2", {

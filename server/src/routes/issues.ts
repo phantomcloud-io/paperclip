@@ -1809,11 +1809,17 @@ export function queueResolvedInteractionContinuationWakeup(input: {
     !grantForcesWake
     && input.interaction.continuationPolicy !== "wake_assignee"
     && input.interaction.continuationPolicy !== "wake_assignee_on_accept"
+    && input.interaction.continuationPolicy !== "wake_assignee_on_respond"
   ) return;
   if (
     !grantForcesWake
     && input.interaction.continuationPolicy === "wake_assignee_on_accept"
     && input.interaction.status !== "accepted"
+  ) return;
+  if (
+    !grantForcesWake
+    && input.interaction.continuationPolicy === "wake_assignee_on_respond"
+    && input.interaction.status !== "answered"
   ) return;
   if (input.interaction.status === "expired") return;
   if (!input.issue.assigneeAgentId || isClosedIssueStatus(input.issue.status)) return;
@@ -8699,10 +8705,13 @@ export function issueRoutes(
       assertBoard(req);
 
       const actor = getActorInfo(req);
-      const interaction = await issueThreadInteractionService(db).answerQuestions(issue, interactionId, req.body, {
+      const { interaction, continuationIssue } = await issueThreadInteractionService(db).answerQuestions(issue, interactionId, req.body, {
         agentId: actor.agentId,
         userId: actor.actorType === "user" ? actor.actorId : null,
       });
+      // wake_assignee_on_respond reassigns the issue to the continuation agent;
+      // wake that agent, not the stale pre-answer (human) snapshot.
+      const continuationWakeIssue = continuationIssue ?? issue;
 
       await logActivity(db, {
         companyId: issue.companyId,
@@ -8726,7 +8735,7 @@ export function issueRoutes(
 
       queueResolvedInteractionContinuationWakeup({
         heartbeat,
-        issue,
+        issue: continuationWakeIssue,
         interaction,
         actor,
         source: "issue.interaction.respond",

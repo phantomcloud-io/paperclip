@@ -266,6 +266,7 @@ export const ISSUE_THREAD_INTERACTION_CONTINUATION_POLICIES = [
   "none",
   "wake_assignee",
   "wake_assignee_on_accept",
+  "wake_assignee_on_respond",
 ] as const;
 export type IssueThreadInteractionContinuationPolicy =
   (typeof ISSUE_THREAD_INTERACTION_CONTINUATION_POLICIES)[number];
@@ -1130,6 +1131,7 @@ export const PLUGIN_CAPABILITIES = [
   "issue.comments.create",
   "issue.interactions.create",
   "issue.interactions.resolve",
+  "provider.connections.manage",
   "issue.documents.write",
   "projects.managed",
   "routines.managed",

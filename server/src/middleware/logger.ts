@@ -30,7 +30,18 @@ const sharedOpts = {
 
 export const logger = pino({
   level: "debug",
-  redact: ["req.headers.authorization"],
+  redact: [
+    "req.headers.authorization",
+    // Seam-1 internal auth surfaces: the Layer-1 service key is a shared secret,
+    // and the execution-bound assertion is a bearer-shaped token. Neither is the
+    // provider credential (that never enters any log), but neither belongs in
+    // cleartext logs either.
+    'req.headers["x-internal-service-key"]',
+    'req.headers["x-phantom-execution-assertion"]',
+    // The reusable broker-session capability (<tokenId>.<secret>) is a bearer
+    // credential the child presents on every upstream call. Never in cleartext logs.
+    'req.headers["x-broker-session-capability"]',
+  ],
 }, pino.transport({
   targets: [
     {

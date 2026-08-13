@@ -1100,6 +1100,62 @@
       "when": 1786147200000,
       "tag": "0158_commitment_records",
       "breakpoints": true
+    },
+    {
+      "idx": 159,
+      "version": "7",
+      "when": 1785920000000,
+      "tag": "0159_provider_connections",
+      "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1785921000000,
+      "tag": "0160_sensitive_interaction_inputs",
+      "breakpoints": true
+    },
+    {
+      "idx": 161,
+      "version": "7",
+      "when": 1785922000000,
+      "tag": "0161_company_model_providers_provider_connection",
+      "breakpoints": true
+    },
+    {
+      "idx": 162,
+      "version": "7",
+      "when": 1785923000000,
+      "tag": "0162_provider_execution_authorizations",
+      "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1785923100000,
+      "tag": "0163_provider_resolution_jtis",
+      "breakpoints": true
+    },
+    {
+      "idx": 164,
+      "version": "7",
+      "when": 1785923200000,
+      "tag": "0164_provider_execution_authorizations_drop_agent_run",
+      "breakpoints": true
+    },
+    {
+      "idx": 165,
+      "version": "7",
+      "when": 1785923300000,
+      "tag": "0165_provider_execution_authorizations_company_nullable",
+      "breakpoints": true
+    },
+    {
+      "idx": 166,
+      "version": "7",
+      "when": 1785923400000,
+      "tag": "0166_broker_session_capabilities",
+      "breakpoints": true
     }
   ]
 }
