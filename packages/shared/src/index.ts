@@ -1211,6 +1211,37 @@ export type {
   RepositoryDeliveryReceipt,
   IssueRepoScope,
 } from "./types/repository-delivery.js";
+
+export {
+  INITIAL_VERIFIED_OUTCOME_KINDS,
+  VERIFIED_OUTCOME_KINDS,
+  INITIAL_VERIFICATION_PROVENANCE,
+  VERIFICATION_PROVENANCE,
+  NEVER_TRUSTED_OUTCOME_KINDS,
+  INITIAL_TRUSTED_COMPLETION_OUTCOME_KINDS,
+  TRUSTED_COMPLETION_OUTCOME_KINDS,
+  CODING_LANE_OUTCOME_KINDS,
+  CODING_REQUIRED_OUTCOME_KINDS,
+  CODING_COMPLETION_POLICY,
+  isTrustedVerifiedOutcomeRow,
+  resolveCompletionPolicyForEvidence,
+  evidenceSatisfiesVerifiedOutcomePolicy,
+  isTrustedCompletionOutcomeKind,
+} from "./types/verified-outcome.js";
+export type {
+  VerifiedOutcomeKind,
+  VerificationProvenance,
+  VerifiedOutcomeCompletionPolicy,
+  VerifiedOutcomeEvidenceRow,
+} from "./types/verified-outcome.js";
+
+export {
+  CODING_DELIVERY_SUCCESS_CONTRACT_MARKER,
+  CODING_DELIVERY_SUCCESS_CONTRACT_REQUIRED_SNIPPETS,
+  buildCodingDeliverySuccessContractMarkdown,
+  appendCodingDeliverySuccessContract,
+  taskMarkdownIncludesCodingDeliverySuccessContract,
+} from "./types/coding-delivery-success-contract.js";
 export {
   repositoryDeliveryItemSchema,
   repositoryDeliverySpecSchema,

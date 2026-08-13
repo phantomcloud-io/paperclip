@@ -9,6 +9,7 @@
  * authorization stays on the credentialRef / Path-B layer.
  */
 import {
+  CODING_COMPLETION_POLICY,
   REPOSITORY_DELIVERY_CONTRACT_VERSION,
   parseIssueRepoScope,
   parseRepositoryDeliveryReceipt,
@@ -19,12 +20,17 @@ import type {
   RepositoryDeliveryItem,
   RepositoryDeliverySpec,
   RepositoryMaterializationReceipt,
+  VerifiedOutcomeEvidenceRow,
 } from "@paperclipai/shared";
 import {
   resolveRepoScope,
   type RepoScopeBlockedReason,
   type RepoScopeWorkspace,
 } from "./repo-scope.js";
+import {
+  applyRequiredVerifiedOutcomeSuccessGate,
+  type TerminalRunOutcome,
+} from "./required-verified-outcome-gate.js";
 
 /**
  * errorCode stamped on a run whose worker receipt proves the scoped repositories
@@ -32,6 +38,165 @@ import {
  * Also the recovery cause reused when promoting the issue to BLOCKED.
  */
 export const REPOSITORY_MATERIALIZATION_FAILED_CODE = "repository_materialization_failed";
+
+/**
+ * Lane-specific errorCodes for the repository-delivery specialization of the
+ * generic required-verified-outcome terminal gate. Recovery UX may key off these;
+ * the architecture invariant is still "required outcome unsatisfied", not "no git push".
+ */
+export const REPOSITORY_UNCOMMITTED_ONLY_CODE = "repository_delivery_uncommitted";
+export const REPOSITORY_DELIVERY_NOT_PUSHED_CODE = "repository_delivery_not_pushed";
+export const REPOSITORY_DELIVERY_INCOMPLETE_CODE = "repository_delivery_incomplete";
+
+export type UncommittedOnlySuccessBan =
+  | { ban: false }
+  | {
+      ban: true;
+      code: typeof REPOSITORY_UNCOMMITTED_ONLY_CODE;
+      reason: "uncommitted_only";
+      message: string;
+    };
+
+export type CodingRepositoryDeliverySuccessBan =
+  | { ban: false }
+  | {
+      ban: true;
+      code:
+        | typeof REPOSITORY_UNCOMMITTED_ONLY_CODE
+        | typeof REPOSITORY_DELIVERY_NOT_PUSHED_CODE
+        | typeof REPOSITORY_DELIVERY_INCOMPLETE_CODE
+        | string;
+      reason: string;
+      message: string;
+    };
+
+/** Map repository-delivery evaluator refs onto the VerifiedOutcome evidence bus. */
+export function repositoryDeliveryEvaluationToVerifiedOutcomeEvidence(
+  evaluation: RepositoryDeliveryEvaluation,
+): VerifiedOutcomeEvidenceRow[] {
+  return evaluation.refs.map((ref) => ({
+    refType: ref.refType,
+    tier: "verified_result" as const,
+    refId: ref.refId,
+    label: ref.label,
+  }));
+}
+
+/**
+ * Lane-specific recovery copy when coding's required outcome (`repository_pushed`)
+ * is unsatisfied. Does not define the terminal rule — {@link applyRequiredVerifiedOutcomeSuccessGate} does.
+ */
+export function describeRepositoryDeliveryRequiredOutcomeUnsatisfied(
+  evaluation: RepositoryDeliveryEvaluation,
+): { code: string; reason: string; message: string } {
+  if (evaluation.status === "committed_not_pushed") {
+    return {
+      code: REPOSITORY_DELIVERY_NOT_PUSHED_CODE,
+      reason: "committed_not_pushed",
+      message:
+        "Repository delivery failed: the worker created a local commit that never reached the remote " +
+        "(pushedRefs empty). A vendor exit code of 0 with an unpushed commit is not delivery.",
+    };
+  }
+  if (evaluation.status === "not_delivered" && evaluation.reason === "uncommitted_only") {
+    return {
+      code: REPOSITORY_UNCOMMITTED_ONLY_CODE,
+      reason: "uncommitted_only",
+      message:
+        "Repository delivery failed: the worker left a dirty working tree with no new commit " +
+        "(edits were never committed or pushed). A vendor exit code of 0 is not delivery.",
+    };
+  }
+  const incompleteReason =
+    evaluation.status === "not_delivered" ? evaluation.reason : evaluation.status;
+  return {
+    code: REPOSITORY_DELIVERY_INCOMPLETE_CODE,
+    reason: incompleteReason,
+    message:
+      "Repository delivery failed: required verified outcome `repository_pushed` was not met " +
+      `(delivery status=${evaluation.status}${
+        evaluation.status === "not_delivered" ? `, reason=${evaluation.reason}` : ""
+      }).`,
+  };
+}
+
+/**
+ * Coding / repository-delivery specialization of the generic required-outcome gate.
+ *
+ * When a {@link RepositoryDeliverySpec} is attached, Paperclip's declared completion
+ * policy for that work is {@link CODING_COMPLETION_POLICY} (`repository_pushed`).
+ * Receipt evaluation produces VerifiedOutcome evidence; the generic gate decides
+ * whether provisional SUCCEEDED may stand.
+ *
+ * VAN-241 production shapes (a12d9dc9 uncommitted_only, c61b9fe3 committed_not_pushed)
+ * are standing fixtures — not a second architecture.
+ */
+export function evaluateCodingRepositoryDeliverySuccessBan(input: {
+  resultJson?: Record<string, unknown> | null;
+  spec?: RepositoryDeliverySpec | null;
+}): CodingRepositoryDeliverySuccessBan {
+  if (!input.spec) {
+    return { ban: false };
+  }
+  const evaluation = evaluateRepositoryDeliveryReceipt({
+    resultJson: input.resultJson ?? undefined,
+    spec: input.spec,
+  });
+  const gated = applyRequiredVerifiedOutcomeSuccessGate({
+    outcome: "succeeded",
+    policy: CODING_COMPLETION_POLICY,
+    evidence: repositoryDeliveryEvaluationToVerifiedOutcomeEvidence(evaluation),
+    describeUnsatisfied: () => describeRepositoryDeliveryRequiredOutcomeUnsatisfied(evaluation),
+  });
+  return gated.ban;
+}
+
+/**
+ * Specialization entry used by heartbeat after materialization OK.
+ * Internally delegates to {@link applyRequiredVerifiedOutcomeSuccessGate}.
+ */
+export function applyCodingRepositoryDeliverySuccessGate(input: {
+  outcome: TerminalRunOutcome;
+  spec?: RepositoryDeliverySpec | null;
+  resultJson?: Record<string, unknown> | null;
+}): {
+  outcome: TerminalRunOutcome;
+  ban: CodingRepositoryDeliverySuccessBan;
+} {
+  if (!input.spec || input.outcome !== "succeeded") {
+    return { outcome: input.outcome, ban: { ban: false } };
+  }
+  const evaluation = evaluateRepositoryDeliveryReceipt({
+    resultJson: input.resultJson ?? undefined,
+    spec: input.spec,
+  });
+  return applyRequiredVerifiedOutcomeSuccessGate({
+    outcome: input.outcome,
+    policy: CODING_COMPLETION_POLICY,
+    evidence: repositoryDeliveryEvaluationToVerifiedOutcomeEvidence(evaluation),
+    describeUnsatisfied: () => describeRepositoryDeliveryRequiredOutcomeUnsatisfied(evaluation),
+  });
+}
+
+/**
+ * Narrow helper retained for older uncommitted_only fixtures.
+ * Prefer {@link evaluateCodingRepositoryDeliverySuccessBan} / the generic gate.
+ */
+export function evaluateUncommittedOnlySuccessBan(input: {
+  resultJson?: Record<string, unknown> | null;
+  spec?: RepositoryDeliverySpec | null;
+}): UncommittedOnlySuccessBan {
+  const ban = evaluateCodingRepositoryDeliverySuccessBan(input);
+  if (ban.ban && ban.code === REPOSITORY_UNCOMMITTED_ONLY_CODE && ban.reason === "uncommitted_only") {
+    return {
+      ban: true,
+      code: REPOSITORY_UNCOMMITTED_ONLY_CODE,
+      reason: "uncommitted_only",
+      message: ban.message,
+    };
+  }
+  return { ban: false };
+}
 
 /**
  * Read the deliberately-scoped workspace ids from an `issues.repo_scope` value.
@@ -329,35 +494,33 @@ export function evaluateRepositoryMaterializationReceipt(input: {
 // ---------------------------------------------------------------------------
 // Delivery evaluation (repo-delivery contract v1, wire type 3)
 //
-// THIS IS WHERE PAPERCLIP'S PER-KIND SUCCESS RULES LIVE, AND THE ONLY PLACE THEY MAY.
-// Phantom observes and holds no opinion; every judgement about what counts as delivered
-// is made here, from facts, and is unit-testable without any execution machinery.
+// FIRST SPECIALIZATION of the Verified External Outcome contract
+// (docs/engineering/VERIFIED_EXTERNAL_OUTCOME_CONTRACT.md).
+// Coding tasks require `repository_pushed`. Drive/email/SaaS will use other kinds
+// on the same evidence bus — do not treat this module as the universal Done gate.
 //
-// The founder's contract, implemented literally below:
-//   - `commit_created` means work was PRODUCED. Necessary, NOT sufficient: the workspace
-//     holding that commit is os.RemoveAll'd seconds after the model exits.
-//   - `repository_pushed` — the remote independently confirming the commit — means DELIVERED.
-//   - Minimum coding delivery = materialized repo + an observed file change + a commit
-//     created + the REMOTE confirming that commit.
-//   - A pull request is an additional/alternative artifact per task, never a universal
-//     requirement: an agent may legitimately push a branch for a lead to review.
+// Phantom observes and holds no opinion; Paperclip judges coding delivery here
+// from facts, unit-testable without execution machinery.
+//
+// Coding rules (VAN-241):
+//   - `commit_created` means work was PRODUCED and remote-confirmed (paired with push).
+//   - `repository_pushed` — the remote independently confirming the commit — is what
+//     CODING_COMPLETION_POLICY requires for Done.
+//   - Minimum coding delivery = materialized repo + file change + commit + REMOTE tip.
+//   - A pull request is an additional/alternative artifact per task policy, never a
+//     universal product requirement.
 // ---------------------------------------------------------------------------
 
 /**
- * Evidence refTypes this evaluator may emit.
+ * Evidence refTypes this coding evaluator may emit (VerifiedOutcome kinds).
  *
- * `repository_pushed` and `commit_created` are in DELIVERY_EVIDENCE_REF_TYPES, the set the
- * accept-path gate treats as PROOF OF DELIVERY (issue-thread-interactions.ts). They are
- * therefore emitted ONLY when the remote confirms the work.
+ * `repository_pushed` and `commit_created` are trusted completion candidates; the
+ * accept-path applies CODING_COMPLETION_POLICY so Done still requires
+ * `repository_pushed` when coding-lane facts are present.
  *
- * `commit_observed_unpushed` is deliberately OUTSIDE that set. A commit that never left
- * the workspace is a real, verified fact worth recording -- but the workspace is
- * os.RemoveAll'd seconds after the model exits, so the work is unrecoverable and must not
- * be able to close a task. Writing it as `commit_created` would do exactly that: the gate
- * matches on refType alone, so a produced-but-unshipped commit would let the founder's
- * "Reviewed" click mark the task done and have Proxy announce "delivery is verified" for
- * code that no longer exists anywhere. That is the acceptance theater founder ruling B
- * exists to prevent.
+ * `commit_observed_unpushed` is deliberately untrusted for Done. A commit that never
+ * left the workspace is a real fact worth recording -- but the workspace is
+ * os.RemoveAll'd seconds later, so it must not close a task.
  */
 export type DeliveryEvidenceRefType =
   | "repository_pushed"
