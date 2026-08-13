@@ -2150,3 +2150,12 @@ export {
   type PermissionPreset,
   type ConsultantInviteDefaultsPayload,
 } from "./invite-presets.js";
+
+export {
+  parseGovernedCapabilityRequestV1,
+  governedCapabilityRequestV1Schema,
+  GOVERNED_CAPABILITY_REQUEST_V1_CONSUMED_PATHS,
+  type GovernedCapabilityRequestV1,
+  type ParseGovernedCapabilityRequestV1Result,
+  type GovernedCapabilityRequestContractError,
+} from "./governed-capability-request.js";

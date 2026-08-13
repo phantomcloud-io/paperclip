@@ -116,6 +116,9 @@ import {
 } from "../services/conference-room-approval-gate.js";
 import { streamBoardChatLlm, type LlmChatMessage } from "../services/board-chat-llm-stream.js";
 import { materializeDelegationRecommendation } from "../services/delegation-materialization.js";
+import { detectGovernedCapabilityIntent } from "../services/governed-capability-intent.js";
+import { runGovernedCapabilityWork } from "../services/governed-capability-work.js";
+import { runGovernedCapabilityNeedAccess } from "../services/governed-capability-auth-continuation.js";
 import { commitmentRecordService, observeCommitment } from "../services/commitment-records.js";
 import {
   loadReturnBriefs,
@@ -1275,6 +1278,12 @@ export function conferenceRoomRoutes(
     const delegationIntent = respondingToAdvisorHandoff
       ? null
       : detectDelegationIntent(messageBody);
+    // Track C2: governed app/capability intent (provider-neutral). Mutual
+    // exclusion — delegation wins first. Never host→browser.
+    const governedCapabilityIntent =
+      respondingToAdvisorHandoff || delegationIntent
+        ? null
+        : detectGovernedCapabilityIntent(messageBody);
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -1571,7 +1580,86 @@ export function conferenceRoomRoutes(
           "briefing answer outcome",
         );
       }
-      if (delegationIntent && !explicitWorkCommand && !forceStopped && !errorMessage) {
+      if (
+        governedCapabilityIntent &&
+        !explicitWorkCommand &&
+        !forceStopped &&
+        !errorMessage
+      ) {
+        // Track C2 dominance: durable work + real Catalog resolve; structured
+        // unresolved blocks — never conversational denial / site-binding.
+        const capabilityWork = await runGovernedCapabilityWork({
+          db,
+          companyId: room.companyId,
+          roomId,
+          originMessageId: userMessage.id,
+          utterance: messageBody,
+          createdByUserId: actor.userId ?? null,
+        });
+        if (capabilityWork.outcome !== "no_intent") {
+          delegationOutcome = `capability_${capabilityWork.outcome}`;
+          delegationAssistantText = capabilityWork.prose;
+          delegationRecommendation = null;
+
+          // Track C3: resolved Catalog → GCR → Auth Need Access (stop before Face ID).
+          if (
+            capabilityWork.outcome === "resolved" &&
+            capabilityWork.catalog?.status === "resolved"
+          ) {
+            const ceoRow = await db
+              .select({ id: agents.id })
+              .from(agents)
+              .where(
+                and(eq(agents.companyId, room.companyId), eq(agents.role, "ceo")),
+              )
+              .then((rows) => rows[0] ?? null);
+            if (!ceoRow?.id) {
+              delegationAssistantText =
+                `${capabilityWork.prose} Auth Need Access was not requested: no facilitator agent.`;
+              delegationOutcome = "capability_resolved_no_subject";
+            } else {
+              const needAccess = await runGovernedCapabilityNeedAccess({
+                db,
+                issueId: capabilityWork.issueId,
+                companyId: room.companyId,
+                subjectAgentId: ceoRow.id,
+                utterance: messageBody,
+                catalogResolve: capabilityWork.catalog as {
+                  status: "resolved";
+                  application: {
+                    authorizedApplicationId: string;
+                    displayName: string;
+                    trustTier: string;
+                    derivedOrigins: string[];
+                    capabilityClasses?: string[];
+                    matchedCapabilityClasses?: string[];
+                    operationHint?: string;
+                  };
+                },
+              });
+              delegationAssistantText = `${capabilityWork.prose} ${needAccess.prose}`;
+              delegationOutcome =
+                needAccess.outcome === "need_access_pending"
+                  ? "capability_need_access_pending"
+                  : `capability_need_access_${needAccess.code}`;
+            }
+          }
+
+          logger.info(
+            {
+              roomId,
+              triggerMessageId: userMessage.id,
+              capabilityOutcome: capabilityWork.outcome,
+              issueId: capabilityWork.issueId,
+              catalogCode:
+                capabilityWork.outcome === "unresolved"
+                  ? capabilityWork.code
+                  : "resolved",
+            },
+            "governed capability turn outcome",
+          );
+        }
+      } else if (delegationIntent && !explicitWorkCommand && !forceStopped && !errorMessage) {
         if (filteredRecommendation) {
           delegationOutcome = "primary";
         } else {
@@ -1652,7 +1740,11 @@ export function conferenceRoomRoutes(
       // governed outcome with the "couldn't start a background look-up" gap
       // string on exactly the replay-7 shape (review finding B1, run-proven).
       const ownedWorkGated: Awaited<ReturnType<typeof applyOwnedWorkInvestigationEnqueue>> =
-        delegationIntent || continuationTarget || briefingQuestionTarget || explicitWorkCommand
+        delegationIntent ||
+        governedCapabilityIntent ||
+        continuationTarget ||
+        briefingQuestionTarget ||
+        explicitWorkCommand
           ? {
               assistantText: delegationAssistantText,
               recommendation: delegationRecommendation,
