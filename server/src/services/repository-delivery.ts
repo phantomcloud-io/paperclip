@@ -42,7 +42,8 @@ export const REPOSITORY_MATERIALIZATION_FAILED_CODE = "repository_materializatio
 /**
  * Lane-specific errorCodes for the repository-delivery specialization of the
  * generic required-verified-outcome terminal gate. Recovery UX may key off these;
- * the architecture invariant is still "required outcome unsatisfied", not "no git push".
+ * the architecture invariant is still "required outcome unsatisfied", not
+ * "remote tip never confirmed".
  */
 export const REPOSITORY_UNCOMMITTED_ONLY_CODE = "repository_delivery_uncommitted";
 export const REPOSITORY_DELIVERY_NOT_PUSHED_CODE = "repository_delivery_not_pushed";

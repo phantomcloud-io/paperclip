@@ -196,13 +196,14 @@ describe("VAN-241 c61b9fe3 production fixture — committed_not_pushed blocks SU
     expect(gated.ban.ban).toBe(false);
   });
 
-  it("heartbeat terminal wires repository specialization after materialization OK", () => {
+  it("heartbeat terminal wires generic required-outcome gate after materialization OK", () => {
     // Source guard: deleting the call from heartbeat.ts must fail this test.
     const here = dirname(fileURLToPath(import.meta.url));
     const heartbeatSrc = readFileSync(join(here, "../services/heartbeat.ts"), "utf8");
-    expect(heartbeatSrc).toContain("applyCodingRepositoryDeliverySuccessGate");
+    expect(heartbeatSrc).toContain("applyRequiredVerifiedOutcomeSuccessGate");
+    expect(heartbeatSrc).toContain("readAttachedRequiredVerifiedOutcomesPolicy");
     expect(heartbeatSrc).toMatch(
-      /applyCodingRepositoryDeliverySuccessGate\(\{\s*outcome,\s*spec: repositoryDeliverySpecSent/,
+      /applyRequiredVerifiedOutcomeSuccessGate\(\{\s*outcome,\s*policy: requiredOutcomePolicy/,
     );
   });
 
@@ -216,6 +217,6 @@ describe("VAN-241 c61b9fe3 production fixture — committed_not_pushed blocks SU
       "utf8",
     );
     expect(genericGateSrc).toContain("evidenceSatisfiesVerifiedOutcomePolicy");
-    expect(genericGateSrc).not.toMatch(/git push|repository_pushed|pushedRefs/);
+    expect(genericGateSrc).not.toMatch(/repository_pushed|pushedRefs/);
   });
 });

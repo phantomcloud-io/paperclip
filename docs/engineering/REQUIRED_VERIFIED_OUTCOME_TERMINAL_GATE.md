@@ -1,30 +1,51 @@
 # Required verified-outcome terminal success gate
 
-## Invariant (agnostic)
+## Product model (locked)
 
-> If a task declares a required verified outcome, execution cannot report
-> successful completion until that required outcome has been independently verified.
+```text
+Task declares the outcome(s) it requires in structured form.
+  → Phantom verifies whatever external state is relevant.
+  → Paperclip decides whether the returned evidence satisfies the task’s completion policy.
+```
 
-Not: “no Git push → failed.”
+Three owners, one bus:
 
-Git / `repository_pushed` is today’s **specialization** of this invariant (VAN-241).
-Email, documents, CRM, calendar, deploy, artifacts, and novel kinds attach the same
-generic seam with different policies and evidence producers.
+| Owner | Owns | Does not own |
+|-------|------|----------------|
+| **Task / Paperclip** | Structured completion policy (`requireAnyOf` kinds, future multi-outcome) | Executing the action or inventing evidence |
+| **Phantom** | Verifying external state; emitting `VerifiedOutcomeEvidenceRow` facts | Interpreting whether the task is “done” |
+| **Paperclip lifecycle** | Terminal success demotion + Done/approve against policy | Vendor CLI exit codes as truth |
+
+Not: “no Git remote publish → failed.”  
+Git / `repository_pushed` is today’s **specialization** of this model (VAN-241).
+
+## Structured declaration (run context)
+
+Key: `paperclipRequiredVerifiedOutcomes`
+
+```json
+{ "version": 1, "requireAnyOf": ["repository_pushed"] }
+```
+
+- Attached at dispatch when the task’s completion policy is known.
+- Coding specialization today: attaching a `RepositoryDeliverySpec` also attaches
+  `CODING_COMPLETION_POLICY`. Delivery spec = materialization *how*; this key =
+  required outcomes *what*.
+- Terminal gate reads **this policy first**, then specialized evidence producers.
 
 ## Layers
 
-| Layer | Owner | Role |
+| Layer | Module | Role |
 |-------|--------|------|
-| Completion policy | Paperclip (`VerifiedOutcomeCompletionPolicy`) | Declares what “done enough to succeed” means for this work |
-| Evidence | Phantom / observers (`VerifiedOutcomeEvidenceRow`) | Independently verified external facts |
-| Terminal gate | `applyRequiredVerifiedOutcomeSuccessGate` | Demotes provisional `succeeded` when policy unmet |
-| Lifecycle / Done | Paperclip accept path (`evidenceSatisfiesVerifiedOutcomePolicy`) | Unchanged — founder Done still requires trusted evidence |
+| Policy attach | `attachRequiredVerifiedOutcomesPolicy` | Task declaration on the run |
+| Evidence (coding) | `evaluateRepositoryDeliveryReceipt` → VerifiedOutcome rows | Phantom-observed repo facts |
+| Terminal gate | `applyRequiredVerifiedOutcomeSuccessGate` | Demote `succeeded` when policy unmet |
+| Done / approve | `evidenceSatisfiesVerifiedOutcomePolicy` | Founder Done still requires trusted evidence |
 
 ## Coding specialization (VAN-241)
 
-- Contract attachment signal today: `RepositoryDeliverySpec` on the run.
 - Policy: `CODING_COMPLETION_POLICY` → require `repository_pushed`.
-- Evidence producer: `evaluateRepositoryDeliveryReceipt` → mapped to VerifiedOutcome rows.
+- Evidence producer: repository delivery receipt.
 - Lane errorCodes for recovery UX: `repository_delivery_uncommitted`,
   `repository_delivery_not_pushed`, `repository_delivery_incomplete`.
 
@@ -33,8 +54,17 @@ Standing production fixtures:
 - `van241-uncommitted-delivery-production-fixture.test.ts` (a12d9dc9)
 - `van241-committed-not-pushed-production-fixture.test.ts` (c61b9fe3)
 
+Generic non-code proof: `required-verified-outcome-gate.test.ts` (`message_sent` policy).
+
 ## What not to build
 
 - Part 4d-email / Part 4e-calendar terminal forks
+- Inferring completion solely from “a delivery spec exists” without a structured policy
 - Making repository delivery the universal success model
 - Weakening the Done / approve gate to paper over missing verification
+
+## Next (issue-level declaration)
+
+Persist the same structured policy on the issue/task record so non-coding work
+declares `requireAnyOf` without borrowing `RepositoryDeliverySpec`. Run-context
+attachment remains the execution-time carrier.

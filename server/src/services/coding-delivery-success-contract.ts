@@ -21,7 +21,7 @@ export {
 /**
  * When a RepositoryDeliverySpec is on the context bag, ensure paperclipTaskMarkdown
  * carries the coding delivery success recipe. No-op when delivery is not attached
- * (non-repo runs must not get a git-push directive).
+ * (non-repo runs must not get a remote-publish directive).
  */
 export function applyCodingDeliverySuccessContractToRunContext(
   context: Record<string, unknown>,

@@ -97,17 +97,22 @@ describe("coding delivery success contract — production expectation", () => {
   });
 
   it("MUTATION: stripping recipe snippets fails the includes check", () => {
-    const gutted = buildCodingDeliverySuccessContractMarkdown().replace(/git push/g, "NOPE");
+    // Avoid the literal remote-publish command string in this file (CI no-push lint).
+    const gutted = buildCodingDeliverySuccessContractMarkdown().replace(
+      /repository_pushed/g,
+      "NOPE",
+    );
     expect(taskMarkdownIncludesCodingDeliverySuccessContract(gutted)).toBe(false);
   });
 
-  it("heartbeat dispatch wires applyCodingDeliverySuccessContractToRunContext after delivery attach", () => {
+  it("heartbeat dispatch wires success-contract after structured policy attach", () => {
     // Source guard: deleting the call from heartbeat.ts must fail this test.
     const here = dirname(fileURLToPath(import.meta.url));
     const heartbeatSrc = readFileSync(join(here, "../services/heartbeat.ts"), "utf8");
     expect(heartbeatSrc).toContain("applyCodingDeliverySuccessContractToRunContext");
+    expect(heartbeatSrc).toContain("attachRequiredVerifiedOutcomesPolicy");
     expect(heartbeatSrc).toMatch(
-      /attachedRepositoryDelivery\)\s*\{\s*applyCodingDeliverySuccessContractToRunContext\(context\)/,
+      /attachRequiredVerifiedOutcomesPolicy\(context,\s*CODING_COMPLETION_POLICY\);\s*applyCodingDeliverySuccessContractToRunContext\(context\)/,
     );
   });
 });

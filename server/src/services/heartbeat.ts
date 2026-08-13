@@ -20,6 +20,7 @@ import {
   type IssueExecutionMonitorPolicy,
   type IssueExecutionMonitorRecoveryPolicy,
   type ModelProfileKey,
+  CODING_COMPLETION_POLICY,
   type RepositoryDeliverySpec,
   type RoutineRevisionSnapshotV1,
   type RunLivenessState,
@@ -155,6 +156,8 @@ import {
   recordHydrationGrantSpendFromAdapterResult,
   resolveAndAttachRepositoryDeliveryRunMetadata,
   readAttachedRepositoryDeliverySpec,
+  attachRequiredVerifiedOutcomesPolicy,
+  readAttachedRequiredVerifiedOutcomesPolicy,
 } from "./phantom-run-metadata.js";
 import { applyCodingDeliverySuccessContractToRunContext } from "./coding-delivery-success-contract.js";
 import {
@@ -170,10 +173,13 @@ import {
   evaluateRepositoryMaterializationReceipt,
   evaluateRepositoryScopeForRun,
   applyCodingRepositoryDeliverySuccessGate,
+  describeRepositoryDeliveryRequiredOutcomeUnsatisfied,
+  repositoryDeliveryEvaluationToVerifiedOutcomeEvidence,
   pickGitCredentialRef,
   readExplicitRepoScopeWorkspaceIds,
   type ScopedRepoForDelivery,
 } from "./repository-delivery.js";
+import { applyRequiredVerifiedOutcomeSuccessGate } from "./required-verified-outcome-gate.js";
 import { companyIntegrationService } from "./company-integrations.js";
 import { issueService } from "./issues.js";
 import {
@@ -11715,11 +11721,14 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
           },
         );
       }
-      // Coding delivery success contract: when repos are materialized detached, the
-      // worker's task markdown must state branch → verify → commit → push as success
-      // (not edit-only). Standing contract tests pin this call site.
+      // Task declares required outcomes in structured form. Coding specialization:
+      // repo materialization implies CODING_COMPLETION_POLICY for this run.
+      // Phantom verifies external state; Paperclip evaluates evidence vs this policy.
       if (attachedRepositoryDelivery) {
+        attachRequiredVerifiedOutcomesPolicy(context, CODING_COMPLETION_POLICY);
         applyCodingDeliverySuccessContractToRunContext(context);
+      } else {
+        attachRequiredVerifiedOutcomesPolicy(context, null);
       }
     }
     const hostExecutionWorkspaceConfig = stripHostWorkspaceProvisionForLowTrustSandbox({
@@ -12989,19 +12998,18 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
       // `repository_materialization_failed`. Gates on the RECEIPT — a token request
       // is not proof of delivery. Cancellation is never overridden.
       //
-      // Required verified-outcome terminal gate (generic invariant): when a
-      // RepositoryDeliverySpec is attached, coding's completion policy
-      // (`repository_pushed`) is in force. The specialization adapter evaluates
-      // the receipt into VerifiedOutcome evidence and demotes provisional
-      // SUCCEEDED via applyRequiredVerifiedOutcomeSuccessGate. Not a Git-universal
-      // success model — same seam will accept other policies/evidence later.
-      // VAN-241 standing shapes: uncommitted_only + committed_not_pushed.
+      // Required verified-outcome terminal gate:
+      //   1) task declared policy on context (paperclipRequiredVerifiedOutcomes)
+      //   2) specialized evaluators produce VerifiedOutcome evidence (repo receipt today)
+      //   3) generic gate demotes SUCCEEDED when policy unmet
+      // Materialization checkout remains a separate pre-condition for repo-bound runs.
       const repositoryDeliverySpecSent = readAttachedRepositoryDeliverySpec(context);
+      const requiredOutcomePolicy = readAttachedRequiredVerifiedOutcomesPolicy(context);
       let repositoryDeliveryGateFailure:
         | ReturnType<typeof evaluateRepositoryMaterializationReceipt>
         | null = null;
       let codingDeliverySuccessBan: ReturnType<
-        typeof applyCodingRepositoryDeliverySuccessGate
+        typeof applyRequiredVerifiedOutcomeSuccessGate
       >["ban"] = { ban: false };
       if (repositoryDeliverySpecSent && outcome !== "cancelled") {
         const evaluation = evaluateRepositoryMaterializationReceipt({
@@ -13011,7 +13019,23 @@ export function heartbeatService(db: Db, options: HeartbeatServiceOptions = {}) 
         if (evaluation.status === "failed") {
           repositoryDeliveryGateFailure = evaluation;
           outcome = "failed";
-        } else if (outcome === "succeeded") {
+        } else if (outcome === "succeeded" && requiredOutcomePolicy) {
+          const deliveryEvaluation = evaluateRepositoryDeliveryReceipt({
+            spec: repositoryDeliverySpecSent,
+            resultJson: parseObject(adapterResult.resultJson),
+          });
+          const gated = applyRequiredVerifiedOutcomeSuccessGate({
+            outcome,
+            policy: requiredOutcomePolicy,
+            evidence: repositoryDeliveryEvaluationToVerifiedOutcomeEvidence(deliveryEvaluation),
+            describeUnsatisfied: () =>
+              describeRepositoryDeliveryRequiredOutcomeUnsatisfied(deliveryEvaluation),
+          });
+          outcome = gated.outcome;
+          codingDeliverySuccessBan = gated.ban;
+        } else if (outcome === "succeeded" && repositoryDeliverySpecSent) {
+          // Fail closed if delivery was attached but structured policy was not:
+          // specialization adapter still enforces coding completion.
           const gated = applyCodingRepositoryDeliverySuccessGate({
             outcome,
             spec: repositoryDeliverySpecSent,
