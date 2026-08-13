@@ -481,6 +481,10 @@ const responses = {
     description: "Too many requests",
     content: { "application/json": { schema: ErrorSchema } },
   },
+  serviceUnavailable: {
+    description: "Service unavailable",
+    content: { "application/json": { schema: ErrorSchema } },
+  },
 };
 
 const jsonBody = (schema: z.ZodTypeAny) => ({
@@ -626,11 +630,13 @@ type OpenApiAuthLevel =
   | "public"
   | "authenticated"
   | "board"
-  | "instance_admin";
+  | "instance_admin"
+  | "internal_service";
 
 const BOARD_SESSION_AUTH_SCHEME = "BoardSessionAuth";
 const BOARD_API_KEY_AUTH_SCHEME = "BoardApiKeyAuth";
 const AGENT_BEARER_AUTH_SCHEME = "AgentBearerAuth";
+const INTERNAL_SERVICE_AUTH_SCHEME = "InternalServiceAuth";
 
 function securityRequirement(name: string): Record<string, string[]> {
   return { [name]: [] };
@@ -644,6 +650,17 @@ const BOARD_SECURITY: Array<Record<string, string[]>> = [
 const AUTHENTICATED_SECURITY: Array<Record<string, string[]>> = [
   ...BOARD_SECURITY,
   securityRequirement(AGENT_BEARER_AUTH_SCHEME),
+];
+
+const INTERNAL_SERVICE_SECURITY: Array<Record<string, string[]>> = [
+  securityRequirement(INTERNAL_SERVICE_AUTH_SCHEME),
+];
+
+/** Trusted Phantom service-caller surfaces mounted under /internal (not board/agent). */
+const INTERNAL_SERVICE_PREFIXES = [
+  "/internal/broker-sessions",
+  "/internal/provider-connections",
+  "/internal/provider-executions",
 ];
 
 const PUBLIC_OPERATIONS = new Set([
@@ -836,9 +853,16 @@ function isBoardOnlyOperation(method: string, path: string) {
   return BOARD_ONLY_PREFIXES.some((prefix) => path.startsWith(prefix));
 }
 
+function isInternalServiceOperation(path: string) {
+  return INTERNAL_SERVICE_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}
+
 function resolveOperationAuthLevel(method: string, path: string): OpenApiAuthLevel {
   const key = operationKey(method, path);
   if (PUBLIC_OPERATIONS.has(key)) return "public";
+  if (isInternalServiceOperation(path)) return "internal_service";
   if (INSTANCE_ADMIN_OPERATIONS.has(key)) return "instance_admin";
   if (isBoardOnlyOperation(method, path)) return "board";
   return "authenticated";
@@ -878,6 +902,13 @@ function applyDocumentFixups(document: any): any {
       description:
         "Agent API key or Paperclip-issued local agent JWT presented in the Authorization bearer header.",
     },
+    [INTERNAL_SERVICE_AUTH_SCHEME]: {
+      type: "http",
+      scheme: "bearer",
+      bearerFormat: "Internal Service Credential",
+      description:
+        "Trusted Phantom service-caller credential for /internal broker and provider-resolution surfaces. Not board/agent auth.",
+    },
   };
   document.security = AUTHENTICATED_SECURITY;
 
@@ -886,6 +917,8 @@ function applyDocumentFixups(document: any): any {
       const authLevel = resolveOperationAuthLevel(method, path);
       if (authLevel === "public") {
         operation.security = [];
+      } else if (authLevel === "internal_service") {
+        operation.security = INTERNAL_SERVICE_SECURITY;
       } else if (authLevel === "authenticated") {
         operation.security = AUTHENTICATED_SECURITY;
       } else {
@@ -899,7 +932,9 @@ function applyDocumentFixups(document: any): any {
             ? { actor: "board" }
             : authLevel === "authenticated"
               ? { actor: "board_or_agent" }
-              : { actor: "public" };
+              : authLevel === "internal_service"
+                ? { actor: "internal_service" }
+                : { actor: "public" };
 
       const key = operationKey(method, path);
       if (authLevel !== "public") {
@@ -5831,6 +5866,120 @@ registerCurrentRoute({
   path: "/api/proxy/plugin-token",
   tags: ["proxy"],
   summary: "Exchange a board session for a company-scoped Proxy plugin JWT",
+});
+
+// ─── Internal Phantom broker / provider-resolution seams ─────────────────────
+// Mounted outside /api (see app.ts). Documented for OpenAPI exact-coverage only.
+// Bodies/responses describe shapes — never example secret values. Auth is
+// InternalServiceAuth (trusted service caller), not board/agent.
+
+const brokerSessionScopeTokenSchema = z.string().trim().min(1).max(128);
+const brokerSessionRedeemBodySchema = z
+  .object({
+    runtime: z.string().min(1).max(64),
+    permittedModels: z.array(brokerSessionScopeTokenSchema).min(1).max(200),
+    permittedOps: z.array(brokerSessionScopeTokenSchema).min(1).max(64),
+    capabilityTtlMs: z.number().int().positive().max(24 * 60 * 60 * 1000).optional(),
+  })
+  .strict();
+const brokerSessionAuthorizeRequestBodySchema = z
+  .object({
+    model: z.string().min(1).max(128).optional(),
+    op: z.string().min(1).max(128).optional(),
+  })
+  .strict();
+const providerExecutionSequenceSchema = z.number().int().nonnegative();
+const providerExecutionOptionalUuidSchema = z.string().uuid().nullish();
+const providerExecutionAuthorizeBodySchema = z
+  .object({
+    executionId: z.string().min(1),
+    attemptId: z.string().min(1),
+    sequence: providerExecutionSequenceSchema,
+    idempotencyKey: z.string().min(1),
+    companyId: z.string().uuid(),
+    providerConnectionId: providerExecutionOptionalUuidSchema,
+    credentialRefIntegrationId: providerExecutionOptionalUuidSchema,
+    secretId: providerExecutionOptionalUuidSchema,
+    ttlMs: z.number().int().positive().optional(),
+  })
+  .strict();
+const providerExecutionHeartbeatBodySchema = z
+  .object({
+    executionId: z.string().min(1),
+    attemptId: z.string().min(1),
+    sequence: providerExecutionSequenceSchema,
+    idempotencyKey: z.string().min(1),
+    ttlMs: z.number().int().positive().optional(),
+  })
+  .strict();
+const providerExecutionTerminateBodySchema = z
+  .object({
+    executionId: z.string().min(1),
+    attemptId: z.string().min(1),
+    sequence: providerExecutionSequenceSchema.optional(),
+    idempotencyKey: z.string().min(1).optional(),
+  })
+  .strict();
+
+registerCurrentRoute({
+  method: "post",
+  path: "/internal/broker-sessions/redeem",
+  tags: ["internal-broker-sessions"],
+  summary: "Redeem a single-use execution assertion into a broker session capability",
+  body: brokerSessionRedeemBodySchema,
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 409: r.conflict },
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/internal/broker-sessions/authorize-request",
+  tags: ["internal-broker-sessions"],
+  summary: "Authorize one upstream provider request under a broker session capability",
+  body: brokerSessionAuthorizeRequestBodySchema,
+  responses: {
+    200: r.ok(),
+    401: r.unauthorized,
+    403: r.forbidden,
+    409: r.conflict,
+    503: r.serviceUnavailable,
+  },
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/internal/provider-connections/resolve",
+  tags: ["internal-provider-connections"],
+  summary: "Resolve a custodied provider credential for a live execution binding",
+  responses: {
+    200: r.ok(),
+    401: r.unauthorized,
+    403: r.forbidden,
+    409: r.conflict,
+    429: r.tooManyRequests,
+    503: r.serviceUnavailable,
+  },
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/internal/provider-executions/authorize",
+  tags: ["internal-provider-executions"],
+  summary: "Push an execution authorization (liveness window open)",
+  body: providerExecutionAuthorizeBodySchema,
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/internal/provider-executions/heartbeat",
+  tags: ["internal-provider-executions"],
+  summary: "Heartbeat a live execution authorization window",
+  body: providerExecutionHeartbeatBodySchema,
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+registerCurrentRoute({
+  method: "post",
+  path: "/internal/provider-executions/terminate",
+  tags: ["internal-provider-executions"],
+  summary: "Terminate an execution authorization window",
+  body: providerExecutionTerminateBodySchema,
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
 });
 
 // ─── Spec builder ─────────────────────────────────────────────────────────────
